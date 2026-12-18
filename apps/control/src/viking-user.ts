@@ -202,3 +202,64 @@ export async function ensureVikingUser(baseUrl: string, rootKey: string) {
     )
   }
 }
+
+/**
+ * After restoring a personal OpenViking volume (for instance from a pre-reset
+ * backup whose desktop vikingKey was subsequently rotated), verify that the
+ * seeded desktop user key authenticates and re-seed it via the root admin key
+ * if it returns 401.
+ */
+export async function reconcileVikingUserKey(
+  baseUrl: string,
+  rootKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<"ok" | "rekeyed"> {
+  const base = baseUrl.replace(/\/+$/, "")
+  const userKey = vikingUserKey(rootKey)
+  const probe = await fetchImpl(
+    `${base}/api/v1/fs/ls?uri=${encodeURIComponent("viking://")}`,
+    {
+      method: "GET",
+      headers: { "x-api-key": userKey },
+      signal: AbortSignal.timeout(15000),
+    },
+  )
+  if (probe.status !== 401 && probe.status !== 403) return "ok"
+
+  const regen = await fetchImpl(
+    `${base}/api/v1/admin/accounts/${encodeURIComponent(vikingAccountId)}/users/${encodeURIComponent(vikingUserId)}/key`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": rootKey,
+      },
+      body: JSON.stringify({ seed: rootKey }),
+      signal: AbortSignal.timeout(15000),
+    },
+  )
+  if (regen.ok) {
+    const issued = await issuedKey(regen)
+    if (!issued || issued === userKey) return "rekeyed"
+  }
+
+  // Fallback when the OpenViking build lacks /key regeneration: remove and re-add
+  // the user record under the existing desktop account without touching AGFS data.
+  await removeVikingAccountUser(
+    base,
+    rootKey,
+    vikingAccountId,
+    vikingUserId,
+    fetchImpl,
+  )
+  await ensureVikingAccountUser(
+    base,
+    rootKey,
+    vikingAccountId,
+    vikingUserId,
+    "admin",
+    rootKey,
+    fetchImpl,
+  )
+  return "rekeyed"
+}

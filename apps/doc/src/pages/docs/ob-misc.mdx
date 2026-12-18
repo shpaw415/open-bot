@@ -150,13 +150,14 @@ Built-ins (`assistant`, `plugin-creator`) cannot be renamed or edited in their b
 
 For a plugin persona, select **Config → Personas → Edit scope & details** and pick extras under **Added by you**, or run `ob-persona update ID --skills-append research,media --mcp-append files`. Use the persona ID from `ob-persona list --verbose`. Additions are stored separately from plugin defaults. An omitted list allows everything in that category. An empty plugin MCP list allows only servers you add. **Block all** overrides both defaults and additions.
 
-## ob-backup — backups
+## ob-backup & ob-reset — desktop backups and reset
 
 ```sh
-ob-backup create [--label TEXT] | list | show ID | restore ID
+ob-backup create [--label TEXT] [--no-wait] | list | show ID | restore ID [--no-wait]
+ob-reset desktop [--no-wait]
 ```
 
-`restore` needs dashboard approval.
+`ob-backup restore` and `ob-reset desktop` require password approval in the open-bot dashboard.
 
 ## ob-improve — product reports
 

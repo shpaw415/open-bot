@@ -16,7 +16,6 @@ import {
 import type { EventHub } from "./events"
 import { imageProviderById, imageProviderPublic } from "./image-providers"
 import { handleAdminImprovements } from "./improvements"
-import { handleUpdates } from "./updates"
 import {
   keyVault,
   keyVaultFieldError,
@@ -38,7 +37,6 @@ import {
 import { randomToken } from "./passwords"
 import { deleteUserPluginDatabases } from "./plugin-db"
 import { revokeUserPluginPageAccess } from "./plugin-pages"
-import { revokeUiControlUser } from "./ui-control-hub"
 import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
@@ -66,10 +64,12 @@ import {
   refreshTeamOpencodeAuth,
   stageLegacyTeamAuth,
   stripBrokerOpenAiEntries,
+  type TeamApplyOptions,
   teamKeysPublic,
   teamReceipt,
-  type TeamApplyOptions,
 } from "./team-apply"
+import { revokeUiControlUser } from "./ui-control-hub"
+import { handleUpdates } from "./updates"
 import { dayLabel, fillDays, usageDays, utcDay } from "./usage"
 import { videoProviderById, videoProviderPublic } from "./video-providers"
 import {
@@ -137,7 +137,11 @@ function emptyKind() {
 function providerOverlayFromUser(db: Db, userId: string): TeamProviderOverlay {
   const overlay: TeamProviderOverlay = {}
   const desktop = db.desktop(userId)
-  if (desktop && !desktop.selectedProvider?.startsWith("obp-") && (desktop.selectedProvider || desktop.selectedModel)) {
+  if (
+    desktop &&
+    !desktop.selectedProvider?.startsWith("obp-") &&
+    (desktop.selectedProvider || desktop.selectedModel)
+  ) {
     overlay.chat = {
       provider: desktop.selectedProvider,
       model: desktop.selectedModel,
@@ -215,7 +219,10 @@ function providerOverlayFromUser(db: Db, userId: string): TeamProviderOverlay {
   return overlay
 }
 
-type Receipt = ReturnType<typeof teamReceipt> & { applying: boolean; interrupted?: boolean }
+type Receipt = ReturnType<typeof teamReceipt> & {
+  applying: boolean
+  interrupted?: boolean
+}
 const latest = new WeakMap<Db, Receipt>()
 function lastApply(db: Db) {
   const current = latest.get(db)
@@ -223,25 +230,57 @@ function lastApply(db: Db) {
   const raw = db.getSetting("team_apply_receipt")
   if (!raw) return null
   try {
-    const { applied, unchanged, pending, failed, sharedFailed, applying, interrupted } = JSON.parse(raw)
-    if (![applied, unchanged, pending, failed].every(n => Number.isSafeInteger(n) && n >= 0)) return null
-    return { applied, unchanged, pending, failed, sharedFailed: !!sharedFailed, applying: false, interrupted: !!applying || !!interrupted }
-  } catch { return null }
+    const {
+      applied,
+      unchanged,
+      pending,
+      failed,
+      sharedFailed,
+      applying,
+      interrupted,
+    } = JSON.parse(raw)
+    if (
+      ![applied, unchanged, pending, failed].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      )
+    )
+      return null
+    return {
+      applied,
+      unchanged,
+      pending,
+      failed,
+      sharedFailed: !!sharedFailed,
+      applying: false,
+      interrupted: !!applying || !!interrupted,
+    }
+  } catch {
+    return null
+  }
 }
 
-function publicReceipt(counts: ReturnType<typeof teamReceipt>, applying = false): Receipt {
+function publicReceipt(
+  counts: ReturnType<typeof teamReceipt>,
+  applying = false,
+): Receipt {
   const { applied, unchanged, pending, failed, sharedFailed } = counts
   return { applied, unchanged, pending, failed, sharedFailed, applying }
 }
 
-function recordApply(db: Db, counts: ReturnType<typeof teamReceipt>, applying = false) {
+function recordApply(
+  db: Db,
+  counts: ReturnType<typeof teamReceipt>,
+  applying = false,
+) {
   const receipt = publicReceipt(counts, applying)
   latest.set(db, receipt)
   db.setSetting("team_apply_receipt", JSON.stringify(receipt))
   return receipt
 }
 
-async function trackedAuthApply<T extends ReturnType<typeof teamReceipt> | null>(db: Db, run: () => Promise<T>) {
+async function trackedAuthApply<
+  T extends ReturnType<typeof teamReceipt> | null,
+>(db: Db, run: () => Promise<T>) {
   const receipt = recordApply(db, teamReceipt([]), true)
   try {
     const result = await run()
@@ -252,27 +291,37 @@ async function trackedAuthApply<T extends ReturnType<typeof teamReceipt> | null>
       receipt.applying = false
       receipt.interrupted = true
     }
-    if (latest.get(db) === receipt) db.setSetting("team_apply_receipt", JSON.stringify(receipt))
+    if (latest.get(db) === receipt)
+      db.setSetting("team_apply_receipt", JSON.stringify(receipt))
   }
 }
 
-async function scheduleApply(db: Db, hub: EventHub | undefined, options: TeamApplyOptions) {
+async function scheduleApply(
+  db: Db,
+  hub: EventHub | undefined,
+  options: TeamApplyOptions,
+) {
   const receipt: Receipt = recordApply(db, teamReceipt([]), true)
   const afterSync = async (sharedFailed = false) => {
     try {
       const results = await applyTeamChange(db, hub, {
-        ...options, skipSharedViking: true, sharedVikingFailed: sharedFailed,
+        ...options,
+        skipSharedViking: true,
+        sharedVikingFailed: sharedFailed,
       })
       Object.assign(receipt, teamReceipt(results, sharedFailed))
     } catch {
       receipt.interrupted = true
     } finally {
       receipt.applying = false
-      if (latest.get(db) === receipt) db.setSetting("team_apply_receipt", JSON.stringify(receipt))
+      if (latest.get(db) === receipt)
+        db.setSetting("team_apply_receipt", JSON.stringify(receipt))
     }
   }
-  const job = options.slugs && !sharedVikingActive(db)
-    ? afterSync() : scheduleSharedVikingJob(db, { hub, afterSync })
+  const job =
+    options.slugs && !sharedVikingActive(db)
+      ? afterSync()
+      : scheduleSharedVikingJob(db, { hub, afterSync })
   await waitForJob(job, adminApplyWaitMs())
   return receipt
 }
@@ -284,6 +333,7 @@ export async function handleAdmin(
   actor: User,
   hub?: EventHub,
   holdOpen?: () => void,
+  expectedOrigin?: string | null,
 ) {
   if (actor.role !== "admin") return json({ error: "admin only" }, 403)
   if (url.pathname === "/api/admin/updates") return handleUpdates(req, url)
@@ -445,6 +495,7 @@ export async function handleAdmin(
     actor,
     hub,
     holdOpen,
+    expectedOrigin,
   )
   if (vikingAdmin) return vikingAdmin
   if (url.pathname === "/api/admin/team/apply" && req.method === "GET")
@@ -452,7 +503,9 @@ export async function handleAdmin(
   if (url.pathname === "/api/admin/team/apply" && req.method === "POST") {
     holdOpen?.()
     const current = lastApply(db)
-    const receipt = current?.applying ? current : await scheduleApply(db, hub, { configChanged: true })
+    const receipt = current?.applying
+      ? current
+      : await scheduleApply(db, hub, { configChanged: true })
     return json({ receipt, applying: receipt.applying })
   }
   if (url.pathname === "/api/admin/team" && req.method === "GET") {
@@ -485,7 +538,9 @@ export async function handleAdmin(
     req.method === "DELETE"
   ) {
     holdOpen?.()
-    const { result, receipt } = await trackedAuthApply(db, () => disconnectTeamOpenAiOauth(db, hub))
+    const { result, receipt } = await trackedAuthApply(db, () =>
+      disconnectTeamOpenAiOauth(db, hub),
+    )
     return json({ ...result, receipt })
   }
   if (
@@ -494,7 +549,8 @@ export async function handleAdmin(
   ) {
     holdOpen?.()
     const { result: refreshed, receipt } = await trackedAuthApply(db, () =>
-      refreshTeamOpencodeAuth(db, actor.id, hub, { allowSleeping: true }))
+      refreshTeamOpencodeAuth(db, actor.id, hub, { allowSleeping: true }),
+    )
     if (!refreshed) {
       return json(
         {
@@ -578,7 +634,10 @@ export async function handleAdmin(
     if (locksOnly) {
       announceTeamChange(db, hub)
     } else if (!quotaOnly) {
-      receipt = await scheduleApply(db, hub, {configChanged: !vikingOnly, vikingOnly})
+      receipt = await scheduleApply(db, hub, {
+        configChanged: !vikingOnly,
+        vikingOnly,
+      })
       announceTeamChange(db, hub)
     }
     const { config, secrets } = redactTeamConfig(saved)
@@ -607,7 +666,10 @@ export async function handleAdmin(
       ...(sharedVikingErrorCode ? { sharedVikingErrorCode } : {}),
     })
   }
-  if (url.pathname === "/api/admin/team/keys" && (req.method === "PUT" || req.method === "DELETE")) {
+  if (
+    url.pathname === "/api/admin/team/keys" &&
+    (req.method === "PUT" || req.method === "DELETE")
+  ) {
     holdOpen?.()
     const body = await readJson(req)
     const slug = String(body.slug ?? "").trim()
@@ -632,7 +694,8 @@ export async function handleAdmin(
     if (!remove && Object.values(fields).every((value) => value === "")) {
       return json({ error: "at least one field is required" }, 400)
     }
-    if (fields.apiKey && db.userIdByLlmToken(fields.apiKey)) return json({error:"invalid provider key"}, 400)
+    if (fields.apiKey && db.userIdByLlmToken(fields.apiKey))
+      return json({ error: "invalid provider key" }, 400)
     invalidateTeamCapture(db)
     stageLegacyTeamAuth(db)
     db.setTeamKey(slug, fields)
@@ -643,8 +706,10 @@ export async function handleAdmin(
         setTeamOpencodeAuth(db, snapshot.entries)
       }
     }
-    const receipt = getTeamConfig(db).mode === "team"
-      ? await scheduleApply(db, hub, { slugs: [slug], opencodeAuth: remove }) : undefined
+    const receipt =
+      getTeamConfig(db).mode === "team"
+        ? await scheduleApply(db, hub, { slugs: [slug], opencodeAuth: remove })
+        : undefined
     return json({
       keys: teamKeysPublic(db),
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
@@ -656,8 +721,11 @@ export async function handleAdmin(
   if (url.pathname === "/api/admin/team/import" && req.method === "POST") {
     holdOpen?.()
     const current = invalidateTeamCapture(db)
-    const capturedAuth = await captureOpencodeAuth(actor.id, { allowSleeping: true }).catch(() => null)
-    if (!current()) return json({error:"team settings changed; retry import"}, 409)
+    const capturedAuth = await captureOpencodeAuth(actor.id, {
+      allowSleeping: true,
+    }).catch(() => null)
+    if (!current())
+      return json({ error: "team settings changed; retry import" }, 409)
     stageLegacyTeamAuth(db)
     for (const spec of keyVault) {
       const key = db.getUserKey(actor.id, spec.id)

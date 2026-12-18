@@ -22,7 +22,7 @@ import { handleAdmin } from "./admin"
 import { questionAnswer, waitingForAnswer } from "./agent-questions"
 import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
-import { handleBackupApi } from "./backup-api"
+import { csrfErrorForCookieMutation, handleBackupApi } from "./backup-api"
 import { handleCatalogDirs } from "./catalog-dirs"
 import {
   type CliId,
@@ -3006,12 +3006,23 @@ async function api(
   }
   if (isCronPath) return handleCron(req, url, db, user, hub, holdOpen)
   if (isBackupPath) {
+    if (
+      url.pathname === "/api/backup/config/test" ||
+      url.pathname.startsWith("/api/backup/remote") ||
+      url.pathname.endsWith("/upload")
+    ) {
+      holdOpen?.()
+    }
     const handled = await handleBackupApi(
       req,
       url,
       db,
       hub,
-      { actor: user, scope: user.role === "admin" ? "admin" : "user" },
+      {
+        actor: user,
+        scope: user.role === "admin" ? "admin" : "user",
+        origin: rpInfoFor(req, url, db).origin,
+      },
       approvals,
     )
     if (handled) return handled
@@ -3020,13 +3031,24 @@ async function api(
     /^\/api\/admin\/users\/([^/]+)\/reset-desktop$/,
   )
   if (adminResetMatch && req.method === "POST") {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    const csrfError = csrfErrorForCookieMutation(
+      req,
+      url,
+      rpInfoFor(req, url, db).origin,
+    )
+    if (csrfError) return json({ error: csrfError }, 403)
     if (user.role !== "admin") return json({ error: "admin only" }, 403)
     const target = db.userById(decodeURIComponent(adminResetMatch[1] ?? ""))
     if (!target) return json({ error: "user not found" }, 404)
     const body = await readJson(req)
-    const op = startReset(db, hub, target.id, {
-      backup: body.backup !== false,
-    })
+    const op = startReset(
+      db,
+      hub,
+      target.id,
+      { backup: body.backup !== false },
+      user.id,
+    )
     return json({ opId: op.id }, 202)
   }
   if (url.pathname === "/api/auth/credentials" && req.method === "POST") {
@@ -3095,7 +3117,15 @@ async function api(
     return json(resolveQuota(db, user.id, Date.now()))
   }
   if (url.pathname.startsWith("/api/admin/")) {
-    return handleAdmin(req, url, db, user, hub, holdOpen)
+    return handleAdmin(
+      req,
+      url,
+      db,
+      user,
+      hub,
+      holdOpen,
+      rpInfoFor(req, url, db).origin,
+    )
   }
   if (url.pathname === "/api/invites" && req.method === "POST") {
     if (user.role !== "admin") return json({ error: "admin only" }, 403)

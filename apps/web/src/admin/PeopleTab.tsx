@@ -607,7 +607,11 @@ export function PeopleTab({
                       label="Back up the desktop first (recommended)"
                     />
                     {backup && (
-                      <div>Plugin databases are not included in backups.</div>
+                      <div>
+                        Saves desktop volumes and private synced plugin
+                        databases; media vault files and control-plane
+                        thread/cron metadata are excluded.
+                      </div>
                     )}
                     {!backup && (
                       <div role="alert">No new backup will be created.</div>

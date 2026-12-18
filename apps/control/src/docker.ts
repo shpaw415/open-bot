@@ -59,6 +59,7 @@ import {
 import {
   ensureVikingAccount,
   ensureVikingUser,
+  reconcileVikingUserKey,
   vikingUserKey,
 } from "./viking-user"
 
@@ -545,6 +546,28 @@ export async function destroySharedProjectVolume(slug: string): Promise<void> {
   )
 }
 
+export async function listSharedProjectVolumes(): Promise<string[]> {
+  const result = await sh(
+    [
+      "docker",
+      "volume",
+      "ls",
+      "--format",
+      "{{.Name}}",
+      "--filter",
+      "name=ob-proj-",
+    ],
+    undefined,
+    15_000,
+  )
+  if (result.code !== 0) return []
+  return result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((name) => /^ob-proj-[a-z0-9][a-z0-9-]*$/.test(name))
+    .sort()
+}
+
 export async function destroyAllSharedProjectVolumes(): Promise<void> {
   const listed = await sh(
     ["docker", "volume", "ls", "-q", "--filter", "name=^ob-proj-"],
@@ -662,6 +685,15 @@ export async function sharedVikingRunning(): Promise<boolean> {
 export async function sharedVikingEndpoint(): Promise<string> {
   const tv = teamVikingNames()
   const ip = await containerIp(tv.container, tv.network)
+  return `http://${ip}:1933`
+}
+
+export async function desktopVikingEndpoint(
+  userId: string,
+): Promise<string | null> {
+  const n = names(userId)
+  if (!(await isRunning(n.viking))) return null
+  const ip = await containerIp(n.viking, n.network)
   return `http://${ip}:1933`
 }
 
@@ -1138,13 +1170,25 @@ export async function applySharedVikingLimits(
   return true
 }
 
+async function stopSharedVikingInner(): Promise<void> {
+  const tv = teamVikingNames()
+  forgetRunning(tv.container)
+  // Allow the vector index snapshot to flush before Docker escalates to KILL.
+  await sh(["docker", "stop", "-t", "60", tv.container], undefined, 90_000)
+  forgetRunning(tv.container)
+}
+
 export async function stopSharedViking(): Promise<void> {
-  await withLifecycle(SHARED_VIKING_LOCK_KEY, async () => {
-    const tv = teamVikingNames()
-    forgetRunning(tv.container)
-    await sh(["docker", "stop", "-t", "15", tv.container], undefined, 90_000)
-    forgetRunning(tv.container)
-  })
+  await withLifecycle(SHARED_VIKING_LOCK_KEY, () => stopSharedVikingInner())
+}
+
+/** Hold the shared-Viking lifecycle lock while stopped (prevents concurrent boot during restore). */
+export async function withSharedVikingStopped<T>(
+  fn: (stop: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return withLifecycle(SHARED_VIKING_LOCK_KEY, () =>
+    fn(() => stopSharedVikingInner()),
+  )
 }
 
 export async function destroySharedViking(): Promise<void> {
@@ -1429,6 +1473,7 @@ export async function syncViking(
       await syncVikingCodexAuth(userId).catch(() => false)
     }
     await ensureVikingUser(`http://${ready.ip}:1933`, desktop.vikingKey)
+    await reconcileVikingUserKey(`http://${ready.ip}:1933`, desktop.vikingKey)
     return true
   })
 }
@@ -1499,6 +1544,7 @@ export async function rotateAndStartDesktopViking(
       }
       const baseUrl = `http://${ready.ip}:1933`
       await ensureVikingUser(baseUrl, desktop.vikingKey)
+      await reconcileVikingUserKey(baseUrl, desktop.vikingKey)
       return { baseUrl, volume: n.vikingData, backupDir }
     } catch (error) {
       const diagnosed = await diagnoseVikingFailure(
@@ -1813,6 +1859,10 @@ async function startDesktopInner(
       await syncVikingCodexAuth(userId).catch(() => false)
     }
     await ensureVikingUser(`http://${vikingReady.ip}:1933`, desktop.vikingKey)
+    await reconcileVikingUserKey(
+      `http://${vikingReady.ip}:1933`,
+      desktop.vikingKey,
+    )
   }
 
   const vikingUrlEnv = sharedViking
@@ -2052,6 +2102,14 @@ export async function stopDesktop(userId: string) {
   await withLifecycle(userId, () => stopDesktopInner(userId))
 }
 
+/** Hold the desktop lifecycle lock while stopping/restoring so no concurrent start can race volume extraction. */
+export async function withDesktopStopped<T>(
+  userId: string,
+  fn: (stop: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return withLifecycle(userId, () => fn(() => stopDesktopInner(userId)))
+}
+
 async function stopDesktopInner(userId: string) {
   await desktopStoppingHook?.(userId).catch(() =>
     console.warn("Desktop stop hook failed"),
@@ -2199,6 +2257,14 @@ export async function desktopBusy(
 
 export async function destroyDesktop(userId: string) {
   await withLifecycle(userId, () => destroyDesktopInner(userId))
+}
+
+/** Hold the desktop lifecycle lock across destruction and control-plane state reset. */
+export async function withDesktopDestroyed<T>(
+  userId: string,
+  fn: (destroy: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return withLifecycle(userId, () => fn(() => destroyDesktopInner(userId)))
 }
 
 async function destroyDesktopInner(userId: string) {

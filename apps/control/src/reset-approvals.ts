@@ -73,6 +73,28 @@ export class ResetApprovals {
     return record
   }
 
+  listPending(userId: string): ResetApproval[] {
+    const now = Date.now()
+    const out: ResetApproval[] = []
+    for (const record of this.pending.values()) {
+      if (record.userId !== userId) continue
+      if (
+        record.status === "pending" &&
+        now > record.expiresAt &&
+        record.result === null
+      ) {
+        record.status = "expired"
+        continue
+      }
+      if (record.status === "pending") out.push(record)
+    }
+    return out.sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  hasPending(userId: string): boolean {
+    return this.listPending(userId).length > 0
+  }
+
   approve(
     id: string,
     userId: string,

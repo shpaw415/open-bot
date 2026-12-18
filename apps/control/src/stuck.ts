@@ -105,6 +105,10 @@ export function toolLimit(messages: unknown): number {
     // caps --timeout below this budget, so a real hang still gets caught
     return 6 * STUCK_TOOL_MS
   }
+  if (/^ob-backup\s+create\b/.test(command)) {
+    // ob-backup create polls up to 30 min while large volumes archive/upload
+    return 2 * STUCK_TOOL_MS
+  }
   if (/^blender-team\b/.test(command)) {
     // blender-team pipelines run LLM worker stages (~30 min each) back to back
     return 6 * STUCK_TOOL_MS

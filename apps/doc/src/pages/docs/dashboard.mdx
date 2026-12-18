@@ -66,8 +66,8 @@ Every dialog, drawer, sheet and screen is also a history entry — the system/br
 - **Endpoints** — every plugin public endpoint: URL with copy, running/desktop state, test request, secret management.
 - **Langue** — the host-wide UI language (`en`/`fr`); plugin dashboards follow it through config, a per-request header, and `?lang=` on app frames.
 - **Avancé** — **Processus** (live background jobs with CPU/RAM and kill), **Bac à sable** ([sandbox thread profiles](/docs/sandbox)), and other advanced controls.
-- **Backup** — local/cloud backups, restore, factory reset.
-- **Admin** (role admin) — app settings (media caps, disk max), users, usage, invites, backups, purchases/refunds, and the **Team** tab: [application modes](/docs/team), shared keys + provider overlay, per-user quotas and desktop resource caps, OpenCode-auth sync, and the improvement-issue review queue.
+- **Sauvegarde (Config → Environnement et sécurité → Sauvegarde)** — manual/scheduled local and S3-compatible backups, AES-256-GCM archive encryption, remote bucket pull, selective restore (desktops, synced plugin DBs, shared OpenViking, shared projects, password-gated control DB), and self-service desktop reset.
+- **Admin** (role admin) — app settings (media caps, disk max), users (incl. per-user desktop reset), usage, invites, purchases/refunds, and the **Team** tab: [application modes](/docs/team), shared keys + provider overlay, per-user quotas and desktop resource caps, OpenCode-auth sync, improvement-issue review queue, and instance-wide **Factory reset**.
 
 Every provider form (Keys, System1, Media, Voice, Watchdog — and the admin Team tab's shared provider settings) renders from the server-side provider catalog: pick a provider and only the credential fields and models it takes are shown (a Cloudflare Account ID only where Cloudflare needs one, a model select with a Custom escape hatch where new model ids must stay typeable). Saves are validated against the same catalog server-side, including the team overlay.
 

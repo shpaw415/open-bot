@@ -1,13 +1,16 @@
 import type { Db, User } from "@open-bot/db"
 import {
   backupIdOk,
+  hasSharedVikingInBackup,
+  loadBackupConfig,
   restoreSharedVikingVolume,
   withRestoreSource,
 } from "./backup"
+import { csrfErrorForCookieMutation } from "./backup-api"
 import {
   ensureSharedProjectVolume,
   sharedVikingRunning,
-  stopSharedViking,
+  withSharedVikingStopped,
 } from "./docker"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
@@ -28,6 +31,7 @@ import {
 import {
   getSharedVikingFullStatus,
   getSharedVikingRebuildStatus,
+  invalidateVikingIndexCache,
   startSharedVikingRebuild,
 } from "./viking-rebuild"
 import {
@@ -148,6 +152,7 @@ export async function handleAdminViking(
   actor: User,
   hub?: EventHub,
   holdOpen?: () => void,
+  expectedOrigin?: string | null,
 ): Promise<Response | null> {
   if (!url.pathname.startsWith("/api/admin/team/viking")) return null
 
@@ -255,24 +260,56 @@ export async function handleAdminViking(
     url.pathname === "/api/admin/team/viking/restore" &&
     req.method === "POST"
   ) {
+    const csrfError = csrfErrorForCookieMutation(req, url, expectedOrigin)
+    if (csrfError) return json({ error: csrfError }, 403)
     holdOpen?.()
     const body = await readJson(req)
     const backupId = String(body.backupId ?? "").trim()
     if (!backupIdOk(backupId)) {
       return json({ error: "invalid backup id" }, 400)
     }
-    const wasRunning = await sharedVikingRunning().catch(() => false)
+    const passphrase =
+      typeof body.passphrase === "string" && body.passphrase.trim()
+        ? body.passphrase.trim()
+        : (loadBackupConfig(db).encryptionPassphrase ?? null)
+    // Verify the backup actually has a shared Viking archive BEFORE acquiring locks.
+    if (!hasSharedVikingInBackup(backupId)) {
+      return json(
+        { error: "backup does not contain a shared OpenViking volume" },
+        404,
+      )
+    }
     let restored = false
+    let stopped = false
     try {
       await withRestoreSource(backupId, async () => {
-        if (wasRunning) await stopSharedViking()
-        restored = await restoreSharedVikingVolume(backupId)
+        await withSharedVikingStopped(async (stop) => {
+          // Preflight checksum + decryption + tar validation runs inside
+          // restoreSharedVikingVolume BEFORE beforeRestore stops ob-vk-team.
+          restored = await restoreSharedVikingVolume(
+            backupId,
+            passphrase,
+            async () => {
+              const running = await sharedVikingRunning().catch(() => false)
+              if (running) {
+                stopped = true
+                await stop()
+              }
+            },
+          )
+        })
         resetVikingAccountCache()
+        invalidateVikingIndexCache("shared")
         if (restored && sharedVikingActive(db)) {
           await ensureManagedSharedViking(db)
         }
       })
     } catch (error) {
+      // If we stopped ob-vk-team and extraction subsequently failed, attempt to
+      // bring it back up rather than leaving shared memory down.
+      if (stopped && sharedVikingActive(db)) {
+        await ensureManagedSharedViking(db).catch(() => {})
+      }
       if (error instanceof HttpError) {
         return json(
           { error: error.message, ...(error.code ? { code: error.code } : {}) },

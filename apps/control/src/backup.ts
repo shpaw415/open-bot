@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto"
 import {
   existsSync,
   lstatSync,
@@ -12,6 +13,17 @@ import {
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import {
+  createDecryptStream,
+  decryptBuffer,
+  encryptBuffer,
+  gunzipBounded,
+  isEncryptedBuffer,
+  isEncryptedFile,
+  sha256File,
+  streamToFileWithHash,
+  verifyEncryptedFileComplete,
+} from "./backup-crypto"
+import {
   checkFile,
   checkSqlite,
   installPlugins,
@@ -20,6 +32,7 @@ import {
   stagePlugins,
 } from "./backup-plugin-db"
 import { nextCronTime, parseCron } from "./cron"
+import { listSharedProjectVolumes } from "./docker"
 import { dataDir, names, opencodeImage, teamVikingNames } from "./env"
 import {
   pluginDbDir,
@@ -31,14 +44,35 @@ import { docker, sh } from "./shell"
 export const BACKUP_CONFIG_KEY = "backup_config"
 export const BACKUP_STATUS_KEY = "backup_status"
 export const BACKUP_NEXT_RUN_KEY = "backup_next_run_at"
+export const SECRET_MASK = "••••••••"
 
 const RCLONE_IMAGE = process.env.RCLONE_IMAGE ?? "rclone/rclone:1.69.3"
 const STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const BACKUP_FORMAT_VERSION = 2
+const ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
+const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 const VOLUME_FILES = [
   { volume: "home", file: "home.tar.gz" },
   { volume: "usrLocal", file: "usr-local.tar.gz" },
   { volume: "vikingData", file: "viking.tar.gz" },
 ] as const
+
+const BUCKET_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/i
+const CONTROL_OR_NEWLINE = /[\r\n\0]/
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "100.100.100.200",
+  "fd00:ec2::254",
+  "::ffff:169.254.169.254",
+  "::ffff:a9fe:a9fe",
+  "::ffff:a9fe:aa02",
+  "::ffff:6464:64c8",
+])
 
 export type BackupBucket = {
   endpoint: string
@@ -56,6 +90,28 @@ export type BackupConfig = {
   keepLocal: number
   keepRemote: number
   bucket: BackupBucket | null
+  encryptionPassphrase?: string | null
+}
+
+export type BackupVolumeEntry = {
+  name: string
+  file: string
+  bytes: number
+  sha256?: string
+}
+
+export type BackupSharedProjectEntry = {
+  slug: string
+  volume: string
+  file: string
+  bytes: number
+  sha256?: string
+}
+
+export type BackupFileEntry = {
+  file: string
+  bytes: number
+  sha256?: string
 }
 
 export type BackupUserEntry = {
@@ -63,18 +119,30 @@ export type BackupUserEntry = {
   email: string
   key: string
   pluginDbs?: PluginSnapshot[]
-  volumes: { name: string; file: string; bytes: number }[]
+  volumes: BackupVolumeEntry[]
 }
 
 export type BackupManifest = {
+  version?: number
   id: string
   startedAt: number
   finishedAt: number
   trigger: "manual" | "schedule" | "pre-reset"
   label: string | null
-  controlDb: { bytes: number } | null
+  encrypted?: boolean
+  schemaVersion?: number | null
+  warnings?: string[]
+  controlDb: { bytes: number; sha256?: string } | null
   sharedPluginDbs?: PluginSnapshot[]
-  sharedViking?: { volume: string; file: string; bytes: number } | null
+  sharedViking?: {
+    volume: string
+    file: string
+    bytes: number
+    sha256?: string
+  } | null
+  sharedProjects?: BackupSharedProjectEntry[]
+  mediaVault?: BackupFileEntry | null
+  workspaceMedia?: BackupFileEntry | null
   users: BackupUserEntry[]
   totalBytes: number
 }
@@ -86,15 +154,25 @@ export type BackupSummary = {
   trigger: string
   label: string | null
   totalBytes: number
+  encrypted?: boolean
   hasControlDb: boolean
   hasSharedViking?: boolean
-  users: { userId: string; email: string; files: number }[]
+  hasSharedProjects?: boolean
+  hasMediaVault?: boolean
+  hasWorkspaceMedia?: boolean
+  warnings?: string[]
+  users: { userId: string; email: string; files: number; pluginDbs?: number }[]
+}
+
+export type RemoteBackupSummary = BackupSummary & {
+  presentLocally: boolean
 }
 
 export type BackupRunState = {
   id: string
   state: "running" | "done" | "failed"
   error: string | null
+  remoteError?: string | null
   manifest: BackupManifest | null
   userIds: string[]
   includeControlDb: boolean
@@ -104,6 +182,7 @@ export type BackupStatus = {
   running: boolean
   lastRunAt: number | null
   lastError: string | null
+  lastRemoteError?: string | null
 }
 
 export function backupRoot() {
@@ -117,10 +196,75 @@ export function defaultBackupConfig(): BackupConfig {
     keepLocal: 5,
     keepRemote: 20,
     bucket: null,
+    encryptionPassphrase: null,
   }
 }
 
-export function parseBackupConfig(raw: unknown): {
+const ANSI_ESCAPE_RE = new RegExp(
+  `${String.fromCharCode(0x1b)}\\[[0-9;]*[a-zA-Z]`,
+  "g",
+)
+
+export function sanitizeBackupLabel(raw: unknown): string | null {
+  if (raw == null) return null
+  const stripped = String(raw).replace(ANSI_ESCAPE_RE, "")
+  let out = ""
+  let prevSpace = false
+  for (const ch of stripped) {
+    const code = ch.charCodeAt(0)
+    if (code <= 0x1f || code === 0x7f) {
+      if (!prevSpace) {
+        out += " "
+        prevSpace = true
+      }
+    } else {
+      out += ch
+      prevSpace = false
+    }
+  }
+  const cleaned = out.trim().slice(0, 80)
+  return cleaned || null
+}
+
+function validateBucketEndpoint(endpoint: string): string | null {
+  if (!endpoint) return null
+  if (CONTROL_OR_NEWLINE.test(endpoint)) {
+    return "bucket endpoint contains invalid control characters"
+  }
+  if (!/^https?:\/\//.test(endpoint)) {
+    return "bucket endpoint must be an http(s) URL"
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(endpoint)
+  } catch {
+    return "bucket endpoint is not a valid URL"
+  }
+  if (parsed.username || parsed.password) {
+    return "bucket endpoint must not include embedded credentials"
+  }
+  // Normalize IPv6 brackets and trailing DNS dots so variants cannot bypass checks.
+  const host = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "")
+  if (
+    BLOCKED_METADATA_HOSTS.has(host) ||
+    host.startsWith("169.254.") ||
+    host.startsWith("::ffff:169.254.") ||
+    host.startsWith("::ffff:a9fe:") ||
+    /^fe[89ab][0-9a-f]:/.test(host) ||
+    host.endsWith(".metadata.google.internal")
+  ) {
+    return "bucket endpoint targets a blocked link-local/metadata address"
+  }
+  return null
+}
+
+export function parseBackupConfig(
+  raw: unknown,
+  existing?: BackupConfig | null,
+): {
   error?: string
   value?: BackupConfig
 } {
@@ -138,7 +282,7 @@ export function parseBackupConfig(raw: unknown): {
         error: `invalid schedule: ${error instanceof Error ? error.message : "bad cron"}`,
       }
     }
-  } else if (body.schedule != null) {
+  } else if (body.schedule != null && body.schedule !== "") {
     return { error: "schedule must be a cron string or null" }
   }
   const keepLocal = Math.floor(Number(body.keepLocal ?? 5))
@@ -147,41 +291,105 @@ export function parseBackupConfig(raw: unknown): {
   const keepRemote = Math.floor(Number(body.keepRemote ?? 20))
   if (!Number.isFinite(keepRemote) || keepRemote < 1 || keepRemote > 1000)
     return { error: "keepRemote must be between 1 and 1000" }
+
+  let encryptionPassphrase: string | null =
+    existing?.encryptionPassphrase ?? null
+  if ("encryptionPassphrase" in body) {
+    if (body.encryptionPassphrase == null || body.encryptionPassphrase === "") {
+      encryptionPassphrase = null
+    } else if (typeof body.encryptionPassphrase !== "string") {
+      return { error: "encryptionPassphrase must be a string or null" }
+    } else if (body.encryptionPassphrase === SECRET_MASK) {
+      encryptionPassphrase = existing?.encryptionPassphrase ?? null
+    } else {
+      const trimmed = body.encryptionPassphrase.trim()
+      if (trimmed.length < 8) {
+        return {
+          error: "encryption passphrase must be at least 8 characters",
+        }
+      }
+      encryptionPassphrase = trimmed
+    }
+  }
+
   let bucket: BackupBucket | null = null
   if (body.bucket != null) {
     if (typeof body.bucket !== "object" || Array.isArray(body.bucket))
       return { error: "bucket must be an object" }
     const rawBucket = body.bucket as Record<string, unknown>
     const endpoint = String(rawBucket.endpoint ?? "").trim()
+    const region = String(rawBucket.region ?? "").trim()
+    const provider = String(rawBucket.provider ?? "").trim() || "Other"
     const accessKeyId = String(rawBucket.accessKeyId ?? "").trim()
-    const secretAccessKey = String(rawBucket.secretAccessKey ?? "").trim()
+    let secretAccessKey = String(rawBucket.secretAccessKey ?? "").trim()
+    if (secretAccessKey === SECRET_MASK) {
+      secretAccessKey = existing?.bucket?.secretAccessKey ?? ""
+    }
     const name = String(rawBucket.bucket ?? "").trim()
+    const prefix = String(rawBucket.prefix ?? "")
+      .trim()
+      .replace(/^\/+|\/+$/g, "")
+    if (
+      [
+        endpoint,
+        region,
+        provider,
+        accessKeyId,
+        secretAccessKey,
+        name,
+        prefix,
+      ].some((v) => CONTROL_OR_NEWLINE.test(v))
+    ) {
+      return {
+        error: "bucket fields must not contain newlines or control characters",
+      }
+    }
     if (!accessKeyId || !secretAccessKey || !name)
       return { error: "bucket needs accessKeyId, secretAccessKey, and bucket" }
-    if (endpoint && !/^https?:\/\//.test(endpoint))
-      return { error: "bucket endpoint must be an http(s) URL" }
+    if (!BUCKET_NAME_PATTERN.test(name) || name.includes("..")) {
+      return { error: "invalid bucket name" }
+    }
+    if (
+      prefix &&
+      (prefix.startsWith("-") ||
+        prefix.includes("\\") ||
+        prefix.split("/").includes(".."))
+    ) {
+      return { error: "invalid bucket prefix" }
+    }
+    const endpointError = validateBucketEndpoint(endpoint)
+    if (endpointError) return { error: endpointError }
     bucket = {
       endpoint,
-      region: String(rawBucket.region ?? "").trim(),
-      provider: String(rawBucket.provider ?? "").trim() || "Other",
+      region,
+      provider,
       accessKeyId,
       secretAccessKey,
       bucket: name,
-      prefix: String(rawBucket.prefix ?? "")
-        .trim()
-        .replace(/^\/+|\/+$/g, ""),
+      prefix,
     }
   }
-  return { value: { enabled, schedule, keepLocal, keepRemote, bucket } }
+  return {
+    value: {
+      enabled,
+      schedule,
+      keepLocal,
+      keepRemote,
+      bucket,
+      encryptionPassphrase,
+    },
+  }
 }
 
 export function publicBackupConfig(config: BackupConfig) {
   return {
     ...config,
+    encryptionPassphrase: config.encryptionPassphrase ? SECRET_MASK : "",
+    encryptionEnabled: Boolean(config.encryptionPassphrase),
     bucket: config.bucket
       ? {
           ...config.bucket,
-          secretAccessKey: config.bucket.secretAccessKey ? "••••••••" : "",
+          secretAccessKey: config.bucket.secretAccessKey ? SECRET_MASK : "",
         }
       : null,
   }
@@ -190,36 +398,72 @@ export function publicBackupConfig(config: BackupConfig) {
 export function loadBackupConfig(db: Db): BackupConfig {
   const raw = db.getSetting(BACKUP_CONFIG_KEY)
   if (!raw) return defaultBackupConfig()
-  const parsed = parseBackupConfig(JSON.parse(raw))
-  return parsed.value ?? defaultBackupConfig()
+  try {
+    const parsed = parseBackupConfig(JSON.parse(raw))
+    return parsed.value ?? defaultBackupConfig()
+  } catch {
+    return defaultBackupConfig()
+  }
 }
 
 export function saveBackupConfig(db: Db, config: BackupConfig) {
+  const prev = loadBackupConfig(db)
   db.setSetting(BACKUP_CONFIG_KEY, JSON.stringify(config))
+  // Recompute schedule due timestamp whenever enabled/schedule changes.
+  if (prev.enabled !== config.enabled || prev.schedule !== config.schedule) {
+    if (!config.enabled || !config.schedule) {
+      db.setSetting(BACKUP_NEXT_RUN_KEY, "")
+    } else {
+      const next = nextBackupRunMs(config.schedule) ?? 0
+      db.setSetting(BACKUP_NEXT_RUN_KEY, next ? String(next) : "")
+    }
+  }
 }
 
 export function backupStatus(db: Db): BackupStatus {
   const raw = db.getSetting(BACKUP_STATUS_KEY)
-  if (!raw) return { running: false, lastRunAt: null, lastError: null }
+  if (!raw) {
+    return {
+      running: inFlight !== null,
+      lastRunAt: null,
+      lastError: null,
+      lastRemoteError: null,
+    }
+  }
   try {
     const parsed = JSON.parse(raw) as {
       lastRunAt?: number | null
       lastError?: string | null
+      lastRemoteError?: string | null
     }
     return {
       running: inFlight !== null,
       lastRunAt: parsed.lastRunAt ?? null,
       lastError: parsed.lastError ?? null,
+      lastRemoteError: parsed.lastRemoteError ?? null,
     }
   } catch {
-    return { running: inFlight !== null, lastRunAt: null, lastError: null }
+    return {
+      running: inFlight !== null,
+      lastRunAt: null,
+      lastError: null,
+      lastRemoteError: null,
+    }
   }
 }
 
-function recordStatus(db: Db, error: string | null) {
+function recordStatus(
+  db: Db,
+  error: string | null,
+  remoteError: string | null = null,
+) {
   db.setSetting(
     BACKUP_STATUS_KEY,
-    JSON.stringify({ lastRunAt: Date.now(), lastError: error }),
+    JSON.stringify({
+      lastRunAt: Date.now(),
+      lastError: error,
+      lastRemoteError: remoteError,
+    }),
   )
 }
 
@@ -231,46 +475,158 @@ export function nextBackupRunMs(
   return nextCronTime(expr, fromMs)
 }
 
-/** Stream a docker/rclone process's binary stdout to a file. */
-async function streamToFile(args: string[], filePath: string) {
-  const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" })
-  const [bytes, stderr, code] = await Promise.all([
-    new Response(proc.stdout).arrayBuffer(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-  if (code !== 0) {
-    throw new Error(stderr.trim() || `${args[0]} archive failed (${code})`)
+const DEFAULT_STREAM_TIMEOUT_MS = 30 * 60 * 1000
+const RCLONE_OP_TIMEOUT_MS = 2 * 60 * 1000
+
+async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  async function worker() {
+    while (next < items.length) {
+      const idx = next
+      next += 1
+      results[idx] = await fn(items[idx]!)
+    }
   }
-  writeFileSync(filePath, Buffer.from(bytes))
-  return bytes.byteLength
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+  )
+  return results
 }
 
-/** Stream a local file into a process's stdin. */
-async function streamFromFile(args: string[], filePath: string) {
+/**
+ * Stream a docker/rclone process's binary stdout directly to a file with
+ * constant memory, computing SHA-256 and optionally encrypting with AES-256-GCM.
+ */
+async function streamToFile(
+  args: string[],
+  filePath: string,
+  options?: {
+    passphrase?: string | null
+    allowTarFileChanged?: boolean
+    timeoutMs?: number
+  },
+): Promise<{ bytes: number; sha256: string; warning?: string }> {
+  const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    try {
+      proc.kill()
+    } catch {
+      // ignore
+    }
+  }, options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS)
+  timer.unref?.()
+  try {
+    const [written, stderr, code] = await Promise.all([
+      streamToFileWithHash(proc.stdout, filePath, options?.passphrase),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    if (timedOut) {
+      rmSync(filePath, { force: true })
+      throw new Error(`${args[0]} archive timed out`)
+    }
+    if (code !== 0) {
+      // GNU tar exits 1 when a file changes on a live volume while being archived.
+      if (
+        options?.allowTarFileChanged &&
+        code === 1 &&
+        /file changed as we read it|file removed before we read it/i.test(
+          stderr,
+        )
+      ) {
+        return {
+          ...written,
+          warning:
+            stderr.trim().split(/\r?\n/)[0] ||
+            "live file changed during archive",
+        }
+      }
+      rmSync(filePath, { force: true })
+      throw new Error(stderr.trim() || `${args[0]} archive failed (${code})`)
+    }
+    return written
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Stream a local file (decrypting on the fly if encrypted) into a process's stdin. */
+async function streamFromFile(
+  args: string[],
+  filePath: string,
+  options?: { passphrase?: string | null; raw?: boolean; timeoutMs?: number },
+): Promise<string> {
+  let decryptError: Error | null = null
+  let reachedFinal = false
+  const encrypted = !options?.raw && isEncryptedFile(filePath)
+  const stdin = encrypted
+    ? createDecryptStream(
+        filePath,
+        options?.passphrase ?? "",
+        (err) => {
+          decryptError = err
+        },
+        () => {
+          reachedFinal = true
+        },
+      )
+    : Bun.file(filePath).stream()
   const proc = Bun.spawn(args, {
-    stdin: Bun.file(filePath).stream(),
+    stdin,
     stdout: "pipe",
     stderr: "pipe",
   })
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-  if (code !== 0) {
-    const lines = [...stdout.trim(), stderr.trim()]
-      .join("\n")
-      .split(/\r?\n/)
-      .filter((line) => line.trim())
-    throw new Error(lines[lines.length - 1] || `${args[0]} failed (${code})`)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    try {
+      proc.kill()
+    } catch {
+      // ignore
+    }
+  }, options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS)
+  timer.unref?.()
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    if (decryptError) throw decryptError
+    if (timedOut) throw new Error(`${args[0]} timed out`)
+    if (code !== 0) {
+      const lines = [stdout.trim(), stderr.trim()]
+        .join("\n")
+        .split(/\r?\n/)
+        .filter((line) => line.trim())
+      throw new Error(lines[lines.length - 1] || `${args[0]} failed (${code})`)
+    }
+    // If the consumer (e.g. tar) exited 0 before EOF of an encrypted file,
+    // verify the remaining chunks/tags and EOF so trailing tampering cannot slip past.
+    if (encrypted && !reachedFinal) {
+      await verifyEncryptedFileComplete(filePath, options?.passphrase ?? "")
+    }
+    return stdout
+  } finally {
+    clearTimeout(timer)
   }
 }
 
-/** Shared rclone hardening: no config file, short retries. */
+/** Shared rclone hardening: no config file, bounded timeouts and retries. */
 const RCLONE_GLOBAL = [
   "--config",
   "/dev/null",
+  "--contimeout",
+  "15s",
+  "--timeout",
+  "2m",
   "--retries",
   "2",
   "--low-level-retries",
@@ -281,28 +637,51 @@ const RCLONE_GLOBAL = [
 const RCLONE_AFTER = ["--s3-no-check-bucket"]
 
 async function ensureRcloneImage() {
-  const inspect = await sh(["docker", "image", "inspect", RCLONE_IMAGE])
-  if (inspect.code !== 0) await docker(["pull", RCLONE_IMAGE])
+  const inspect = await sh(
+    ["docker", "image", "inspect", RCLONE_IMAGE],
+    undefined,
+    30_000,
+  )
+  if (inspect.code !== 0)
+    await docker(["pull", RCLONE_IMAGE], undefined, 5 * 60_000)
 }
 
-function rcloneEnv(bucket: BackupBucket): string[] {
-  const env = [
-    "-e",
+function rcloneEnvDir() {
+  return join(backupRoot(), ".rclone-env")
+}
+
+/**
+ * Pass S3 credentials via a 0600 temporary --env-file inside a 0700 directory
+ * under dataDir (never world-shared /tmp and never `docker run -e` argv).
+ */
+async function withRcloneEnvFile<T>(
+  bucket: BackupBucket,
+  fn: (envArgs: string[]) => Promise<T>,
+): Promise<T> {
+  const dir = rcloneEnvDir()
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const envPath = join(
+    dir,
+    `ob-rclone-${process.pid}-${randomBytes(8).toString("hex")}.env`,
+  )
+  const lines = [
     "RCLONE_CONFIG_OB_TYPE=s3",
-    "-e",
     `RCLONE_CONFIG_OB_PROVIDER=${bucket.provider || "Other"}`,
-    "-e",
     `RCLONE_CONFIG_OB_ACCESS_KEY_ID=${bucket.accessKeyId}`,
-    "-e",
     `RCLONE_CONFIG_OB_SECRET_ACCESS_KEY=${bucket.secretAccessKey}`,
   ]
   if (bucket.endpoint) {
-    env.push("-e", `RCLONE_CONFIG_OB_ENDPOINT=${bucket.endpoint}`)
+    lines.push(`RCLONE_CONFIG_OB_ENDPOINT=${bucket.endpoint}`)
   }
   if (bucket.region) {
-    env.push("-e", `RCLONE_CONFIG_OB_REGION=${bucket.region}`)
+    lines.push(`RCLONE_CONFIG_OB_REGION=${bucket.region}`)
   }
-  return env
+  writeFileSync(envPath, `${lines.join("\n")}\n`, { mode: 0o600 })
+  try {
+    return await fn(["--env-file", envPath])
+  } finally {
+    rmSync(envPath, { force: true })
+  }
 }
 
 function remotePath(bucket: BackupBucket, rest: string) {
@@ -312,22 +691,107 @@ function remotePath(bucket: BackupBucket, rest: string) {
 export async function testBucket(bucket: BackupBucket): Promise<string | null> {
   try {
     await ensureRcloneImage()
-    await docker([
-      "run",
-      "--rm",
-      ...rcloneEnv(bucket),
-      RCLONE_IMAGE,
-      ...RCLONE_GLOBAL,
-      "lsf",
-      "--max-depth",
-      "1",
-      remotePath(bucket, ""),
-      ...RCLONE_AFTER,
-    ])
+    await withRcloneEnvFile(bucket, async (envArgs) => {
+      await docker(
+        [
+          "run",
+          "--rm",
+          ...envArgs,
+          RCLONE_IMAGE,
+          ...RCLONE_GLOBAL,
+          "lsf",
+          "--max-depth",
+          "1",
+          remotePath(bucket, ""),
+          ...RCLONE_AFTER,
+        ],
+        undefined,
+        RCLONE_OP_TIMEOUT_MS,
+      )
+    })
     return null
   } catch (error) {
     return error instanceof Error ? error.message : "bucket test failed"
   }
+}
+
+function collectManifestFiles(
+  manifest: BackupManifest,
+  dir: string,
+): { name: string; path: string; bytes: number; sha256?: string }[] {
+  const files: {
+    name: string
+    path: string
+    bytes: number
+    sha256?: string
+  }[] = []
+  for (const snap of manifest.sharedPluginDbs ?? []) {
+    files.push({
+      name: snap.file,
+      path: join(dir, snap.file),
+      bytes: snap.bytes,
+      sha256: snap.sha256,
+    })
+  }
+  if (manifest.controlDb) {
+    files.push({
+      name: "control.sqlite.gz",
+      path: join(dir, "control.sqlite.gz"),
+      bytes: manifest.controlDb.bytes,
+      sha256: manifest.controlDb.sha256,
+    })
+  }
+  if (manifest.sharedViking) {
+    files.push({
+      name: manifest.sharedViking.file,
+      path: join(dir, manifest.sharedViking.file),
+      bytes: manifest.sharedViking.bytes,
+      sha256: manifest.sharedViking.sha256,
+    })
+  }
+  for (const proj of manifest.sharedProjects ?? []) {
+    files.push({
+      name: proj.file,
+      path: join(dir, proj.file),
+      bytes: proj.bytes,
+      sha256: proj.sha256,
+    })
+  }
+  if (manifest.mediaVault) {
+    files.push({
+      name: manifest.mediaVault.file,
+      path: join(dir, manifest.mediaVault.file),
+      bytes: manifest.mediaVault.bytes,
+      sha256: manifest.mediaVault.sha256,
+    })
+  }
+  if (manifest.workspaceMedia) {
+    files.push({
+      name: manifest.workspaceMedia.file,
+      path: join(dir, manifest.workspaceMedia.file),
+      bytes: manifest.workspaceMedia.bytes,
+      sha256: manifest.workspaceMedia.sha256,
+    })
+  }
+  for (const user of manifest.users) {
+    for (const snap of user.pluginDbs ?? []) {
+      files.push({
+        name: `users/${user.key}/${snap.file}`,
+        path: join(dir, "users", user.key, snap.file),
+        bytes: snap.bytes,
+        sha256: snap.sha256,
+      })
+    }
+    for (const vol of user.volumes) {
+      files.push({
+        name: `users/${user.key}/${vol.file}`,
+        path: join(dir, "users", user.key, vol.file),
+        bytes: vol.bytes,
+        sha256: vol.sha256,
+      })
+    }
+  }
+  return files
 }
 
 async function uploadToBucket(
@@ -337,46 +801,224 @@ async function uploadToBucket(
 ) {
   const { id } = manifest
   await ensureRcloneImage()
-  const files: { name: string; path: string }[] = []
-  for (const { file } of manifest.sharedPluginDbs ?? [])
-    files.push({ name: file, path: join(dir, file) })
-  if (existsSync(join(dir, "control.sqlite.gz")))
-    files.push({
-      name: "control.sqlite.gz",
-      path: join(dir, "control.sqlite.gz"),
-    })
-  if (existsSync(join(dir, "shared-viking.tar.gz")))
-    files.push({
-      name: "shared-viking.tar.gz",
-      path: join(dir, "shared-viking.tar.gz"),
-    })
-  const usersDir = join(dir, "users")
-  if (existsSync(usersDir)) {
-    for (const key of readdirSync(usersDir)) {
-      const userDir = join(usersDir, key)
-      for (const file of readdirSync(userDir)) {
-        files.push({ name: `users/${key}/${file}`, path: join(userDir, file) })
-      }
+  const manifestFiles = collectManifestFiles(manifest, dir)
+  const files = [
+    ...manifestFiles.map(({ name, path }) => ({ name, path })),
+    { name: "manifest.json", path: join(dir, "manifest.json") },
+  ]
+  await withRcloneEnvFile(bucket, async (envArgs) => {
+    for (const file of files) {
+      await streamFromFile(
+        [
+          "docker",
+          "run",
+          "--rm",
+          "-i",
+          ...envArgs,
+          RCLONE_IMAGE,
+          ...RCLONE_GLOBAL,
+          "rcat",
+          remotePath(bucket, `${id}/${file.name}`),
+          ...RCLONE_AFTER,
+        ],
+        file.path,
+        { raw: true },
+      )
     }
+  })
+}
+
+function summaryFromManifest(manifest: BackupManifest): BackupSummary {
+  return {
+    id: manifest.id,
+    startedAt: manifest.startedAt,
+    finishedAt: manifest.finishedAt,
+    trigger: manifest.trigger,
+    label: manifest.label,
+    totalBytes: manifest.totalBytes,
+    ...(manifest.encrypted ? { encrypted: true } : {}),
+    hasControlDb: manifest.controlDb != null,
+    ...(manifest.sharedViking ? { hasSharedViking: true } : {}),
+    ...(manifest.sharedProjects?.length ? { hasSharedProjects: true } : {}),
+    ...(manifest.mediaVault ? { hasMediaVault: true } : {}),
+    ...(manifest.workspaceMedia ? { hasWorkspaceMedia: true } : {}),
+    ...(manifest.warnings?.length ? { warnings: manifest.warnings } : {}),
+    users: manifest.users.map((user) => ({
+      userId: user.userId,
+      email: user.email,
+      files: user.volumes.length + (user.pluginDbs?.length ?? 0),
+      pluginDbs: user.pluginDbs?.length ?? 0,
+    })),
   }
-  files.push({ name: "manifest.json", path: join(dir, "manifest.json") })
-  for (const file of files) {
-    await streamFromFile(
+}
+
+/** List backups stored in the configured S3 bucket (only valid open-bot backup IDs). */
+export async function listRemoteBackups(
+  bucket: BackupBucket,
+): Promise<RemoteBackupSummary[]> {
+  await ensureRcloneImage()
+  return withRcloneEnvFile(bucket, async (envArgs) => {
+    const listing = await sh(
       [
         "docker",
         "run",
         "--rm",
-        "-i",
-        ...rcloneEnv(bucket),
+        ...envArgs,
         RCLONE_IMAGE,
         ...RCLONE_GLOBAL,
-        "rcat",
-        remotePath(bucket, `${id}/${file.name}`),
+        "lsf",
+        "--dirs-only",
+        "--max-depth",
+        "1",
+        remotePath(bucket, ""),
         ...RCLONE_AFTER,
       ],
-      file.path,
+      undefined,
+      RCLONE_OP_TIMEOUT_MS,
     )
+    if (listing.code !== 0) {
+      throw new Error(listing.stderr.trim() || "remote bucket listing failed")
+    }
+    const ids = listing.stdout
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\/$/, "").trim())
+      .filter((id) => backupIdOk(id))
+      .sort()
+      .reverse()
+    const localIds = new Set(listBackups().map((item) => item.id))
+    const fetched = await mapLimit(ids, 4, async (id) => {
+      const res = await sh(
+        [
+          "docker",
+          "run",
+          "--rm",
+          ...envArgs,
+          RCLONE_IMAGE,
+          ...RCLONE_GLOBAL,
+          "cat",
+          remotePath(bucket, `${id}/manifest.json`),
+          ...RCLONE_AFTER,
+        ],
+        undefined,
+        RCLONE_OP_TIMEOUT_MS,
+      )
+      if (res.code !== 0) return null
+      try {
+        const manifest = JSON.parse(res.stdout) as BackupManifest
+        if (manifest.id !== id || !Array.isArray(manifest.users)) return null
+        return {
+          ...summaryFromManifest(manifest),
+          presentLocally: localIds.has(id),
+        }
+      } catch {
+        return null
+      }
+    })
+    return fetched.filter((x): x is RemoteBackupSummary => x !== null)
+  })
+}
+
+/** Download a remote backup from S3 into local storage and verify every file's size and SHA-256. */
+export async function pullRemoteBackup(
+  bucket: BackupBucket,
+  id: string,
+): Promise<BackupManifest> {
+  if (!backupIdOk(id)) throw new Error("invalid backup id")
+  const finalDir = join(backupRoot(), id)
+  if (existsSync(finalDir)) {
+    const existing = readManifest(id)
+    if (existing) return existing
+    throw new Error("local backup directory already exists")
   }
+  await ensureRcloneImage()
+  mkdirSync(backupRoot(), { recursive: true })
+  const staging = join(backupRoot(), `.staging-pull-${id}-${Date.now()}`)
+  mkdirSync(staging, { recursive: true })
+  try {
+    const manifest = await withRcloneEnvFile(bucket, async (envArgs) => {
+      const mPath = join(staging, "manifest.json")
+      await streamToFile(
+        [
+          "docker",
+          "run",
+          "--rm",
+          ...envArgs,
+          RCLONE_IMAGE,
+          ...RCLONE_GLOBAL,
+          "cat",
+          remotePath(bucket, `${id}/manifest.json`),
+          ...RCLONE_AFTER,
+        ],
+        mPath,
+      )
+      const parsed = JSON.parse(readFileSync(mPath, "utf8")) as BackupManifest
+      if (parsed.id !== id || !Array.isArray(parsed.users)) {
+        throw new Error("Invalid remote backup manifest")
+      }
+      const files = collectManifestFiles(parsed, staging)
+      for (const file of files) {
+        // Ensure no path escapes staging directory.
+        if (
+          file.name.includes("..") ||
+          file.name.startsWith("/") ||
+          file.name.includes("\\")
+        ) {
+          throw new Error(`Invalid file path in remote manifest: ${file.name}`)
+        }
+        const parent = file.path.slice(0, file.path.lastIndexOf("/"))
+        mkdirSync(parent, { recursive: true })
+        const dl = await streamToFile(
+          [
+            "docker",
+            "run",
+            "--rm",
+            ...envArgs,
+            RCLONE_IMAGE,
+            ...RCLONE_GLOBAL,
+            "cat",
+            remotePath(bucket, `${id}/${file.name}`),
+            ...RCLONE_AFTER,
+          ],
+          file.path,
+        )
+        if (file.bytes > 0 && dl.bytes !== file.bytes) {
+          throw new Error(`Remote file size mismatch: ${file.name}`)
+        }
+        if (file.sha256 && dl.sha256 !== file.sha256) {
+          throw new Error(`Remote file checksum mismatch: ${file.name}`)
+        }
+      }
+      return parsed
+    })
+    renameSync(staging, finalDir)
+    return manifest
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+}
+
+export async function uploadLocalBackup(
+  db: Db,
+  id: string,
+): Promise<BackupManifest> {
+  if (!backupIdOk(id)) throw new Error("invalid backup id")
+  const manifest = readManifest(id)
+  if (!manifest) throw new Error("backup not found")
+  const config = loadBackupConfig(db)
+  if (!config.bucket) throw new Error("no remote bucket configured")
+  await withRestoreSource(id, async () => {
+    await uploadToBucket(config.bucket!, manifest, join(backupRoot(), id))
+  })
+  recordStatus(db, null, null)
+  return manifest
+}
+
+function retentionScopeOfManifest(manifest: BackupManifest | null): string {
+  if (!manifest) return "legacy"
+  if (manifest.controlDb != null) return "full"
+  if (manifest.users.length === 1) return `user:${manifest.users[0]!.userId}`
+  return "multi"
 }
 
 export async function pruneRemoteBackups(
@@ -384,59 +1026,113 @@ export async function pruneRemoteBackups(
   keep: number,
 ): Promise<string[]> {
   await ensureRcloneImage()
-  const listing = await sh([
-    "docker",
-    "run",
-    "--rm",
-    ...rcloneEnv(bucket),
-    RCLONE_IMAGE,
-    ...RCLONE_GLOBAL,
-    "lsf",
-    "--dirs-only",
-    "--recursive",
-    "--max-depth",
-    "1",
-    remotePath(bucket, ""),
-    ...RCLONE_AFTER,
-  ])
-  if (listing.code !== 0) return []
-  const ids = listing.stdout
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\/$/, "").trim())
-    .filter((line) => line && !line.includes("/"))
-    .sort()
-    .reverse()
-  const removed: string[] = []
-  for (const id of ids.slice(keep)) {
-    try {
-      await docker([
+  return withRcloneEnvFile(bucket, async (envArgs) => {
+    const listing = await sh(
+      [
+        "docker",
         "run",
         "--rm",
-        ...rcloneEnv(bucket),
+        ...envArgs,
         RCLONE_IMAGE,
         ...RCLONE_GLOBAL,
-        "purge",
-        remotePath(bucket, id),
+        "lsf",
+        "--dirs-only",
+        "--max-depth",
+        "1",
+        remotePath(bucket, ""),
         ...RCLONE_AFTER,
-      ])
-      removed.push(id)
-    } catch {
-      // keep pruning the rest
+      ],
+      undefined,
+      RCLONE_OP_TIMEOUT_MS,
+    )
+    if (listing.code !== 0) return []
+    const ids = listing.stdout
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\/$/, "").trim())
+      // Only ever prune directories matching open-bot's strict backup ID format.
+      .filter((id) => backupIdOk(id))
+      .sort()
+      .reverse()
+
+    // Bucket remote IDs by retention scope so user backups cannot evict full backups.
+    const scopes = await mapLimit(ids, 4, async (id) => {
+      let scope = "legacy"
+      const m = await sh(
+        [
+          "docker",
+          "run",
+          "--rm",
+          ...envArgs,
+          RCLONE_IMAGE,
+          ...RCLONE_GLOBAL,
+          "cat",
+          remotePath(bucket, `${id}/manifest.json`),
+          ...RCLONE_AFTER,
+        ],
+        undefined,
+        RCLONE_OP_TIMEOUT_MS,
+      )
+      if (m.code === 0) {
+        try {
+          scope = retentionScopeOfManifest(
+            JSON.parse(m.stdout) as BackupManifest,
+          )
+        } catch {
+          scope = "legacy"
+        }
+      }
+      return { id, scope }
+    })
+
+    const groups = new Map<string, string[]>()
+    for (const { id, scope } of scopes) {
+      const list = groups.get(scope) ?? []
+      list.push(id)
+      groups.set(scope, list)
     }
-  }
-  return removed
+
+    const removed: string[] = []
+    for (const groupIds of groups.values()) {
+      for (const id of groupIds.slice(keep)) {
+        try {
+          await docker(
+            [
+              "run",
+              "--rm",
+              ...envArgs,
+              RCLONE_IMAGE,
+              ...RCLONE_GLOBAL,
+              "purge",
+              remotePath(bucket, id),
+              ...RCLONE_AFTER,
+            ],
+            undefined,
+            RCLONE_OP_TIMEOUT_MS,
+          )
+          removed.push(id)
+        } catch {
+          // keep pruning the rest
+        }
+      }
+    }
+    return removed
+  })
 }
 
 export function backupIdOk(id: string) {
   return /^\d{8}T\d{6}Z-[a-z0-9]{4}$/.test(id)
 }
 
-function backupId(at = Date.now()) {
+export function backupId(at = Date.now()) {
   const stamp = new Date(at)
     .toISOString()
     .replace(/[-:]/g, "")
     .replace(/\.\d+Z$/, "Z")
-  const rand = Math.random().toString(36).slice(2, 6)
+  const bytes = randomBytes(4)
+  let rand = ""
+  for (let i = 0; i < 4; i += 1) {
+    rand += ID_ALPHABET[bytes[i]! % ID_ALPHABET.length]
+  }
   return `${stamp}-${rand}`
 }
 
@@ -451,6 +1147,19 @@ export function pruneStaleStaging() {
         rmSync(full, { recursive: true, force: true })
     } catch {
       // ignore
+    }
+  }
+  const envDir = rcloneEnvDir()
+  if (existsSync(envDir)) {
+    for (const file of readdirSync(envDir)) {
+      const full = join(envDir, file)
+      try {
+        if (Date.now() - statSync(full).mtimeMs > 60 * 60 * 1000) {
+          rmSync(full, { force: true })
+        }
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -469,6 +1178,26 @@ export async function withRestoreSource<T>(id: string, read: () => Promise<T>) {
   }
 }
 
+function readScopeForPrune(root: string, id: string): string {
+  try {
+    const path = join(root, id, "manifest.json")
+    if (!existsSync(path)) return "legacy"
+    return retentionScopeOfManifest(
+      JSON.parse(readFileSync(path, "utf8")) as BackupManifest,
+    )
+  } catch {
+    return "legacy"
+  }
+}
+
+/**
+ * Scope-aware local retention pruning:
+ * - Only ever considers entries matching `backupIdOk` (ignores staging/unrelated files).
+ * - Never removes a backup pinned by an active restore (`restoreReaders`).
+ * - Prunes full-instance backups and per-user backups in separate pools so one
+ *   user running repeated desktop backups can never evict full-instance backups
+ *   or another user's backups.
+ */
 export function pruneLocalBackups(
   keep: number,
   root = backupRoot(),
@@ -476,21 +1205,37 @@ export function pruneLocalBackups(
 ): string[] {
   if (!existsSync(root)) return []
   const ids = readdirSync(root)
-    .filter((entry) => !entry.startsWith(".") && !restoreReaders.has(entry))
+    .filter(
+      (entry) =>
+        !entry.startsWith(".") &&
+        backupIdOk(entry) &&
+        !restoreReaders.has(entry),
+    )
     .sort()
     .reverse()
-  const removed: string[] = []
   // The random suffix does not order backups made in the same second.
   if (newest && ids.includes(newest)) {
     ids.splice(ids.indexOf(newest), 1)
     ids.unshift(newest)
   }
-  for (const id of ids.slice(keep)) {
-    try {
-      rmSync(join(root, id), { recursive: true, force: true })
-      removed.push(id)
-    } catch {
-      // keep pruning the rest
+
+  const groups = new Map<string, string[]>()
+  for (const id of ids) {
+    const scope = readScopeForPrune(root, id)
+    const list = groups.get(scope) ?? []
+    list.push(id)
+    groups.set(scope, list)
+  }
+
+  const removed: string[] = []
+  for (const groupIds of groups.values()) {
+    for (const id of groupIds.slice(keep)) {
+      try {
+        rmSync(join(root, id), { recursive: true, force: true })
+        removed.push(id)
+      } catch {
+        // keep pruning the rest
+      }
     }
   }
   return removed
@@ -501,28 +1246,16 @@ export function listBackups(): BackupSummary[] {
   if (!existsSync(root)) return []
   const out: BackupSummary[] = []
   for (const id of readdirSync(root)
-    .filter((e) => !e.startsWith("."))
+    .filter((e) => !e.startsWith(".") && backupIdOk(e))
     .sort()
     .reverse()) {
     try {
-      const manifest = JSON.parse(
-        readFileSync(join(root, id, "manifest.json"), "utf8"),
-      ) as BackupManifest
-      out.push({
-        id: manifest.id,
-        startedAt: manifest.startedAt,
-        finishedAt: manifest.finishedAt,
-        trigger: manifest.trigger,
-        label: manifest.label,
-        totalBytes: manifest.totalBytes,
-        hasControlDb: manifest.controlDb != null,
-        ...(manifest.sharedViking ? { hasSharedViking: true } : {}),
-        users: manifest.users.map((user) => ({
-          userId: user.userId,
-          email: user.email,
-          files: user.volumes.length + (user.pluginDbs?.length ?? 0),
-        })),
-      })
+      const dir = join(root, id)
+      const mPath = join(dir, "manifest.json")
+      if (!lstatSync(dir).isDirectory() || !lstatSync(mPath).isFile()) continue
+      const manifest = JSON.parse(readFileSync(mPath, "utf8")) as BackupManifest
+      if (manifest.id !== id || !Array.isArray(manifest.users)) continue
+      out.push(summaryFromManifest(manifest))
     } catch {
       // unreadable manifest; skip
     }
@@ -563,10 +1296,16 @@ export function totalBytesOf(dir: string, relative: string) {
   }
 }
 
-async function archiveVolume(volume: string, filePath: string) {
+async function archiveVolume(
+  volume: string,
+  filePath: string,
+  passphrase?: string | null,
+): Promise<{ bytes: number; sha256: string; warning?: string }> {
   const inspect = await sh(["docker", "volume", "inspect", volume])
   if (inspect.code !== 0) {
-    if (/no such volume/i.test(inspect.stderr)) return 0
+    if (/no such volume/i.test(inspect.stderr)) {
+      return { bytes: 0, sha256: "" }
+    }
     throw new Error(inspect.stderr.trim() || `cannot inspect ${volume}`)
   }
   return streamToFile(
@@ -586,10 +1325,164 @@ async function archiveVolume(volume: string, filePath: string) {
       ".",
     ],
     filePath,
+    { passphrase, allowTarFileChanged: true },
   )
 }
 
-export async function restoreVolumeFromFile(volume: string, filePath: string) {
+async function archiveLocalDir(
+  sourceDir: string,
+  filePath: string,
+  passphrase?: string | null,
+): Promise<{ bytes: number; sha256: string; warning?: string }> {
+  if (!existsSync(sourceDir)) return { bytes: 0, sha256: "" }
+  const stat = lstatSync(sourceDir)
+  if (!stat.isDirectory()) return { bytes: 0, sha256: "" }
+  if (readdirSync(sourceDir).length === 0) return { bytes: 0, sha256: "" }
+  return streamToFile(["tar", "-czf", "-", "-C", sourceDir, "."], filePath, {
+    passphrase,
+    allowTarFileChanged: true,
+  })
+}
+
+function assertSafeMemberPath(memberPath: string) {
+  if (memberPath.startsWith("/")) {
+    throw new Error(`Refusing archive with absolute path: ${memberPath}`)
+  }
+  if (memberPath.split("/").includes("..")) {
+    throw new Error(`Refusing archive with path traversal entry: ${memberPath}`)
+  }
+}
+
+/**
+ * Inspect `tar -tvzf` verbose output (also tolerates plain paths from test doubles).
+ * - `strictHost: true` (archives extracted onto the control-plane host, such as
+ *   `media-vault` and `workspace-media`): ONLY regular files (`-`) and directories
+ *   (`d`) are permitted — symlinks (`l`), hardlinks (`h`), devices (`c`/`b`), and
+ *   FIFOs (`p`) are strictly refused to prevent host LFI / arbitrary file read.
+ * - `strictHost: false` (Docker volume archives): refuses device nodes (`c`/`b`),
+ *   FIFOs (`p`), absolute/traversal member paths, and absolute/traversal hardlink
+ *   targets.
+ */
+export function assertSafeTarListing(listing: string, strictHost = false) {
+  const verboseRe =
+    /^([a-zA-Z-])[-rwxstST]{9}[.+@]?\s+.+?\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/
+  for (const rawLine of listing.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const m = verboseRe.exec(line)
+    if (m) {
+      const kind = m[1]!
+      const rest = m[2]!
+      if (strictHost) {
+        if (kind !== "-" && kind !== "d") {
+          throw new Error(
+            `Refusing host archive entry of disallowed type '${kind}': ${rest}`,
+          )
+        }
+        assertSafeMemberPath(rest)
+      } else {
+        if (kind === "c" || kind === "b" || kind === "p") {
+          throw new Error(
+            `Refusing archive special device/FIFO entry '${kind}': ${rest}`,
+          )
+        }
+        if (kind === "h") {
+          const idx = rest.lastIndexOf(" link to ")
+          const name = idx >= 0 ? rest.slice(0, idx) : rest
+          const target = idx >= 0 ? rest.slice(idx + " link to ".length) : ""
+          assertSafeMemberPath(name)
+          if (target) assertSafeMemberPath(target)
+        } else if (kind === "l") {
+          const idx = rest.indexOf(" -> ")
+          const name = idx >= 0 ? rest.slice(0, idx) : rest
+          assertSafeMemberPath(name)
+        } else {
+          assertSafeMemberPath(rest)
+        }
+      }
+    } else if (strictHost || /^[a-zA-Z-][-rwxstST]{9}/.test(line)) {
+      throw new Error(`Refusing unparseable archive listing entry: ${line}`)
+    } else {
+      assertSafeMemberPath(line)
+    }
+  }
+}
+
+export function assertSafeExtractedDir(dir: string) {
+  const stack = [dir]
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    for (const name of readdirSync(cur)) {
+      const full = join(cur, name)
+      const st = lstatSync(full)
+      if (st.isDirectory()) {
+        stack.push(full)
+      } else if (!st.isFile() || st.nlink > 1) {
+        throw new Error(
+          `Refusing non-regular or hardlinked file extracted to host directory: ${full}`,
+        )
+      }
+    }
+  }
+}
+
+async function verifyTarArchive(
+  filePath: string,
+  options?: {
+    expectedBytes?: number
+    expectedSha256?: string
+    passphrase?: string | null
+    useLocalTar?: boolean
+  },
+) {
+  if (options?.expectedBytes !== undefined) {
+    checkFile(filePath, options.expectedBytes)
+  } else {
+    const stat = lstatSync(filePath)
+    if (!stat.isFile() || stat.size <= 0) {
+      throw new Error(`Invalid backup file: ${filePath}`)
+    }
+  }
+  if (options?.expectedSha256) {
+    const actual = await sha256File(filePath)
+    if (actual !== options.expectedSha256) {
+      throw new Error(`Backup archive checksum mismatch: ${filePath}`)
+    }
+  }
+  // Preflight verbose tar listing & decryption verification BEFORE wiping destination.
+  const listing = await streamFromFile(
+    options?.useLocalTar
+      ? ["tar", "-tvzf", "-"]
+      : [
+          "docker",
+          "run",
+          "--rm",
+          "-i",
+          "--entrypoint",
+          "tar",
+          opencodeImage,
+          "-tvzf",
+          "-",
+        ],
+    filePath,
+    { passphrase: options?.passphrase },
+  )
+  assertSafeTarListing(listing, Boolean(options?.useLocalTar))
+}
+
+export async function restoreVolumeFromFile(
+  volume: string,
+  filePath: string,
+  options?: {
+    expectedBytes?: number
+    expectedSha256?: string
+    passphrase?: string | null
+    skipVerify?: boolean
+  },
+) {
+  if (!options?.skipVerify) {
+    await verifyTarArchive(filePath, options)
+  }
   await docker(["volume", "create", volume])
   await streamFromFile(
     [
@@ -603,14 +1496,15 @@ export async function restoreVolumeFromFile(volume: string, filePath: string) {
       "sh",
       opencodeImage,
       "-c",
-      "find /dst -mindepth 1 -delete; tar -xzf - -C /dst --no-absolute-names",
+      "find /dst -mindepth 1 -delete && tar -xzf - -C /dst --no-same-owner --no-same-permissions",
     ],
     filePath,
+    { passphrase: options?.passphrase },
   )
   if (volume.startsWith("ob-home-")) {
     // A restored home can carry root-owned files; ask the next desktop boot
-    // for a full recursive chown before the agent starts.
-    await sh(
+    // for a full recursive chown before the agent starts. Refuse symlinks.
+    const mark = await sh(
       [
         "docker",
         "run",
@@ -621,21 +1515,68 @@ export async function restoreVolumeFromFile(volume: string, filePath: string) {
         `${volume}:/dst`,
         opencodeImage,
         "-c",
-        "mkdir -p /dst/.open-bot && touch /dst/.open-bot/need-full-chown",
+        "[ ! -L /dst/.open-bot ] && mkdir -p /dst/.open-bot && [ ! -L /dst/.open-bot/need-full-chown ] && touch /dst/.open-bot/need-full-chown",
       ],
       undefined,
       60_000,
     )
+    if (mark.code !== 0) {
+      throw new Error(
+        mark.stderr.trim() || "failed to mark restored home for chown",
+      )
+    }
   }
 }
 
-async function snapshotControlDb(filePath: string) {
+async function stageLocalTarArchive(
+  sourceFile: string,
+  stageDir: string,
+  options?: {
+    expectedBytes?: number
+    expectedSha256?: string
+    passphrase?: string | null
+  },
+) {
+  await verifyTarArchive(sourceFile, { ...options, useLocalTar: true })
+  rmSync(stageDir, { recursive: true, force: true })
+  mkdirSync(stageDir, { recursive: true })
+  await streamFromFile(
+    [
+      "tar",
+      "-xzf",
+      "-",
+      "-C",
+      stageDir,
+      "--no-same-owner",
+      "--no-same-permissions",
+    ],
+    sourceFile,
+    { passphrase: options?.passphrase },
+  )
+  // Defense in depth: confirm zero symlinks/special files exist on disk before swap.
+  assertSafeExtractedDir(stageDir)
+}
+
+async function snapshotControlDb(
+  filePath: string,
+  passphrase?: string | null,
+): Promise<{ bytes: number; sha256: string; schemaVersion: number | null }> {
   const tmp = `${filePath}.tmp`
   const { Database } = await import("bun:sqlite")
   const live = new Database(join(dataDir, "open-bot.sqlite"), {
     readonly: true,
   })
+  let schemaVersion: number | null = null
   try {
+    live.run("PRAGMA busy_timeout = 10000")
+    try {
+      const row = live
+        .query("SELECT COUNT(*) AS n FROM __drizzle_migrations")
+        .get() as { n?: number } | null
+      if (typeof row?.n === "number") schemaVersion = row.n
+    } catch {
+      // schema table absent in minimal test databases
+    }
     // VACUUM INTO reads the live database and writes a compact standalone copy.
     live.run("VACUUM INTO ?", [tmp])
   } finally {
@@ -643,30 +1584,181 @@ async function snapshotControlDb(filePath: string) {
   }
   const gz = Bun.gzipSync(readFileSync(tmp))
   rmSync(tmp, { force: true })
-  writeFileSync(filePath, gz)
-  return gz.byteLength
+  const payload = passphrase ? encryptBuffer(gz, passphrase) : gz
+  writeFileSync(filePath, payload, { mode: 0o600 })
+  const sha256 = createHash("sha256").update(payload).digest("hex")
+  return { bytes: payload.byteLength, sha256, schemaVersion }
 }
 
-export async function restoreSharedVikingVolume(id: string): Promise<boolean> {
-  const filePath = join(backupRoot(), id, "shared-viking.tar.gz")
+export function hasSharedVikingInBackup(id: string): boolean {
+  const manifest = readManifest(id)
+  if (!manifest?.sharedViking) return false
+  const filePath = join(backupRoot(), id, manifest.sharedViking.file)
+  try {
+    return lstatSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+export async function restoreSharedVikingVolume(
+  id: string,
+  passphrase?: string | null,
+  beforeRestore?: () => Promise<void>,
+): Promise<boolean> {
+  const manifest = readManifest(id)
+  if (!manifest?.sharedViking) return false
+  const entry = manifest.sharedViking
+  if (entry.file !== "shared-viking.tar.gz") {
+    throw new Error("Invalid shared Viking manifest entry")
+  }
+  const filePath = join(backupRoot(), id, entry.file)
   if (!existsSync(filePath)) return false
-  await restoreVolumeFromFile(teamVikingNames().volume, filePath)
+  // Preflight verify checksum + decryption + tar BEFORE stopping ob-vk-team.
+  await verifyTarArchive(filePath, {
+    expectedBytes: entry.bytes,
+    expectedSha256: entry.sha256,
+    passphrase,
+  })
+  await beforeRestore?.()
+  await restoreVolumeFromFile(teamVikingNames().volume, filePath, {
+    expectedBytes: entry.bytes,
+    expectedSha256: entry.sha256,
+    passphrase,
+    skipVerify: true,
+  })
   return true
 }
 
-export function restoreControlDbSnapshot(id: string) {
+export async function restoreSharedProjectVolume(
+  id: string,
+  slug: string,
+  passphrase?: string | null,
+  beforeRestore?: () => Promise<void>,
+): Promise<boolean> {
+  if (!SLUG_PATTERN.test(slug)) throw new Error("Invalid shared project slug")
+  const manifest = readManifest(id)
+  const entry = manifest?.sharedProjects?.find((p) => p.slug === slug)
+  if (!entry) return false
+  const expectedFile = `shared-projects/${slug}.tar.gz`
+  if (entry.file !== expectedFile || entry.volume !== `ob-proj-${slug}`) {
+    throw new Error("Invalid shared project manifest entry")
+  }
+  const filePath = join(backupRoot(), id, entry.file)
+  if (!existsSync(filePath)) return false
+  await verifyTarArchive(filePath, {
+    expectedBytes: entry.bytes,
+    expectedSha256: entry.sha256,
+    passphrase,
+  })
+  await beforeRestore?.()
+  await restoreVolumeFromFile(entry.volume, filePath, {
+    expectedBytes: entry.bytes,
+    expectedSha256: entry.sha256,
+    passphrase,
+    skipVerify: true,
+  })
+  return true
+}
+
+export async function stageMediaRestoreArchives(
+  id: string,
+  passphrase?: string | null,
+) {
+  const manifest = readManifest(id)
+  if (!manifest) throw new Error(`backup ${id} not found`)
+  const dir = join(backupRoot(), id)
+  const mediaRestore = join(dataDir, "media-vault.restore")
+  const workspaceRestore = join(dataDir, "workspace-media.restore")
+  const stagedMedia: string[] = []
+  const isV2 = (manifest.version ?? 1) >= 2
+  try {
+    if (manifest.mediaVault) {
+      if (manifest.mediaVault.file !== "media-vault.tar.gz") {
+        throw new Error("Invalid media vault manifest entry")
+      }
+      const mediaStage = `${mediaRestore}.${crypto.randomUUID()}`
+      stagedMedia.push(mediaStage)
+      await stageLocalTarArchive(
+        join(dir, manifest.mediaVault.file),
+        mediaStage,
+        {
+          expectedBytes: manifest.mediaVault.bytes,
+          expectedSha256: manifest.mediaVault.sha256,
+          passphrase,
+        },
+      )
+      rmSync(mediaRestore, { recursive: true, force: true })
+      renameSync(mediaStage, mediaRestore)
+    } else if (isV2 && manifest.mediaVault === null) {
+      // Explicit null in v2 full backups clears newer orphaned media blobs on swap.
+      rmSync(mediaRestore, { recursive: true, force: true })
+      mkdirSync(mediaRestore, { recursive: true })
+    }
+
+    if (manifest.workspaceMedia) {
+      if (manifest.workspaceMedia.file !== "workspace-media.tar.gz") {
+        throw new Error("Invalid workspace media manifest entry")
+      }
+      const wsStage = `${workspaceRestore}.${crypto.randomUUID()}`
+      stagedMedia.push(wsStage)
+      await stageLocalTarArchive(
+        join(dir, manifest.workspaceMedia.file),
+        wsStage,
+        {
+          expectedBytes: manifest.workspaceMedia.bytes,
+          expectedSha256: manifest.workspaceMedia.sha256,
+          passphrase,
+        },
+      )
+      rmSync(workspaceRestore, { recursive: true, force: true })
+      renameSync(wsStage, workspaceRestore)
+    } else if (isV2 && manifest.workspaceMedia === null) {
+      rmSync(workspaceRestore, { recursive: true, force: true })
+      mkdirSync(workspaceRestore, { recursive: true })
+    }
+  } catch (error) {
+    rmSync(mediaRestore, { recursive: true, force: true })
+    rmSync(workspaceRestore, { recursive: true, force: true })
+    throw error
+  } finally {
+    for (const dirPath of stagedMedia) {
+      rmSync(dirPath, { recursive: true, force: true })
+    }
+  }
+}
+
+export function restoreControlDbSnapshot(
+  id: string,
+  passphrase?: string | null,
+) {
   const manifest = readManifest(id)
   if (!manifest?.controlDb) throw new Error(`backup ${id} has no control db`)
   const dir = join(backupRoot(), id)
   const source = join(dir, "control.sqlite.gz")
   checkFile(source, manifest.controlDb.bytes)
+  const raw = readFileSync(source)
+  if (manifest.controlDb.sha256) {
+    const actual = createHash("sha256").update(raw).digest("hex")
+    if (actual !== manifest.controlDb.sha256) {
+      throw new Error("Control database snapshot checksum mismatch")
+    }
+  }
   const target = join(dataDir, "open-bot.sqlite.restore")
   if (existsSync(target)) throw new Error("Control restore already pending")
   const tmp = `${target}.${crypto.randomUUID()}`
   const shared = `${sharedPluginDbDir()}.restore`
-  const stage = stagePlugins(dir, manifest.sharedPluginDbs)
+  const stage = stagePlugins(
+    dir,
+    manifest.sharedPluginDbs,
+    undefined,
+    passphrase,
+  )
   try {
-    writeFileSync(tmp, Bun.gunzipSync(readFileSync(source)))
+    const gz = isEncryptedBuffer(raw)
+      ? decryptBuffer(raw, passphrase ?? "")
+      : raw
+    writeFileSync(tmp, gunzipBounded(gz), { mode: 0o600 })
     checkSqlite(tmp)
     rmSync(shared, { recursive: true, force: true })
     if (stage) renameSync(stage, shared)
@@ -678,20 +1770,52 @@ export function restoreControlDbSnapshot(id: string) {
   return target
 }
 
+function swapStagedDir(dir: string, name: string) {
+  const staged = join(dir, `${name}.restore`)
+  if (!existsSync(staged)) return
+  const live = join(dir, name)
+  const backup = join(dir, `${name}.pre-restore`)
+  rmSync(backup, { recursive: true, force: true })
+  if (existsSync(live)) renameSync(live, backup)
+  try {
+    renameSync(staged, live)
+  } catch (error) {
+    if (existsSync(backup) && !existsSync(live)) renameSync(backup, live)
+    throw error
+  }
+}
+
 /** Boot hook: swap a staged restore into place before the database opens. */
 export function applyPendingRestore(dir = dataDir): boolean {
   const restore = join(dir, "open-bot.sqlite.restore")
   if (!existsSync(restore)) return false
-  const shared =
-    dir === dataDir ? sharedPluginDbDir() : join(dir, "plugin-db", "shared")
-  if (existsSync(`${shared}.restore`))
-    installPlugins(`${shared}.restore`, shared)
   const live = join(dir, "open-bot.sqlite")
+  // Clear stale .pre-restore sidecars so old WAL/SHM never pair with a new DB copy.
+  for (const suffix of ["", "-wal", "-shm"]) {
+    rmSync(`${live}.pre-restore${suffix}`, { force: true })
+  }
   for (const suffix of ["", "-wal", "-shm"]) {
     const from = `${live}${suffix}`
     if (existsSync(from)) renameSync(from, `${live}.pre-restore${suffix}`)
   }
-  renameSync(restore, live)
+  try {
+    renameSync(restore, live)
+  } catch (error) {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const pre = `${live}.pre-restore${suffix}`
+      if (existsSync(pre) && !existsSync(`${live}${suffix}`)) {
+        renameSync(pre, `${live}${suffix}`)
+      }
+    }
+    throw error
+  }
+  const shared =
+    dir === dataDir ? sharedPluginDbDir() : join(dir, "plugin-db", "shared")
+  if (existsSync(`${shared}.restore`)) {
+    installPlugins(`${shared}.restore`, shared, { keepPreRestore: true })
+  }
+  swapStagedDir(dir, "media-vault")
+  swapStagedDir(dir, "workspace-media")
   return true
 }
 
@@ -721,6 +1845,7 @@ export function startBackup(options: BackupOptions): BackupRunState {
     id,
     state: "running",
     error: null,
+    remoteError: null,
     manifest: null,
     userIds: options.userIds,
     includeControlDb: options.includeControlDb,
@@ -730,6 +1855,8 @@ export function startBackup(options: BackupOptions): BackupRunState {
     .then((manifest) => {
       state.state = "done"
       state.manifest = manifest
+      const status = backupStatus(options.db)
+      state.remoteError = status.lastRemoteError ?? null
     })
     .catch((error) => {
       state.state = "failed"
@@ -748,42 +1875,127 @@ export async function createBackup(
   const run = (async () => {
     const id = options.id ?? backupId()
     const startedAt = Date.now()
+    const config = loadBackupConfig(options.db)
+    const passphrase = config.encryptionPassphrase ?? null
     pruneStaleStaging()
     const staging = join(backupRoot(), `.staging-${id}`)
     mkdirSync(backupRoot(), { recursive: true })
-    mkdirSync(staging)
+    mkdirSync(staging, { mode: 0o700 })
+    const warnings: string[] = []
     const manifest: BackupManifest = {
+      version: BACKUP_FORMAT_VERSION,
       id,
       startedAt,
       finishedAt: startedAt,
       trigger: options.trigger,
-      label: options.label ?? null,
+      label: sanitizeBackupLabel(options.label),
+      ...(passphrase ? { encrypted: true } : {}),
       controlDb: null,
       users: [],
       totalBytes: 0,
     }
     try {
       if (options.includeControlDb) {
-        const bytes = await snapshotControlDb(
+        const control = await snapshotControlDb(
           join(staging, "control.sqlite.gz"),
+          passphrase,
         )
-        manifest.controlDb = { bytes }
-        manifest.totalBytes += bytes
-        manifest.sharedPluginDbs = snapshotPlugins(staging)
+        manifest.controlDb = { bytes: control.bytes, sha256: control.sha256 }
+        manifest.schemaVersion = control.schemaVersion
+        manifest.totalBytes += control.bytes
+        manifest.sharedPluginDbs = snapshotPlugins(
+          staging,
+          undefined,
+          passphrase,
+        )
         for (const snapshot of manifest.sharedPluginDbs)
           manifest.totalBytes += snapshot.bytes
+
         const tv = teamVikingNames()
-        const sharedBytes = await archiveVolume(
+        const shared = await archiveVolume(
           tv.volume,
           join(staging, "shared-viking.tar.gz"),
+          passphrase,
         )
-        if (sharedBytes > 0) {
+        if (shared.warning) warnings.push(`shared-viking: ${shared.warning}`)
+        if (shared.bytes > 0) {
           manifest.sharedViking = {
             volume: tv.volume,
             file: "shared-viking.tar.gz",
-            bytes: sharedBytes,
+            bytes: shared.bytes,
+            sha256: shared.sha256,
           }
-          manifest.totalBytes += sharedBytes
+          manifest.totalBytes += shared.bytes
+        }
+
+        // Archive shared team project volumes (ob-proj-*).
+        const projVolumes = await listSharedProjectVolumes().catch(() => [])
+        if (projVolumes.length > 0) {
+          const projDir = join(staging, "shared-projects")
+          mkdirSync(projDir, { recursive: true })
+          const archivedProjects: BackupSharedProjectEntry[] = []
+          for (const vol of projVolumes) {
+            const slug = vol.slice("ob-proj-".length)
+            if (!SLUG_PATTERN.test(slug)) continue
+            const file = `shared-projects/${slug}.tar.gz`
+            const res = await archiveVolume(
+              vol,
+              join(staging, file),
+              passphrase,
+            )
+            if (res.warning) warnings.push(`${vol}: ${res.warning}`)
+            if (res.bytes > 0) {
+              archivedProjects.push({
+                slug,
+                volume: vol,
+                file,
+                bytes: res.bytes,
+                sha256: res.sha256,
+              })
+              manifest.totalBytes += res.bytes
+            }
+          }
+          if (archivedProjects.length > 0) {
+            manifest.sharedProjects = archivedProjects
+          } else {
+            rmSync(projDir, { recursive: true, force: true })
+          }
+        }
+
+        // Archive control-plane media vault & workspace media blobs so DB rows stay consistent.
+        const media = await archiveLocalDir(
+          join(dataDir, "media-vault"),
+          join(staging, "media-vault.tar.gz"),
+          passphrase,
+        )
+        if (media.warning) warnings.push(`media-vault: ${media.warning}`)
+        if (media.bytes > 0) {
+          manifest.mediaVault = {
+            file: "media-vault.tar.gz",
+            bytes: media.bytes,
+            sha256: media.sha256,
+          }
+          manifest.totalBytes += media.bytes
+        } else {
+          manifest.mediaVault = null
+        }
+
+        const wsMedia = await archiveLocalDir(
+          join(dataDir, "workspace-media"),
+          join(staging, "workspace-media.tar.gz"),
+          passphrase,
+        )
+        if (wsMedia.warning)
+          warnings.push(`workspace-media: ${wsMedia.warning}`)
+        if (wsMedia.bytes > 0) {
+          manifest.workspaceMedia = {
+            file: "workspace-media.tar.gz",
+            bytes: wsMedia.bytes,
+            sha256: wsMedia.sha256,
+          }
+          manifest.totalBytes += wsMedia.bytes
+        } else {
+          manifest.workspaceMedia = null
         }
       }
       for (const userId of options.userIds) {
@@ -791,10 +2003,10 @@ export async function createBackup(
         if (!user) continue
         const n = names(userId)
         const userDir = join(staging, "users", n.key)
-        if (!n.key || manifest.users.some((user) => user.key === n.key))
+        if (!n.key || manifest.users.some((u) => u.key === n.key))
           throw new Error("Invalid or duplicate backup user key")
         mkdirSync(userDir, { recursive: true })
-        const pluginDbs = snapshotPlugins(userDir, userId)
+        const pluginDbs = snapshotPlugins(userDir, userId, passphrase)
         for (const snapshot of pluginDbs) manifest.totalBytes += snapshot.bytes
         const entry: BackupUserEntry = {
           userId,
@@ -804,35 +2016,61 @@ export async function createBackup(
           volumes: [],
         }
         for (const { volume, file } of VOLUME_FILES) {
-          const bytes = await archiveVolume(n[volume], join(userDir, file))
-          if (bytes === 0) continue
-          entry.volumes.push({ name: n[volume], file, bytes })
-          manifest.totalBytes += bytes
+          const archived = await archiveVolume(
+            n[volume],
+            join(userDir, file),
+            passphrase,
+          )
+          if (archived.warning) {
+            warnings.push(`${n[volume]}: ${archived.warning}`)
+          }
+          if (archived.bytes === 0) continue
+          entry.volumes.push({
+            name: n[volume],
+            file,
+            bytes: archived.bytes,
+            sha256: archived.sha256,
+          })
+          manifest.totalBytes += archived.bytes
         }
         manifest.users.push(entry)
       }
+      if (warnings.length > 0) manifest.warnings = warnings
       manifest.finishedAt = Date.now()
       writeFileSync(
         join(staging, "manifest.json"),
         JSON.stringify(manifest, null, 2),
+        { mode: 0o600 },
       )
-      const config = loadBackupConfig(options.db)
-      if (config.bucket) {
-        await uploadToBucket(config.bucket, manifest, staging)
-      }
-      renameSync(staging, join(backupRoot(), id))
-      recordStatus(options.db, null)
+
+      // Commit the local backup FIRST so an S3 outage never destroys a valid
+      // local snapshot or blocks safety-backed resets/restores.
+      const finalDir = join(backupRoot(), id)
+      renameSync(staging, finalDir)
       pruneLocalBackups(config.keepLocal, backupRoot(), id)
+
+      let remoteError: string | null = null
       if (config.bucket) {
-        void pruneRemoteBackups(config.bucket, config.keepRemote).catch(
-          () => {},
-        )
+        try {
+          await withRestoreSource(id, () =>
+            uploadToBucket(config.bucket!, manifest, finalDir),
+          )
+          void pruneRemoteBackups(config.bucket, config.keepRemote).catch(
+            () => {},
+          )
+        } catch (uploadErr) {
+          remoteError =
+            uploadErr instanceof Error
+              ? uploadErr.message
+              : "remote bucket upload failed"
+        }
       }
+      recordStatus(options.db, null, remoteError)
       return manifest
     } catch (error) {
       rmSync(staging, { recursive: true, force: true })
       const message = error instanceof Error ? error.message : "backup failed"
-      recordStatus(options.db, message)
+      recordStatus(options.db, message, null)
       throw error
     }
   })()
@@ -849,25 +2087,33 @@ export function backupInUse(id: string) {
 }
 
 export function deleteBackup(id: string, db?: Db): boolean {
+  if (!backupIdOk(id)) return false
   if (backupInUse(id)) return false
   const dir = join(backupRoot(), id)
   if (!existsSync(dir)) return false
   rmSync(dir, { recursive: true, force: true })
+  runs.delete(id)
   if (db) {
     const bucket = loadBackupConfig(db).bucket
     if (bucket) {
       void ensureRcloneImage()
         .then(() =>
-          docker([
-            "run",
-            "--rm",
-            ...rcloneEnv(bucket),
-            RCLONE_IMAGE,
-            ...RCLONE_GLOBAL,
-            "purge",
-            remotePath(bucket, id),
-            ...RCLONE_AFTER,
-          ]),
+          withRcloneEnvFile(bucket, async (envArgs) => {
+            await docker(
+              [
+                "run",
+                "--rm",
+                ...envArgs,
+                RCLONE_IMAGE,
+                ...RCLONE_GLOBAL,
+                "purge",
+                remotePath(bucket, id),
+                ...RCLONE_AFTER,
+              ],
+              undefined,
+              RCLONE_OP_TIMEOUT_MS,
+            )
+          }),
         )
         .catch(() => {})
     }
@@ -880,6 +2126,7 @@ export async function restoreUserVolumes(
   id: string,
   userId: string,
   beforeRestore?: () => Promise<void>,
+  passphrase?: string | null,
 ) {
   const manifest = readManifest(id)
   const entry = manifest?.users.find((user) => user.userId === userId)
@@ -890,21 +2137,35 @@ export async function restoreUserVolumes(
     throw new Error("Invalid backup directory")
   const n = names(userId)
   const seen = new Set<string>()
-  const volumes = entry.volumes.map(({ file, name, bytes }) => {
+  const volumes = entry.volumes.map(({ file, name, bytes, sha256 }) => {
     const spec = VOLUME_FILES.find((item) => item.file === file)
     if (!spec || seen.has(file) || n[spec.volume] !== name)
       throw new Error("Invalid volume manifest")
     seen.add(file)
     checkFile(join(dir, file), bytes)
-    return spec
+    return { ...spec, bytes, sha256 }
   })
-  const stage = stagePlugins(dir, entry.pluginDbs, userId)
+  // Preflight-verify all volume archives (checksum + decryption + tar listing)
+  // BEFORE stopping the desktop or wiping any live volume.
+  for (const vol of volumes) {
+    await verifyTarArchive(join(dir, vol.file), {
+      expectedBytes: vol.bytes,
+      expectedSha256: vol.sha256,
+      passphrase,
+    })
+  }
+  const stage = stagePlugins(dir, entry.pluginDbs, userId, passphrase)
   async function restore() {
     if (!stage && !volumes.length) return []
     await beforeRestore?.()
     const restored: string[] = []
-    for (const { volume, file } of volumes) {
-      await restoreVolumeFromFile(n[volume], join(dir, file))
+    for (const { volume, file, bytes, sha256 } of volumes) {
+      await restoreVolumeFromFile(n[volume], join(dir, file), {
+        expectedBytes: bytes,
+        expectedSha256: sha256,
+        passphrase,
+        skipVerify: true,
+      })
       restored.push(volume)
     }
     if (stage) {

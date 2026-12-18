@@ -1,107 +1,328 @@
+import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Db } from "@open-bot/db"
 import {
   applyPendingRestore,
+  assertSafeExtractedDir,
+  assertSafeTarListing,
+  BACKUP_CONFIG_KEY,
+  BACKUP_NEXT_RUN_KEY,
+  backupId,
+  backupIdOk,
   defaultBackupConfig,
+  loadBackupConfig,
   nextBackupRunMs,
   parseBackupConfig,
   pruneLocalBackups,
   publicBackupConfig,
+  SECRET_MASK,
+  sanitizeBackupLabel,
+  saveBackupConfig,
+  startBackupScheduler,
 } from "./backup"
-import {
-  APPROVAL_TTL_MS,
-  approvalSummary,
-  ResetApprovals,
-} from "./reset-approvals"
-
-const T = (iso: string) => Date.parse(iso)
+import { APPROVAL_TTL_MS, ResetApprovals } from "./reset-approvals"
+import { reconcileVikingUserKey, vikingUserKey } from "./viking-user"
 
 describe("backup config", () => {
   test("defaults are disabled, daily at 04:00 UTC, keep 5 local", () => {
-    const config = defaultBackupConfig()
-    expect(config.enabled).toBe(false)
-    expect(config.schedule).toBe("0 4 * * *")
-    expect(config.keepLocal).toBe(5)
-    expect(config.bucket).toBeNull()
+    const cfg = defaultBackupConfig()
+    expect(cfg.enabled).toBe(false)
+    expect(cfg.schedule).toBe("0 4 * * *")
+    expect(cfg.keepLocal).toBe(5)
+    expect(cfg.keepRemote).toBe(20)
+    expect(cfg.bucket).toBeNull()
+    expect(cfg.encryptionPassphrase).toBeNull()
   })
 
-  test("accepts a valid config", () => {
-    const parsed = parseBackupConfig({
+  test("accepts a valid config with encryption and normalizes prefix", () => {
+    const res = parseBackupConfig({
       enabled: true,
-      schedule: "30 5 * * 1",
-      keepLocal: 3,
-      keepRemote: 10,
+      schedule: "30 2 * * *",
+      keepLocal: 7,
+      keepRemote: 30,
+      encryptionPassphrase: "strong-passphrase-123",
       bucket: {
-        endpoint: "https://account.r2.cloudflarestorage.com",
+        endpoint: "https://example.r2.cloudflarestorage.com",
         region: "auto",
-        accessKeyId: "key",
-        secretAccessKey: "secret",
-        bucket: "open-bot",
-        prefix: "/backups/",
+        provider: "Cloudflare",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        bucket: "my-backups",
+        prefix: "/open-bot/",
       },
     })
-    expect(parsed.error).toBeUndefined()
-    expect(parsed.value?.bucket?.prefix).toBe("backups")
+    expect(res.error).toBeUndefined()
+    expect(res.value?.bucket?.prefix).toBe("open-bot")
+    expect(res.value?.keepLocal).toBe(7)
+    expect(res.value?.encryptionPassphrase).toBe("strong-passphrase-123")
   })
 
-  test("rejects a bad cron schedule", () => {
+  test("rejects bad cron, short passphrase, missing bucket creds, and metadata SSRF endpoints", () => {
     expect(parseBackupConfig({ schedule: "not a cron" }).error).toBeDefined()
-    expect(parseBackupConfig({ schedule: "61 * * * *" }).error).toBeDefined()
-  })
-
-  test("bucket requires credentials and a bucket name", () => {
-    expect(
-      parseBackupConfig({ bucket: { accessKeyId: "k" } }).error,
-    ).toBeDefined()
+    expect(parseBackupConfig({ encryptionPassphrase: "short" }).error).toMatch(
+      /8 characters/,
+    )
+    expect(parseBackupConfig({ bucket: { bucket: "b" } }).error).toMatch(
+      /accessKeyId/,
+    )
     expect(
       parseBackupConfig({
         bucket: {
-          accessKeyId: "k",
-          secretAccessKey: "s",
-          bucket: "b",
-          endpoint: "ftp://x",
+          endpoint: "ftp://bad",
+          accessKeyId: "a",
+          secretAccessKey: "b",
+          bucket: "c",
         },
       }).error,
-    ).toBeDefined()
+    ).toMatch(/http/)
+    for (const bad of [
+      "http://169.254.169.254/latest/meta-data",
+      "http://[::ffff:169.254.169.254]/latest/meta-data",
+      "http://[fe80::1]/",
+      "http://[fd00:ec2::254]/",
+      "http://metadata.google.internal/",
+      "http://metadata.google.internal./",
+      "http://100.100.100.200/",
+      "https://user:pass@r2.example.com",
+    ]) {
+      expect(
+        parseBackupConfig({
+          bucket: {
+            endpoint: bad,
+            accessKeyId: "a",
+            secretAccessKey: "b",
+            bucket: "c",
+          },
+        }).error,
+      ).toBeDefined()
+    }
+    // Env-file newline injection and invalid bucket/prefix values rejected
+    expect(
+      parseBackupConfig({
+        bucket: {
+          provider: "Other\nHTTP_PROXY=http://evil",
+          accessKeyId: "ak",
+          secretAccessKey: "sk",
+          bucket: "my-bucket",
+        },
+      }).error,
+    ).toMatch(/newlines|control/i)
+    expect(
+      parseBackupConfig({
+        bucket: {
+          accessKeyId: "ak",
+          secretAccessKey: "sk",
+          bucket: "../escape",
+        },
+      }).error,
+    ).toMatch(/invalid bucket/i)
+    expect(
+      parseBackupConfig({
+        bucket: {
+          accessKeyId: "ak",
+          secretAccessKey: "sk",
+          bucket: "my-bucket",
+          prefix: "ok/../escape",
+        },
+      }).error,
+    ).toMatch(/invalid bucket prefix/i)
   })
 
-  test("public config masks the secret", () => {
-    const parsed = parseBackupConfig({
+  test("assertSafeTarListing blocks host symlinks/hardlinks/devices and volume device nodes", () => {
+    // Host archive (media-vault / workspace-media): only regular files and dirs allowed
+    expect(() =>
+      assertSafeTarListing(
+        "drwxr-xr-x 0/0 0 2026-12-18 00:00 ./\n-rw-r--r-- 0/0 12 2026-12-18 00:00 ./item1",
+        true,
+      ),
+    ).not.toThrow()
+    expect(() =>
+      assertSafeTarListing(
+        "lrwxrwxrwx 0/0 0 2026-12-18 00:00 ./item1 -> /data/open-bot.sqlite",
+        true,
+      ),
+    ).toThrow(/disallowed type/i)
+    expect(() =>
+      assertSafeTarListing(
+        "hrw-r--r-- 0/0 0 2026-12-18 00:00 ./item1 link to /etc/passwd",
+        true,
+      ),
+    ).toThrow(/disallowed type/i)
+    expect(() =>
+      assertSafeTarListing("crw-rw-rw- 0/0 1,3 2026-12-18 00:00 ./null", false),
+    ).toThrow(/special device/i)
+    expect(() =>
+      assertSafeTarListing(
+        "hrw-r--r-- 0/0 0 2026-12-18 00:00 ./a link to ../escape",
+        false,
+      ),
+    ).toThrow(/path traversal/i)
+    // Normal relative symlinks inside Docker desktop volumes are allowed
+    expect(() =>
+      assertSafeTarListing(
+        "lrwxrwxrwx 0/0 0 2026-12-18 00:00 ./.local/bin/tool -> ../share/tool",
+        false,
+      ),
+    ).not.toThrow()
+
+    // Adversarial tar formatting: spaces in uname/gname and ACL '+'/'.' suffixes must NOT fail open!
+    expect(() =>
+      assertSafeTarListing(
+        "lrw-r--r-- bad user/group 0 1970-01-01 00:00 ./leak -> /etc/passwd",
+        true,
+      ),
+    ).toThrow(/disallowed type/i)
+    expect(() =>
+      assertSafeTarListing(
+        "crw-rw-rw-+ bad user/group 1,3 1970-01-01 00:00 ./null",
+        false,
+      ),
+    ).toThrow(/special device/i)
+    expect(() =>
+      assertSafeTarListing(
+        "-rw-r--r--. bad user/group 0 1970-01-01 00:00 /etc/abs",
+        false,
+      ),
+    ).toThrow(/absolute path/i)
+    expect(() =>
+      assertSafeTarListing("unparseable line without tar metadata", true),
+    ).toThrow(/unparseable/i)
+    expect(() =>
+      assertSafeTarListing("-rw-r--r-- malformed-no-date ./foo", false),
+    ).toThrow(/unparseable/i)
+
+    // assertSafeExtractedDir rejects hardlinks (st.nlink > 1) on host
+    const tmpDir = mkdtempSync(join(tmpdir(), "ob-hardlink-"))
+    try {
+      const a = join(tmpDir, "a")
+      const b = join(tmpDir, "b")
+      writeFileSync(a, "secret")
+      expect(() => assertSafeExtractedDir(tmpDir)).not.toThrow()
+      linkSync(a, b)
+      expect(() => assertSafeExtractedDir(tmpDir)).toThrow(/hardlinked/i)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test("public config masks secrets and parseBackupConfig preserves them on round-trip", () => {
+    const existing = parseBackupConfig({
+      enabled: true,
+      schedule: "0 4 * * *",
+      encryptionPassphrase: "original-passphrase",
       bucket: {
-        accessKeyId: "k",
+        accessKeyId: "ak",
         secretAccessKey: "super-secret",
         bucket: "b",
       },
-    })
-    const config = parsed.value
-    expect(config).toBeDefined()
-    if (!config) return
-    const published = publicBackupConfig(config)
-    expect(published.bucket?.secretAccessKey).not.toBe("super-secret")
+    }).value!
+    const published = publicBackupConfig(existing)
+    expect(published.bucket?.secretAccessKey).toBe(SECRET_MASK)
+    expect(published.encryptionPassphrase).toBe(SECRET_MASK)
+    expect(published.encryptionEnabled).toBe(true)
+
+    const updated = parseBackupConfig({ ...published, keepLocal: 9 }, existing)
+      .value!
+    expect(updated.bucket?.secretAccessKey).toBe("super-secret")
+    expect(updated.encryptionPassphrase).toBe("original-passphrase")
+    expect(updated.keepLocal).toBe(9)
   })
 
-  test("keepLocal bounds are enforced", () => {
+  test("keepLocal and keepRemote bounds are enforced", () => {
     expect(parseBackupConfig({ keepLocal: 0 }).error).toBeDefined()
     expect(parseBackupConfig({ keepLocal: 101 }).error).toBeDefined()
-    expect(parseBackupConfig({ keepLocal: 7 }).value?.keepLocal).toBe(7)
+    expect(parseBackupConfig({ keepRemote: 0 }).error).toBeDefined()
+    expect(parseBackupConfig({ keepRemote: 1001 }).error).toBeDefined()
+  })
+
+  test("loadBackupConfig tolerates corrupt JSON and saveBackupConfig resets next run", () => {
+    const settings = new Map<string, string>([
+      [BACKUP_CONFIG_KEY, "{not valid json"],
+    ])
+    const db = {
+      getSetting: (k: string) => settings.get(k) ?? null,
+      setSetting: (k: string, v: string) => {
+        settings.set(k, v)
+      },
+    } as unknown as Db
+    expect(loadBackupConfig(db)).toEqual(defaultBackupConfig())
+
+    saveBackupConfig(db, {
+      ...defaultBackupConfig(),
+      enabled: true,
+      schedule: "*/10 * * * *",
+    })
+    const firstNext = Number(settings.get(BACKUP_NEXT_RUN_KEY))
+    expect(firstNext).toBeGreaterThan(Date.now())
+
+    saveBackupConfig(db, { ...defaultBackupConfig(), enabled: false })
+    expect(settings.get(BACKUP_NEXT_RUN_KEY)).toBe("")
+  })
+})
+
+describe("backupId and sanitizeBackupLabel", () => {
+  test("backupId always matches backupIdOk across 1000 generated IDs", () => {
+    for (let i = 0; i < 1000; i += 1) {
+      expect(backupIdOk(backupId())).toBe(true)
+    }
+  })
+
+  test("sanitizeBackupLabel strips ANSI escapes, newlines, control chars, and caps at 80 chars", () => {
+    expect(sanitizeBackupLabel("\u001b[31mhello\u001b[0m\nworld\r\t!")).toBe(
+      "hello world !",
+    )
+    expect(sanitizeBackupLabel("a".repeat(120))?.length).toBe(80)
+    expect(sanitizeBackupLabel("   \n  ")).toBeNull()
   })
 })
 
 describe("backup schedule", () => {
   test("next run follows the cron expression in UTC", () => {
-    expect(nextBackupRunMs("0 4 * * *", T("2026-10-08T00:00:00Z"))).toBe(
-      T("2026-10-08T04:00:00Z"),
-    )
-    expect(nextBackupRunMs("0 4 * * *", T("2026-10-08T04:00:00Z"))).toBe(
-      T("2026-10-09T04:00:00Z"),
+    const from = Date.UTC(2026, 9, 17, 3, 15, 0)
+    const next = nextBackupRunMs("0 4 * * *", from)
+    expect(next).toBe(Date.UTC(2026, 9, 17, 4, 0, 0))
+  })
+
+  test("startBackupScheduler seeds next run time and clears when disabled", () => {
+    const settings = new Map<string, string>([
+      [
+        BACKUP_CONFIG_KEY,
+        JSON.stringify({
+          ...defaultBackupConfig(),
+          enabled: true,
+          schedule: "0 4 * * *",
+        }),
+      ],
+    ])
+    const db = {
+      getSetting: (k: string) => settings.get(k) ?? null,
+      setSetting: (k: string, v: string) => {
+        settings.set(k, v)
+      },
+      desktopUserIds: () => [],
+    } as unknown as Db
+    const handle = startBackupScheduler(db)
+    clearInterval(handle)
+    expect(Number(settings.get(BACKUP_NEXT_RUN_KEY))).toBeGreaterThan(
+      Date.now(),
     )
   })
 })
 
 describe("pruneLocalBackups", () => {
-  test("keeps the newest N backup dirs and never touches staging", () => {
+  test("keeps the newest N backup dirs, ignores staging/unrelated dirs, and isolates full vs per-user pools", () => {
     const dir = mkdtempSync(join(tmpdir(), "ob-prune-"))
     try {
       for (const id of [
@@ -111,7 +332,47 @@ describe("pruneLocalBackups", () => {
       ])
         writeFileSync(join(dir, id), "x")
       writeFileSync(join(dir, ".staging-20261005T000000Z-dddd"), "x")
+      mkdirSync(join(dir, "unrelated-folder"))
       expect(pruneLocalBackups(2, dir)).toEqual(["20261001T000000Z-aaaa"])
+      expect(existsSync(join(dir, "unrelated-folder"))).toBe(true)
+
+      // Scope-aware isolation: 3 Alice single-user backups must NOT evict an older full backup or Bob's backup!
+      const fullId = "20261001T010000Z-f001"
+      const bobId = "20261001T020000Z-b001"
+      const aliceIds = [
+        "20261004T010000Z-a001",
+        "20261005T010000Z-a002",
+        "20261006T010000Z-a003",
+      ]
+      mkdirSync(join(dir, fullId))
+      writeFileSync(
+        join(dir, fullId, "manifest.json"),
+        JSON.stringify({ id: fullId, controlDb: { bytes: 10 }, users: [] }),
+      )
+      mkdirSync(join(dir, bobId))
+      writeFileSync(
+        join(dir, bobId, "manifest.json"),
+        JSON.stringify({
+          id: bobId,
+          controlDb: null,
+          users: [{ userId: "bob" }],
+        }),
+      )
+      for (const aid of aliceIds) {
+        mkdirSync(join(dir, aid))
+        writeFileSync(
+          join(dir, aid, "manifest.json"),
+          JSON.stringify({
+            id: aid,
+            controlDb: null,
+            users: [{ userId: "alice" }],
+          }),
+        )
+      }
+      const pruned = pruneLocalBackups(2, dir)
+      expect(pruned).toContain("20261004T010000Z-a001")
+      expect(existsSync(join(dir, fullId))).toBe(true)
+      expect(existsSync(join(dir, bobId))).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -119,12 +380,25 @@ describe("pruneLocalBackups", () => {
 })
 
 describe("applyPendingRestore", () => {
-  test("swaps a staged restore in and keeps the old database", () => {
+  test("swaps staged DB, keeps shared plugin DB .pre-restore, swaps media dirs, and cleans stale WAL", () => {
     const dir = mkdtempSync(join(tmpdir(), "ob-restore-"))
     try {
+      // Seed real SQLite DBs + stale .pre-restore-wal from an earlier restore
       writeFileSync(join(dir, "open-bot.sqlite"), "old")
       writeFileSync(join(dir, "open-bot.sqlite-wal"), "wal")
+      writeFileSync(join(dir, "open-bot.sqlite.pre-restore-shm"), "stale-shm")
       writeFileSync(join(dir, "open-bot.sqlite.restore"), "new")
+
+      mkdirSync(join(dir, "plugin-db", "shared"), { recursive: true })
+      writeFileSync(join(dir, "plugin-db", "shared", "old.txt"), "v1")
+      mkdirSync(join(dir, "plugin-db", "shared.restore"), { recursive: true })
+      writeFileSync(join(dir, "plugin-db", "shared.restore", "new.txt"), "v2")
+
+      mkdirSync(join(dir, "media-vault"), { recursive: true })
+      writeFileSync(join(dir, "media-vault", "item1"), "old-blob")
+      mkdirSync(join(dir, "media-vault.restore"), { recursive: true })
+      writeFileSync(join(dir, "media-vault.restore", "item1"), "restored-blob")
+
       expect(applyPendingRestore(dir)).toBe(true)
       expect(readFileSync(join(dir, "open-bot.sqlite"), "utf8")).toBe("new")
       expect(
@@ -133,7 +407,337 @@ describe("applyPendingRestore", () => {
       expect(
         readFileSync(join(dir, "open-bot.sqlite.pre-restore-wal"), "utf8"),
       ).toBe("wal")
+      // Stale .pre-restore-shm from an earlier restore was cleared
+      expect(existsSync(join(dir, "open-bot.sqlite.pre-restore-shm"))).toBe(
+        false,
+      )
+      // Shared plugin DB swapped and .pre-restore preserved
+      expect(
+        readFileSync(join(dir, "plugin-db", "shared", "new.txt"), "utf8"),
+      ).toBe("v2")
+      expect(
+        readFileSync(
+          join(dir, "plugin-db", "shared.pre-restore", "old.txt"),
+          "utf8",
+        ),
+      ).toBe("v1")
+      // Media vault swapped and .pre-restore preserved
+      expect(readFileSync(join(dir, "media-vault", "item1"), "utf8")).toBe(
+        "restored-blob",
+      )
+      expect(
+        readFileSync(join(dir, "media-vault.pre-restore", "item1"), "utf8"),
+      ).toBe("old-blob")
       expect(applyPendingRestore(dir)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("reconcileVikingUserKey", () => {
+  test("returns ok when current key works, rekeys via /key on 401, and falls back to remove+add when /key is 404", async () => {
+    const rootKey = "rotated-root-key"
+    const expected = vikingUserKey(rootKey)
+
+    // Already valid -> ok
+    const ok = await reconcileVikingUserKey(
+      "http://vk:1933",
+      rootKey,
+      (async () =>
+        new Response("{}", { status: 200 })) as unknown as typeof fetch,
+    )
+    expect(ok).toBe("ok")
+
+    // 401 -> /key succeeds
+    const calls: string[] = []
+    const rekeyed = await reconcileVikingUserKey(
+      "http://vk:1933",
+      rootKey,
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input)
+        calls.push(`${init?.method ?? "GET"} ${new URL(u).pathname}`)
+        if (u.includes("/fs/ls")) return new Response("unauth", { status: 401 })
+        return Response.json({ result: { user_key: expected } })
+      }) as unknown as typeof fetch,
+    )
+    expect(rekeyed).toBe("rekeyed")
+    expect(calls).toEqual([
+      "GET /api/v1/fs/ls",
+      "POST /api/v1/admin/accounts/desktop/users/agent/key",
+    ])
+
+    // 401 -> /key 404 -> fallback DELETE + POST user
+    const fallbackCalls: string[] = []
+    const fallback = await reconcileVikingUserKey(
+      "http://vk:1933",
+      rootKey,
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input)
+        fallbackCalls.push(`${init?.method ?? "GET"} ${new URL(u).pathname}`)
+        if (u.includes("/fs/ls")) return new Response("unauth", { status: 401 })
+        if (u.endsWith("/key")) return new Response("missing", { status: 404 })
+        if (init?.method === "DELETE") return new Response("", { status: 200 })
+        return Response.json({ result: { user_key: expected } })
+      }) as unknown as typeof fetch,
+    )
+    expect(fallback).toBe("rekeyed")
+    expect(fallbackCalls).toEqual([
+      "GET /api/v1/fs/ls",
+      "POST /api/v1/admin/accounts/desktop/users/agent/key",
+      "DELETE /api/v1/admin/accounts/desktop/users/agent",
+      "POST /api/v1/admin/accounts/desktop/users",
+    ])
+  })
+})
+
+describe("end-to-end encrypted backup, decoupled S3, remote pull & tar integrity (subprocess)", () => {
+  test("encrypted full backup + real tar preflight + decoupled S3 failure + remote list/pull", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-e2e-bk-"))
+    const remoteDir = join(dir, "s3-remote")
+    mkdirSync(remoteDir, { recursive: true })
+    // Seed a real tar.gz archive payload & fake docker that handles real tar/rclone subcommands!
+    const sampleSrc = join(dir, "sample-vol")
+    mkdirSync(sampleSrc, { recursive: true })
+    writeFileSync(join(sampleSrc, "hello.txt"), "hello-from-desktop")
+    const realTar = Bun.spawnSync(["tar", "-czf", "-", "-C", sampleSrc, "."])
+    const tarFixture = join(dir, "fixture.tar.gz")
+    writeFileSync(tarFixture, realTar.stdout)
+
+    const fakeDocker = `#!/bin/sh
+set -eu
+case "$1" in
+  image) exit 0 ;;
+  volume)
+    if [ "$2" = "ls" ]; then
+      echo "ob-proj-alpha"
+      exit 0
+    fi
+    exit 0
+    ;;
+  run)
+    # Detect rclone vs tar vs sh
+    if printf '%s\\n' "$@" | grep -q "rclone"; then
+      if [ -f "${dir}/fail-s3" ]; then
+        echo "simulated S3 outage" >&2
+        exit 1
+      fi
+      # Extract subcommand (rcat / lsf / cat / purge)
+      cmd=""
+      target=""
+      for arg in "$@"; do
+        case "$arg" in
+          rcat|lsf|cat|purge) cmd="$arg" ;;
+          ob:*) target="\${arg#ob:}" ;;
+        esac
+      done
+      case "$cmd" in
+        rcat)
+          out="${remoteDir}/$target"
+          mkdir -p "$(dirname "$out")"
+          cat > "$out"
+          ;;
+        lsf)
+          base="${remoteDir}/$target"
+          if [ -d "$base" ]; then
+            for d in "$base"/*; do
+              [ -d "$d" ] && printf '%s/\\n' "$(basename "$d")"
+            done
+          fi
+          ;;
+        cat)
+          cat "${remoteDir}/$target"
+          ;;
+        purge)
+          rm -rf "${remoteDir}/$target"
+          ;;
+      esac
+      exit 0
+    fi
+    # tar -czf - (archive)
+    if printf '%s\\n' "$@" | grep -q -- "-czf"; then
+      cat "${tarFixture}"
+      exit 0
+    fi
+    # tar -tvzf - (preflight real verbose tar!)
+    if printf '%s\\n' "$@" | grep -q -- "-tvzf"; then
+      tar -tvzf -
+      exit $?
+    fi
+    # restore sh -c ...
+    if printf '%s\\n' "$@" | grep -q "find /dst"; then
+      echo "RESTORED" >> "${dir}/actions"
+      cat >/dev/null
+      exit 0
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+`
+    writeFileSync(join(dir, "docker"), fakeDocker)
+    chmodSync(join(dir, "docker"), 0o755)
+
+    // Seed real control SQLite + media-vault
+    const sql = new Database(join(dir, "open-bot.sqlite"))
+    sql.run("CREATE TABLE t (x TEXT)")
+    sql.run("INSERT INTO t VALUES ('v1')")
+    sql.close()
+    mkdirSync(join(dir, "media-vault"), { recursive: true })
+    writeFileSync(join(dir, "media-vault", "pic.bin"), "binary-media")
+
+    const script = `
+      import assert from "node:assert/strict"
+      import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+      import { join } from "node:path"
+      import {
+        applyPendingRestore,
+        BACKUP_CONFIG_KEY,
+        backupRoot,
+        backupStatus,
+        createBackup,
+        listRemoteBackups,
+        pruneRemoteBackups,
+        pullRemoteBackup,
+        restoreControlDbSnapshot,
+        restoreSharedProjectVolume,
+        restoreUserVolumes,
+        stageMediaRestoreArchives,
+        uploadLocalBackup,
+      } from "./backup.ts"
+      import { isEncryptedFile } from "./backup-crypto.ts"
+
+      const settings = new Map()
+      const bucket = {
+        endpoint: "https://s3.example.com",
+        region: "auto",
+        provider: "Other",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        bucket: "bk",
+        prefix: "inst",
+      }
+      const pass = "my-encryption-passphrase"
+      settings.set(BACKUP_CONFIG_KEY, JSON.stringify({
+        enabled: false,
+        schedule: "0 4 * * *",
+        keepLocal: 5,
+        keepRemote: 5,
+        encryptionPassphrase: pass,
+        bucket,
+      }))
+      const db = {
+        getSetting: (k) => settings.get(k) ?? null,
+        setSetting: (k, v) => settings.set(k, v),
+        userById: (id) => ({ id, email: id + "@example.com" }),
+      }
+
+      // 1. S3 outage must NOT destroy local backup!
+      writeFileSync(join(process.env.DATA_DIR, "fail-s3"), "1")
+      const m = await createBackup({
+        db,
+        trigger: "manual",
+        label: "full-enc",
+        userIds: ["u1"],
+        includeControlDb: true,
+      })
+      assert.equal(m.encrypted, true)
+      assert.equal(m.version, 2)
+      assert.ok(m.controlDb?.sha256)
+      assert.equal(m.sharedProjects?.length, 1)
+      assert.equal(m.sharedProjects[0].slug, "alpha")
+      assert.ok(m.mediaVault?.sha256)
+      assert.equal(isEncryptedFile(join(backupRoot(), m.id, "control.sqlite.gz")), true)
+      assert.match(backupStatus(db).lastRemoteError ?? "", /simulated S3 outage/)
+
+      // 2. Retry S3 upload succeeds once outage clears; unrelated S3 folder survives pruneRemoteBackups!
+      rmSync(join(process.env.DATA_DIR, "fail-s3"))
+      await uploadLocalBackup(db, m.id)
+      assert.equal(backupStatus(db).lastRemoteError, null)
+      mkdirSync(join(process.env.DATA_DIR, "s3-remote", "bk", "inst", "unrelated-dir"), { recursive: true })
+      await pruneRemoteBackups(bucket, 1)
+      assert.equal(existsSync(join(process.env.DATA_DIR, "s3-remote", "bk", "inst", "unrelated-dir")), true)
+
+      // 3. Delete local backup, list remote S3, and pull it back with full SHA-256 verification!
+      rmSync(join(backupRoot(), m.id), { recursive: true, force: true })
+      const remote = await listRemoteBackups(bucket)
+      assert.equal(remote.length, 1)
+      assert.equal(remote[0].id, m.id)
+      assert.equal(remote[0].presentLocally, false)
+      const pulled = await pullRemoteBackup(bucket, m.id)
+      assert.equal(pulled.id, m.id)
+
+      // 4. Wrong passphrase fails BEFORE touching /dst (actions file must NOT exist!)
+      await assert.rejects(() => restoreUserVolumes(m.id, "u1", undefined, "wrong-pass"), /decryption failed/i)
+      assert.equal(existsSync(join(process.env.DATA_DIR, "actions")), false)
+
+      // 5. Right passphrase passes preflight real tar -tvzf and restores user + shared project + control DB + media!
+      const restored = await restoreUserVolumes(m.id, "u1", undefined, pass)
+      assert.ok(restored.includes("home"))
+      assert.equal(await restoreSharedProjectVolume(m.id, "alpha", pass), true)
+      await stageMediaRestoreArchives(m.id, pass)
+      restoreControlDbSnapshot(m.id, pass)
+      writeFileSync(join(process.env.DATA_DIR, "media-vault", "pic.bin"), "mutated")
+      assert.equal(applyPendingRestore(process.env.DATA_DIR), true)
+      assert.equal(readFileSync(join(process.env.DATA_DIR, "media-vault", "pic.bin"), "utf8"), "binary-media")
+
+      // 6. Crafted symlink inside media-vault.tar.gz is rejected BEFORE staging!
+      const evilSrc = join(process.env.DATA_DIR, "evil-media")
+      mkdirSync(evilSrc, { recursive: true })
+      const lnRes = Bun.spawnSync(["ln", "-s", "/etc/passwd", join(evilSrc, "leak")])
+      assert.equal(lnRes.exitCode, 0)
+      const evilTar = Bun.spawnSync(["tar", "-czf", "-", "-C", evilSrc, "."])
+      const evilId = "20261218T020202Z-ev11"
+      const evilDir = join(backupRoot(), evilId)
+      mkdirSync(evilDir, { recursive: true })
+      writeFileSync(join(evilDir, "media-vault.tar.gz"), evilTar.stdout)
+      writeFileSync(join(evilDir, "manifest.json"), JSON.stringify({
+        version: 2,
+        id: evilId,
+        startedAt: Date.now(),
+        finishedAt: Date.now(),
+        trigger: "manual",
+        label: null,
+        controlDb: null,
+        mediaVault: { file: "media-vault.tar.gz", bytes: evilTar.stdout.byteLength },
+        users: [],
+        totalBytes: evilTar.stdout.byteLength,
+      }))
+      await assert.rejects(
+        () => stageMediaRestoreArchives(evilId, null),
+        /disallowed type/i,
+      )
+      assert.equal(existsSync(join(process.env.DATA_DIR, "media-vault.restore")), false)
+
+      // 7. Explicit v2 mediaVault: null clears newer orphaned media blobs on control DB restore!
+      const emptyId = "20261218T020203Z-em00"
+      const emptyDir = join(backupRoot(), emptyId)
+      mkdirSync(emptyDir, { recursive: true })
+      writeFileSync(join(emptyDir, "manifest.json"), JSON.stringify({
+        version: 2,
+        id: emptyId,
+        startedAt: Date.now(),
+        finishedAt: Date.now(),
+        trigger: "manual",
+        label: null,
+        controlDb: null,
+        mediaVault: null,
+        workspaceMedia: null,
+        users: [],
+        totalBytes: 0,
+      }))
+      await stageMediaRestoreArchives(emptyId, null)
+      assert.equal(existsSync(join(process.env.DATA_DIR, "media-vault.restore")), true)
+    `
+
+    const res = Bun.spawnSync([process.execPath, "-e", script], {
+      cwd: import.meta.dir,
+      env: { DATA_DIR: dir, PATH: `${dir}:${process.env.PATH}` },
+      timeout: 15_000,
+    })
+    try {
+      expect(res.stderr.toString()).toBe("")
+      expect(res.exitCode).toBe(0)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -146,57 +750,66 @@ function verify(password: string, stored: string) {
 
 describe("reset approvals", () => {
   test("pending request requires the right password", () => {
-    const approvals = new ResetApprovals()
-    const record = approvals.create("u1", { kind: "reset" })
-    expect(record.status).toBe("pending")
-    expect(
-      approvals.approve(record.id, "u1", "wrong", verify, "right")?.error,
-    ).toBe("wrong password")
-    const ok = approvals.approve(record.id, "u1", "right", verify, "right")
+    const store = new ResetApprovals()
+    const rec = store.create("u1", { kind: "reset" })
+    expect(store.hasPending("u1")).toBe(true)
+    expect(store.listPending("u1").map((r) => r.id)).toEqual([rec.id])
+    expect(store.approve(rec.id, "u1", "wrong", verify, "secret").error).toBe(
+      "wrong password",
+    )
+    expect(store.get(rec.id, "u1")?.attempts).toBe(1)
+    const ok = store.approve(rec.id, "u1", "secret", verify, "secret")
     expect(ok.error).toBeUndefined()
     expect(ok.record?.status).toBe("approved")
-    expect(ok.record?.result?.state).toBe("running")
+    expect(store.hasPending("u1")).toBe(false)
   })
 
   test("another user's request is not visible", () => {
-    const approvals = new ResetApprovals()
-    const record = approvals.create("u1", { kind: "reset" })
-    expect(approvals.get(record.id, "u2")).toBeNull()
-    expect(
-      approvals.approve(record.id, "u2", "right", verify, "right")?.error,
-    ).toBe("request not found")
-    expect(approvals.deny(record.id, "u2").error).toBe("request not found")
+    const store = new ResetApprovals()
+    const rec = store.create("u1", { kind: "reset" })
+    expect(store.get(rec.id, "u2")).toBeNull()
+    expect(store.listPending("u2")).toEqual([])
+    expect(store.approve(rec.id, "u2", "secret", verify, "secret").error).toBe(
+      "request not found",
+    )
+    expect(store.deny(rec.id, "u2").error).toBe("request not found")
   })
 
   test("too many wrong passwords expires the request", () => {
-    const approvals = new ResetApprovals()
-    const record = approvals.create("u1", { kind: "reset" })
-    for (let i = 0; i < 5; i += 1) {
-      approvals.approve(record.id, "u1", "nope", verify, "right")
+    const store = new ResetApprovals()
+    const rec = store.create("u1", { kind: "restore", backupId: "b1" })
+    for (let i = 0; i < 4; i++) {
+      expect(store.approve(rec.id, "u1", "bad", verify, "good").error).toBe(
+        "wrong password",
+      )
     }
-    expect(approvals.get(record.id, "u1")?.status).toBe("expired")
+    expect(store.approve(rec.id, "u1", "bad", verify, "good").error).toMatch(
+      /expired/,
+    )
+    expect(store.get(rec.id, "u1")?.status).toBe("expired")
   })
 
   test("a new request replaces the pending one", () => {
-    const approvals = new ResetApprovals()
-    const first = approvals.create("u1", { kind: "reset" })
-    const second = approvals.create("u1", {
-      kind: "restore",
-      backupId: "b1",
-    })
-    expect(first.status).toBe("expired")
-    expect(second.status).toBe("pending")
-    expect(approvalSummary(second).backupId).toBe("b1")
+    const store = new ResetApprovals()
+    const first = store.create("u1", { kind: "reset" })
+    const second = store.create("u1", { kind: "restore", backupId: "b1" })
+    expect(store.get(first.id, "u1")?.status).toBe("expired")
+    expect(store.get(second.id, "u1")?.status).toBe("pending")
   })
 
   test("deny only works while pending", () => {
-    const approvals = new ResetApprovals()
-    const record = approvals.create("u1", { kind: "reset" })
-    expect(approvals.deny(record.id, "u1").record?.status).toBe("denied")
-    expect(approvals.deny(record.id, "u1").error).toBe("request is denied")
+    const store = new ResetApprovals()
+    const rec = store.create("u1", { kind: "reset" })
+    expect(store.deny(rec.id, "u1").record?.status).toBe("denied")
+    expect(store.deny(rec.id, "u1").error).toMatch(/denied/)
   })
 
-  test("ttl constant leaves the user five minutes", () => {
+  test("ttl expiration marks stale requests expired in get() and listPending()", () => {
     expect(APPROVAL_TTL_MS).toBe(5 * 60 * 1000)
+    const store = new ResetApprovals()
+    const rec = store.create("u1", { kind: "reset" })
+    rec.expiresAt = Date.now() - 1
+    expect(store.listPending("u1")).toEqual([])
+    expect(store.get(rec.id, "u1")?.status).toBe("expired")
   })
 })

@@ -44,17 +44,54 @@ function resultText(result: NonNullable<ApprovalSummary["result"]>) {
   return "Running…"
 }
 
+function formatRemaining(expiresAt: number, now: number) {
+  const sec = Math.max(0, Math.ceil((expiresAt - now) / 1000))
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return m > 0 ? `${m}m ${s}s` : `${s}s`
+}
+
 export function ResetApprovals() {
   const { subscribe } = useEventStream(true)
   const mobile = useMobile()
   const [request, setRequest] = useState<ApprovalSummary | null>(null)
+  const [approvedOpId, setApprovedOpId] = useState<string | null>(null)
   const [password, setPassword] = useState("")
   const [preBackup, setPreBackup] = useState(true)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
   const titleId = useId()
   const [outcome, setOutcome] = useState<string | null>(null)
   const seen = useRef(new Set<string>())
+  const recentResults = useRef(
+    new Map<string, NonNullable<ApprovalSummary["result"]>>(),
+  )
+
+  // Recover any pending approval created before mount or across a page reload.
+  useEffect(() => {
+    let active = true
+    api<{ requests?: ApprovalSummary[] }>("/api/reset-requests")
+      .then((body) => {
+        if (!active) return
+        const pending = body.requests?.[0]
+        if (pending?.id && !seen.current.has(pending.id)) {
+          seen.current.add(pending.id)
+          setRequest(pending)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Live expiry countdown while a pending request dialog is open.
+  useEffect(() => {
+    if (!request || request.status !== "pending") return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [request])
 
   useEffect(() => {
     return subscribe((event) => {
@@ -63,6 +100,7 @@ export function ResetApprovals() {
         if (!summary?.id || seen.current.has(summary.id)) return
         seen.current.add(summary.id)
         setRequest(summary)
+        setApprovedOpId(null)
         setPassword("")
         setError("")
       }
@@ -71,33 +109,67 @@ export function ResetApprovals() {
           | (ApprovalSummary["result"] & { id?: string; kind?: string })
           | undefined
         if (!result?.state) return
+        if (result.id) recentResults.current.set(result.id, result)
         setOutcome(resultText(result))
-        setRequest((current) =>
-          current &&
-          current.status === "approved" &&
-          current.result == null
-            ? { ...current, result }
-            : current,
-        )
+        setRequest((current) => {
+          if (
+            !current ||
+            current.status !== "approved" ||
+            current.result != null
+          )
+            return current
+          if (approvedOpId && result.id && result.id !== approvedOpId)
+            return current
+          return { ...current, result }
+        })
       }
     })
-  }, [subscribe])
+  }, [subscribe, approvedOpId])
 
   async function approve() {
     if (!request) return
     setError("")
     setBusy(true)
     try {
-      await api(
+      const res = await api<{ opId?: string }>(
         `/api/reset-requests/${encodeURIComponent(request.id)}/approve`,
         {
           method: "POST",
           body: JSON.stringify({ password, backup: preBackup }),
         },
       )
+      const opId = res.opId ?? null
+      setApprovedOpId(opId)
+      const earlyResult = opId
+        ? (recentResults.current.get(opId) ?? null)
+        : null
       setRequest((current) =>
-        current ? { ...current, status: "approved" } : current,
+        current
+          ? {
+              ...current,
+              status: "approved",
+              ...(earlyResult ? { result: earlyResult } : {}),
+            }
+          : current,
       )
+      // Fallback check in case a fast-failing op completed before WS subscription caught it.
+      if (opId && !earlyResult) {
+        setTimeout(() => {
+          void api<NonNullable<ApprovalSummary["result"]> & { id?: string }>(
+            `/api/reset-ops/${encodeURIComponent(opId)}`,
+          )
+            .then((op) => {
+              if (op.state === "done" || op.state === "failed") {
+                setRequest((current) =>
+                  current && current.status === "approved" && !current.result
+                    ? { ...current, result: op }
+                    : current,
+                )
+              }
+            })
+            .catch(() => {})
+        }, 2000)
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "approval failed")
     } finally {
@@ -129,11 +201,10 @@ export function ResetApprovals() {
           open
           uiProtected
           onClose={
-            busy
+            busy || !approved
               ? undefined
               : () => {
-                  if (approved) setRequest(null)
-                  else void deny()
+                  setRequest(null)
                 }
           }
           aria-labelledby={titleId}
@@ -144,14 +215,20 @@ export function ResetApprovals() {
               {error ? <Alert severity="error">{error}</Alert> : null}
               <Typography variant="body2">
                 The desktop's agent requests permission to {actionText(request)}
-                . This destroys this desktop's files, packages, browser logins,
-                and memory
-                {request.kind === "restore"
-                  ? " and replaces them with the backup's contents"
+                . This replaces or clears this desktop's files, packages,
+                browser logins, private synced plugin databases, and personal
+                memory
+                {request.kind === "reset"
+                  ? " (media vault files and control-plane thread/cron metadata are also cleared and cannot be recovered from a desktop backup)"
                   : ""}
                 . Enter your account password to allow it — without your
                 password nothing happens.
               </Typography>
+              {!approved ? (
+                <Typography variant="caption" color="textSecondary">
+                  Expires in {formatRemaining(request.expiresAt, now)}.
+                </Typography>
+              ) : null}
               {approved ? (
                 <Alert severity="info">
                   Approved. The desktop is being{" "}

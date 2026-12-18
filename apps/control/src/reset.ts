@@ -1,19 +1,27 @@
-import { rmSync } from "node:fs"
+import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import {
   createBackup,
+  loadBackupConfig,
   restoreControlDbSnapshot,
+  restoreSharedProjectVolume,
   restoreUserVolumes,
+  stageMediaRestoreArchives,
   withRestoreSource,
 } from "./backup"
 import {
   desktopPhase,
+  desktopSharedProjectMounts,
+  desktopVikingEndpoint,
   destroyAllSharedProjectVolumes,
   destroyDesktop,
   destroySharedViking,
   startDesktop,
   stopDesktop,
+  stopSharedViking,
+  withDesktopDestroyed,
+  withDesktopStopped,
 } from "./docker"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
@@ -28,7 +36,9 @@ import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
 import { resolveUserSharedProjectMounts } from "./shared-projects"
+import { invalidateVikingIndexCache } from "./viking-rebuild"
 import { resolveDesktopSharedVikingMode } from "./viking-shared"
+import { reconcileVikingUserKey } from "./viking-user"
 import { deleteUserMedia } from "./workspace-snapshots"
 
 export type ControlOp = {
@@ -41,6 +51,22 @@ export type ControlOp = {
 }
 
 const ops = new Map<string, ControlOp>()
+let controlDbRestoreInFlight = false
+const sharedProjectLocks = new Map<string, Promise<unknown>>()
+
+async function withSharedProjectLock<T>(
+  slug: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = sharedProjectLocks.get(slug) ?? Promise.resolve()
+  const job = prev.catch(() => {}).then(fn)
+  sharedProjectLocks.set(slug, job)
+  try {
+    return await job
+  } finally {
+    if (sharedProjectLocks.get(slug) === job) sharedProjectLocks.delete(slug)
+  }
+}
 
 export function opState(id: string): ControlOp | null {
   return ops.get(id) ?? null
@@ -50,6 +76,7 @@ async function runOp(
   hub: EventHub,
   op: ControlOp,
   runner: () => Promise<string>,
+  notifyUserIds: string[] = [],
 ) {
   try {
     op.detail = await runner()
@@ -58,8 +85,10 @@ async function runOp(
     op.state = "failed"
     op.error = error instanceof Error ? error.message : "operation failed"
   }
-  if (op.userId) {
-    hub.emit(op.userId, { type: "reset.result", properties: { ...op } })
+  const recipients = new Set<string>(notifyUserIds)
+  if (op.userId) recipients.add(op.userId)
+  for (const recipient of recipients) {
+    hub.emit(recipient, { type: "reset.result", properties: { ...op } })
   }
   setTimeout(() => ops.delete(op.id), 60 * 60 * 1000).unref?.()
 }
@@ -93,76 +122,26 @@ export async function resetDesktop(
   }
   const wasRunning = (await desktopPhase(userId)) === "running"
   await destroyUserSandboxes(db, userId)
-  await destroyDesktop(userId)
-  deleteUserMedia(db, userId)
-  deleteUserVault(db, userId)
-  deleteUserPluginDatabases(userId)
-  secretRequests.clear(userId)
-  db.resetDesktopState(userId)
-  db.rotateDesktopTokens(userId, {
-    llmToken: randomToken(),
-    opencodePassword: randomToken(),
-    vikingKey: randomToken(),
+  await withDesktopDestroyed(userId, async (destroy) => {
+    await destroy()
+    invalidateVikingIndexCache(userId)
+    deleteUserMedia(db, userId)
+    deleteUserVault(db, userId)
+    deleteUserPluginDatabases(userId)
+    secretRequests.clear(userId)
+    db.resetDesktopState(userId)
+    db.rotateDesktopTokens(userId, {
+      llmToken: randomToken(),
+      opencodePassword: randomToken(),
+      vikingKey: randomToken(),
+    })
   })
+  let restartNote = ""
   if (wasRunning) {
     const desktop = db.desktop(userId)
     const auth = resolveDesktopProviders(db, userId)
     if (desktop) {
-      await startDesktop(
-        userId,
-        desktop,
-        auth.viking,
-        auth.image,
-        auth.system1,
-        auth.video,
-        auth.model3d,
-        auth.chatKeys,
-        auth.teamOpencodeAuth,
-        resolveDesktopSharedVikingMode(db),
-        resolveUserSharedProjectMounts(db, userId),
-      ).catch(() => {})
-    }
-  }
-  return "desktop reset"
-}
-
-export function startReset(
-  db: Db,
-  hub: EventHub,
-  userId: string,
-  options: { backup: boolean },
-): ControlOp {
-  const op = newOp("reset", userId)
-  void runOp(hub, op, () => resetDesktop(db, userId, options))
-  return op
-}
-
-/** Restore one user's desktop volumes from a backup, restarting if needed. */
-export async function restoreDesktopVolumes(
-  db: Db,
-  userId: string,
-  backupId: string,
-  options: { backup: boolean },
-) {
-  return withRestoreSource(backupId, async () => {
-    if (options.backup) {
-      await createBackup({
-        db,
-        trigger: "manual",
-        label: `pre-restore ${backupId}`,
-        userIds: [userId],
-        includeControlDb: false,
-      })
-    }
-    const wasRunning = (await desktopPhase(userId)) === "running"
-    const restored = await restoreUserVolumes(backupId, userId, async () => {
-      await stopDesktop(userId)
-    })
-    if (restored.length === 0) throw new Error("nothing was restored")
-    if (wasRunning) {
-      const desktop = db.desktop(userId)
-      const auth = resolveDesktopProviders(db, userId)
-      if (desktop) {
+      try {
         await startDesktop(
           userId,
           desktop,
@@ -175,10 +154,102 @@ export async function restoreDesktopVolumes(
           auth.teamOpencodeAuth,
           resolveDesktopSharedVikingMode(db),
           resolveUserSharedProjectMounts(db, userId),
-        ).catch(() => {})
+        )
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "restart failed"
+        restartNote = ` (desktop restart failed: ${msg})`
       }
     }
-    return `restored ${restored.join(", ")}`
+  }
+  return `desktop reset${restartNote}`
+}
+
+export function startReset(
+  db: Db,
+  hub: EventHub,
+  userId: string,
+  options: { backup: boolean },
+  notifyUserId?: string,
+): ControlOp {
+  const op = newOp("reset", userId)
+  void runOp(
+    hub,
+    op,
+    () => resetDesktop(db, userId, options),
+    notifyUserId ? [notifyUserId] : [],
+  )
+  return op
+}
+
+/** Restore one user's desktop volumes from a backup, restarting if needed. */
+export async function restoreDesktopVolumes(
+  db: Db,
+  userId: string,
+  backupId: string,
+  options: { backup: boolean; passphrase?: string | null },
+) {
+  return withRestoreSource(backupId, async () => {
+    if (options.backup) {
+      await createBackup({
+        db,
+        trigger: "manual",
+        label: `pre-restore ${backupId}`,
+        userIds: [userId],
+        includeControlDb: false,
+      })
+    }
+    const passphrase =
+      options.passphrase ?? loadBackupConfig(db).encryptionPassphrase ?? null
+    const wasRunning = (await desktopPhase(userId)) === "running"
+    // Hold the desktop lifecycle lock across stop + extraction + plugin-db swap
+    // so no concurrent startDesktop can boot containers mid-extraction.
+    const restored = await withDesktopStopped(userId, (stop) =>
+      restoreUserVolumes(backupId, userId, stop, passphrase),
+    )
+    if (restored.length === 0) throw new Error("nothing was restored")
+    invalidateVikingIndexCache(userId)
+    let restartNote = ""
+    if (wasRunning) {
+      const desktop = db.desktop(userId)
+      const auth = resolveDesktopProviders(db, userId)
+      if (desktop) {
+        try {
+          await startDesktop(
+            userId,
+            desktop,
+            auth.viking,
+            auth.image,
+            auth.system1,
+            auth.video,
+            auth.model3d,
+            auth.chatKeys,
+            auth.teamOpencodeAuth,
+            resolveDesktopSharedVikingMode(db),
+            resolveUserSharedProjectMounts(db, userId),
+          )
+          // If personal OpenViking was restored after a desktop reset rotated
+          // vikingKey, re-seed the desktop/agent user key so OpenCode doesn't 401.
+          if (restored.includes("vikingData")) {
+            const vkBase = await desktopVikingEndpoint(userId).catch(() => null)
+            if (vkBase) {
+              await reconcileVikingUserKey(vkBase, desktop.vikingKey).catch(
+                (err) => {
+                  const msg =
+                    err instanceof Error
+                      ? err.message
+                      : "viking key sync failed"
+                  restartNote += ` (OpenViking key sync warning: ${msg})`
+                },
+              )
+            }
+          }
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "restart failed"
+          restartNote = ` (desktop restart failed: ${msg})`
+        }
+      }
+    }
+    return `restored ${restored.join(", ")}${restartNote}`
   })
 }
 
@@ -188,7 +259,8 @@ export function startRestoreBatch(
   hub: EventHub,
   userIds: string[],
   backupId: string,
-  options: { backup: boolean },
+  options: { backup: boolean; passphrase?: string | null },
+  notifyUserId?: string,
 ) {
   const batch = Array.from(new Set(userIds), (userId) => ({
     userId,
@@ -196,8 +268,11 @@ export function startRestoreBatch(
   }))
   void withRestoreSource(backupId, async () => {
     for (const { userId, op } of batch) {
-      await runOp(hub, op, () =>
-        restoreDesktopVolumes(db, userId, backupId, options),
+      await runOp(
+        hub,
+        op,
+        () => restoreDesktopVolumes(db, userId, backupId, options),
+        notifyUserId ? [notifyUserId] : [],
       )
     }
   })
@@ -209,23 +284,115 @@ export function startRestore(
   hub: EventHub,
   userId: string,
   backupId: string,
-  options: { backup: boolean },
+  options: { backup: boolean; passphrase?: string | null },
+  notifyUserId?: string,
 ): ControlOp {
   const op = newOp("restore", userId)
+  void runOp(
+    hub,
+    op,
+    () => restoreDesktopVolumes(db, userId, backupId, options),
+    notifyUserId ? [notifyUserId] : [],
+  )
+  return op
+}
+
+export function startSharedProjectRestore(
+  db: Db,
+  hub: EventHub,
+  adminUserId: string,
+  backupId: string,
+  slug: string,
+  options?: { passphrase?: string | null },
+): ControlOp {
+  const op = newOp("restore", adminUserId)
   void runOp(hub, op, () =>
-    restoreDesktopVolumes(db, userId, backupId, options),
+    withSharedProjectLock(slug, () =>
+      withRestoreSource(backupId, async () => {
+        const passphrase =
+          options?.passphrase ??
+          loadBackupConfig(db).encryptionPassphrase ??
+          null
+        const targetVol = `ob-proj-${slug}`
+        const stoppedUsers: string[] = []
+        let restored = false
+        const restartErrors: string[] = []
+        try {
+          restored = await restoreSharedProjectVolume(
+            backupId,
+            slug,
+            passphrase,
+            async () => {
+              // Stop any running desktops that currently mount this shared project
+              // so the volume is never wiped/extracted underneath live writes.
+              for (const userId of db.desktopUserIds()) {
+                if ((await desktopPhase(userId)) !== "running") continue
+                const mounts =
+                  (await desktopSharedProjectMounts(userId).catch(
+                    () => null,
+                  )) ?? resolveUserSharedProjectMounts(db, userId)
+                if (mounts.some((m) => m.volume === targetVol)) {
+                  await stopDesktop(userId)
+                  stoppedUsers.push(userId)
+                }
+              }
+            },
+          )
+        } finally {
+          // Always restart any desktops we stopped, even if stopping another user
+          // or extracting the volume threw, without masking the primary error.
+          for (const userId of stoppedUsers) {
+            const desktop = db.desktop(userId)
+            if (!desktop) continue
+            const auth = resolveDesktopProviders(db, userId)
+            try {
+              await startDesktop(
+                userId,
+                desktop,
+                auth.viking,
+                auth.image,
+                auth.system1,
+                auth.video,
+                auth.model3d,
+                auth.chatKeys,
+                auth.teamOpencodeAuth,
+                resolveDesktopSharedVikingMode(db),
+                resolveUserSharedProjectMounts(db, userId),
+              )
+            } catch (err) {
+              restartErrors.push(
+                `${userId}: ${err instanceof Error ? err.message : "restart failed"}`,
+              )
+            }
+          }
+        }
+        if (!restored) {
+          throw new Error(`backup ${backupId} has no shared project '${slug}'`)
+        }
+        return restartErrors.length
+          ? `restored shared project ${slug} (restart warnings: ${restartErrors.join("; ")})`
+          : `restored shared project ${slug}`
+      }),
+    ),
   )
   return op
 }
 
 /**
- * Wipe the whole control plane: destroy every desktop, delete the sqlite
- * database, and exit. Compose restarts the container, which re-seeds the
- * default admin. Backups under /data/backups are kept.
+ * Wipe the whole control plane: destroy every desktop & sandbox, delete the
+ * sqlite database, and exit. Compose restarts the container, which re-seeds
+ * the default admin. Backups under /data/backups are kept.
  */
 export async function factoryResetControl(db: Db): Promise<string> {
   const errors: string[] = []
   for (const userId of db.desktopUserIds()) {
+    try {
+      await destroyUserSandboxes(db, userId)
+    } catch (error) {
+      errors.push(
+        error instanceof Error ? error.message : "sandbox destroy failed",
+      )
+    }
     try {
       await destroyDesktop(userId)
     } catch (error) {
@@ -249,11 +416,17 @@ export async function factoryResetControl(db: Db): Promise<string> {
     )
   }
   db.close()
+  invalidateVikingIndexCache()
   deleteAllPluginDatabases()
   secretRequests.clear()
   protectedVault.clear()
   rmSync(join(dataDir, "workspace-media"), { force: true, recursive: true })
+  rmSync(join(dataDir, "workspace-media.restore"), {
+    force: true,
+    recursive: true,
+  })
   rmSync(VAULT_DIR, { force: true, recursive: true })
+  rmSync(join(dataDir, "media-vault.restore"), { force: true, recursive: true })
   for (const name of [
     "open-bot.sqlite",
     "open-bot.sqlite-wal",
@@ -300,15 +473,55 @@ export function startFactoryReset(
 
 /** Restore the control database from a backup; takes effect on next boot. */
 export function startControlDbRestore(
+  db: Db,
   hub: EventHub,
   adminUserId: string,
   backupId: string,
+  options?: { passphrase?: string | null },
 ): ControlOp {
   const op = newOp("restore", adminUserId)
   void runOp(hub, op, async () => {
-    restoreControlDbSnapshot(backupId)
-    setTimeout(() => process.exit(0), 1500)
-    return "control database staged; control plane restarts now"
+    if (
+      controlDbRestoreInFlight ||
+      existsSync(join(dataDir, "open-bot.sqlite.restore"))
+    ) {
+      throw new Error("Control restore already pending")
+    }
+    controlDbRestoreInFlight = true
+    try {
+      return await withRestoreSource(backupId, async () => {
+        const passphrase =
+          options?.passphrase ??
+          loadBackupConfig(db).encryptionPassphrase ??
+          null
+        await stageMediaRestoreArchives(backupId, passphrase)
+        try {
+          restoreControlDbSnapshot(backupId, passphrase)
+        } catch (error) {
+          rmSync(join(dataDir, "media-vault.restore"), {
+            recursive: true,
+            force: true,
+          })
+          rmSync(join(dataDir, "workspace-media.restore"), {
+            recursive: true,
+            force: true,
+          })
+          throw error
+        }
+        // Stop running desktops and shared Viking before restarting so live
+        // containers never keep stale tokens/mounts across the DB swap.
+        for (const userId of db.desktopUserIds()) {
+          if ((await desktopPhase(userId)) === "running") {
+            await stopDesktop(userId).catch(() => {})
+          }
+        }
+        await stopSharedViking().catch(() => {})
+        setTimeout(() => process.exit(0), 1500)
+        return "control database staged; control plane restarts now"
+      })
+    } finally {
+      controlDbRestoreInFlight = false
+    }
   })
   return op
 }

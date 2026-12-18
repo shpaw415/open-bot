@@ -9,14 +9,18 @@ import {
   backupStatus,
   deleteBackup,
   listBackups,
+  listRemoteBackups,
   loadBackupConfig,
   parseBackupConfig,
   publicBackupConfig,
+  pullRemoteBackup,
   readManifest,
   runState,
+  sanitizeBackupLabel,
   saveBackupConfig,
   startBackup,
   testBucket,
+  uploadLocalBackup,
 } from "./backup"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
@@ -28,6 +32,7 @@ import {
   startReset,
   startRestore,
   startRestoreBatch,
+  startSharedProjectRestore,
 } from "./reset"
 import {
   type ApprovalAction,
@@ -40,6 +45,58 @@ export type BackupScope = "agent" | "user" | "admin"
 export type BackupApiContext = {
   actor: User
   scope: BackupScope
+  /** Expected browser Origin for cookie-authenticated CSRF checks. */
+  origin?: string | null
+}
+
+// Per-user sliding-window rate limits (in-memory, bounded).
+const USER_BACKUP_WINDOW_MS = 15 * 60 * 1000
+const USER_BACKUP_MAX = 3
+const PASSWORD_FAIL_WINDOW_MS = 15 * 60 * 1000
+const PASSWORD_FAIL_MAX = 5
+
+const userBackupHits = new Map<string, number[]>()
+const passwordFailHits = new Map<string, number[]>()
+
+function pruneHits(list: number[], windowMs: number, now: number): number[] {
+  const cutoff = now - windowMs
+  return list.filter((ts) => ts > cutoff)
+}
+
+function checkRateLimit(
+  store: Map<string, number[]>,
+  key: string,
+  max: number,
+  windowMs: number,
+  record = true,
+): boolean {
+  const now = Date.now()
+  const recent = pruneHits(store.get(key) ?? [], windowMs, now)
+  if (recent.length >= max) {
+    store.set(key, recent)
+    return false
+  }
+  if (record) {
+    recent.push(now)
+    store.set(key, recent)
+  }
+  return true
+}
+
+function recordRateHit(
+  store: Map<string, number[]>,
+  key: string,
+  windowMs: number,
+) {
+  const now = Date.now()
+  const recent = pruneHits(store.get(key) ?? [], windowMs, now)
+  recent.push(now)
+  store.set(key, recent)
+}
+
+export function resetBackupApiRateLimitsForTest() {
+  userBackupHits.clear()
+  passwordFailHits.clear()
 }
 
 function json(body: unknown, status = 200) {
@@ -50,6 +107,51 @@ async function readJson(req: Request) {
   return (await req.json().catch(() => ({}))) as Record<string, unknown>
 }
 
+export function csrfErrorForCookieMutation(
+  req: Request,
+  url: URL,
+  expectedOrigin?: string | null,
+): string | null {
+  const method = req.method.toUpperCase()
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null
+  const fetchSite = req.headers.get("sec-fetch-site")?.toLowerCase()
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    return "cross-origin request blocked"
+  }
+  const targetOrigin = expectedOrigin || url.origin
+  const origin = req.headers.get("origin")
+  const referer = req.headers.get("referer")
+  if (origin) {
+    if (origin !== targetOrigin) return "origin mismatch"
+  } else if (referer) {
+    try {
+      if (new URL(referer).origin !== targetOrigin) return "referer mismatch"
+    } catch {
+      return "invalid referer"
+    }
+  } else if (fetchSite !== "same-origin") {
+    return "missing same-origin header"
+  }
+  if (method === "POST" || method === "PUT") {
+    const ct = req.headers
+      .get("content-type")
+      ?.split(";")[0]
+      ?.trim()
+      .toLowerCase()
+    if (ct && ct !== "application/json") {
+      return "content-type must be application/json"
+    }
+  }
+  return null
+}
+
+function userEntryBytes(entry: BackupManifest["users"][number]): number {
+  let total = 0
+  for (const v of entry.volumes) total += v.bytes
+  for (const p of entry.pluginDbs ?? []) total += p.bytes
+  return total
+}
+
 function summaryForUser(
   actorId: string,
   scope: BackupScope,
@@ -58,13 +160,49 @@ function summaryForUser(
   if (scope === "admin") return all
   return all.flatMap((item) => {
     const users = item.users.filter((u) => u.userId === actorId)
-    return users.length ? [{ ...item, users }] : []
+    if (!users.length) return []
+    const manifest = readManifest(item.id)
+    const entry = manifest?.users.find((u) => u.userId === actorId)
+    const isSingleUserOwn =
+      !item.hasControlDb && item.users.length === 1 && users.length === 1
+    return [
+      {
+        id: item.id,
+        startedAt: item.startedAt,
+        finishedAt: item.finishedAt,
+        trigger: item.trigger,
+        label: isSingleUserOwn ? item.label : null,
+        totalBytes: entry ? userEntryBytes(entry) : 0,
+        ...(item.encrypted ? { encrypted: true } : {}),
+        hasControlDb: false,
+        users,
+      },
+    ]
   })
 }
 
-function ownManifest(manifest: BackupManifest, actorId: string) {
-  const { sharedPluginDbs: _, ...rest } = manifest
-  return { ...rest, users: rest.users.filter((u) => u.userId === actorId) }
+function ownManifest(
+  manifest: BackupManifest,
+  actorId: string,
+): BackupManifest {
+  const users = manifest.users.filter((u) => u.userId === actorId)
+  const isSingleUserOwn =
+    manifest.controlDb == null &&
+    manifest.users.length === 1 &&
+    users.length === 1
+  const totalBytes = users.reduce((sum, u) => sum + userEntryBytes(u), 0)
+  return {
+    version: manifest.version,
+    id: manifest.id,
+    startedAt: manifest.startedAt,
+    finishedAt: manifest.finishedAt,
+    trigger: manifest.trigger,
+    label: isSingleUserOwn ? manifest.label : null,
+    ...(manifest.encrypted ? { encrypted: true } : {}),
+    controlDb: null,
+    users,
+    totalBytes,
+  }
 }
 
 function scopedRun(
@@ -74,10 +212,14 @@ function scopedRun(
 ): BackupRunState | null {
   if (scope === "admin") return state
   if (!state.userIds.includes(actorId)) return null
+  const isSingleUserOwn = !state.includeControlDb && state.userIds.length === 1
   return {
-    ...state,
+    id: state.id,
+    state: state.state,
+    error: isSingleUserOwn ? state.error : state.error ? "backup failed" : null,
+    manifest: state.manifest ? ownManifest(state.manifest, actorId) : null,
     userIds: [actorId],
-    manifest: state.manifest && ownManifest(state.manifest, actorId),
+    includeControlDb: false,
   }
 }
 
@@ -111,6 +253,16 @@ export async function handleBackupApi(
   const path = url.pathname
   const method = req.method
 
+  if (actor.disabled) {
+    return json({ error: "account disabled" }, 403)
+  }
+
+  // Enforce same-origin CSRF checks on all cookie-authenticated mutations.
+  if (scope !== "agent") {
+    const csrfError = csrfErrorForCookieMutation(req, url, ctx.origin)
+    if (csrfError) return json({ error: csrfError }, 403)
+  }
+
   // --- config (admin) ---
   if (path === "/api/backup/config" && method === "GET") {
     if (scope !== "admin") return json({ error: "admin only" }, 403)
@@ -124,40 +276,124 @@ export async function handleBackupApi(
   }
   if (path === "/api/backup/config" && method === "PUT") {
     if (scope !== "admin") return json({ error: "admin only" }, 403)
-    return (async () => {
-      const body = await readJson(req)
-      const parsed = parseBackupConfig(body.config ?? body)
-      if (parsed.error || !parsed.value)
-        return json({ error: parsed.error }, 400)
-      saveBackupConfig(db, parsed.value)
-      return json({ config: publicBackupConfig(parsed.value) })
-    })()
+    const body = await readJson(req)
+    const existing = loadBackupConfig(db)
+    const parsed = parseBackupConfig(body.config ?? body, existing)
+    if (parsed.error || !parsed.value) return json({ error: parsed.error }, 400)
+    saveBackupConfig(db, parsed.value)
+    const nextRaw = db.getSetting(BACKUP_NEXT_RUN_KEY)
+    return json({
+      config: publicBackupConfig(parsed.value),
+      nextRunAt:
+        parsed.value.enabled && parsed.value.schedule
+          ? Number(nextRaw) || null
+          : null,
+    })
   }
   if (path === "/api/backup/config/test" && method === "POST") {
     if (scope !== "admin") return json({ error: "admin only" }, 403)
-    return (async () => {
-      const body = await readJson(req)
-      const parsed = parseBackupConfig({ bucket: body.bucket ?? body })
-      if (parsed.error || !parsed.value?.bucket)
-        return json({ error: parsed.error ?? "bucket config missing" }, 400)
-      const error = await testBucket(parsed.value.bucket)
-      return json({ ok: error === null, error })
-    })()
+    const body = await readJson(req)
+    const existing = loadBackupConfig(db)
+    const parsed = parseBackupConfig({ bucket: body.bucket ?? body }, existing)
+    if (parsed.error || !parsed.value?.bucket)
+      return json({ error: parsed.error ?? "bucket config missing" }, 400)
+    const error = await testBucket(parsed.value.bucket)
+    return json({ ok: error === null, error })
+  }
+
+  // --- remote bucket listing & pull (admin, two-way DR) ---
+  if (path === "/api/backup/remote" && method === "GET") {
+    if (scope !== "admin") return json({ error: "admin only" }, 403)
+    const config = loadBackupConfig(db)
+    if (!config.bucket)
+      return json({ error: "no remote bucket configured" }, 400)
+    try {
+      const backups = await listRemoteBackups(config.bucket)
+      return json({ backups })
+    } catch (error) {
+      return json(
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "failed to list remote backups",
+        },
+        502,
+      )
+    }
+  }
+  const remotePullMatch = path.match(/^\/api\/backup\/remote\/([^/]+)\/pull$/)
+  if (remotePullMatch && method === "POST") {
+    if (scope !== "admin") return json({ error: "admin only" }, 403)
+    const id = decodeURIComponent(remotePullMatch[1] ?? "")
+    if (!backupIdOk(id)) return json({ error: "invalid backup id" }, 400)
+    const config = loadBackupConfig(db)
+    if (!config.bucket)
+      return json({ error: "no remote bucket configured" }, 400)
+    try {
+      const manifest = await pullRemoteBackup(config.bucket, id)
+      return json({ ok: true, manifest })
+    } catch (error) {
+      return json(
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "failed to pull remote backup",
+        },
+        502,
+      )
+    }
+  }
+
+  // --- retry upload of a local backup to S3 (admin) ---
+  const uploadMatch = path.match(/^\/api\/backup\/([^/]+)\/upload$/)
+  if (uploadMatch && method === "POST") {
+    if (scope !== "admin") return json({ error: "admin only" }, 403)
+    const id = decodeURIComponent(uploadMatch[1] ?? "")
+    if (!backupIdOk(id)) return json({ error: "not found" }, 404)
+    try {
+      const manifest = await uploadLocalBackup(db, id)
+      return json({ ok: true, id: manifest.id })
+    } catch (error) {
+      return json(
+        { error: error instanceof Error ? error.message : "upload failed" },
+        502,
+      )
+    }
   }
 
   // --- list & detail ---
   if (path === "/api/backup" && method === "GET") {
     const config = loadBackupConfig(db)
+    const status = backupStatus(db)
+    const nextRaw = db.getSetting(BACKUP_NEXT_RUN_KEY)
     return json({
-      status: backupStatus(db),
+      status:
+        scope === "admin"
+          ? status
+          : { running: status.running, lastRunAt: null, lastError: null },
       backups: summaryForUser(actor.id, scope),
       config:
         scope === "admin"
           ? publicBackupConfig(config)
           : { enabled: config.enabled },
+      ...(scope === "admin"
+        ? {
+            nextRunAt:
+              config.enabled && config.schedule
+                ? Number(nextRaw) || null
+                : null,
+          }
+        : {}),
     })
   }
-  const backupIdMatch = path.match(/^\/api\/backup\/([^/]+)$/)
+  const rawBackupIdMatch = path.match(/^\/api\/backup\/([^/]+)$/)
+  const backupIdMatch =
+    rawBackupIdMatch &&
+    !["config", "run", "remote"].includes(rawBackupIdMatch[1] ?? "")
+      ? rawBackupIdMatch
+      : null
   if (backupIdMatch && method === "GET") {
     const id = decodeURIComponent(backupIdMatch[1] ?? "")
     if (!backupIdOk(id)) return json({ error: "not found" }, 404)
@@ -183,18 +419,35 @@ export async function handleBackupApi(
   if (path === "/api/backup/run" && method === "POST") {
     if (backupInFlight())
       return json({ error: "a backup is already running" }, 409)
-    return (async () => {
-      const body = await readJson(req)
-      const full = scope === "admin" && Boolean(body.full)
-      const state = startBackup({
-        db,
-        trigger: "manual",
-        label: body.label ? String(body.label).slice(0, 80) : null,
-        userIds: full ? db.desktopUserIds() : [actor.id],
-        includeControlDb: full,
-      })
-      return json({ id: state.id, state: state.state }, 202)
-    })()
+    const body = await readJson(req)
+    // Re-check after awaiting body to eliminate concurrent 202 race.
+    if (backupInFlight())
+      return json({ error: "a backup is already running" }, 409)
+    if (scope !== "admin") {
+      if (
+        !checkRateLimit(
+          userBackupHits,
+          actor.id,
+          USER_BACKUP_MAX,
+          USER_BACKUP_WINDOW_MS,
+          true,
+        )
+      ) {
+        return json(
+          { error: "too many backups requested; try again in a few minutes" },
+          429,
+        )
+      }
+    }
+    const full = scope === "admin" && Boolean(body.full)
+    const state = startBackup({
+      db,
+      trigger: "manual",
+      label: sanitizeBackupLabel(body.label),
+      userIds: full ? db.desktopUserIds() : [actor.id],
+      includeControlDb: full,
+    })
+    return json({ id: state.id, state: state.state }, 202)
   }
 
   // --- delete (admin) ---
@@ -222,66 +475,121 @@ export async function handleBackupApi(
         { error: "agents restore through the approval flow (reset-requests)" },
         403,
       )
-    return (async () => {
-      const body = await readJson(req)
-      const backupId = decodeURIComponent(restoreMatch[1] ?? "")
-      if (!backupIdOk(backupId)) return json({ error: "backup not found" }, 404)
-      const manifest = readManifest(backupId)
-      if (!manifest) return json({ error: "backup not found" }, 404)
-      const options = { backup: body.backup !== false }
-      const opIds: string[] = []
-      if (scope === "admin") {
-        if (body.controlDb) {
-          if (!Array.isArray(body.userIds) || body.userIds.length)
-            return json(
-              {
-                error:
-                  "Restore desktops separately before the control database. Specify userIds: [] for the database alone.",
-              },
-              400,
-            )
-          if (!manifest.controlDb)
-            return json({ error: "backup has no control database" }, 400)
-          opIds.push(startControlDbRestore(hub, actor.id, backupId).id)
-        }
-        const requested = Array.isArray(body.userIds)
-          ? (body.userIds as unknown[]).map(String)
-          : manifest.users.map((user) => user.userId)
-        const targets = requested.filter((userId) =>
-          manifest.users.some((user) => user.userId === userId),
+    const body = await readJson(req)
+    const backupId = decodeURIComponent(restoreMatch[1] ?? "")
+    if (!backupIdOk(backupId)) return json({ error: "backup not found" }, 404)
+    const manifest = readManifest(backupId)
+    if (!manifest) return json({ error: "backup not found" }, 404)
+    const passphrase =
+      typeof body.passphrase === "string" && body.passphrase.trim()
+        ? body.passphrase.trim()
+        : undefined
+    const options = { backup: body.backup !== false, passphrase }
+    const opIds: string[] = []
+    if (scope === "admin") {
+      if (body.controlDb) {
+        if (
+          !Array.isArray(body.userIds) ||
+          body.userIds.length ||
+          (typeof body.sharedProjectSlug === "string" &&
+            body.sharedProjectSlug.trim())
         )
-        opIds.push(...startRestoreBatch(db, hub, targets, backupId, options))
-      } else {
-        if (!manifest.users.some((user) => user.userId === actor.id))
-          return json({ error: "backup has no volumes for this user" }, 404)
-        opIds.push(startRestore(db, hub, actor.id, backupId, options).id)
+          return json(
+            {
+              error:
+                "Restore desktops and shared projects separately before the control database. Specify userIds: [] for the database alone.",
+            },
+            400,
+          )
+        if (!manifest.controlDb)
+          return json({ error: "backup has no control database" }, 400)
+        if (String(body.confirm ?? "") !== "RESTORE") {
+          return json(
+            { error: "type RESTORE to confirm database restore" },
+            400,
+          )
+        }
+        if (
+          !checkRateLimit(
+            passwordFailHits,
+            actor.id,
+            PASSWORD_FAIL_MAX,
+            PASSWORD_FAIL_WINDOW_MS,
+            false,
+          )
+        ) {
+          return json(
+            { error: "too many failed password attempts; try again later" },
+            429,
+          )
+        }
+        const stored = db.userById(actor.id)?.passwordHash
+        if (!stored || !verifyPassword(String(body.password ?? ""), stored)) {
+          recordRateHit(passwordFailHits, actor.id, PASSWORD_FAIL_WINDOW_MS)
+          return json({ error: "wrong password" }, 400)
+        }
+        opIds.push(
+          startControlDbRestore(db, hub, actor.id, backupId, { passphrase }).id,
+        )
       }
-      if (opIds.length === 0) return json({ error: "nothing to restore" }, 400)
-      return json({ opIds }, 202)
-    })()
+      if (
+        typeof body.sharedProjectSlug === "string" &&
+        body.sharedProjectSlug.trim()
+      ) {
+        const slug = body.sharedProjectSlug.trim()
+        if (!manifest.sharedProjects?.some((p) => p.slug === slug)) {
+          return json({ error: `backup has no shared project '${slug}'` }, 404)
+        }
+        opIds.push(
+          startSharedProjectRestore(db, hub, actor.id, backupId, slug, {
+            passphrase,
+          }).id,
+        )
+      }
+      const requested = Array.isArray(body.userIds)
+        ? (body.userIds as unknown[]).map(String)
+        : body.controlDb || body.sharedProjectSlug
+          ? []
+          : manifest.users.map((user) => user.userId)
+      const targets = requested.filter((userId) =>
+        manifest.users.some((user) => user.userId === userId),
+      )
+      opIds.push(
+        ...startRestoreBatch(db, hub, targets, backupId, options, actor.id),
+      )
+    } else {
+      if (!manifest.users.some((user) => user.userId === actor.id))
+        return json({ error: "backup has no volumes for this user" }, 404)
+      opIds.push(startRestore(db, hub, actor.id, backupId, options).id)
+    }
+    if (opIds.length === 0) return json({ error: "nothing to restore" }, 400)
+    return json({ opIds }, 202)
   }
 
-  // --- approval flow (agent creates) ---
+  // --- approval flow (agent creates, dashboard lists/approves/denies) ---
+  if (path === "/api/reset-requests" && method === "GET") {
+    return json({
+      requests: approvals.listPending(actor.id).map(approvalSummary),
+    })
+  }
   if (path === "/api/reset-requests" && method === "POST") {
     if (scope !== "agent")
       return json({ error: "approval requests are agent-only" }, 403)
-    return (async () => {
-      const body = await readJson(req)
-      const parsed = parseAction(body)
-      if (parsed.error || !parsed.action)
-        return json({ error: parsed.error }, 400)
-      if (parsed.action.kind === "restore") {
-        const manifest = readManifest(parsed.action.backupId)
-        if (!manifest || !manifest.users.some((u) => u.userId === actor.id))
-          return json({ error: "backup not found for this desktop" }, 404)
-      }
-      const record = approvals.create(actor.id, parsed.action)
-      hub.emit(actor.id, {
-        type: "reset.request",
-        properties: approvalSummary(record),
-      })
-      return json(approvalSummary(record), 201)
-    })()
+    const body = await readJson(req)
+    const parsed = parseAction(body)
+    if (parsed.error || !parsed.action)
+      return json({ error: parsed.error }, 400)
+    if (parsed.action.kind === "restore") {
+      const manifest = readManifest(parsed.action.backupId)
+      if (!manifest || !manifest.users.some((u) => u.userId === actor.id))
+        return json({ error: "backup not found for this desktop" }, 404)
+    }
+    const record = approvals.create(actor.id, parsed.action)
+    hub.emit(actor.id, {
+      type: "reset.request",
+      properties: approvalSummary(record),
+    })
+    return json(approvalSummary(record), 201)
   }
 
   const requestMatch = path.match(/^\/api\/reset-requests\/([^/]+)$/)
@@ -298,37 +606,57 @@ export async function handleBackupApi(
   if (approveMatch && method === "POST") {
     if (scope === "agent")
       return json({ error: "agents cannot approve their own requests" }, 403)
-    return (async () => {
-      const body = await readJson(req)
-      const id = decodeURIComponent(approveMatch[1] ?? "")
-      const outcome = approvals.approve(
-        id,
+    if (
+      !checkRateLimit(
+        passwordFailHits,
         actor.id,
-        String(body.password ?? ""),
-        verifyPassword,
-        db.userById(actor.id)?.passwordHash ?? null,
+        PASSWORD_FAIL_MAX,
+        PASSWORD_FAIL_WINDOW_MS,
+        false,
       )
-      if (outcome.error || !outcome.record)
-        return json({ error: outcome.error }, 400)
-      const action = outcome.record.action
-      const options = { backup: body.backup !== false }
-      const op =
-        action.kind === "restore"
-          ? startRestore(db, hub, actor.id, action.backupId, options)
-          : startReset(db, hub, actor.id, options)
-      const poll = setInterval(() => {
-        const state = opState(op.id)
-        if (!state || state.state === "running") return
+    ) {
+      return json(
+        { error: "too many failed password attempts; try again later" },
+        429,
+      )
+    }
+    const body = await readJson(req)
+    const id = decodeURIComponent(approveMatch[1] ?? "")
+    const outcome = approvals.approve(
+      id,
+      actor.id,
+      String(body.password ?? ""),
+      verifyPassword,
+      db.userById(actor.id)?.passwordHash ?? null,
+    )
+    if (outcome.error || !outcome.record) {
+      if (outcome.error?.includes("wrong password")) {
+        recordRateHit(passwordFailHits, actor.id, PASSWORD_FAIL_WINDOW_MS)
+      }
+      return json({ error: outcome.error }, 400)
+    }
+    const action = outcome.record.action
+    const options = { backup: body.backup !== false }
+    const op =
+      action.kind === "restore"
+        ? startRestore(db, hub, actor.id, action.backupId, options)
+        : startReset(db, hub, actor.id, options)
+    const poll = setInterval(() => {
+      const state = opState(op.id)
+      if (!state) {
         clearInterval(poll)
-        approvals.setResult(id, {
-          state: state.state,
-          error: state.error,
-          detail: state.detail,
-        })
-      }, 1000)
-      poll.unref?.()
-      return json({ ok: true, opId: op.id })
-    })()
+        return
+      }
+      if (state.state === "running") return
+      clearInterval(poll)
+      approvals.setResult(id, {
+        state: state.state,
+        error: state.error,
+        detail: state.detail,
+      })
+    }, 1000)
+    poll.unref?.()
+    return json({ ok: true, opId: op.id })
   }
 
   const denyMatch = path.match(/^\/api\/reset-requests\/([^/]+)\/deny$/)
@@ -358,30 +686,42 @@ export async function handleBackupApi(
   if (path === "/api/desktop/reset" && method === "POST") {
     if (scope === "agent")
       return json({ error: "agents reset through the approval flow" }, 403)
-    return (async () => {
-      const body = await readJson(req)
-      const op = startReset(db, hub, actor.id, {
-        backup: body.backup !== false,
-      })
-      return json({ opId: op.id }, 202)
-    })()
+    const body = await readJson(req)
+    const op = startReset(db, hub, actor.id, {
+      backup: body.backup !== false,
+    })
+    return json({ opId: op.id }, 202)
   }
 
   // --- control-plane factory reset (admin) ---
   if (path === "/api/factory-reset" && method === "POST") {
     if (scope !== "admin") return json({ error: "admin only" }, 403)
-    return (async () => {
-      const body = await readJson(req)
-      if (String(body.confirm ?? "") !== "RESET")
-        return json({ error: "type RESET to confirm" }, 400)
-      const stored = db.userById(actor.id)?.passwordHash
-      if (!stored || !verifyPassword(String(body.password ?? ""), stored))
-        return json({ error: "wrong password" }, 400)
-      const op = startFactoryReset(db, hub, actor.id, {
-        backup: body.backup !== false,
-      })
-      return json({ opId: op.id }, 202)
-    })()
+    const body = await readJson(req)
+    if (String(body.confirm ?? "") !== "RESET")
+      return json({ error: "type RESET to confirm" }, 400)
+    if (
+      !checkRateLimit(
+        passwordFailHits,
+        actor.id,
+        PASSWORD_FAIL_MAX,
+        PASSWORD_FAIL_WINDOW_MS,
+        false,
+      )
+    ) {
+      return json(
+        { error: "too many failed password attempts; try again later" },
+        429,
+      )
+    }
+    const stored = db.userById(actor.id)?.passwordHash
+    if (!stored || !verifyPassword(String(body.password ?? ""), stored)) {
+      recordRateHit(passwordFailHits, actor.id, PASSWORD_FAIL_WINDOW_MS)
+      return json({ error: "wrong password" }, 400)
+    }
+    const op = startFactoryReset(db, hub, actor.id, {
+      backup: body.backup !== false,
+    })
+    return json({ opId: op.id }, 202)
   }
 
   if (path.startsWith("/api/backup") || path.startsWith("/api/reset-")) {

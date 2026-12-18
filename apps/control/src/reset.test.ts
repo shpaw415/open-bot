@@ -92,3 +92,18 @@ test("failed volume inspection aborts the requested backup before mutation", () 
     assert.deepEqual(pruneLocalBackups(0),[source])
   `)
 })
+
+test("overlapping control DB restore fails fast without wiping already-staged media", () => {
+  fixture(`
+    import { mkdirSync, writeFileSync } from "node:fs"
+    import { startControlDbRestore, opState } from "./reset.ts"
+    writeFileSync(dir + "/open-bot.sqlite.restore", "already-staged")
+    mkdirSync(dir + "/media-vault.restore", { recursive: true })
+    writeFileSync(dir + "/media-vault.restore/keep.bin", "precious")
+    const op = startControlDbRestore(db, { emit() {} }, "test", source)
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(opState(op.id)?.state, "failed")
+    assert.match(opState(op.id)?.error ?? "", /already pending/i)
+    assert.equal(existsSync(dir + "/media-vault.restore/keep.bin"), true)
+  `)
+})

@@ -46,7 +46,7 @@ All under `/api` (full index in the [configuration reference](/docs/configuratio
 - **reports** — product report queue read/review.
 - **voice** — `GET/PUT/DELETE /api/voice` per-user STT/TTS; `POST /api/stt` (multipart, 25 MB cap); `POST /api/tts` (`{text}`, 4000-char cap). Keys are never returned to the browser.
 - **keys / providers / models / image / video / model3d / system1 / viking / skills** — per-user config surfaces.
-- **backup** — config, run, list, restore (restore needs dashboard approval).
+- **backup & reset** — `GET/PUT /api/backup/config`, `POST /api/backup/config/test`, `GET /api/backup`, `GET/DELETE /api/backup/:id`, `POST /api/backup/run`, `POST /api/backup/:id/restore` (password + `RESTORE` confirmation for control DB; agents must go through `/api/reset-requests` dashboard approval), `POST /api/backup/:id/upload`, `GET /api/backup/remote`, `POST /api/backup/remote/:id/pull`, `GET/POST /api/reset-requests*`, `GET /api/reset-ops/:id`, `POST /api/desktop/reset`, `POST /api/factory-reset`, and `POST /api/admin/team/viking/restore`.
 - **admin** — settings, users (disable/reset), usage, improvements, invites.
 - **opencode/\*** — authenticated proxy to the desktop's OpenCode server.
 

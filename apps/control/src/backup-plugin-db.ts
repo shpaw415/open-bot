@@ -13,6 +13,12 @@ import {
 } from "node:fs"
 import { dirname, join } from "node:path"
 import { PLUGIN_ID_PATTERN } from "@open-bot/plugin-kit"
+import {
+  decryptBuffer,
+  encryptBuffer,
+  gunzipBounded,
+  isEncryptedBuffer,
+} from "./backup-crypto"
 import { pluginDbDir, sharedPluginDbDir } from "./plugin-db"
 
 export type PluginSnapshot = {
@@ -36,7 +42,11 @@ function entries(dir: string) {
   return readdirSync(dir).sort()
 }
 
-export function snapshotPlugins(destination: string, userId?: string) {
+export function snapshotPlugins(
+  destination: string,
+  userId?: string,
+  passphrase?: string | null,
+) {
   const result: PluginSnapshot[] = []
   function capture(dir: string, ownerHash?: string) {
     for (const name of entries(dir)) {
@@ -54,9 +64,10 @@ export function snapshotPlugins(destination: string, userId?: string) {
       } finally {
         db.close()
       }
-      const data = Bun.gzipSync(readFileSync(tmp))
-      rmSync(tmp)
-      writeFileSync(join(destination, file), data)
+      const gz = Bun.gzipSync(readFileSync(tmp))
+      rmSync(tmp, { force: true })
+      const data = passphrase ? encryptBuffer(gz, passphrase) : gz
+      writeFileSync(join(destination, file), data, { mode: 0o600 })
       result.push({
         pluginId,
         ownerHash,
@@ -101,6 +112,7 @@ export function stagePlugins(
   source: string,
   snapshots: PluginSnapshot[] | undefined,
   userId?: string,
+  passphrase?: string | null,
 ) {
   if (snapshots === undefined) return null
   if (!Array.isArray(snapshots)) throw new Error("Invalid plugin inventory")
@@ -126,10 +138,13 @@ export function stagePlugins(
       const data = readFileSync(path)
       if (digest(data) !== sha256)
         throw new Error("Plugin snapshot checksum mismatch")
+      const payload = isEncryptedBuffer(data)
+        ? decryptBuffer(data, passphrase ?? "")
+        : data
       const dir = ownerHash ? join(stage, ownerHash) : stage
       mkdirSync(dir, { recursive: true })
       const target = join(dir, `${pluginId}.sqlite`)
-      writeFileSync(target, Bun.gunzipSync(data))
+      writeFileSync(target, gunzipBounded(payload))
       checkSqlite(target)
     }
     writeFileSync(join(stage, ".generation"), crypto.randomUUID())
@@ -141,15 +156,26 @@ export function stagePlugins(
 }
 
 // Move the entire old set (including any stale WAL/SHM) out of the way.
-export function installPlugins(stage: string, live: string) {
-  const old = `${live}.old-${crypto.randomUUID()}`
+export function installPlugins(
+  stage: string,
+  live: string,
+  options?: { keepPreRestore?: boolean },
+) {
+  const old = options?.keepPreRestore
+    ? `${live}.pre-restore`
+    : `${live}.old-${crypto.randomUUID()}`
   const prior = existsSync(live)
-  if (prior) renameSync(live, old)
+  if (prior) {
+    if (options?.keepPreRestore) rmSync(old, { recursive: true, force: true })
+    renameSync(live, old)
+  }
   try {
     renameSync(stage, live)
   } catch (error) {
     if (prior) renameSync(old, live)
     throw error
   }
-  if (prior) rmSync(old, { recursive: true, force: true })
+  if (prior && !options?.keepPreRestore) {
+    rmSync(old, { recursive: true, force: true })
+  }
 }

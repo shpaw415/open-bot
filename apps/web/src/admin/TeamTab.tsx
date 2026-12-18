@@ -30,6 +30,7 @@ import {
   TEAM_OVERLAY_SECTIONS,
   teamKeysPayload,
 } from "../team"
+import { VoiceTests } from "../VoiceProvider"
 import { TeamChatFields } from "./TeamChatFields"
 import { TeamLimits, TeamStorage } from "./TeamLimits"
 import { TeamProjects } from "./TeamProjects"
@@ -38,7 +39,6 @@ import { Actions, Panel, useLoad, useOperation } from "./TeamSections"
 import { TeamSharedViking } from "./TeamSharedViking"
 import { TeamVikingFields } from "./TeamVikingFields"
 import { TeamVoiceFields } from "./TeamVoiceFields"
-import { VoiceTests } from "../VoiceProvider"
 
 type Props = {
   adminBusy: boolean
@@ -49,14 +49,29 @@ type Props = {
   }) => Promise<void>
 }
 
-type Receipt = { applying: boolean; applied: number; unchanged: number; pending: number; failed: number; sharedFailed: boolean; interrupted?: boolean }
+type Receipt = {
+  applying: boolean
+  applied: number
+  unchanged: number
+  pending: number
+  failed: number
+  sharedFailed: boolean
+  interrupted?: boolean
+}
 type ApplyBody = { receipt?: Receipt | null }
-const loadTeam = fetchTeamAdmin as () => Promise<Awaited<ReturnType<typeof fetchTeamAdmin>> & ApplyBody>
+const loadTeam = fetchTeamAdmin as () => Promise<
+  Awaited<ReturnType<typeof fetchTeamAdmin>> & ApplyBody
+>
 
 export function TeamTab(props: Props) {
   const { data, setData, fallback } = useLoad(loadTeam)
   const receipt = data?.receipt
-  const attention = !!(receipt?.pending || receipt?.failed || receipt?.sharedFailed || receipt?.interrupted)
+  const attention = !!(
+    receipt?.pending ||
+    receipt?.failed ||
+    receipt?.sharedFailed ||
+    receipt?.interrupted
+  )
   const [unreachable, setUnreachable] = useState(false)
   useEffect(() => {
     setUnreachable(false)
@@ -68,7 +83,9 @@ export function TeamTab(props: Props) {
         const result = await api<ApplyBody>("/api/admin/team/apply")
         if (stopped) return
         if (!result.receipt) throw new Error()
-        setData(prev => prev && prev.receipt === receipt ? { ...prev, ...result } : prev)
+        setData((prev) =>
+          prev && prev.receipt === receipt ? { ...prev, ...result } : prev,
+        )
       } catch {
         if (!stopped) {
           setUnreachable(true)
@@ -76,13 +93,18 @@ export function TeamTab(props: Props) {
         }
       }
     }
-    return () => { stopped = true; clearTimeout(timer) }
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
   }, [receipt, setData])
   const op = useOperation()
   const [keys, setKeys] = useState<Record<string, Record<string, string>>>({})
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
   const [revision, setRevision] = useState<Record<string, number>>({})
-  const [validity, setValidity] = useState<Record<string, Record<string, boolean>>>({})
+  const [validity, setValidity] = useState<
+    Record<string, Record<string, boolean>>
+  >({})
   const [confirm, setConfirm] = useState<
     "mode" | "import" | "disconnect" | "sync" | null
   >(null)
@@ -134,8 +156,12 @@ export function TeamTab(props: Props) {
                 : data.opencodeAuth,
           })
           return {
-            warning: counts.failed > 0 || !!(result as ApplyBody).receipt?.pending,
-            message: confirm === "sync" ? "Provider snapshot saved. See desktop results above." : "Shared OpenAI OAuth disconnected. See desktop results above.",
+            warning:
+              counts.failed > 0 || !!(result as ApplyBody).receipt?.pending,
+            message:
+              confirm === "sync"
+                ? "Provider snapshot saved. See desktop results above."
+                : "Shared OpenAI OAuth disconnected. See desktop results above.",
           }
         }
         const body =
@@ -154,10 +180,14 @@ export function TeamTab(props: Props) {
               ]),
             ),
           )
-        if ("providerAuthImported" in body && body.providerAuthImported === false)
+        if (
+          "providerAuthImported" in body &&
+          body.providerAuthImported === false
+        )
           return {
             warning: true,
-            message: "Team mode is on. Desktop provider logins could not be imported. Check your logins and select Synchronize providers.",
+            message:
+              "Team mode is on. Desktop provider logins could not be imported. Check your logins and select Synchronize providers.",
           }
         return confirm === "import"
           ? "Imported your settings. Team mode saved."
@@ -178,19 +208,39 @@ export function TeamTab(props: Props) {
     <Stack spacing={1.5} sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
       {data && config ? (
         <>
-          {receipt && <Alert severity={attention || unreachable ? "warning" : "info"}>
-            <div aria-live="polite">
-              {unreachable ? "Apply status unavailable. Checking again…" : receipt.applying ? "Saved. Applying desktop changes…" : receipt.interrupted ? "Desktop apply interrupted." :
-                `Last desktop apply: ${receipt.applied} applied, ${receipt.unchanged} unchanged, ${receipt.pending} pending, ${receipt.failed} failed.`}
-              {receipt.sharedFailed && " Shared OpenViking sync failed."}
-              {receipt.pending > 0 && " Retry after desktops wake or finish active work. Sleeping desktops stay asleep."}
-            </div>
-            {!receipt.applying && attention && <Button disabled={busy} onClick={() => op.run("apply", async () => {
-              const result = await api<ApplyBody>("/api/admin/team/apply", { method: "POST" })
-              setData(prev => prev ? {...prev, ...result} : prev)
-              return "Retried saved settings."
-            })}>Retry apply</Button>}
-          </Alert>}
+          {receipt && (
+            <Alert severity={attention || unreachable ? "warning" : "info"}>
+              <div aria-live="polite">
+                {unreachable
+                  ? "Apply status unavailable. Checking again…"
+                  : receipt.applying
+                    ? "Saved. Applying desktop changes…"
+                    : receipt.interrupted
+                      ? "Desktop apply interrupted."
+                      : `Last desktop apply: ${receipt.applied} applied, ${receipt.unchanged} unchanged, ${receipt.pending} pending, ${receipt.failed} failed.`}
+                {receipt.sharedFailed && " Shared OpenViking sync failed."}
+                {receipt.pending > 0 &&
+                  " Retry after desktops wake or finish active work. Sleeping desktops stay asleep."}
+              </div>
+              {!receipt.applying && attention && (
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    op.run("apply", async () => {
+                      const result = await api<ApplyBody>(
+                        "/api/admin/team/apply",
+                        { method: "POST" },
+                      )
+                      setData((prev) => (prev ? { ...prev, ...result } : prev))
+                      return "Retried saved settings."
+                    })
+                  }
+                >
+                  Retry apply
+                </Button>
+              )}
+            </Alert>
+          )}
           {op.feedback("apply")}
           <Paper variant="outlined" sx={{ p: 1.5 }}>
             <Stack spacing={1}>
@@ -265,28 +315,28 @@ export function TeamTab(props: Props) {
                       : ""}
                   </Typography>
                   <div className="ob-provider-form">
-                  {entry.fields.map((field) => (
-                    <TextField
-                      key={field.id}
-                      disabled={busy}
-                      label={field.label}
-                      placeholder={field.placeholder}
-                      type={
-                        (field.secret ?? isTeamSecretField(field.id))
-                          ? "password"
-                          : "text"
-                      }
-                      value={values[field.id] ?? ""}
-                      onChange={(e) => {
-                        const value = e.currentTarget.value
-                        op.clear(scope)
-                        setKeys((prev) => ({
-                          ...prev,
-                          [id]: { ...prev[id], [field.id]: value },
-                        }))
-                      }}
-                    />
-                  ))}
+                    {entry.fields.map((field) => (
+                      <TextField
+                        key={field.id}
+                        disabled={busy}
+                        label={field.label}
+                        placeholder={field.placeholder}
+                        type={
+                          (field.secret ?? isTeamSecretField(field.id))
+                            ? "password"
+                            : "text"
+                        }
+                        value={values[field.id] ?? ""}
+                        onChange={(e) => {
+                          const value = e.currentTarget.value
+                          op.clear(scope)
+                          setKeys((prev) => ({
+                            ...prev,
+                            [id]: { ...prev[id], [field.id]: value },
+                          }))
+                        }}
+                      />
+                    ))}
                   </div>
                   <Actions
                     label={`Save ${entry.label} key`}
@@ -311,15 +361,35 @@ export function TeamTab(props: Props) {
                       })
                     }
                   />
-                  {(data.keys.some(k => k.slug === id && k.hasKey) || auth?.providers.includes(id)) &&
-                    <Button disabled={busy || changed} onClick={() => {
-                      if (!window.confirm(`Remove all shared ${entry.label} key fields and its synchronized API key? Personal keys are kept.`)) return
-                      void op.run(scope, async () => {
-                        const result = await api<ApplyBody & Pick<typeof data, "keys" | "opencodeAuth">>("/api/admin/team/keys", {method: "DELETE", body: JSON.stringify({slug: id})})
-                        setData(prev => prev ? {...prev, ...result} : prev)
-                        return `Shared ${entry.label} key removed.`
-                      })
-                    }}>Remove shared {entry.label} key</Button>}
+                  {(data.keys.some((k) => k.slug === id && k.hasKey) ||
+                    auth?.providers.includes(id)) && (
+                    <Button
+                      disabled={busy || changed}
+                      onClick={() => {
+                        if (
+                          !window.confirm(
+                            `Remove all shared ${entry.label} key fields and its synchronized API key? Personal keys are kept.`,
+                          )
+                        )
+                          return
+                        void op.run(scope, async () => {
+                          const result = await api<
+                            ApplyBody &
+                              Pick<typeof data, "keys" | "opencodeAuth">
+                          >("/api/admin/team/keys", {
+                            method: "DELETE",
+                            body: JSON.stringify({ slug: id }),
+                          })
+                          setData((prev) =>
+                            prev ? { ...prev, ...result } : prev,
+                          )
+                          return `Shared ${entry.label} key removed.`
+                        })
+                      }}
+                    >
+                      Remove shared {entry.label} key
+                    </Button>
+                  )}
                   {op.feedback(scope)}
                 </Panel>
               )
@@ -431,12 +501,22 @@ export function TeamTab(props: Props) {
                     return { ...prev, [id]: fields }
                   })
                 }
-                const invalid = Object.values(validity[id] ?? {}).includes(false)
+                const invalid = Object.values(validity[id] ?? {}).includes(
+                  false,
+                )
                 function onValidity(part: string, valid: boolean) {
                   if (validity[id]?.[part] === valid) return
-                  setValidity(prev => ({ ...prev, [id]: { ...prev[id], [part]: valid } }))
+                  setValidity((prev) => ({
+                    ...prev,
+                    [id]: { ...prev[id], [part]: valid },
+                  }))
                 }
-                const props = { values, onChange, secrets: markers?.fields, onValidity }
+                const props = {
+                  values,
+                  onChange,
+                  secrets: markers?.fields,
+                  onValidity,
+                }
                 const provider = [
                   saved[id]?.provider,
                   saved[id]?.embedProvider,
@@ -500,12 +580,18 @@ export function TeamTab(props: Props) {
                           // Changing a provider resets its row server-side. Include
                           // even replacements equal to the previous provider's values.
                           const patch = { ...changes }
-                          if (id !== "chat" && ("provider" in changes || "embedProvider" in changes)) {
+                          if (
+                            id !== "chat" &&
+                            ("provider" in changes ||
+                              "embedProvider" in changes)
+                          ) {
                             Object.assign(patch, values)
                           } else if (id === "voice") {
                             for (const side of ["stt", "tts"]) {
                               if (!(`${side}Provider` in changes)) continue
-                              for (const [field, value] of Object.entries(values))
+                              for (const [field, value] of Object.entries(
+                                values,
+                              ))
                                 if (field.startsWith(side)) patch[field] = value
                             }
                           }
@@ -537,10 +623,17 @@ export function TeamTab(props: Props) {
                         })
                       }
                     />
-                    {invalid && changed && <Button disabled={busy} onClick={() => {
-                      clearProvider(id)
-                      op.clear(id)
-                    }}>Cancel</Button>}
+                    {invalid && changed && (
+                      <Button
+                        disabled={busy}
+                        onClick={() => {
+                          clearProvider(id)
+                          op.clear(id)
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    )}
                     {op.feedback(id)}
                     {id === "voice" &&
                       !busy &&
@@ -689,7 +782,7 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
     setOpen(false)
   }
   const consequences =
-    "This permanently deletes every desktop, all users, control and plugin databases, chat snapshots and the media vault. Existing backups remain. The control service restarts with a new default admin."
+    "This permanently deletes every desktop, sandbox, shared project volume, all users, control and plugin databases, protected secret vault entries, chat snapshots and the media vault. Existing backups remain. The control service restarts with a new default admin."
   return (
     <Paper variant="outlined" sx={{ p: 1.5, borderColor: "error.main" }}>
       <details>
@@ -739,7 +832,7 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
               />
               <Alert severity="warning">
                 {backup
-                  ? "If backup creation fails, the reset stops. The backup excludes plugin databases, chat snapshots and vault files."
+                  ? "If backup creation fails, the reset stops. The full backup includes desktops, synced plugin databases, shared OpenViking, shared projects, media, and the control database; protected secret vault entries and host .env files are excluded."
                   : "No new backup will be created."}
               </Alert>
               <TextField
