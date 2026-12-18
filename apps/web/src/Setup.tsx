@@ -9,6 +9,7 @@ import {
   VolumeUpIcon,
 } from "./icons"
 import { LayaScene } from "./LayaScene"
+import { OpenBotMark } from "./OpenBotMark"
 import { guideName, profileFields, type ProfileAnswers } from "../../../packages/ai/src/guide-names"
 import { RememberProfile, SetupProfile, suggestions } from "./SetupProfile"
 import {
@@ -317,7 +318,7 @@ export function SetupWizard({
     >
       <header className="laya-bar">
         <div className="laya-brand">
-          <img src="/logo-mark.png" alt="" width="28" height="28" />
+          <OpenBotMark size={28} />
           open-bot
         </div>
         <div className="laya-tools">

@@ -22,6 +22,8 @@ html {
   --ob-accent: #5d8cff;
   --ob-accent-btn: #3565d4;
   --ob-accent-btn-text: #ffffff;
+  --ob-logo-body: #3565d4;
+  --ob-logo-eyes: #5d8cff;
   --ob-success: #7fd39a;
   --ob-warning: #e5b56f;
   --ob-danger: #f0857d;
@@ -45,6 +47,8 @@ html[data-theme="light"] {
   --ob-accent: #2b55b8;
   --ob-accent-btn: #2f5fd0;
   --ob-accent-btn-text: #ffffff;
+  --ob-logo-body: #2f5fd0;
+  --ob-logo-eyes: #ffffff;
   --ob-success: #2e7d32;
   --ob-warning: #9a5b04;
   --ob-danger: #c62828;
@@ -4913,7 +4917,7 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   background: color-mix(in srgb, var(--ob-success) 10%, var(--ob-surface));
 }
 .ob-chat-paper:has(.ob-starters) {
-  background-image: radial-gradient(ellipse 45% 38% at 50% 33%, color-mix(in srgb, #12b8ac 7%, transparent), transparent) !important;
+  background-image: radial-gradient(ellipse 45% 38% at 50% 33%, color-mix(in srgb, var(--ob-accent) 8%, transparent), transparent) !important;
 }
 .ob-chat-paper .ob-composer:focus-within {
   border-color: color-mix(in srgb, var(--ob-accent) 72%, var(--ob-border));
@@ -5003,6 +5007,10 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   text-align: center;
   gap: 18px;
 }
+.ob-welcome-logo {
+  display: block;
+  flex-shrink: 0;
+}
 .ob-welcome h2 {
   margin: 0 0 6px;
   font-size: clamp(21px,4cqw,32px);
@@ -5041,6 +5049,23 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 }
 .ob-chat-paper:not(.ob-chat-docked):has(.ob-starters) .ob-composer:not(.ob-composer-slim) {
   margin-bottom: clamp(10px, 30cqh - 72px, 180px);
+}
+.ob-chat-paper:not(.ob-chat-docked):has(.ob-starters) .ob-composer:not(.ob-composer-slim):has(.ob-join-files) {
+  margin-bottom: clamp(8px, 2cqw, 20px);
+}
+.ob-welcome-sending {
+  gap: 10px;
+}
+.ob-composer-sending .ob-join-preview-button,
+.ob-composer-sending .ob-join-preview-caption,
+.ob-composer-sending .ob-join-file-name {
+  opacity: 0.72;
+  transition: opacity 150ms ease;
+}
+.ob-composer-sending .ob-join-preview-remove:disabled,
+.ob-composer-sending .ob-join-file-remove:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 @container (width < 680px) {
   .ob-starters { grid-template-columns: 1fr; gap: 8px; width: min(100%, 360px); margin-inline: auto; }
@@ -5130,10 +5155,10 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 .ob-thread-settings { margin-bottom: 14px; }
 @container (height < 525px) {
   .ob-welcome { gap: 8px; padding: 4px 0; }
-  .ob-welcome img { width: 38px; height: 38px; }
+  .ob-welcome img, .ob-welcome-logo { width: 38px; height: 38px; }
 }
 @container (height < 375px) {
-  .ob-welcome img { display: none; }
+  .ob-welcome img, .ob-welcome-logo { display: none; }
 }
 
 .ob-chat-docked .ob-composer {
@@ -5270,7 +5295,8 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
    its divider retire and the same animation renders at 32px inside the
    composer pill below. */
 .ob-orb-row {
-  min-height: 80px;
+  --ob-orb-min-h: 80px;
+  min-height: var(--ob-orb-min-h);
   max-height: 124px;
   overflow: hidden;
   animation: ob-orb-row-in 300ms ease;
@@ -5298,10 +5324,12 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 
 @keyframes ob-orb-row-in {
   from {
+    min-height: 0;
     max-height: 0;
     opacity: 0;
   }
   to {
+    min-height: var(--ob-orb-min-h);
     max-height: 124px;
     opacity: 1;
   }
@@ -5309,7 +5337,7 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 
 @media (max-width: 899px) {
   .ob-orb-row {
-    min-height: 64px;
+    --ob-orb-min-h: 64px;
   }
   .ob-orb-row-leave {
     min-height: 0;
@@ -5455,6 +5483,9 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 /* Reduced motion: every reading-mode transition above becomes a cut. */
 @media (prefers-reduced-motion: reduce) {
   .ob-composer,
+  .ob-composer-sending .ob-join-preview-button,
+  .ob-composer-sending .ob-join-preview-caption,
+  .ob-composer-sending .ob-join-file-name,
   .ob-orb-row,
   .ob-orb-row canvas,
   .ob-composer-actions-wrap,
@@ -5817,7 +5848,7 @@ body.ob-home-dragging iframe {
   width: 88%;
 }
 .ob-workspace-narrow .ob-orb-row {
-  min-height: 64px;
+  --ob-orb-min-h: 64px;
 }
 .ob-workspace-narrow .ob-orb-row-leave {
   min-height: 0;

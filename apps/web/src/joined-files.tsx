@@ -27,10 +27,12 @@ function joinedMeta(file: JoinedFile): string {
 function RemoveButton({
   name,
   className,
+  disabled,
   onRemove,
 }: {
   name: string
   className: string
+  disabled?: boolean
   onRemove: () => void
 }) {
   const label = THREADS_UI.removeJoined(name)
@@ -40,6 +42,7 @@ function RemoveButton({
       className={className}
       title={label}
       aria-label={label}
+      disabled={disabled}
       onClick={onRemove}
     >
       <CloseIcon width={16} height={16} />
@@ -49,9 +52,11 @@ function RemoveButton({
 
 export function JoinedFiles({
   files,
+  disabled,
   onRemove,
 }: {
   files: JoinedFile[]
+  disabled?: boolean
   onRemove: (id: string) => void
 }) {
   if (files.length === 0) return null
@@ -70,6 +75,7 @@ export function JoinedFiles({
               <RemoveButton
                 name={file.name}
                 className="ob-join-preview-remove"
+                disabled={disabled}
                 onRemove={() => onRemove(file.id)}
               />
               <figcaption className="ob-join-preview-caption">
@@ -88,6 +94,7 @@ export function JoinedFiles({
             <RemoveButton
               name={file.name}
               className="ob-join-file-remove"
+              disabled={disabled}
               onRemove={() => onRemove(file.id)}
             />
           </li>

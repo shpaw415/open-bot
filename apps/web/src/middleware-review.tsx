@@ -70,5 +70,5 @@ export function useMessageReview(sessionId: string, validate: (text: string) => 
       </DialogActions>
     </AccessibleDialog>
   )
-  return { guard, dialog }
+  return { guard, dialog, reviewing: Boolean(pending) }
 }

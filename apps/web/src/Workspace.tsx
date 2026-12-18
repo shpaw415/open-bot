@@ -77,23 +77,25 @@ import {
 } from "./CouncilView"
 import type { CronJobInfo } from "./CronView"
 import {
+  chatActivityLabel,
   composerPrimaryActions,
   composerSlim,
   nextReadingMode,
   orbSizePx,
   orbState,
   reconcileScrollAfterResize,
+  showWelcomeScreen,
   STOP_GUARD_MS,
 } from "./chat-controls"
 import { ChatMarkdown } from "./chat-markdown"
 import {
-  ACTIVITY_LABEL,
   applyMessageDelta,
   type ChatMessage,
   chatLinkUrl,
   createStreamingTranscript,
   eventTouchesSession,
   handoffStamp,
+  isPendingTurn,
   lastHandoffStamp,
   type MediaMap,
   modelActivity,
@@ -103,6 +105,7 @@ import {
   SCREEN_DONE_PROMPT,
   type SendReceipt,
   type SendStatus,
+  STALE_TURN_MS,
   screenCardState,
   showLivePreview,
   speakableText,
@@ -228,6 +231,7 @@ import {
   setNoticeFocus,
   THREAD_KEY,
 } from "./notify"
+import { OpenBotMark } from "./OpenBotMark"
 import type { PersonaInfo } from "./Personalities"
 import {
   clampPreviewWidth,
@@ -1826,10 +1830,12 @@ function Composer({
   sessionId,
   running,
   sending,
+  reviewing,
   stopping,
   stopBusy,
   stopGuarded,
   canStop,
+  fr,
   mobile,
   compact,
   reading,
@@ -1875,10 +1881,12 @@ function Composer({
   sessionId: string
   running: boolean
   sending: boolean
+  reviewing: boolean
   stopping: boolean
   stopBusy: boolean
   stopGuarded: boolean
   canStop: boolean
+  fr: boolean
   mobile: boolean
   /** Narrow chat column (phone, or chat docked beside the IDE): the
       model/effort pickers move to their own designed second row. */
@@ -2485,7 +2493,18 @@ function Composer({
     restoreCaret()
   }
 
-  // The first prompt remounts Composer under the newly created thread id.
+  // When the blank composer creates its first session mid-send, Composer stays
+  // mounted so the margin transition and spinner never snap; mirror the live
+  // draft under the newly minted thread id in case the send fails or reloads.
+  const prevComposerSessionRef = useRef(sessionId)
+  useEffect(() => {
+    const prev = prevComposerSessionRef.current
+    prevComposerSessionRef.current = sessionId
+    if (!prev && sessionId && draftRef.current) {
+      writeDraft(localStorage, sessionId, draftRef.current)
+    }
+  }, [sessionId])
+
   useImperativeHandle(clearAcceptedRef, () => (expected: string) => {
     if (draftRef.current !== expected) return
     rememberDraft("")
@@ -2500,7 +2519,11 @@ function Composer({
     if (issue !== null) return onError(issue)
     sharedDraftRef.current = draft
     persistDraftNow(draft)
-    if (await onSubmit(text, joined)) clearAcceptedRef.current?.(draft)
+    if (await onSubmit(text, joined)) {
+      clearAcceptedRef.current?.(draft)
+    } else {
+      requestAnimationFrame(() => messageInputRef.current?.focus())
+    }
   }
 
   async function addJoined(list: FileList | File[] | null) {
@@ -2563,10 +2586,35 @@ function Composer({
     sending,
     stopGuarded,
   })
+  const sendingActive = sending && !reviewing
+  const sendLabel = reviewing
+    ? fr
+      ? "Validation…"
+      : "Review…"
+    : sendingActive
+      ? fr
+        ? "Envoi…"
+        : "Sending…"
+      : fr
+        ? "Envoyer"
+        : "Send"
+  const sendAriaLabel = reviewing
+    ? fr
+      ? "Validation requise…"
+      : "Awaiting approval…"
+    : sendingActive
+      ? fr
+        ? "Envoi en cours…"
+        : "Sending…"
+      : canStop
+        ? THREADS_UI.queuedHint
+        : fr
+          ? "Envoyer le message"
+          : "Send message"
   const sendButton = mobile ? (
     <IconButton
       size="medium"
-      aria-label={canStop ? THREADS_UI.queuedHint : "Envoyer le message"}
+      aria-label={sendAriaLabel}
       disabled={sendDisabled}
       onClick={() => void submitFlow()}
       sx={{
@@ -2575,17 +2623,17 @@ function Composer({
         color: sendDisabled ? "var(--ob-muted)" : "primary.contrastText",
       }}
     >
-      {sending ? "…" : <SendIcon />}
+      {sendingActive ? <CircularProgress size={1} /> : <SendIcon />}
     </IconButton>
   ) : (
     <Button
       variant="contained"
-      startIcon={<SendIcon />}
+      startIcon={sendingActive ? <CircularProgress size={1} /> : <SendIcon />}
       onClick={() => void submitFlow()}
       disabled={sendDisabled}
       sx={{ flexShrink: 0 }}
     >
-      {sending ? "…" : "Envoyer"}
+      {sendLabel}
     </Button>
   )
 
@@ -2593,11 +2641,15 @@ function Composer({
     <>
       <Stack
         spacing={1}
-        className={
-          slim
-            ? "ob-input-row ob-composer ob-composer-slim"
-            : "ob-input-row ob-composer"
-        }
+        aria-busy={sendingActive || undefined}
+        className={[
+          "ob-input-row",
+          "ob-composer",
+          slim ? "ob-composer-slim" : "",
+          sending ? "ob-composer-sending" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         sx={{ p: slim ? 0.5 : mobile ? 0.75 : 1 }}
       >
         {connectAccount ||
@@ -2625,6 +2677,7 @@ function Composer({
           ) : null)}
         <JoinedFiles
           files={joined}
+          disabled={!running || sending || stopping}
           onRemove={(id) =>
             rememberJoined(joined.filter((item) => item.id !== id))
           }
@@ -3269,7 +3322,7 @@ export function Workspace({
   const [lesson, setLesson] = useState<
     (Demonstration & { sessionId: string }) | null
   >(null)
-  const fr = me.language === "fr"
+  const fr = me.language !== "en"
   const councilLang: "en" | "fr" = fr ? "fr" : "en"
   const councilLangRef = useRef(councilLang)
   councilLangRef.current = councilLang
@@ -4498,11 +4551,24 @@ export function Workspace({
   const turnIssueKey = turnIssue ? turnIssue.messageId || turnIssue.detail : ""
   const visibleTurnIssue =
     turnIssue && turnIssueKey !== dismissedTurnId ? turnIssue : null
+  const [pendingTick, setPendingTick] = useState(0)
+  let pendingSentAt: number | null = null
+  for (let i = shown.length - 1; i >= 0; i--) {
+    const entry = shown[i]
+    if (entry?.pendingId && entry.mark === "sent") {
+      pendingSentAt = entry.message.sentAt ?? null
+      break
+    }
+  }
+  const nowForPending = pendingTick >= 0 ? Date.now() : Date.now()
+  const pendingTurn = isPendingTurn(pendingSentAt, nowForPending)
   const activity = modelActivity({
     phase: stopping ? "sleeping" : phase,
     sending,
     status: sessionId ? sessionStatus[sessionId] : undefined,
     messages,
+    pendingSentAt,
+    now: nowForPending,
   })
 
   // Read-aloud: the browser fetches synthesized speech from the control plane
@@ -4603,13 +4669,22 @@ export function Workspace({
     },
     [sessionStatus],
   )
+  const activeThreadBusy = Boolean(sessionId && threadBusy(sessionId))
+  useEffect(() => {
+    if (pendingSentAt == null || activeThreadBusy) return
+    const remaining = STALE_TURN_MS - (Date.now() - pendingSentAt)
+    if (remaining <= 0) return
+    const timer = setTimeout(() => setPendingTick((n) => n + 1), remaining + 20)
+    return () => clearTimeout(timer)
+  }, [pendingSentAt, activeThreadBusy])
   const canStop = Boolean(
-    sessionId && running && !stopping && (sending || threadBusy(sessionId)),
+    sessionId && running && !stopping && (activeThreadBusy || pendingTurn),
   )
   const canTeach =
     !!sessionId &&
     !sandboxBySession.has(sessionId) &&
     running &&
+    !sending &&
     !canStop &&
     !stopping
   const teachFromChat = useCallback(
@@ -5286,7 +5361,12 @@ export function Workspace({
     mediaAskedRef.current = ""
     brokenMediaRef.current = new Set()
     setMessagesError(false)
-    setMessagesLoading(Boolean(sessionId && running))
+    // Creating a session mid-send from the blank composer starts empty;
+    // avoid flashing 5 message skeletons while prompt_async is still in flight.
+    const migratingBlank = Boolean(
+      sessionId && migratingFromBlankRef.current === sessionId,
+    )
+    setMessagesLoading(Boolean(sessionId && running && !migratingBlank))
     const guard = tickGuard.current
     return () => {
       guard.begin()
@@ -6314,7 +6394,7 @@ export function Workspace({
   const messageReview = useMessageReview(
     sessionId,
     (text) => validationMessage(text, pluginValidators),
-    me.language === "fr",
+    fr,
   )
 
   async function prompt(
@@ -7637,7 +7717,55 @@ export function Workspace({
         onOpen={onOpenPluginPanel}
       />
     ) : null
-  const activityLabel = activeActivity ? ACTIVITY_LABEL[activeActivity] : ""
+  const activityLabel = chatActivityLabel({
+    activeActivity,
+    sending,
+    reviewing: messageReview.reviewing,
+    threadBusy: activeThreadBusy,
+    startingSandbox: !sessionId && Boolean(newSandboxProfile),
+    fr,
+  })
+  const showWelcome = showWelcomeScreen({
+    shownCount: shown.length,
+    hasMore: pageMetaState.hasMore,
+    sending,
+    activeActivity,
+    threadBusy: activeThreadBusy,
+  })
+  const centerOrb = Boolean(
+    running &&
+      orb &&
+      shown.length === 0 &&
+      !pageMetaState.hasMore &&
+      !messagesLoading &&
+      !messagesError &&
+      !showWelcome,
+  )
+  // Keep Composer mounted across blank -> created-session migration so its
+  // bottom-margin transition and send spinner never snap mid-flight, while
+  // every subsequent return to a blank thread gets a fresh key and clean state.
+  const composerKeyRef = useRef<{ sessionId: string; key: string; seq: number }>({
+    sessionId,
+    key: sessionId || "blank:0",
+    seq: 0,
+  })
+  if (composerKeyRef.current.sessionId !== sessionId) {
+    const migrating =
+      composerKeyRef.current.sessionId === "" &&
+      Boolean(sessionId) &&
+      migratingFromBlankRef.current === sessionId
+    const nextSeq = sessionId
+      ? composerKeyRef.current.seq
+      : composerKeyRef.current.seq + 1
+    composerKeyRef.current = {
+      sessionId,
+      seq: nextSeq,
+      key: migrating
+        ? composerKeyRef.current.key
+        : sessionId || `blank:${nextSeq}`,
+    }
+  }
+  const composerKey = composerKeyRef.current.key
   const threadBar = useMemo(
     () => (
       <IdeThreadBar
@@ -8404,12 +8532,7 @@ export function Workspace({
                         sx={{ flex: 1, minHeight: 160, textAlign: "center" }}
                         spacing={1}
                       >
-                        <img
-                          src="/logo-mark.png"
-                          width="52"
-                          height="52"
-                          alt=""
-                        />
+                        <OpenBotMark size={52} className="ob-welcome-logo" />
                         <Typography variant="subtitle1" component="p">
                           {THREADS_UI.screenAsleep}
                         </Typography>
@@ -8461,14 +8584,9 @@ export function Workspace({
                           {THREADS_UI.retry}
                         </Button>
                       </Stack>
-                    ) : shown.length === 0 && !pageMetaState.hasMore ? (
+                    ) : showWelcome ? (
                       <div className="ob-welcome">
-                        <img
-                          src="/logo-mark.png"
-                          width="56"
-                          height="56"
-                          alt=""
-                        />
+                        <OpenBotMark size={56} className="ob-welcome-logo" />
                         <h2>Que souhaitez-vous faire ?</h2>
                         {model ? (
                           <div className="ob-starter-block">
@@ -8515,6 +8633,20 @@ export function Workspace({
                             Choisir un modèle
                           </Button>
                         )}
+                      </div>
+                    ) : centerOrb && orb ? (
+                      <div className="ob-welcome ob-welcome-sending">
+                        <AgentOrb
+                          state={orb}
+                          size={orbSizePx(chatMobile, false)}
+                        />
+                        <Typography
+                          variant="caption"
+                          color="textSecondary"
+                          role="status"
+                        >
+                          {activityLabel}
+                        </Typography>
                       </div>
                     ) : (
                       <MediaScopeProvider value={mediaScope}>
@@ -8809,7 +8941,10 @@ export function Workspace({
                     same animation lives inside the composer pill (mini
                     orb + status on the field line) — one surface, no
                     separate row or divider competing with it. */}
-                  {running && orb && (!readingMode || orbRowLeaving) ? (
+                  {running &&
+                  orb &&
+                  !centerOrb &&
+                  (!readingMode || orbRowLeaving) ? (
                     <Stack
                       direction="row"
                       spacing={1}
@@ -8854,14 +8989,16 @@ export function Workspace({
                   )}
                   <Composer
                     quickAction={actionRow}
-                    key={sessionId}
+                    key={composerKey}
                     sessionId={sessionId}
                     running={running}
                     sending={sending}
+                    reviewing={messageReview.reviewing}
                     stopping={stopping}
                     stopBusy={stopBusy}
                     stopGuarded={stopGuarded}
                     canStop={canStop}
+                    fr={fr}
                     mobile={chatMobile}
                     compact={chatMobile || chatDocked}
                     reading={readingMode}

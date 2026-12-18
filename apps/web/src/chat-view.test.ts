@@ -100,6 +100,23 @@ test("modelActivity keeps the orb through the send-to-reply gap", () => {
       now: 5_000,
     }),
   ).toBe("working")
+  // Freshly accepted local receipt bridges the gap before SSE/tick catches up.
+  expect(
+    modelActivity({
+      ...running,
+      messages: [],
+      pendingSentAt: 1_000,
+      now: 5_000,
+    }),
+  ).toBe("working")
+  expect(
+    modelActivity({
+      ...running,
+      messages: [],
+      pendingSentAt: 1_000,
+      now: 20_000,
+    }),
+  ).toBe("done")
   // A sleeping desktop never claims activity.
   expect(
     modelActivity({

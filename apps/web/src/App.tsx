@@ -43,6 +43,7 @@ import { clearComposerSeed, setComposerSeed } from "./dashboard-data"
 import { useOverlayA11y } from "./dialog-a11y"
 import { dirtyForms } from "./dirty-form"
 import { Help } from "./Help"
+import { OpenBotMark } from "./OpenBotMark"
 import { useEventStream, useMobile } from "./hooks"
 import {
   AdminPanelSettingsIcon,
@@ -728,11 +729,8 @@ export function App() {
         sx={{ height: "100dvh" }}
         aria-busy="true"
       >
-        <img
-          src="/logo.png"
-          alt=""
-          width={40}
-          height={40}
+        <OpenBotMark
+          size={40}
           style={{
             animation: "ob-pulse 1.6s ease-in-out infinite",
           }}

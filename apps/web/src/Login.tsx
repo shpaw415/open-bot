@@ -8,6 +8,7 @@ import TextField from "./TextField"
 import "./login.css"
 import { ApiHttpError, api, type Me } from "./api"
 import { DarkModeIcon, LightModeIcon } from "./icons"
+import { OpenBotMark } from "./OpenBotMark"
 import Stack from "./stack"
 import { Tip } from "./Tip"
 import { useThemeMode } from "./theme"
@@ -106,7 +107,7 @@ function SignInLayout({ children, action }: {
       </div>
       <div className="ob-login-panel">
         <header>
-          <img src="/logo-mark.png" alt="" width={28} height={28} />
+          <OpenBotMark size={28} />
           <strong>open-bot</strong>
           {action}
           <ThemeToggle />

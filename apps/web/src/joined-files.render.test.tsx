@@ -93,4 +93,28 @@ describe("JoinedFiles — composer attachment previews", () => {
       await unmount()
     }
   })
+
+  test("disabled prevents removing staged attachments while a send is in flight", async () => {
+    const removed: string[] = []
+    const { container, unmount } = await mount(
+      <JoinedFiles
+        files={[image, doc]}
+        disabled
+        onRemove={(id) => removed.push(id)}
+      />,
+    )
+    try {
+      const buttons = container.querySelectorAll(
+        ".ob-join-preview-remove, .ob-join-file-remove",
+      ) as NodeListOf<HTMLButtonElement>
+      expect(buttons.length).toBe(2)
+      for (const btn of buttons) {
+        expect(btn.disabled).toBe(true)
+        await click(btn)
+      }
+      expect(removed).toEqual([])
+    } finally {
+      await unmount()
+    }
+  })
 })

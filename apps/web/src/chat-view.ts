@@ -40,12 +40,6 @@ export type ChatMessage = {
 
 export type ModelActivity = "initialize" | "working" | "done"
 
-export const ACTIVITY_LABEL: Record<ModelActivity, string> = {
-  initialize: "Initialize",
-  working: "Working",
-  done: "Done",
-}
-
 const STICK_PX = 48
 
 export function nearBottom(
@@ -1154,13 +1148,24 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
   return out
 }
 
-const STALE_TURN_MS = 15_000
+export const STALE_TURN_MS = 15_000
+
+export function isPendingTurn(
+  pendingSentAt: number | null | undefined,
+  now = Date.now(),
+): boolean {
+  return pendingSentAt != null && now - pendingSentAt < STALE_TURN_MS
+}
 
 export function modelActivity(input: {
   phase: "starting" | "running" | "sleeping"
   sending: boolean
   status?: { type?: string }
   messages: ChatMessage[]
+  /** Timestamp of the newest unmatched `"sent"` local receipt on this thread,
+   *  bridging the brief gap between `prompt_async` acceptance (`sending` →
+   *  false) and the first `session.status: busy` / message event. */
+  pendingSentAt?: number | null
   now?: number
 }): ModelActivity | null {
   if (input.phase === "starting") return "initialize"
@@ -1169,6 +1174,9 @@ export function modelActivity(input: {
   const status = input.status?.type
   if (status && status !== "idle") return "working"
   const now = input.now ?? Date.now()
+  if (isPendingTurn(input.pendingSentAt, now)) {
+    return "working"
+  }
   for (let i = input.messages.length - 1; i >= 0; i--) {
     const info = input.messages[i]?.info
     if (info?.summary === true) continue

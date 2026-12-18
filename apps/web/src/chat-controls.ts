@@ -182,3 +182,55 @@ export function composerPrimaryActions(input: {
       input.stopping || input.stopBusy || input.sending || input.stopGuarded,
   }
 }
+
+/**
+ * Whether the empty-thread landing (brand mark, heading, starter chips)
+ * should render in the chat log. Any in-flight send or active turn clears it
+ * immediately so the welcome block and its `:has(.ob-starters)` composer
+ * bottom offset never collide with or get clipped by the orb row while
+ * waiting for the server to accept the first prompt.
+ */
+export function showWelcomeScreen(input: {
+  shownCount: number
+  hasMore: boolean
+  sending: boolean
+  activeActivity: OrbActivity | null
+  threadBusy: boolean
+}): boolean {
+  return (
+    input.shownCount === 0 &&
+    !input.hasMore &&
+    !input.sending &&
+    !input.activeActivity &&
+    !input.threadBusy
+  )
+}
+
+/**
+ * Human-readable status caption beside the activity orb. Distinguishes
+ * middleware review, pre-acceptance upload / sandbox launch, and active
+ * agent work so the user gets honest progress feedback in their language.
+ */
+export function chatActivityLabel(input: {
+  activeActivity: OrbActivity | null
+  sending: boolean
+  reviewing?: boolean
+  threadBusy: boolean
+  startingSandbox: boolean
+  fr: boolean
+}): string {
+  if (!input.activeActivity) return ""
+  if (input.reviewing) {
+    return input.fr ? "Validation requise…" : "Awaiting approval…"
+  }
+  if (input.sending && !input.threadBusy) {
+    if (input.startingSandbox) {
+      return input.fr ? "Démarrage du bac à sable…" : "Starting sandbox…"
+    }
+    return input.fr ? "Envoi en cours…" : "Sending…"
+  }
+  if (input.activeActivity === "initialize") {
+    return input.fr ? "Initialisation…" : "Initializing…"
+  }
+  return input.fr ? "En cours…" : "Working…"
+}

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  chatActivityLabel,
   composerPrimaryActions,
   composerSlim,
   effortForModel,
@@ -10,6 +11,7 @@ import {
   orbSizePx,
   orbState,
   reconcileScrollAfterResize,
+  showWelcomeScreen,
   STOP_GUARD_MS,
 } from "./chat-controls"
 
@@ -257,5 +259,135 @@ describe("composerPrimaryActions — Send switches to guarded Stop while busy", 
       composerPrimaryActions({ ...base, canStop: true, stopping: true })
         .stopDisabled,
     ).toBe(true)
+  })
+})
+
+describe("showWelcomeScreen — empty landing hides while sending or active", () => {
+  const emptyIdle = {
+    shownCount: 0,
+    hasMore: false,
+    sending: false,
+    activeActivity: null as "initialize" | "working" | null,
+    threadBusy: false,
+  }
+
+  test("shows on a truly empty idle thread", () => {
+    expect(showWelcomeScreen(emptyIdle)).toBe(true)
+  })
+
+  test("hides immediately while waiting for the first prompt to be accepted", () => {
+    expect(showWelcomeScreen({ ...emptyIdle, sending: true })).toBe(false)
+    expect(
+      showWelcomeScreen({ ...emptyIdle, sending: true, activeActivity: "working" }),
+    ).toBe(false)
+  })
+
+  test("hides when a turn is already active or busy before messages arrive", () => {
+    expect(
+      showWelcomeScreen({ ...emptyIdle, activeActivity: "working" }),
+    ).toBe(false)
+    expect(showWelcomeScreen({ ...emptyIdle, threadBusy: true })).toBe(false)
+  })
+
+  test("hides once messages exist or older pages remain", () => {
+    expect(showWelcomeScreen({ ...emptyIdle, shownCount: 1 })).toBe(false)
+    expect(showWelcomeScreen({ ...emptyIdle, hasMore: true })).toBe(false)
+  })
+})
+
+describe("chatActivityLabel — honest sending vs working captions", () => {
+  test("returns empty string when there is no active activity", () => {
+    expect(
+      chatActivityLabel({
+        activeActivity: null,
+        sending: false,
+        threadBusy: false,
+        startingSandbox: false,
+        fr: true,
+      }),
+    ).toBe("")
+  })
+
+  test("labels pre-acceptance sending separately from an active turn", () => {
+    expect(
+      chatActivityLabel({
+        activeActivity: "working",
+        sending: true,
+        threadBusy: false,
+        startingSandbox: false,
+        fr: true,
+      }),
+    ).toBe("Envoi en cours…")
+    expect(
+      chatActivityLabel({
+        activeActivity: "working",
+        sending: true,
+        threadBusy: false,
+        startingSandbox: false,
+        fr: false,
+      }),
+    ).toBe("Sending…")
+    expect(
+      chatActivityLabel({
+        activeActivity: "working",
+        sending: true,
+        threadBusy: false,
+        startingSandbox: true,
+        fr: true,
+      }),
+    ).toBe("Démarrage du bac à sable…")
+  })
+
+  test("labels middleware review while waiting for user approval", () => {
+    expect(
+      chatActivityLabel({
+        activeActivity: "working",
+        sending: true,
+        reviewing: true,
+        threadBusy: false,
+        startingSandbox: false,
+        fr: true,
+      }),
+    ).toBe("Validation requise…")
+    expect(
+      chatActivityLabel({
+        activeActivity: "working",
+        sending: true,
+        reviewing: true,
+        threadBusy: false,
+        startingSandbox: false,
+        fr: false,
+      }),
+    ).toBe("Awaiting approval…")
+  })
+
+  test("keeps the working caption when queuing on an already-busy thread or during a live turn", () => {
+    expect(
+      chatActivityLabel({
+        activeActivity: "working",
+        sending: true,
+        threadBusy: true,
+        startingSandbox: false,
+        fr: true,
+      }),
+    ).toBe("En cours…")
+    expect(
+      chatActivityLabel({
+        activeActivity: "working",
+        sending: false,
+        threadBusy: true,
+        startingSandbox: false,
+        fr: false,
+      }),
+    ).toBe("Working…")
+    expect(
+      chatActivityLabel({
+        activeActivity: "initialize",
+        sending: false,
+        threadBusy: false,
+        startingSandbox: false,
+        fr: false,
+      }),
+    ).toBe("Initializing…")
   })
 })
