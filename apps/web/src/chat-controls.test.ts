@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  composerPrimaryActions,
   composerSlim,
   effortForModel,
   effortLabel,
@@ -8,6 +9,8 @@ import {
   nextReadingMode,
   orbSizePx,
   orbState,
+  reconcileScrollAfterResize,
+  STOP_GUARD_MS,
 } from "./chat-controls"
 
 describe("effortLabel", () => {
@@ -124,5 +127,135 @@ describe("composerSlim — never hides an in-progress composition", () => {
     expect(composerSlim({ ...idle, hasDraft: true })).toBe(false)
     expect(composerSlim({ ...idle, hasAttachments: true })).toBe(false)
     expect(composerSlim({ ...idle, voiceBusy: true })).toBe(false)
+  })
+})
+
+describe("reconcileScrollAfterResize — collapsing tall steps re-pins at bottom", () => {
+  test("re-pins to bottom and exits reading mode when content shrinks into view", () => {
+    // Scrolled to top while a 46-step list was expanded (stick=false, reading=true),
+    // then collapsed the list so scrollHeight now matches clientHeight with scrollTop=0.
+    expect(
+      reconcileScrollAfterResize({
+        scrollHeight: 700,
+        scrollTop: 0,
+        clientHeight: 700,
+        stick: false,
+        reading: true,
+      }),
+    ).toEqual({ stick: true, reading: false, scrollToBottom: true })
+  })
+
+  test("re-pins when remaining gap falls within near-bottom threshold", () => {
+    expect(
+      reconcileScrollAfterResize({
+        scrollHeight: 740,
+        scrollTop: 0,
+        clientHeight: 700,
+        stick: false,
+        reading: true,
+      }),
+    ).toEqual({ stick: true, reading: false, scrollToBottom: true })
+  })
+
+  test("preserves scrolled-up position when substantial content remains below", () => {
+    expect(
+      reconcileScrollAfterResize({
+        scrollHeight: 2400,
+        scrollTop: 100,
+        clientHeight: 700,
+        stick: false,
+        reading: true,
+      }),
+    ).toEqual({ stick: false, reading: true, scrollToBottom: false })
+  })
+
+  test("keeps sticking to bottom when already pinned", () => {
+    expect(
+      reconcileScrollAfterResize({
+        scrollHeight: 1200,
+        scrollTop: 400,
+        clientHeight: 700,
+        stick: true,
+        reading: false,
+      }),
+    ).toEqual({ stick: true, reading: false, scrollToBottom: true })
+  })
+
+  test("ignores hidden containers (clientHeight === 0)", () => {
+    expect(
+      reconcileScrollAfterResize({
+        scrollHeight: 0,
+        scrollTop: 0,
+        clientHeight: 0,
+        stick: false,
+        reading: true,
+      }),
+    ).toEqual({ stick: false, reading: true, scrollToBottom: false })
+  })
+})
+
+describe("composerPrimaryActions — Send switches to guarded Stop while busy", () => {
+  const base = {
+    canStop: false,
+    sendDisabled: true,
+    stopping: false,
+    stopBusy: false,
+    sending: false,
+    stopGuarded: false,
+  }
+
+  test("idle shows only Send, never Stop", () => {
+    expect(composerPrimaryActions(base)).toEqual({
+      showSend: true,
+      showStop: false,
+      stopDisabled: false,
+    })
+    expect(composerPrimaryActions({ ...base, sendDisabled: false })).toEqual({
+      showSend: true,
+      showStop: false,
+      stopDisabled: false,
+    })
+  })
+
+  test("busy with nothing ready to send switches Send to Stop in-place", () => {
+    expect(composerPrimaryActions({ ...base, canStop: true })).toEqual({
+      showSend: false,
+      showStop: true,
+      stopDisabled: false,
+    })
+  })
+
+  test("busy with a typed follow-up draft keeps Stop alongside enabled Send", () => {
+    expect(
+      composerPrimaryActions({
+        ...base,
+        canStop: true,
+        sendDisabled: false,
+      }),
+    ).toEqual({
+      showSend: true,
+      showStop: true,
+      stopDisabled: false,
+    })
+  })
+
+  test("debounce guard and in-flight flags disable Stop to prevent double-click aborts", () => {
+    expect(STOP_GUARD_MS).toBeGreaterThanOrEqual(500)
+    expect(
+      composerPrimaryActions({ ...base, canStop: true, stopGuarded: true })
+        .stopDisabled,
+    ).toBe(true)
+    expect(
+      composerPrimaryActions({ ...base, canStop: true, sending: true })
+        .stopDisabled,
+    ).toBe(true)
+    expect(
+      composerPrimaryActions({ ...base, canStop: true, stopBusy: true })
+        .stopDisabled,
+    ).toBe(true)
+    expect(
+      composerPrimaryActions({ ...base, canStop: true, stopping: true })
+        .stopDisabled,
+    ).toBe(true)
   })
 })

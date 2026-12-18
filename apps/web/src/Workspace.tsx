@@ -76,10 +76,13 @@ import {
 } from "./CouncilView"
 import type { CronJobInfo } from "./CronView"
 import {
+  composerPrimaryActions,
   composerSlim,
   nextReadingMode,
   orbSizePx,
   orbState,
+  reconcileScrollAfterResize,
+  STOP_GUARD_MS,
 } from "./chat-controls"
 import { ChatMarkdown } from "./chat-markdown"
 import {
@@ -1741,6 +1744,7 @@ function Composer({
   sending,
   stopping,
   stopBusy,
+  stopGuarded,
   canStop,
   mobile,
   compact,
@@ -1785,6 +1789,7 @@ function Composer({
   sending: boolean
   stopping: boolean
   stopBusy: boolean
+  stopGuarded: boolean
   canStop: boolean
   mobile: boolean
   /** Narrow chat column (phone, or chat docked beside the IDE): the
@@ -2411,8 +2416,9 @@ function Composer({
   })
   const inlineOrb = reading && activityOrb ? activityOrb : null
 
-  // A running turn no longer removes the Send button: sending joins the
-  // waiting list, so Send and Stop coexist while busy.
+  // While a turn is running and nothing is ready to send, Send switches
+  // in-place to Stop instead of sitting disabled beside Stop. Typing a
+  // follow-up draft re-enables Send beside Stop so messages can be queued.
   useImperativeHandle(starterRef, () => (text: string) => {
     if (!running || sending || stopping) return
     const current = draftRef.current
@@ -2422,6 +2428,14 @@ function Composer({
   const sendDisabled =
     recording || transcribing ||
     !running || sending || stopping || (!draft.trim() && joined.length === 0)
+  const { showSend, showStop, stopDisabled } = composerPrimaryActions({
+    canStop,
+    sendDisabled,
+    stopping,
+    stopBusy,
+    sending,
+    stopGuarded,
+  })
   const sendButton = mobile ? (
     <IconButton
       size="medium"
@@ -2780,17 +2794,17 @@ function Composer({
               </Paper>
             ) : null}
           </Box>
-          {slim && canStop ? (
+          {slim && showStop ? (
             <IconButton
               size="small"
-              className="ob-composer-inline-stop"
+              className="ob-composer-inline-stop ob-composer-stop"
               aria-label={THREADS_UI.stopReplyAria}
-              disabled={stopping || stopBusy}
+              disabled={stopDisabled}
               onClick={onStop}
               sx={{
                 flexShrink: 0,
                 bgcolor: "error.main",
-                color: "error.contrastText",
+                color: "common.white",
               }}
             >
               <StopIcon />
@@ -2849,7 +2863,7 @@ function Composer({
                     ...(recording
                       ? {
                           bgcolor: "error.main",
-                          color: "error.contrastText",
+                          color: "common.white",
                           animation: "ob-pulse 1.2s ease-in-out infinite",
                         }
                       : {}),
@@ -2929,17 +2943,18 @@ function Composer({
                   modelButtonId="ob-composer-model"
                 />
               )}
-              {canStop ? (
+              {showStop ? (
                 mobile ? (
                   <IconButton
                     size="medium"
+                    className="ob-composer-stop"
                     aria-label={THREADS_UI.stopReplyAria}
-                    disabled={stopping || stopBusy}
+                    disabled={stopDisabled}
                     onClick={onStop}
                     sx={{
                       flexShrink: 0,
                       bgcolor: "error.main",
-                      color: "error.contrastText",
+                      color: "common.white",
                     }}
                   >
                     <StopIcon />
@@ -2948,8 +2963,9 @@ function Composer({
                   <Button
                     variant="contained"
                     color="error"
+                    className="ob-composer-stop"
                     startIcon={<StopIcon />}
-                    disabled={stopping || stopBusy}
+                    disabled={stopDisabled}
                     onClick={onStop}
                     sx={{ flexShrink: 0 }}
                   >
@@ -2957,11 +2973,13 @@ function Composer({
                   </Button>
                 )
               ) : null}
-              {canStop ? (
-                <Tip title={THREADS_UI.queuedHint}>{sendButton}</Tip>
-              ) : (
-                sendButton
-              )}
+              {showSend ? (
+                canStop ? (
+                  <Tip title={THREADS_UI.queuedHint}>{sendButton}</Tip>
+                ) : (
+                  sendButton
+                )
+              ) : null}
             </Box>
             {/* Row 2 — only when the chat column is compact (phones, chat
               docked beside the IDE): model + effort get their own stable
@@ -3192,6 +3210,32 @@ export function Workspace({
     [],
   )
   const [stopBusy, setStopBusy] = useState(false)
+  const [stopGuarded, setStopGuarded] = useState(false)
+  const stopGuardUntilRef = useRef(0)
+  const stopGuardTimerRef = useRef<number | null>(null)
+  const armStopGuard = useCallback((ms = STOP_GUARD_MS) => {
+    const until = Date.now() + ms
+    if (until > stopGuardUntilRef.current) stopGuardUntilRef.current = until
+    setStopGuarded(true)
+    if (stopGuardTimerRef.current !== null) {
+      window.clearTimeout(stopGuardTimerRef.current)
+    }
+    stopGuardTimerRef.current = window.setTimeout(() => {
+      stopGuardTimerRef.current = null
+      if (Date.now() >= stopGuardUntilRef.current) {
+        setStopGuarded(false)
+      }
+    }, Math.max(0, stopGuardUntilRef.current - Date.now()))
+  }, [])
+  useEffect(
+    () => () => {
+      if (stopGuardTimerRef.current !== null) {
+        window.clearTimeout(stopGuardTimerRef.current)
+        stopGuardTimerRef.current = null
+      }
+    },
+    [],
+  )
   const [receipts, setReceipts] = useState<LocalReceipt[]>([])
   // The persisted waiting list of the open thread (server-owned,
   // /api/thread-queue): messages typed while a turn runs. The control
@@ -3869,6 +3913,8 @@ export function Workspace({
   // Hysteresis via nextReadingMode — the shrink frees log height, which
   // would otherwise flip the mode back and forth near one threshold.
   const [readingMode, setReadingMode] = useState(false)
+  const readingModeRef = useRef(false)
+  readingModeRef.current = readingMode
   // The full orb row stays mounted briefly after reading mode starts so
   // it can morph down (canvas size + row height, CSS in app.css) instead
   // of vanishing the instant the mini orb appears in the composer pill.
@@ -5996,8 +6042,24 @@ export function Workspace({
     const el = outputRef.current
     if (!node || !el || typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(() => {
-      if (!stickRef.current) return
-      el.scrollTop = el.scrollHeight
+      const next = reconcileScrollAfterResize({
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+        stick: stickRef.current,
+        reading: readingModeRef.current,
+      })
+      if (next.stick !== stickRef.current) {
+        stickRef.current = next.stick
+        setAtBottom(next.stick)
+      }
+      if (next.reading !== readingModeRef.current) {
+        readingModeRef.current = next.reading
+        setReadingMode(next.reading)
+      }
+      if (next.scrollToBottom) {
+        el.scrollTop = el.scrollHeight
+      }
     })
     observer.observe(node)
     // Also watch the log box itself: the reading-mode chrome animates its
@@ -6254,6 +6316,7 @@ export function Workspace({
     fromApp = false,
   ): Promise<"sent" | "queued" | false> {
     if (sending || sendingRef.current) return false
+    armStopGuard()
     // A running turn or any non-empty persisted queue routes through
     // /api/thread-queue so user messages never jump ahead of a pending
     // council wake or race with flushThreadQueue.
@@ -6287,12 +6350,14 @@ export function Workspace({
         sendingRef.current = false
         setSending(false)
       }
+      armStopGuard()
       void loadQueue(targetId)
       if (!fromApp && files === joinedRef.current) rememberJoined([])
       return "queued"
     }
     const outcome = await prompt(text, files)
     if (!outcome) return false
+    armStopGuard()
     if (!fromApp && files === joinedRef.current) rememberJoined([])
     return outcome
   }
@@ -6780,7 +6845,8 @@ export function Workspace({
   }
 
   async function stopThread() {
-    if (!sessionId || stopBusy) return
+    if (!sessionId || stopBusy || sendingRef.current) return
+    if (Date.now() < stopGuardUntilRef.current) return
     setStopBusy(true)
     setError("")
     try {
@@ -8002,7 +8068,7 @@ export function Workspace({
                     ref={outputRef}
                     onScroll={() => {
                       const el = outputRef.current
-                      if (!el) return
+                      if (!el || el.clientHeight <= 0) return
                       const stick = nearBottom(
                         el.scrollHeight,
                         el.scrollTop,
@@ -8483,6 +8549,7 @@ export function Workspace({
                     sending={sending}
                     stopping={stopping}
                     stopBusy={stopBusy}
+                    stopGuarded={stopGuarded}
                     canStop={canStop}
                     mobile={chatMobile}
                     compact={chatMobile || chatDocked}

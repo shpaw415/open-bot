@@ -14,6 +14,7 @@ import {
   useState,
 } from "react"
 import { ThreadQuestionCards, useQuestions } from "./AgentQuestions"
+import { reconcileScrollAfterResize } from "./chat-controls"
 import { ChatMarkdown } from "./chat-markdown"
 import {
   applyMessageDelta,
@@ -1065,13 +1066,28 @@ function MemberTranscript({
     observerRef.current?.disconnect()
     observerRef.current = null
     const node = innerRef.current
-    if (!node || typeof ResizeObserver === "undefined") return
+    const el = scrollRef.current
+    if (!node || !el || typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(() => {
-      const el = scrollRef.current
-      if (!el || !stickRef.current) return
-      el.scrollTop = el.scrollHeight
+      const currentEl = scrollRef.current
+      if (!currentEl) return
+      const next = reconcileScrollAfterResize({
+        scrollHeight: currentEl.scrollHeight,
+        scrollTop: currentEl.scrollTop,
+        clientHeight: currentEl.clientHeight,
+        stick: stickRef.current,
+        reading: false,
+      })
+      if (next.stick !== stickRef.current) {
+        stickRef.current = next.stick
+        setAtBottom(next.stick)
+      }
+      if (next.scrollToBottom) {
+        currentEl.scrollTop = currentEl.scrollHeight
+      }
     })
     observer.observe(node)
+    observer.observe(el)
     observerRef.current = observer
     return () => {
       observer.disconnect()

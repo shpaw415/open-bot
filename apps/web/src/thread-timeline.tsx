@@ -11,7 +11,7 @@ import {
 } from "./icons"
 import TextField from "./TextField"
 import { THREADS_UI } from "./texts"
-import { formatWorkDuration, type TurnWork } from "./timeline"
+import { formatWorkDuration, type TurnWork, type WorkStep } from "./timeline"
 
 // Automatic council prompts use the user role. Match the generated wording
 // as well as the header so a mention or quoted example stays readable.
@@ -87,6 +87,17 @@ export type ThreadQueueItemView = {
   createdAt: number
 }
 
+export function currentWorkStep(work: TurnWork): WorkStep | null {
+  if (!work.running || work.steps.length === 0) return null
+  for (let i = work.steps.length - 1; i >= 0; i--) {
+    const step = work.steps[i]
+    if (step && (step.status === "running" || step.status === "pending")) {
+      return step
+    }
+  }
+  return work.steps[work.steps.length - 1] ?? null
+}
+
 export const WorkLine = memo(function WorkLine({
   work,
   lang = "fr",
@@ -96,6 +107,11 @@ export const WorkLine = memo(function WorkLine({
 }) {
   const [open, setOpen] = useState(false)
   const duration = formatWorkDuration(work.durationMs)
+  const currentStep = currentWorkStep(work)
+  const currentTitle =
+    currentStep && currentStep.title && currentStep.title !== currentStep.tool
+      ? currentStep.title
+      : ""
   const label =
     lang === "en"
       ? work.running
@@ -108,6 +124,23 @@ export const WorkLine = memo(function WorkLine({
         : THREADS_UI.workedFor(duration, work.steps.length)
   return (
     <div className="ob-work">
+      {currentStep ? (
+        <div
+          className="ob-work-current"
+          role="status"
+          title={
+            currentTitle
+              ? `${currentStep.tool} · ${currentTitle}`
+              : currentStep.tool
+          }
+        >
+          <span className="ob-work-dot" />
+          <span className="ob-work-tool">{currentStep.tool}</span>
+          {currentTitle ? (
+            <span className="ob-work-title">{currentTitle}</span>
+          ) : null}
+        </div>
+      ) : null}
       <button
         type="button"
         className="ob-work-head"
@@ -119,7 +152,7 @@ export const WorkLine = memo(function WorkLine({
         ) : (
           <ChevronRightIcon width={14} height={14} />
         )}
-        <span className={work.running ? "ob-work-dot" : undefined} />
+        {!currentStep && work.running ? <span className="ob-work-dot" /> : null}
         <span>{label}</span>
       </button>
       {open ? (

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import {
+  currentWorkStep,
   QueueDock,
   type ThreadQueueItemView,
   WorkLine,
@@ -121,7 +122,65 @@ describe("WorkLine — rendered contract", () => {
     expect(html).not.toContain("src/app.ts")
   })
 
-  test("a live turn reads as in-progress", () => {
+  test("a live turn reads as in-progress and shows the current step over the collapsible list", () => {
+    const html = renderToStaticMarkup(
+      <WorkLine
+        work={{
+          steps: [
+            { tool: "read", title: "src/app.ts", status: "completed" },
+            { tool: "bash", title: "bun test", status: "running" },
+          ],
+          durationMs: null,
+          running: true,
+        }}
+      />,
+    )
+    expect(html).toContain("En cours · 2 étapes")
+    expect(html).toContain("ob-work-current")
+    expect(html).toContain("ob-work-dot")
+    expect(html).toContain("bash")
+    expect(html).toContain("bun test")
+    expect(html.indexOf("ob-work-current")).toBeLessThan(
+      html.indexOf("ob-work-head"),
+    )
+    // Earlier completed steps stay hidden until expanded.
+    expect(html).not.toContain("src/app.ts")
+  })
+
+  test("currentWorkStep prefers the newest active step and falls back to the latest step while running", () => {
+    expect(
+      currentWorkStep({
+        steps: [
+          { tool: "read", title: "a.ts", status: "completed" },
+          { tool: "bash", title: "bun test", status: "running" },
+          { tool: "grep", title: "foo", status: "completed" },
+        ],
+        durationMs: null,
+        running: true,
+      }),
+    ).toEqual({ tool: "bash", title: "bun test", status: "running" })
+
+    expect(
+      currentWorkStep({
+        steps: [
+          { tool: "read", title: "a.ts", status: "completed" },
+          { tool: "edit", title: "b.ts", status: "completed" },
+        ],
+        durationMs: null,
+        running: true,
+      }),
+    ).toEqual({ tool: "edit", title: "b.ts", status: "completed" })
+
+    expect(
+      currentWorkStep({
+        steps: [{ tool: "bash", title: "bun test", status: "running" }],
+        durationMs: 1_000,
+        running: false,
+      }),
+    ).toBeNull()
+  })
+
+  test("a live step whose title equals its tool name does not duplicate the tool text", () => {
     const html = renderToStaticMarkup(
       <WorkLine
         work={{
@@ -133,5 +192,7 @@ describe("WorkLine — rendered contract", () => {
     )
     expect(html).toContain("En cours · 1 étape")
     expect(html).toContain("ob-work-dot")
+    expect(html).toContain("ob-work-tool\">bash<")
+    expect(html).not.toContain("ob-work-title")
   })
 })

@@ -1,3 +1,5 @@
+import { nearBottom } from "./chat-view"
+
 // Shared model + thinking-effort logic for the chat composer and the Config
 // page. The server owns the truth: PUT /api/model silently drops a saved
 // effort the new model no longer supports, and PUT /api/thinking validates
@@ -120,4 +122,63 @@ export function composerSlim(input: {
     !input.hasAttachments &&
     !input.voiceBusy
   )
+}
+
+/**
+ * Reconciles sticky-bottom and reading mode after the log content or viewport
+ * changes height (e.g. collapsing a tall step list while scrolled up).
+ * Hidden containers (clientHeight <= 0) leave state untouched so switching tabs
+ * never falsely re-pins a scrolled-up log.
+ */
+export function reconcileScrollAfterResize(input: {
+  scrollHeight: number
+  scrollTop: number
+  clientHeight: number
+  stick: boolean
+  reading: boolean
+}): { stick: boolean; reading: boolean; scrollToBottom: boolean } {
+  if (input.clientHeight <= 0) {
+    return { stick: input.stick, reading: input.reading, scrollToBottom: false }
+  }
+  if (input.stick) {
+    return { stick: true, reading: input.reading, scrollToBottom: true }
+  }
+  const gap = input.scrollHeight - input.scrollTop - input.clientHeight
+  if (nearBottom(input.scrollHeight, input.scrollTop, input.clientHeight)) {
+    return {
+      stick: true,
+      reading: nextReadingMode(gap, input.reading),
+      scrollToBottom: true,
+    }
+  }
+  return { stick: false, reading: input.reading, scrollToBottom: false }
+}
+
+/**
+ * Grace window after submitting a message during which the Stop button that
+ * replaces Send in-place ignores clicks, mitigating accidental double-clicks
+ * on Send from immediately aborting the newly sent turn.
+ */
+export const STOP_GUARD_MS = 750
+
+/**
+ * Primary right-edge composer buttons: while busy with nothing ready to send
+ * (disabled Send), Send switches in-place to Stop instead of leaving a
+ * disabled Send button next to Stop. Typing a follow-up draft re-enables Send
+ * beside Stop so the user can queue a message or still stop the run.
+ */
+export function composerPrimaryActions(input: {
+  canStop: boolean
+  sendDisabled: boolean
+  stopping: boolean
+  stopBusy: boolean
+  sending: boolean
+  stopGuarded: boolean
+}): { showSend: boolean; showStop: boolean; stopDisabled: boolean } {
+  return {
+    showStop: input.canStop,
+    showSend: !input.canStop || !input.sendDisabled,
+    stopDisabled:
+      input.stopping || input.stopBusy || input.sending || input.stopGuarded,
+  }
 }

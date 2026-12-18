@@ -3120,6 +3120,26 @@ body.ob-preview-dragging iframe {
 .ob-work {
   align-self: flex-start;
   max-width: 100%;
+  min-width: 0;
+}
+
+.ob-work-current {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 6px 2px 4px;
+  font-size: 0.78rem;
+  color: var(--ob-muted);
+}
+
+.ob-work-current .ob-work-dot {
+  flex-shrink: 0;
+}
+
+.ob-work-current .ob-work-tool {
+  min-width: 0;
 }
 
 .ob-work-head {
@@ -4983,6 +5003,29 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 
 .ob-composer-inline-stop {
   animation: ob-inline-fade-in 240ms ease;
+}
+
+.ob-composer-stop.ob-composer-stop.MUI_IconButton_Root,
+.ob-composer-stop.ob-composer-stop.MUI_Button_contained {
+  background-color: rgb(var(--bg-error-main, var(--bg-error, 196, 55, 47)));
+  color: #fff;
+}
+
+.ob-composer-stop.ob-composer-stop.MUI_IconButton_Root:hover,
+.ob-composer-stop.ob-composer-stop.MUI_IconButton_Root:focus,
+.ob-composer-stop.ob-composer-stop.MUI_Button_contained:hover,
+.ob-composer-stop.ob-composer-stop.MUI_Button_contained:focus {
+  background-color: rgb(var(--bg-error-main, var(--bg-error, 196, 55, 47)));
+  color: #fff;
+  filter: brightness(0.92);
+}
+
+.ob-composer-stop.ob-composer-stop.MUI_IconButton_Root:disabled,
+.ob-composer-stop.ob-composer-stop.MUI_Button_contained:disabled {
+  background-color: rgb(var(--bg-error-main, var(--bg-error, 196, 55, 47)));
+  color: #fff;
+  opacity: 0.55;
+  filter: none;
 }
 
 @keyframes ob-inline-orb-in {
