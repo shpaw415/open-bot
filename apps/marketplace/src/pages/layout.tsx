@@ -2,7 +2,12 @@ import type { JSX } from "react"
 import { buttonClasses, focusRing, LogoMark } from "../components/ui"
 import { navMatches, usePath } from "../hooks/usePath"
 
-const links = { "/": "Browse", "/publish": "Publish", "/account": "Account" }
+const links = {
+  "/": "Browse",
+  "/stacks": "Stacks",
+  "/publish": "Publish",
+  "/account": "Account",
+}
 const width =
   "mx-auto flex max-w-[1200px] items-center gap-3 px-4 sm:px-6 lg:px-8"
 

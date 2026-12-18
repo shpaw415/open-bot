@@ -67,6 +67,7 @@ const ADMIN_AND_DEV_SKILLS = new Set([
   "processes",
   "report",
   "sandbox",
+  "stack",
   "stress-test",
   "system1",
   "thread",

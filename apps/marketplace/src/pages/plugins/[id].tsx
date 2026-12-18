@@ -51,10 +51,16 @@ import {
   type TrustSummary,
   type TrustVerdict,
 } from "../../lib/trust"
+import { type MarketStack, searchStacks } from "../../lib/stacks"
 
 type PluginPageData =
   | { ok: false; error: string }
-  | { ok: true; detail: MarketDetail; comments: MarketComment[] }
+  | {
+      ok: true
+      detail: MarketDetail
+      comments: MarketComment[]
+      stacks?: MarketStack[]
+    }
 
 type GiftRow = {
   id: string
@@ -94,11 +100,14 @@ export const loader_plugin = createLoader({
     const versions = await getVersions(event.env.DB, id)
     const detail = detailFromRows(row, versions)
     if (!detail) return { ok: false, error: "version not found" }
-    const [comments, trust] = await Promise.all([
+    const [comments, trust, stacks] = await Promise.all([
       getComments(event.env.DB, id),
       getTrustSummary(event.env.DB, id, detail.manifest.version, null),
+      searchStacks(event.env.DB, { pluginId: id, limit: 6 })
+        .then((r) => r.stacks)
+        .catch(() => [] as MarketStack[]),
     ])
-    return { ok: true, detail: { ...detail, trust }, comments }
+    return { ok: true, detail: { ...detail, trust }, comments, stacks }
   },
 })
 
@@ -1576,6 +1585,33 @@ export default function PluginDetail() {
               })}
             </ul>
           </Card>
+
+          {data.stacks && data.stacks.length > 0 ? (
+            <Card className="p-5">
+              <SectionHeading label="Included in Plugin Stacks" />
+              <ul className="mt-3 space-y-2">
+                {data.stacks.map((s) => (
+                  <li key={s.id}>
+                    <a
+                      href={`/stacks/${encodeURIComponent(s.id)}`}
+                      className="flex items-center justify-between gap-2 rounded-[10px] border border-line bg-sunken px-3 py-2.5 text-sm hover:border-accent-line"
+                    >
+                      <span className="font-semibold text-ink">
+                        {s.icon ? `${s.icon} ` : ""}
+                        {s.name}
+                      </span>
+                      <span className="flex items-center gap-1.5 text-xs text-ink-2">
+                        <span>{s.pluginCount} plugins</span>
+                        {s.hasTour ? (
+                          <Badge status="approved" label="Guided tour" />
+                        ) : null}
+                      </span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ) : null}
 
           <Card className="p-5">
             <SectionHeading label="Discussion" />

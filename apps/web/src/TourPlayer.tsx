@@ -49,7 +49,8 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
   const current=steps[index],demo=mode==='show'
   const builtin= tour.id==='openbot.automation'
   const personal=tour.group==='personal'
-  const appOwner=tour.plugin??(personal?/^\/([a-z0-9-]+):/.exec(current.page)?.[1]:undefined)
+  const crossPlugin=personal||tour.group==='stack'
+  const appOwner=tour.plugin??(crossPlugin?/^\/([a-z0-9-]+):/.exec(current.page)?.[1]:undefined)
   const example=demo&&tour.id.startsWith('openbot.')?current.example:undefined
   const reviewing=builtin?practiced.size>0&&current.id!=='result':current.page==='/automations?job=new'&&practiced.has(automationGroup(steps,index))
   const control=!appOwner&&current.target?dashboardMap.get(current.target):undefined
@@ -246,7 +247,7 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     const page=s.thread?`/chat?thread=${encodeURIComponent(s.thread)}`:s.page
     const destination=s.split?buildSplitUrl(page,s.split):page
     if((s.navigate!=='manual'||demo)&&location.pathname+location.search!==destination&&
-      !((highlight||exploring||personal)&&matchesTourPage(s)&&!s.split))go(destination)
+      !((highlight||exploring||crossPlugin)&&matchesTourPage(s)&&!s.split))go(destination)
     if(!exploring)card.current?.focus({preventScroll:true})
     if(s.open==='navigation'){
       window.dispatchEvent(new CustomEvent('ob-tour-nav',{detail:true}))
@@ -279,7 +280,7 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       if(closed.current)return
       if(announced.current.missing!==retry){announced.current.missing=retry;emit('tour.target.missing')}
       if(s.optional)return skip()
-      if(recover.current&&!highlight&&(personal||!!tour.plugin||tour.group==='org')&&mode==='guide'&&!reviewing&&matchesTourPage(s)){
+      if(recover.current&&!highlight&&(crossPlugin||!!tour.plugin||tour.group==='org')&&mode==='guide'&&!reviewing&&matchesTourPage(s)){
         const opener=prerequisiteIndex(steps,index,pluginControlsRef.current)
         if(opener<index){move(opener,'skip');recover.current=false;return}
       }
@@ -287,7 +288,7 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       setAnchorBox(undefined)
       miss(true)
     }
-    const stop=watchTargets(s,appOwner,reviewing?'explore':companion&&highlight?'guide':mode,render,advance,unavailable,confirmInput,builtin,personal||(!(tour.plugin&&s.page.startsWith(`/${tour.plugin}:`))&&(companion||live)))
+    const stop=watchTargets(s,appOwner,reviewing?'explore':companion&&highlight?'guide':mode,render,advance,unavailable,confirmInput,builtin,crossPlugin||(!(tour.plugin&&s.page.startsWith(`/${tour.plugin}:`))&&(companion||live)))
     return ()=>{stop();clearTimeout(pending)}
   },[s.id,paused,retry,away,compact,reviewing,live])
   useEffect(()=>{

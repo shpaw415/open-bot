@@ -1,4 +1,5 @@
 import type {InstalledPlugin} from '@open-bot/db'
+import {parseStackAppPage} from '@open-bot/plugin-kit'
 import {searchTargets} from './tour-search'
 import {dashboardMap,type DashboardControl} from '../../../packages/plugin-kit/src/tour-map'
 import {validTourTargets} from '../../../packages/plugin-kit/src/plugin-tour-targets'
@@ -13,12 +14,15 @@ export function tourCatalog(access:Access,plugins:InstalledPlugin[]){
   for(const [id,meta] of dashboardMap){
     if(!meta.permission||allowed[meta.permission])byId.set(id,{...meta,id,target:id,reveals:[]})
   }
+  const pluginTabs=new Map<string,Set<string>>()
   for(const {pluginId,enabled,manifest} of plugins){
     if(!enabled||!/^[a-z0-9][a-z0-9-]{1,62}$/.test(pluginId))continue
     const d=manifest.dashboard as {tabs?:{id:string;kind:string}[];tourTargets?:unknown}|undefined
-    if(!Array.isArray(d?.tabs)||!validTourTargets(d.tourTargets,d.tabs.filter(t=>t?.kind==='app').map(t=>t.id)))continue
+    const appTabs=Array.isArray(d?.tabs)?d.tabs.filter(t=>t?.kind==='app'&&typeof t.id==='string').map(t=>t.id):[]
+    if(appTabs.length)pluginTabs.set(pluginId,new Set(appTabs))
+    if(!appTabs.length||!validTourTargets(d?.tourTargets,appTabs))continue
     const scope=(name:string)=>`plugin.${pluginId}.${name}`
-    for(const {page,target,purpose,behavior,action,risk,requires,keywords,example} of d.tourTargets){
+    for(const {page,target,purpose,behavior,action,risk,requires,keywords,example} of d!.tourTargets){
       const id=scope(target)
       byId.set(id,{id,plugin:pluginId,page:pluginTourPage(pluginId,page),target,purpose,behavior,action,risk,
         requires:requires?.map(scope),keywords,example:risk==='sensitive'?undefined:example,reveals:[]})
@@ -33,12 +37,16 @@ export function tourCatalog(access:Access,plugins:InstalledPlugin[]){
     const t=byId.get(owner?`plugin.${owner}.${name}`:name)
     return t&&t.target===name&&(t.page===page||t.global&&hostPages.includes(page)&&page!=='/admin')?t:undefined
   }
-  const registered=(page:string,name:string)=>name==='page'?hostPages.includes(page)&&page!=='/admin':!!find(page,name)
+  const isPluginAppPage=(page:string)=>{
+    const app=parseStackAppPage(page)
+    return !!(app&&pluginTabs.get(app.pluginId)?.has(app.tabId))
+  }
+  const registered=(page:string,name:string)=>name==='page'?(hostPages.includes(page)&&page!=='/admin')||isPluginAppPage(page):!!find(page,name)
   function check(tour:Tour){
     for(const step of tour.steps){
       const targets=[step.target??'page',...step.targets??[]].map(name=>find(step.page,name))
       const first=targets[0]
-      if(first?.plugin&&(step.open||step.split||step.sample||step.callback))throw Error('Personal app steps allow declared anchors only')
+      if((first?.plugin||isPluginAppPage(step.page))&&(step.open||step.split||step.sample||step.callback))throw Error('Personal app steps allow declared anchors only')
       if(step.advance==='event'&&!(first?.success||first?.id==='chat.write'))throw Error(`No confirmation event for ${step.id}`)
       if(step.advance==='input'&&targets.some(t=>t?.action!=='input'))throw Error(`Expected editable fields for ${step.id}`)
       if(step.advance==='click'&&targets.some(t=>t&&t.risk!=='none'))throw Error(`Use confirmed event or manual Next for ${step.id}`)

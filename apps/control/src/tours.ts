@@ -7,6 +7,7 @@ import {
   parseTour,
   type Tour,
 } from "../../../packages/plugin-kit/src/tours"
+import { installedStackTours } from "./plugin-stack-install"
 import { reply } from "./setup"
 import { getTeamConfig } from "./team"
 import { tourCatalog } from "./tour-catalog"
@@ -128,6 +129,7 @@ export async function handleTours(
     ...plugins.flatMap((p) =>
       p.enabled ? ((p.applied?.tours ?? []) as Tour[]) : [],
     ),
+    ...installedStackTours(db, user.id, plugins, registered),
   ]
   if (team) tours.push(...list(`pack_tours:${user.id}`).filter(available))
   if (req.method === "GET") {

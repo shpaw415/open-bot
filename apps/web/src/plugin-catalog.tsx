@@ -27,6 +27,7 @@ import {
   CloseIcon,
   DownloadIcon,
   ExtensionIcon,
+  LayersIcon,
   OpenInNewIcon,
   RefreshIcon,
   SearchIcon,
@@ -45,6 +46,7 @@ import { Tip } from "./Tip"
 export type PluginSectionKey =
   | "installed"
   | "catalogue"
+  | "stacks"
   | "updates"
   | "middleware"
   | "policies"
@@ -52,6 +54,7 @@ export type PluginSectionKey =
 export const PLUGIN_SECTIONS: readonly PluginSectionKey[] = [
   "installed",
   "catalogue",
+  "stacks",
   "updates",
   "middleware",
   "policies",
@@ -187,6 +190,7 @@ export function catalogCopy(fr: boolean) {
         tabs: {
           installed: "Installées",
           catalogue: "Catalogue",
+          stacks: "Packs",
           updates: "Mises à jour",
           middleware: "Middleware",
           policies: "Politiques",
@@ -348,6 +352,7 @@ export function catalogCopy(fr: boolean) {
         tabs: {
           installed: "Installed",
           catalogue: "Catalog",
+          stacks: "Stacks",
           updates: "Updates",
           middleware: "Middleware",
           policies: "Policies",
@@ -676,6 +681,7 @@ export function PluginTabs({
   const icons: Record<PluginSectionKey, ReactNode> = {
     installed: <ExtensionIcon />,
     catalogue: <StoreIcon />,
+    stacks: <LayersIcon />,
     updates: <DownloadIcon />,
     middleware: <TuneIcon />,
     policies: <SecurityIcon />,
@@ -719,7 +725,11 @@ export function PluginTabs({
             tabIndex={selected ? 0 : -1}
             className="ob-plugins-tab"
             {...(key === "installed" ? tourTarget("plugins.installed") : {})}
-            {...(key === "catalogue" ? tourTarget("plugins.catalogue") : {})}
+            {...(key === "catalogue"
+              ? tourTarget("plugins.catalogue")
+              : key === "stacks"
+                ? tourTarget("plugins.stacks")
+                : {})}
             {...(key === "updates" ? tourTarget("plugins.updates") : {})}
             onClick={() => onSelect(key)}
             onKeyDown={(event) => onKeyDown(event, index)}

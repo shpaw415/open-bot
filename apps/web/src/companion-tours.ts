@@ -35,13 +35,14 @@ function allowed(path:string,admin:boolean){
 }
 
 function safeLesson(tour:Tour,steps:Step[],admin:boolean){
+  if(tour.missingPlugins&&tour.missingPlugins.length>0)return false
   // Only the catalog may supply a plugin route; never accept one from navigate.
   const app=/^\/([a-z0-9][a-z0-9-]{1,62}):[a-z0-9][a-z0-9_-]{0,63}(?:\?obpath=(?:%2F[\w-]+)+)?$/
   return steps.length>0&&(!tour.finish||allowed(tour.finish,admin))&&steps.every(s=>{
     if(s.split&&!allowed(s.split,admin))return false
     if(allowed(s.page,admin))return true
     const owner=app.exec(s.page)?.[1]
-    return !!owner&&(tour.plugin===owner||tour.group==='personal')
+    return !!owner&&(tour.plugin===owner||tour.group==='personal'||tour.group==='stack')
   })
 }
 

@@ -100,6 +100,7 @@ You are this person's personal assistant on an isolated Linux desktop — warm, 
 - `processes` — Start, watch, and stop background processes with ob-process so the dashboard can monitor and stop them.
 - `report` — File bug, friction, or enhancement findings for a local plugin checkout you are developing or stress-testing with ob-report (use improve for OpenBot or installed plugins).
 - `sandbox` — Run reviewed-but-untrusted code (builds or tests) offline on this desktop with ob-sandbox.
+- `stack` — Create, validate, publish, and install OpenBot plugin stacks — curated packs of published Marketplace plugins with a workflow-wide guided tour using ob-stack.
 - `stress-test` — Stress test a plugin you just built before calling it done.
 - `system1` — Run fast structured picks, scores, gating checks, or quick vision checks from the shell with ob-system1 — text or an image in, one JSON line out.
 - `thread` — Manage threads with ob-thread (read, activity, wait, post, stop, model, delete), run untrusted prompts in sandbox threads, relay authorized messages, or start a user-requested standalone thread.

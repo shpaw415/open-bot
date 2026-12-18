@@ -213,3 +213,31 @@ test('live voice prevents dashboard_highlight from auto-dismissing even when liv
     await close()
   }
 })
+
+test('voice companion permits ready stack cross-plugin tours and hides stack tours with missingPlugins',async()=>{
+  const readyStack:Tour={
+    id:'stack.desk.workflow',
+    group:'stack',
+    stack:'desk',
+    version:1,
+    title:'Market Desk Workflow',
+    steps:[{id:'s1',page:'/stock-desk:board',target:'ticker.add',title:'Add',description:'Add a symbol.'}],
+  }
+  const brokenStack:Tour={
+    id:'stack.broken.workflow',
+    group:'stack',
+    stack:'broken',
+    missingPlugins:['stock-desk'],
+    version:1,
+    title:'Broken Workflow',
+    steps:[{id:'s1',page:'/stock-desk:board',title:'Add',description:'Add a symbol.'}],
+  }
+  const {catalog,call,close}=await mount()
+  catalog.tours.push(readyStack,brokenStack)
+  try{
+    const found=await call('tour_search',{query:'Workflow'}) as {tours:{id:string}[]}
+    expect(found.tours.map(l=>l.id)).toEqual(['stack.desk.workflow'])
+  }finally{
+    await close()
+  }
+})

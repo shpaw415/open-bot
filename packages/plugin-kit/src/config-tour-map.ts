@@ -528,6 +528,22 @@ export const configTargets = {
       "extensions",
     ],
   },
+  "plugins.stacks": {
+    page: "/config/plugins",
+    action: "click",
+    risk: "none",
+    purpose: "Browse, create, and install plugin stacks.",
+    behavior:
+      "Opens Plugin Stacks to install bundled workflow packs of published plugins and launch their workflow guided tours.",
+    keywords: [
+      "stacks",
+      "plugin stack",
+      "packs",
+      "workflow pack",
+      "packs d'extensions",
+      "bundle",
+    ],
+  },
   "plugins.updates": {
     page: "/config/plugins",
     action: "click",

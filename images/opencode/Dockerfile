@@ -142,6 +142,7 @@ COPY scripts/ob-group.sh /usr/local/bin/ob-group
 COPY --chmod=755 scripts/ob-tour.sh /usr/local/bin/ob-tour
 COPY --chmod=755 scripts/ob-ui.sh /usr/local/bin/ob-ui
 COPY --chmod=755 scripts/ob-pack.sh /usr/local/bin/ob-pack
+COPY --chmod=755 scripts/ob-stack.sh /usr/local/bin/ob-stack
 COPY scripts/ob-skill.sh /usr/local/bin/ob-skill
 COPY --chmod=755 scripts/ob-viking.sh /usr/local/bin/ob-viking
 COPY scripts/ob-report.sh /usr/local/bin/ob-report

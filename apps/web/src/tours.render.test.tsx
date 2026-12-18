@@ -847,6 +847,36 @@ test("plugin tour keeps CSS selector fallback when Voice Companion is live and i
     expect(received.find((m) => m.type === "ob-tour-watch" && !m.stop)?.strict).toBe(true)
     await act(async () => personalRoot.unmount())
 
+    // Stack cross-plugin tours MUST also enforce strict: true inside plugin iframes (no CSS selector fallback).
+    received.length = 0
+    const stackRoot = createRoot(host)
+    const stackPluginTour = {
+      id: "stack.market-desk.workflow",
+      group: "stack",
+      stack: "market-desk",
+      version: 1,
+      title: "Market Desk Workflow",
+      steps: [
+        { id: "s1", page: "/sellbird:home", target: "discover.city", title: "City", description: "Enter cities." },
+      ],
+    }
+    await act(async () => {
+      stackRoot.render(
+        <Player
+          tour={stackPluginTour}
+          steps={stackPluginTour.steps}
+          mode="guide"
+          fr={false}
+          go={() => {}}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+    })
+    expect(received.find((m) => m.type === "ob-tour-watch" && !m.stop)?.strict).toBe(true)
+    await act(async () => stackRoot.unmount())
+
     // 2. "What is this?" inspect picker sends ob-tour-inspect to the plugin iframe, ignores forged/stale hits,
     //    clears stale error alerts on valid picks, handles Escape cancel from iframe, and cleans up hidden frames.
     received.length = 0
@@ -959,6 +989,62 @@ test("plugin tour keeps CSS selector fallback when Voice Companion is live and i
       expect(document.querySelector(".tour-card")?.textContent).toContain("City input")
     } finally {
       await act(async () => toursRoot.unmount())
+    }
+
+    // 3. Stack tour with missingPlugins cannot be launched via ob-tour and shows Re-sync action in library.
+    const missingCatalog = {
+      tours: [
+        {
+          id: "stack.broken-desk.workflow",
+          group: "stack",
+          stack: "broken-desk",
+          missingPlugins: ["sellbird"],
+          version: 1,
+          title: "Broken Stack Tour",
+          steps: [
+            { id: "s1", page: "/sellbird:home", title: "Home", description: "Open Sellbird." },
+          ],
+        },
+      ],
+      progress: {},
+      seen: ["welcome"],
+      auto: false,
+      fresh: false,
+      team: false,
+    }
+    globalThis.fetch = (async () => Response.json(missingCatalog)) as unknown as typeof fetch
+    let navigatedTo = ""
+    const brokenRoot = createRoot(host)
+    try {
+      await act(async () => {
+        brokenRoot.render(
+          <Tours
+            me={{ id: "u1", role: "user", language: "en", email: "u@example.com" } as never}
+            path="/apps"
+            go={(dest) => {
+              navigatedTo = dest
+            }}
+            plugins={[]}
+          />,
+        )
+      })
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("ob-tour", { detail: { id: "stack.broken-desk.workflow" } }))
+        await Bun.sleep(30)
+      })
+      expect(document.querySelector(".tour-error")?.textContent).toContain("sellbird")
+      const topicBtn = document.querySelector<HTMLButtonElement>(".tour-topic")
+      expect(topicBtn?.disabled).toBe(true)
+      const resyncBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Re-sync stack"),
+      )
+      expect(resyncBtn).toBeDefined()
+      await act(async () => {
+        resyncBtn!.click()
+      })
+      expect(navigatedTo).toBe("/config/plugins?tab=stacks")
+    } finally {
+      await act(async () => brokenRoot.unmount())
     }
   } finally {
     globalThis.fetch = originalFetch

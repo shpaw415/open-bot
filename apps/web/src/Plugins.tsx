@@ -35,6 +35,7 @@ import {
 } from "./icons"
 import { MiddlewareSettings } from "./middleware-settings"
 import { FloatingPreferences } from "./PluginFloating"
+import { PluginStacks } from "./PluginStacks"
 import {
   CatalogEmptyState,
   type CatalogFacet,
@@ -2422,8 +2423,11 @@ function PluginManager({
         <h2 className="ob-sr-status">{copy.tabs[section]}</h2>
         <Stack spacing={2}>
           <MiddlewareSettings active={section === "middleware"} />
+          {section === "stacks" ? (
+            <PluginStacks fr={fr} onPluginsChanged={refresh} />
+          ) : null}
 
-          {pluginsStatus === "loading" ? (
+          {pluginsStatus === "loading" && section !== "stacks" ? (
             section === "catalogue" ? (
               <CatalogSkeleton count={6} fr={fr} />
             ) : (

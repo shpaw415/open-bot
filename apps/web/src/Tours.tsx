@@ -21,7 +21,7 @@ const modeIcons={
 }
 type Offer={tour:Tour;step?:string;thread?:string;highlight?:boolean;automatic?:string}
 type Run=Offer&{mode:Mode;origin:string;steps:Step[];instance:number;companion:boolean}
-const groups:Record<string,Text>={start:{en:'Getting started',fr:'Premiers pas'},agents:'Agents',work:{en:'Workflows',fr:'Flux de travail'},creative:{en:'Creative tools',fr:'Création'},plugins:{en:'Plugins',fr:'Extensions'},advanced:{en:'Advanced',fr:'Avancé'},admin:'Administration',new:{en:'What’s new',fr:'Nouveautés'},org:'Organisation',personal:{en:'My tours',fr:'Mes visites'}}
+const groups:Record<string,Text>={start:{en:'Getting started',fr:'Premiers pas'},agents:'Agents',work:{en:'Workflows',fr:'Flux de travail'},creative:{en:'Creative tools',fr:'Création'},plugins:{en:'Plugins',fr:'Extensions'},stack:{en:'Plugin stacks',fr:'Packs d’extensions'},advanced:{en:'Advanced',fr:'Avancé'},admin:'Administration',new:{en:'What’s new',fr:'Nouveautés'},org:'Organisation',personal:{en:'My tours',fr:'Mes visites'}}
 export const post=<T=unknown>(body:object,signal?:AbortSignal)=>api<T>('/api/tours',{method:'POST',body:JSON.stringify(body),signal})
 export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>void;plugins:unknown}){
   const assistant=me.setup?.assistant
@@ -46,6 +46,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     }).catch(()=>{if(token===serial.current)fail(t('Control unavailable','Commande indisponible'))})
   }
   function start(o:Offer,mode:Mode,catalog=data,companion=false){
+    if(o.tour.missingPlugins?.length){fail(t(`Missing or disabled plugins: ${o.tour.missingPlugins.join(', ')}. Re-sync this stack in Plugins → Stacks.`,`Extensions manquantes ou désactivées : ${o.tour.missingPlugins.join(', ')}. Resynchronisez ce pack dans Extensions → Packs.`));return}
     const steps=catalog?route(o.tour,catalog):[]
     if(!steps.length){fail(t('Lesson unavailable','Leçon indisponible'));return}
     fail('');invite(undefined);open(false);pick(false)
@@ -113,7 +114,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     const eligible=(key:string)=>!data.seen.includes(key)&&!shown.current.has(key)
     for(const [key,id] of pending.current){
       const queued=data.tours.find(x=>x.id===id&&(key==='welcome'||keyOf(x)===key))
-      if(queued&&eligible(key)&&!data.progress[keyOf(queued)]&&route(queued,data).length){suggest(queued,key);return}
+      if(queued&&!queued.missingPlugins?.length&&eligible(key)&&!data.progress[keyOf(queued)]&&route(queued,data).length){suggest(queued,key);return}
       pending.current.delete(key)
     }
     if(eligible('welcome')){
@@ -138,6 +139,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
       if(!detail?.id||detail.id==='library')return
         const tour=d.tours.find(x=>x.id===detail.id)
         if(!tour||!route(tour,d).length){fail(t('Lesson unavailable','Leçon indisponible'));return}
+        if(tour.missingPlugins?.length){fail(t(`Missing or disabled plugins: ${tour.missingPlugins.join(', ')}. Re-sync this stack in Plugins → Stacks.`,`Extensions manquantes ou désactivées : ${tour.missingPlugins.join(', ')}. Resynchronisez ce pack dans Extensions → Packs.`));return}
         const o={tour,step:detail.step,thread:detail.thread,highlight:detail.highlight}
         if(o.highlight)start(o,'explore',d);else invite(o)
       })
@@ -183,9 +185,9 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     const resolveTarget=(target:string,owner?:string)=>{
       if(!target||target==='page'){fail(t('Select an outlined control','Choisissez une commande encadrée'));return}
       fail('')
-      const candidates=owner
-        ? data!.tours.filter(tour=>tour.plugin===owner||tour.group==='personal')
-        : data!.tours
+      const candidates=(owner
+        ? data!.tours.filter(tour=>tour.plugin===owner||tour.group==='personal'||tour.group==='stack')
+        : data!.tours).filter(tour=>!tour.missingPlugins?.length)
       for(const tour of candidates){
         const step=route(tour,data!).find(s=>{
           if(s.target!==target&&!s.targets?.includes(target))return false
@@ -275,7 +277,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const count=(n:number)=>`${n} ${t('step','étape')}${n>1?'s':''}`
   const overview=(steps:Step[])=>`${count(steps.length)} · ≈ ${Math.ceil(steps.reduce((sum,s)=>sum+(s.ms??Math.max(7500,L(s.description).length*85)),0)/60000)} min ${t('demo','de démo')}`
   const offered=offer&&data?route(offer.tour,data):[]
-  const guidedOnly=offer?.tour.group==='personal'&&offered.some(step=>{
+  const guidedOnly=(offer?.tour.group==='personal'||offer?.tour.group==='stack')&&offered.some(step=>{
     const control=dashboardMap.get(step.target??'')
     return step.page.includes(':')||control?.requires?.length&&!control.open||control&&control.risk!=='none'
   })
@@ -289,7 +291,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     const p=data.progress[keyOf(tour)],steps=route(tour,data)
     if(!steps.length||filter==='completed'&&p?.status!=='completed'||filter==='active'&&(!p||p.status==='completed'))return []
     const hits=q?steps.filter(s=>normalizeSearchText(`${L(s.title)} ${tourText(L(s.description))}`).includes(q)):[]
-    return hits.length||normalizeSearchText(`${L(tour.title)} ${tour.plugin??''} ${L(groups[tour.group])}`).includes(q)?[{tour,hits,p,steps}]:[]
+    return hits.length||normalizeSearchText(`${L(tour.title)} ${tour.plugin??''} ${tour.stack??''} ${L(groups[tour.group]??tour.group)}`).includes(q)?[{tour,hits,p,steps}]:[]
   })??[]
   const inspectButton=<button onClick={()=>{open(false);pick(true)}}>{t('What is this?','À quoi ça sert ?')}</button>
   return createPortal(<div className="ob-tour" lang={fr?'fr':'en'}>
@@ -317,12 +319,15 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
         return items.length?<section key={group}><h3 className={q?'tour-sr':''}>{L(label)}</h3>{items.map(({tour,hits,p,steps})=>{
           const summary=stats?.[tour.id]
           const position=resumeIndex(tour.steps,steps,p?.step)
-          return <article key={tour.id}><footer><button className="tour-topic" onClick={()=>invite({tour})}><strong>{tour.plugin&&`${tour.plugin} · `}{match(L(tour.title))}</strong>{(!hits.length||p?.status==='completed')&&<small>{p?.status==='completed'?t('✓ Completed · Replay','✓ Terminée · Rejouer'):overview(steps)}</small>}
-          {p&&p.status!=='completed'&&<small>{p.step===steps[position].id?t('Continue at','Reprendre à'):t('Nearest available step','Étape disponible la plus proche')} {position+1} · {L(steps[position].title)}</small>}</button>
-          {p&&p.status!=='completed'&&<button onClick={()=>start({tour,step:p.step},p.mode)}>{t('Resume','Reprendre')}</button>}
+          const blockedByMissing=Boolean(tour.missingPlugins&&tour.missingPlugins.length>0)
+          return <article key={tour.id}><footer><button className="tour-topic" disabled={blockedByMissing} onClick={()=>invite({tour})}><strong>{(tour.plugin||tour.stack)&&`${tour.plugin??tour.stack} · `}{match(L(tour.title))}</strong>{!blockedByMissing&&(!hits.length||p?.status==='completed')&&<small>{p?.status==='completed'?t('✓ Completed · Replay','✓ Terminée · Rejouer'):overview(steps)}</small>}
+          {blockedByMissing&&<small>{t(`Missing or disabled plugins: ${tour.missingPlugins!.join(', ')}`,`Extensions manquantes ou désactivées : ${tour.missingPlugins!.join(', ')}`)}</small>}
+          {!blockedByMissing&&p&&p.status!=='completed'&&<small>{p.step===steps[position].id?t('Continue at','Reprendre à'):t('Nearest available step','Étape disponible la plus proche')} {position+1} · {L(steps[position].title)}</small>}</button>
+          {blockedByMissing&&<button onClick={()=>{close();go('/config/plugins?tab=stacks')}}>{t('Re-sync stack','Resynchroniser')}</button>}
+          {!blockedByMissing&&p&&p.status!=='completed'&&<button onClick={()=>start({tour,step:p.step},p.mode)}>{t('Resume','Reprendre')}</button>}
           {(group==='personal'||group==='org'&&admin)&&<button onClick={()=>{if(confirm(t('Remove tour?','Supprimer la visite ?')))void post({op:'remove',key:keyOf(tour)}).then(()=>load()).catch(e=>fail(String(e)))}}>{t('Remove','Supprimer')}</button>}</footer>
           {summary&&<small>{summary.rate}% · {t('Exits','Sorties')} {Object.entries(summary.exits).map(([id,n])=>`${id}: ${n}`).join(', ')}</small>}
-          {hits.map(s=><button className="tour-hit" key={s.id} onClick={()=>invite({tour,step:s.id})}><strong>{t('Step','Étape')} {steps.indexOf(s)+1} · {match(L(s.title))}</strong><small>{match(tourText(L(s.description)))}</small></button>)}</article>
+          {!blockedByMissing&&hits.map(s=><button className="tour-hit" key={s.id} onClick={()=>invite({tour,step:s.id})}><strong>{t('Step','Étape')} {steps.indexOf(s)+1} · {match(L(s.title))}</strong><small>{match(tourText(L(s.description)))}</small></button>)}</article>
         })}</section>:null
       })}
       {!q&&data&&<label className="tour-preference"><input type="checkbox" checked={data.auto} onChange={()=>void post({op:'auto',auto:!data.auto}).then(()=>load()).catch(()=>fail(t('Could not save this choice. Try again.','Choix non enregistré. Réessayez.')))}/> {t('Suggest tours automatically','Proposer des visites automatiquement')}</label>}

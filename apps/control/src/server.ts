@@ -217,6 +217,7 @@ import {
 import { pluginSecretsFor } from "./plugin-secret-store"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
+import { handlePluginStacks, isPluginStacksPath } from "./plugin-stacks"
 import {
   pluginVaultKeys,
   resyncPluginsForLanguage,
@@ -2581,6 +2582,7 @@ async function api(
   const isDelegations = isDelegationsPath(url.pathname)
   const isPluginPath =
     url.pathname === "/api/plugins" || url.pathname.startsWith("/api/plugins/")
+  const isStacksPath = isPluginStacksPath(url.pathname)
   const isProjectManage = isProjectManageRequest(url.pathname, req.method)
   const isMedia = isMediaRequest(url.pathname, req.method)
   const isThreadPath = isThreadRequest(url.pathname, req.method)
@@ -2613,6 +2615,7 @@ async function api(
     isCouncilsPath ||
     isDelegations ||
     isPluginPath ||
+    isStacksPath ||
     isProjectManage ||
     isMedia ||
     isThreadPath ||
@@ -2721,6 +2724,11 @@ async function api(
       }
       if (isPluginPath) {
         const handled = handlePlugins(req, url, db, agent, hub, holdOpen, true)
+        if (handled) return handled
+        return json({ error: "not found" }, 404)
+      }
+      if (isStacksPath) {
+        const handled = handlePluginStacks(req, url, db, agent, hub, holdOpen, true)
         if (handled) return handled
         return json({ error: "not found" }, 404)
       }
@@ -3008,6 +3016,11 @@ async function api(
   }
   if (isPluginPath) {
     const handled = handlePlugins(req, url, db, user, hub, holdOpen, false)
+    if (handled) return handled
+    return json({ error: "not found" }, 404)
+  }
+  if (isStacksPath) {
+    const handled = handlePluginStacks(req, url, db, user, hub, holdOpen, false)
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }

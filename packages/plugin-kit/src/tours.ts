@@ -44,6 +44,8 @@ export type Tour = {
   steps: Step[]
   group: string
   plugin?: string
+  stack?: string
+  missingPlugins?: string[]
   trigger?: string
   finish?: string
 }
@@ -317,6 +319,11 @@ export function parseTour(
     finish: tour.finish,
     steps,
     trigger:
-      group === "org" && tour.trigger === "welcome" ? "welcome" : undefined,
+      group === "org" && tour.trigger === "welcome"
+        ? "welcome"
+        : group === "stack" &&
+            (tour.trigger === "install" || tour.trigger === "manual")
+          ? tour.trigger
+          : undefined,
   }
 }
