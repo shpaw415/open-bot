@@ -683,7 +683,7 @@ function renderSection(
     case "backup":
       return <Backup me={me} />
     case "plugins":
-      return <Plugins isAdmin={me.role === "admin"} />
+      return <Plugins isAdmin={me.role === "admin"} language={me.language} />
     case "mcp":
       return <McpView />
     case "endpoints":

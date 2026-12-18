@@ -31,6 +31,7 @@ import * as pluginPages from "./plugin-pages"
 import {
   ensureGuardCron,
   handlePlugins,
+  marketSearchParams,
   reviewNotPassedAnswer,
   vendoredRequestTimeoutMs,
 } from "./plugins"
@@ -3714,5 +3715,37 @@ describe("plugin compat-test route & publicInstalled", () => {
       false,
     )
     expect(disabledPluginRes?.status).toBe(400)
+  })
+})
+
+describe("GET /api/plugins/market query forwarding", () => {
+  test("forwards valid search, category, price, sort, limit and offset params", () => {
+    const valid = marketSearchParams(
+      new URL(
+        "http://control.test/api/plugins/market?q=%20weather%20&category=ai&price=paid&sort=new&limit=12&offset=24",
+      ),
+    )
+    expect(valid.get("q")).toBe("weather")
+    expect(valid.get("category")).toBe("ai")
+    expect(valid.get("price")).toBe("paid")
+    expect(valid.get("sort")).toBe("new")
+    expect(valid.get("limit")).toBe("12")
+    expect(valid.get("offset")).toBe("24")
+
+    const clamped = marketSearchParams(
+      new URL(
+        "http://control.test/api/plugins/market?price=bogus&sort=bogus&limit=500&offset=-5",
+      ),
+    )
+    expect(clamped.get("price")).toBeNull()
+    expect(clamped.get("sort")).toBeNull()
+    expect(clamped.get("limit")).toBe("100")
+    expect(clamped.get("offset")).toBeNull()
+
+    const floorLimit = marketSearchParams(
+      new URL("http://control.test/api/plugins/market?limit=0&offset=0"),
+    )
+    expect(floorLimit.get("limit")).toBe("1")
+    expect(floorLimit.get("offset")).toBe("0")
   })
 })

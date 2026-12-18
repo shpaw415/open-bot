@@ -342,6 +342,7 @@ export const PARAM_SCREEN = "screen"
 export const PARAM_FILEVIEW = "fileview"
 export const PARAM_JOB = "job"
 export const PARAM_ADMIN_TAB = "tab"
+export const PARAM_PLUGINS_TAB = "tab"
 /** Global split screen: the second pane's full URL (see split.ts). */
 export const PARAM_SPLIT = "split"
 /**
@@ -358,4 +359,9 @@ export function chatThreadPath(sessionId: string): string {
   return sessionId
     ? `${CHAT_PATH}?${PARAM_THREAD}=${encodeURIComponent(sessionId)}`
     : CHAT_PATH
+}
+
+/** Direct URL for the dashboard plugin catalog tab. */
+export function pluginsCataloguePath(): string {
+  return `/config/plugins?${PARAM_PLUGINS_TAB}=catalogue`
 }

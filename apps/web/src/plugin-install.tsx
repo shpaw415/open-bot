@@ -58,6 +58,7 @@ function restore(key: string) {
 export function usePluginInstall(
   account: string,
   refresh: () => Promise<void>,
+  fr = false,
 ) {
   const key = `ob.plugin-install:${account}`
   const [id, setId] = useState(() => restore(key))
@@ -94,7 +95,9 @@ export function usePluginInstall(
         if (stopped) return
         if (++misses >= 3) {
           setProblem(
-            "Status unavailable. Check Installed before starting another install. The request was not repeated.",
+            fr
+              ? "État indisponible. Vérifiez l’onglet Installées avant de relancer une installation. La requête n’a pas été répétée."
+              : "Status unavailable. Check Installed before starting another install. The request was not repeated.",
           )
           void refresh()
           return
@@ -107,7 +110,7 @@ export function usePluginInstall(
       stopped = true
       clearTimeout(timer)
     }
-  }, [id, sending, state, problem, refresh])
+  }, [id, sending, state, problem, refresh, fr])
 
   function forget(operationId: string) {
     try {
@@ -173,71 +176,118 @@ export function usePluginInstall(
         }
       >
         <Stack spacing={1} sx={{ overflowWrap: "anywhere" }}>
-          <output aria-live="polite">
+          <output aria-live="polite" style={{ fontWeight: 600 }}>
             {problem ||
               (busy
                 ? sending
-                  ? "Submitting installation…"
-                  : "Checking installation…"
+                  ? fr
+                    ? "Envoi de l’installation…"
+                    : "Submitting installation…"
+                  : fr
+                    ? "Vérification de l’installation…"
+                    : "Checking installation…"
                 : state === "completed"
-                  ? `Installed ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
+                  ? fr
+                    ? `Extension installée : ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
+                    : `Installed ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
                   : state === "unknown"
-                    ? "Installation outcome unknown"
-                    : "Installation failed")}
+                    ? fr
+                      ? "Résultat d’installation incertain"
+                      : "Installation outcome unknown"
+                    : fr
+                      ? "Échec de l’installation"
+                      : "Installation failed")}
           </output>
           {busy ? <LinearProgress variant="indeterminate" /> : null}
-          {receipt ? <span>Last step: {receipt.operation.step}</span> : null}
+          {receipt && (busy || state !== "completed") ? (
+            <span>
+              {fr ? "Dernière étape :" : "Last step:"} {receipt.operation.step}
+            </span>
+          ) : null}
           {receipt?.error ||
             (receipt?.needsConfirm
-              ? "Review permissions before installing."
+              ? fr
+                ? "Vérifiez les autorisations avant d’installer."
+                : "Review permissions before installing."
               : null)}
           {receipt?.next?.join(" ")}
           {receipt?.needsPurchase ? (
             <span>
-              Purchase required. Set your personal key under Policies.{" "}
+              {fr
+                ? "Achat requis. Ajoutez votre clé marketplace personnelle dans Politiques → Compte marketplace. "
+                : "Purchase required. Set your personal marketplace key under Policies → Marketplace account. "}
               {receipt.checkoutUrl?.startsWith("https://") ? (
                 <a href={receipt.checkoutUrl} target="_blank" rel="noreferrer">
-                  Buy on the marketplace
+                  {fr ? "Acheter sur le marketplace" : "Buy on the marketplace"}
                 </a>
               ) : null}
             </span>
           ) : null}
           {setupFailed ? (
-            <span>Setup failed. Retry setup under Installed.</span>
+            <span>
+              {fr
+                ? "Échec de la configuration. Relancez-la depuis l’onglet Installées."
+                : "Setup failed. Retry setup under Installed."}
+            </span>
           ) : null}
           {warnings.length ? (
             <span style={{ whiteSpace: "pre-wrap" }}>
               {warnings.join("\n")}
             </span>
           ) : null}
-          {id ? <code>ob-plugin install-status {id}</code> : null}
           {storageError
-            ? "Browser storage unavailable. Save this command before leaving."
+            ? fr
+              ? "Stockage navigateur indisponible. Copiez cette commande avant de quitter."
+              : "Browser storage unavailable. Save this command before leaving."
             : null}
-          {uncertain && id ? (
-            <Button
-              onClick={() => {
-                setProblem("")
-                setReceipt(null)
-              }}
+          {id ? (
+            <details
+              className="ob-install-cli"
+              open={storageError || uncertain || state === "failed"}
             >
-              Check status
-            </Button>
+              <summary>
+                {fr ? "Commande CLI de suivi" : "CLI status command"}
+              </summary>
+              <code>ob-plugin install-status {id}</code>
+            </details>
           ) : null}
-          {!busy ? (
-            <Button
-              onClick={() => {
-                if (id) forget(id)
-                setId(null)
-                setReceipt(null)
-                setProblem("")
-              }}
+          {(uncertain && id) || !busy ? (
+            <Stack
+              direction="row"
+              spacing={1}
+              alignItems="center"
+              sx={{ flexWrap: "wrap" }}
             >
-              Dismiss
-            </Button>
+              {uncertain && id ? (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => {
+                    setProblem("")
+                    setReceipt(null)
+                  }}
+                >
+                  {fr ? "Vérifier l’état" : "Check status"}
+                </Button>
+              ) : null}
+              {!busy ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => {
+                    if (id) forget(id)
+                    setId(null)
+                    setReceipt(null)
+                    setProblem("")
+                  }}
+                >
+                  {fr ? "Fermer" : "Dismiss"}
+                </Button>
+              ) : null}
+            </Stack>
           ) : null}
         </Stack>
       </Alert>
     ) : null
-  return { install, busy: busy || uncertain, panel }
+  return { install, busy: busy || uncertain, activeId: id, panel }
 }

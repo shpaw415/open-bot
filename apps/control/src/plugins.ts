@@ -302,6 +302,37 @@ async function refreshPluginUpdates(
   }
 }
 
+export function marketSearchParams(url: URL): URLSearchParams {
+  const query = new URLSearchParams()
+  const q = url.searchParams.get("q")?.trim()
+  const category = url.searchParams.get("category")?.trim()
+  const price = url.searchParams.get("price")?.trim().toLowerCase()
+  const sort = url.searchParams.get("sort")?.trim().toLowerCase()
+  const limitRaw = url.searchParams.get("limit")
+  const offsetRaw = url.searchParams.get("offset")
+  if (q) query.set("q", q)
+  if (category) query.set("category", category)
+  if (price === "free" || price === "paid") query.set("price", price)
+  if (
+    sort === "popular" ||
+    sort === "name" ||
+    sort === "price" ||
+    sort === "new"
+  )
+    query.set("sort", sort)
+  if (limitRaw !== null && limitRaw !== "") {
+    const limit = Number.parseInt(limitRaw, 10)
+    if (Number.isFinite(limit))
+      query.set("limit", String(Math.min(100, Math.max(1, limit))))
+  }
+  if (offsetRaw !== null && offsetRaw !== "") {
+    const offset = Number.parseInt(offsetRaw, 10)
+    if (Number.isFinite(offset) && offset >= 0)
+      query.set("offset", String(offset))
+  }
+  return query
+}
+
 function marketToken(db: Db): string {
   return db.getSetting(MARKET_KEY_SETTING) || marketplaceToken
 }
@@ -1720,12 +1751,7 @@ export function handlePlugins(
   }
 
   if (path === "/api/plugins/market" && req.method === "GET") {
-    const query = new URLSearchParams()
-    const q = url.searchParams.get("q")?.trim()
-    const category = url.searchParams.get("category")?.trim()
-    if (q) query.set("q", q)
-    if (category) query.set("category", category)
-    const suffix = query.toString()
+    const suffix = marketSearchParams(url).toString()
     return marketplace(db, `/api/plugins${suffix ? `?${suffix}` : ""}`).then(
       (response) =>
         new Response(response.body, {

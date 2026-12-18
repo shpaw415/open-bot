@@ -101,6 +101,7 @@ import {
   HOME_PATH,
   parseRoute,
   pluginPath,
+  pluginsCataloguePath,
   type Route,
   SETUP_PATH,
   WORKSPACE_TABS,
@@ -1659,7 +1660,7 @@ function Shell({
             onOpen={(tab) => paneGo(pluginPath(tab))}
             onSplit={(tab) => openPluginPane(pluginPath(tab), null, pane)}
             onClose={() => paneGo("/apps")}
-            onAddPlugin={() => paneGo("/config/plugins")}
+            onAddPlugin={() => paneGo(pluginsCataloguePath())}
             onManagePlugins={() => paneGo("/config/plugins")}
             meId={me.id}
             onCloseSplit={
