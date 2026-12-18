@@ -532,6 +532,133 @@ describe("db, hooks, messages, mentions, actionBadges, config & SSE", () => {
     }
   })
 
+  test("SSE routes (ctx.sse, raw Response, fallback) disable Bun idleTimeout and deliver post-sweep events", async () => {
+    const enc = new TextEncoder()
+    let helperWriter: { send: (data: unknown) => void } | null = null
+    let rawController: ReadableStreamDefaultController<Uint8Array> | null = null
+    let fallbackWriter: { send: (data: unknown) => void } | null = null
+    const app = definePluginServer({
+      routes: {
+        "GET /api/sse-helper": (ctx) =>
+          ctx.sse(
+            (writer) => {
+              helperWriter = writer
+              writer.send({ kind: "helper", seq: 1 })
+            },
+            { heartbeatMs: 0 },
+          ),
+        "GET /api/sse-raw": () => {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              rawController = controller
+              controller.enqueue(enc.encode(": raw\n\n"))
+            },
+          })
+          return new Response(stream, {
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+          })
+        },
+      },
+      fallback: {
+        auth: "owner",
+        fetch(_req, ctx) {
+          if (ctx.url.pathname === "/api/sse-fallback") {
+            return ctx.sse(
+              (writer) => {
+                fallbackWriter = writer
+                writer.send({ kind: "fallback", seq: 1 })
+              },
+              { heartbeatMs: 0 },
+            )
+          }
+          return new Response("not found", { status: 404 })
+        },
+      },
+    })
+
+    const handler = await createPluginHandler(app, {
+      env: {
+        OPEN_BOT_PAGE_TOKEN: PAGE_TOK,
+        OPEN_BOT_PAGE_OWNER_TOKEN: OWNER_TOK,
+      },
+    })
+    const decoder = new TextDecoder()
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = []
+    let server: ReturnType<typeof Bun.serve> | undefined
+    try {
+      server = Bun.serve({
+        port: 0,
+        idleTimeout: 1,
+        fetch: handler.fetch,
+        websocket: handler.websocket,
+      })
+      const [helperRes, rawRes, fallbackRes] = await Promise.all([
+        fetch(`http://127.0.0.1:${server.port}/api/sse-helper`, {
+          headers: { [OWNER_TOKEN_HEADER]: OWNER_TOK },
+        }),
+        fetch(`http://127.0.0.1:${server.port}/api/sse-raw`, {
+          headers: { [OWNER_TOKEN_HEADER]: OWNER_TOK },
+        }),
+        fetch(`http://127.0.0.1:${server.port}/api/sse-fallback`, {
+          headers: { [OWNER_TOKEN_HEADER]: OWNER_TOK },
+        }),
+      ])
+      const helperReader = helperRes.body!.getReader()
+      const rawReader = rawRes.body!.getReader()
+      const fallbackReader = fallbackRes.body!.getReader()
+      readers.push(helperReader, rawReader, fallbackReader)
+
+      expect(helperRes.status).toBe(200)
+      expect(rawRes.status).toBe(200)
+      expect(fallbackRes.status).toBe(200)
+      const [firstHelper, firstRaw, firstFallback] = await Promise.all([
+        helperReader.read(),
+        rawReader.read(),
+        fallbackReader.read(),
+      ])
+      expect(firstHelper.done).toBe(false)
+      expect(decoder.decode(firstHelper.value)).toContain('"kind":"helper"')
+      expect(firstRaw.done).toBe(false)
+      expect(decoder.decode(firstRaw.value)).toContain(": raw")
+      expect(firstFallback.done).toBe(false)
+      expect(decoder.decode(firstFallback.value)).toContain('"kind":"fallback"')
+
+      // Wait 5s (past Bun's 4s idleTimeout=1 sweep) — none of the silent streams should reset.
+      const helperNext = helperReader.read()
+      const rawNext = rawReader.read()
+      const fallbackNext = fallbackReader.read()
+      const settled = await Promise.race([
+        helperNext.then((r) => ({ which: "helper", r })),
+        rawNext.then((r) => ({ which: "raw", r })),
+        fallbackNext.then((r) => ({ which: "fallback", r })),
+        Bun.sleep(5_000).then(() => null),
+      ])
+      expect(settled).toBeNull()
+
+      // Push live events after the idleTimeout sweep and confirm all 3 streams still deliver.
+      helperWriter!.send({ kind: "helper", seq: 2 })
+      rawController!.enqueue(enc.encode('data: {"kind":"raw","seq":2}\n\n'))
+      fallbackWriter!.send({ kind: "fallback", seq: 2 })
+
+      const [afterHelper, afterRaw, afterFallback] = await Promise.race([
+        Promise.all([helperNext, rawNext, fallbackNext]),
+        Bun.sleep(2_000).then(() => {
+          throw new Error("timed out waiting for post-sweep SSE events")
+        }),
+      ])
+      expect(afterHelper.done).toBe(false)
+      expect(decoder.decode(afterHelper.value)).toContain('"seq":2')
+      expect(afterRaw.done).toBe(false)
+      expect(decoder.decode(afterRaw.value)).toContain('"kind":"raw","seq":2')
+      expect(afterFallback.done).toBe(false)
+      expect(decoder.decode(afterFallback.value)).toContain('"seq":2')
+    } finally {
+      await Promise.allSettled(readers.map((r) => r.cancel()))
+      server?.stop(true)
+      await handler.close()
+    }
+  }, { timeout: 15_000 })
+
   test("async onStart returns 503 until ready and bun --hot reloads cleanly without EADDRINUSE", async () => {
     const gate = Promise.withResolvers<void>()
     let stoppedV1 = false

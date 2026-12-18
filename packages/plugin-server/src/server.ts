@@ -593,6 +593,7 @@ export async function createPluginHandler(
     url: URL,
     params: Record<string, string>,
     isOwner: boolean,
+    server?: Bun.Server<PluginWsData>,
   ): PluginRequestContext {
     const reqSignal = AbortSignal.any([req.signal, ac.signal])
     const lang = req.headers.get("x-open-bot-language")?.trim() || "en"
@@ -610,7 +611,10 @@ export async function createPluginHandler(
       signal: reqSignal,
       json: <T = unknown>(maxBytes?: number) =>
         readBoundedJson<T>(req, maxBytes),
-      sse: (producer, opts) => createSseResponse(producer, reqSignal, opts),
+      sse: (producer, opts) => {
+        server?.timeout?.(req, 0)
+        return createSseResponse(producer, reqSignal, opts)
+      },
     }
   }
 
@@ -783,7 +787,7 @@ export async function createPluginHandler(
           { status: gate.status },
         )
       }
-      const ctx = buildContext(req, url, params, gate.isOwner)
+      const ctx = buildContext(req, url, params, gate.isOwner, server)
       return await route.handler(ctx, req)
     }
 
@@ -815,7 +819,7 @@ export async function createPluginHandler(
           { status: gate.status },
         )
       }
-      const ctx = buildContext(req, url, {}, gate.isOwner)
+      const ctx = buildContext(req, url, {}, gate.isOwner, server)
       return await spec.fallback.fetch(req, ctx)
     }
 
@@ -834,6 +838,14 @@ export async function createPluginHandler(
   ): Promise<Response | undefined> {
     try {
       const res = await dispatch(req, server)
+      const mediaType = res?.headers
+        .get("content-type")
+        ?.split(";", 1)[0]
+        ?.trim()
+        .toLowerCase()
+      if (mediaType === "text/event-stream") {
+        server?.timeout?.(req, 0)
+      }
       return res ? withCors(res, req) : undefined
     } catch (error) {
       if (error instanceof HttpError) {

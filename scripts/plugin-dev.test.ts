@@ -805,3 +805,284 @@ test("#389 API-only page server (dashboard.mentions without ui) works in test an
   })
   expect((await fetch(new URL("mentions", base), { headers: { origin: "null" } })).status).toBe(403)
 })
+
+describe("#398 SSE idleTimeout and heartbeats", () => {
+  test("shell /events, fullstack proxy SSE, and API-mode proxy SSE survive Bun idleTimeout, emit heartbeats, and clean up on disconnect/SIGTERM", async () => {
+    const sseServerCode = [
+      `import { definePluginServer, servePlugin } from "@open-bot/plugin-server"`,
+      `const writers = new Set<{ send: (data: unknown) => void }>()` ,
+      `const app = definePluginServer({`,
+      `  mentions: {`,
+      `    "/mentions": () => [{ name: "alpha", description: "First" }],`,
+      `  },`,
+      `  routes: {`,
+      `    "GET /api/sse": (ctx) =>`,
+      `      ctx.sse((w) => {`,
+      `        writers.add(w)`,
+      `        w.send({ ok: true, seq: 1 })`,
+      `        return () => { writers.delete(w) }`,
+      `      }, { heartbeatMs: 0 }),`,
+      `    "POST /api/push": async (ctx) => {`,
+      `      const body = await ctx.json<{ seq?: number }>()`,
+      `      for (const w of writers) w.send({ ok: true, seq: body.seq ?? 2 })`,
+      `      return Response.json({ sent: writers.size })`,
+      `    },`,
+      `    "GET /api/slow-headers": (ctx) =>`,
+      `      new Promise<Response>((resolve) => {`,
+      `        const t = setTimeout(() => resolve(Response.json({ slow: true })), 5_000)`,
+      `        ctx.signal.addEventListener(`,
+      `          "abort",`,
+      `          () => {`,
+      `            clearTimeout(t)`,
+      `            resolve(new Response(null, { status: 499 }))`,
+      `          },`,
+      `          { once: true },`,
+      `        )`,
+      `      }),`,
+      `  },`,
+      `})`,
+      `await servePlugin(app)`,
+    ].join("\n")
+
+    const fullDir = join(cwd, "sse-plugin")
+    mkdirSync(join(fullDir, "server"), { recursive: true })
+    mkdirSync(join(fullDir, "ui"), { recursive: true })
+    writeFileSync(
+      join(fullDir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "sse-plugin",
+        name: "SSE Plugin",
+        author: "test",
+        description: "Tests SSE idleTimeout and heartbeat",
+        repo: "example/sse-plugin",
+        category: "utilities",
+        version: "1.0.0",
+        tags: [],
+        compatibility: { minApiVersion: "1.1.0" },
+        files: [
+          { name: "server.ts", source: "server/server.ts", exec: true },
+          { name: "index.html", source: "ui/index.html", exec: false },
+        ],
+        dashboard: {
+          pages: { entry: "server.ts", ui: "ui/index.html" },
+          tabs: [{ id: "main", title: "Main", icon: "store", kind: "app" }],
+        },
+      }),
+    )
+    writeFileSync(
+      join(fullDir, "ui", "index.html"),
+      "<!doctype html><html><body><h1>SSE</h1></body></html>",
+    )
+    writeFileSync(join(fullDir, "server", "server.ts"), sseServerCode)
+
+    const apiDir = join(cwd, "sse-api-plugin")
+    mkdirSync(join(apiDir, "server"), { recursive: true })
+    writeFileSync(
+      join(apiDir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "sse-api-plugin",
+        name: "SSE API Plugin",
+        author: "test",
+        description: "Tests API-mode SSE idleTimeout",
+        repo: "example/sse-api-plugin",
+        category: "utilities",
+        version: "1.0.0",
+        tags: [],
+        compatibility: { minApiVersion: "1.1.0" },
+        files: [{ name: "server.ts", source: "server/server.ts", exec: true }],
+        dashboard: {
+          pages: { entry: "server.ts" },
+          mentions: [{ section: "custom", label: "Custom", path: "/mentions" }],
+        },
+      }),
+    )
+    writeFileSync(join(apiDir, "server", "server.ts"), sseServerCode)
+
+    // Spawn all 3 servers in parallel so the single 5s idleTimeout wait verifies:
+    // 1. fullstack silent /events + proxied /api/sse (listener.timeout(req, 0) alone)
+    // 2. fullstack /events periodic `: ping` heartbeats
+    // 3. API-mode proxied /api/sse (listener.timeout(req, 0) + headers-only timeout)
+    const [silentRun, hbRun, apiRun] = await Promise.all([
+      spawnDevWithEnv(
+        cli,
+        fullDir,
+        {
+          OPEN_BOT_PLUGIN_DEV_IDLE_TIMEOUT_S: "1",
+          OPEN_BOT_PLUGIN_DEV_SSE_HEARTBEAT_MS: "0",
+          OPEN_BOT_PLUGIN_DEV_PROXY_HEADER_TIMEOUT_MS: "1000",
+        },
+        "--frozen",
+        "--port",
+        "0",
+      ),
+      spawnDevWithEnv(
+        cli,
+        fullDir,
+        {
+          OPEN_BOT_PLUGIN_DEV_IDLE_TIMEOUT_S: "1",
+          OPEN_BOT_PLUGIN_DEV_SSE_HEARTBEAT_MS: "120",
+        },
+        "--frozen",
+        "--port",
+        "0",
+      ),
+      spawnDevWithEnv(
+        cli,
+        apiDir,
+        {
+          OPEN_BOT_PLUGIN_DEV_IDLE_TIMEOUT_S: "1",
+          OPEN_BOT_PLUGIN_DEV_PROXY_HEADER_TIMEOUT_MS: "1000",
+        },
+        "--frozen",
+        "--port",
+        "0",
+      ),
+    ])
+
+    expect(silentRun.report.ok, JSON.stringify(silentRun.report)).toBe(true)
+    expect(hbRun.report.ok, JSON.stringify(hbRun.report)).toBe(true)
+    expect(apiRun.report.ok, JSON.stringify(apiRun.report)).toBe(true)
+    expect(apiRun.report.mode).toBe("api")
+
+    const shellUrl = new URL(silentRun.report.url)
+    const frameBase = new URL(silentRun.report.framePrefix, shellUrl.origin)
+    const apiBase = new URL(apiRun.report.url)
+    const decoder = new TextDecoder()
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = []
+
+    try {
+      const [eventsRes, eventsRes2, proxySseRes, hbEventsRes, apiSseRes] =
+        await Promise.all([
+          fetch(new URL("events", shellUrl)),
+          fetch(new URL("events", shellUrl)),
+          fetch(new URL("api/sse", frameBase), { headers: { origin: "null" } }),
+          fetch(new URL("events", new URL(hbRun.report.url))),
+          fetch(new URL("api/sse", apiBase)),
+        ])
+
+      const eventsReader = eventsRes.body!.getReader()
+      const eventsReader2 = eventsRes2.body!.getReader()
+      const proxyReader = proxySseRes.body!.getReader()
+      const hbReader = hbEventsRes.body!.getReader()
+      const apiReader = apiSseRes.body!.getReader()
+      readers.push(eventsReader, eventsReader2, proxyReader, hbReader, apiReader)
+
+      expect(eventsRes.status).toBe(200)
+      expect(eventsRes.headers.get("content-type")).toContain("text/event-stream")
+      expect(eventsRes.headers.get("x-accel-buffering")).toBe("no")
+      expect(eventsRes2.status).toBe(200)
+      expect(proxySseRes.status).toBe(200)
+      expect(proxySseRes.headers.get("content-type")).toContain("text/event-stream")
+      expect(hbEventsRes.status).toBe(200)
+      expect(apiSseRes.status).toBe(200)
+      expect(apiSseRes.headers.get("content-type")).toContain("text/event-stream")
+
+      const [firstEvents, firstEvents2, firstProxy, firstApi] = await Promise.all([
+        eventsReader.read(),
+        eventsReader2.read(),
+        proxyReader.read(),
+        apiReader.read(),
+      ])
+      expect(firstEvents.done).toBe(false)
+      expect(decoder.decode(firstEvents.value)).toContain(": connected")
+      expect(firstEvents2.done).toBe(false)
+      expect(decoder.decode(firstEvents2.value)).toContain(": connected")
+      expect(firstProxy.done).toBe(false)
+      expect(decoder.decode(firstProxy.value)).toContain('"seq":1')
+      expect(firstApi.done).toBe(false)
+      expect(decoder.decode(firstApi.value)).toContain('"seq":1')
+
+      // Disconnect the second /events client early; confirm broadcastSse stays healthy.
+      await eventsReader2.cancel()
+
+      // Verify periodic `: ping` heartbeat frames arrive on /events using remaining deadline.
+      const hbDeadline = Date.now() + 2_000
+      let hbText = ""
+      while (!hbText.includes(": ping")) {
+        const remaining = hbDeadline - Date.now()
+        if (remaining <= 0) break
+        const next = await Promise.race([
+          hbReader.read(),
+          Bun.sleep(remaining).then(() => null),
+        ])
+        if (!next || next.done) break
+        hbText += decoder.decode(next.value, { stream: true })
+      }
+      expect(hbText).toContain(": connected")
+      expect(hbText).toContain(": ping")
+
+      // Wait 5s (past both the 1s proxy header timeout and Bun's 4s idleTimeout=1 sweep) —
+      // none of the 3 silent streams should reset, while slow-headers requests time out with 504.
+      const eventsNext = eventsReader.read()
+      const proxyNext = proxyReader.read()
+      const apiNext = apiReader.read()
+      const slowHeadersPromise = Promise.all([
+        fetch(new URL("api/slow-headers", frameBase), {
+          headers: { origin: "null" },
+        }),
+        fetch(new URL("api/slow-headers", apiBase)),
+      ])
+      const settled = await Promise.race([
+        eventsNext.then((r) => ({ which: "events", r })),
+        proxyNext.then((r) => ({ which: "proxy", r })),
+        apiNext.then((r) => ({ which: "api", r })),
+        Bun.sleep(5_000).then(() => null),
+      ])
+      expect(settled).toBeNull()
+
+      const [slowFullRes, slowApiRes] = await slowHeadersPromise
+      expect(slowFullRes.status).toBe(504)
+      expect(await slowFullRes.text()).toContain("upstream timed out")
+      expect(slowApiRes.status).toBe(504)
+      expect(await slowApiRes.json()).toEqual({ error: "upstream timed out" })
+
+      // Confirm all 3 still-open streams deliver live post-sweep events.
+      const [ctrlRes, pushFullRes, pushApiRes] = await Promise.all([
+        fetch(silentRun.report.controlUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ theme: "light", clientEventId: "ev-398" }),
+        }),
+        fetch(new URL("api/push", frameBase), {
+          method: "POST",
+          headers: { origin: "null", "content-type": "application/json" },
+          body: JSON.stringify({ seq: 2 }),
+        }),
+        fetch(new URL("api/push", apiBase), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ seq: 3 }),
+        }),
+      ])
+      expect(ctrlRes.status).toBe(200)
+      expect(pushFullRes.status).toBe(200)
+      expect(pushApiRes.status).toBe(200)
+
+      const [afterCtrl, afterProxy, afterApi] = await Promise.race([
+        Promise.all([eventsNext, proxyNext, apiNext]),
+        Bun.sleep(2_000).then(() => {
+          throw new Error("timed out waiting for post-sweep SSE events")
+        }),
+      ])
+      expect(afterCtrl.done).toBe(false)
+      expect(decoder.decode(afterCtrl.value)).toContain('"clientEventId":"ev-398"')
+      expect(afterProxy.done).toBe(false)
+      expect(decoder.decode(afterProxy.value)).toContain('"seq":2')
+      expect(afterApi.done).toBe(false)
+      expect(decoder.decode(afterApi.value)).toContain('"seq":3')
+
+      // Confirm SIGTERM gracefulExit cleanly terminates the open /events stream.
+      const closeRead = eventsReader.read()
+      silentRun.child.kill("SIGTERM")
+      const closed = await Promise.race([
+        closeRead,
+        Bun.sleep(3_000).then(() => null),
+      ])
+      expect(closed).not.toBeNull()
+      expect(closed!.done).toBe(true)
+      expect(await silentRun.child.exited).toBe(0)
+    } finally {
+      await Promise.allSettled(readers.map((r) => r.cancel()))
+    }
+  }, { timeout: 25_000 })
+})

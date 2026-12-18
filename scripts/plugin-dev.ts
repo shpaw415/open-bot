@@ -72,6 +72,7 @@ const WS_QUEUE_MAX_FRAMES = 128
 const WS_QUEUE_MAX_BYTES = 256 * 1024
 const WS_CAP_OWNER = 32
 const WS_CAP_PUBLIC = 16
+const DEV_SSE_HEARTBEAT_MS = 15_000
 const MAX_DIAG_ENTRIES = 500
 const MAX_SERVER_LOG_LINES = 80
 const MAX_SERVER_LOG_BYTES = 16 * 1024
@@ -551,6 +552,27 @@ function devDbTimeoutMs(): number {
   const raw = Number(process.env.OPEN_BOT_PLUGIN_DB_TIMEOUT_MS)
   if (!Number.isFinite(raw) || raw <= 0) return PLUGIN_DB_TIMEOUT_MS
   return Math.min(30_000, Math.max(100, Math.round(raw)))
+}
+
+function devIdleTimeoutSeconds(): number | undefined {
+  const raw = Number(process.env.OPEN_BOT_PLUGIN_DEV_IDLE_TIMEOUT_S)
+  if (!Number.isFinite(raw) || raw < 1) return undefined
+  return Math.min(255, Math.round(raw))
+}
+
+function devSseHeartbeatMs(): number {
+  const raw = process.env.OPEN_BOT_PLUGIN_DEV_SSE_HEARTBEAT_MS
+  if (raw === undefined || raw.trim() === "") return DEV_SSE_HEARTBEAT_MS
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return DEV_SSE_HEARTBEAT_MS
+  if (n <= 0) return 0
+  return Math.min(60_000, Math.max(50, Math.round(n)))
+}
+
+function devProxyHeaderTimeoutMs(fallbackMs: number): number {
+  const raw = Number(process.env.OPEN_BOT_PLUGIN_DEV_PROXY_HEADER_TIMEOUT_MS)
+  if (!Number.isFinite(raw) || raw <= 0) return fallbackMs
+  return Math.min(60_000, Math.max(100, Math.round(raw)))
 }
 
 class DevDbWorker {
@@ -1891,10 +1913,13 @@ async function runFullstackServer(
   const nextStageDir = (rev: string) =>
     join(runDir, "builds", `${rev.slice(0, 12)}-${++buildSeq}`)
 
+  const idleTimeout = devIdleTimeoutSeconds()
+  const sseHeartbeatMs = devSseHeartbeatMs()
   const server = Bun.serve<WsProxyData>({
     hostname: "127.0.0.1",
     port: opts.port,
     development: false,
+    ...(idleTimeout !== undefined ? { idleTimeout } : {}),
     maxRequestBodySize: LISTENER_BODY_MAX,
     async fetch(req, listener) {
       const host = `127.0.0.1:${listener.port}`
@@ -1946,6 +1971,7 @@ async function runFullstackServer(
             413,
           )
         }
+        listener.timeout(req, 0)
         const started = Date.now()
         const route = pathname.endsWith("/query") ? "query" : "exec"
         try {
@@ -2055,6 +2081,7 @@ async function runFullstackServer(
         if (rel === "revision" && req.method === "GET") {
           if (!shellOriginAllowed(req, host, false))
             return new Response(null, { status: 403 })
+          listener.timeout(req, 0)
           if (!opts.frozen) {
             try {
               const src = snapshot(root)
@@ -2132,29 +2159,74 @@ async function runFullstackServer(
         if (rel === "events" && req.method === "GET") {
           if (!shellOriginAllowed(req, host, false))
             return new Response(null, { status: 403 })
+          listener.timeout(req, 0)
           const encoder = new TextEncoder()
-          let client: { send: (line: string) => void; close: () => void }
+          let closed = false
+          let heartbeat: ReturnType<typeof setInterval> | null = null
+          let client:
+            | { send: (line: string) => void; close: () => void }
+            | undefined
+          const onAbort = () => client?.close()
+          const dispose = () => {
+            if (closed) return
+            closed = true
+            if (heartbeat !== null) {
+              clearInterval(heartbeat)
+              heartbeat = null
+            }
+            req.signal?.removeEventListener("abort", onAbort)
+            if (client) sseClients.delete(client)
+          }
           const stream = new ReadableStream({
             start(controller) {
               client = {
-                send: (line) => controller.enqueue(encoder.encode(line)),
+                send: (line) => {
+                  if (closed) return
+                  try {
+                    controller.enqueue(encoder.encode(line))
+                  } catch {
+                    dispose()
+                    throw new Error("sse closed")
+                  }
+                },
                 close: () => {
+                  dispose()
                   try {
                     controller.close()
                   } catch {}
                 },
               }
+              if (req.signal?.aborted) {
+                client.close()
+                return
+              }
+              req.signal?.addEventListener("abort", onAbort, { once: true })
               sseClients.add(client)
-              client.send(`: connected\n\n`)
+              try {
+                client.send(`: connected\n\n`)
+              } catch {
+                return
+              }
+              if (!closed && sseHeartbeatMs > 0) {
+                heartbeat = setInterval(() => {
+                  try {
+                    client?.send(`: ping\n\n`)
+                  } catch {
+                    // dispose() already cleared the timer and removed the client
+                  }
+                }, sseHeartbeatMs)
+                heartbeat.unref?.()
+              }
             },
             cancel() {
-              sseClients.delete(client)
+              dispose()
             },
           })
           return new Response(stream, {
             headers: {
               ...baseHeaders,
-              "content-type": "text/event-stream",
+              "content-type": "text/event-stream; charset=utf-8",
+              "x-accel-buffering": "no",
             },
           })
         }
@@ -2177,6 +2249,7 @@ async function runFullstackServer(
         if (rel === "probe" && req.method === "GET") {
           if (!shellOriginAllowed(req, host, false))
             return new Response(null, { status: 403 })
+          listener.timeout(req, 0)
           if (!backend) {
             return Response.json(
               { ok: false, error: "backend not running" },
@@ -2557,7 +2630,10 @@ async function runFullstackServer(
               )
         }
 
-        // HTTP proxy path
+        // HTTP proxy path — disable Bun's 10s default idleTimeout so slow
+        // upstreams (up to the 30s header timeout) and long-lived SSE streams
+        // are never cut short.
+        listener.timeout(req, 0)
         const frameThread = isPublic ? null : threadContextOf(req.headers)
         const upstreamHeaders = isPublic
           ? stripFrameRequestHeaders(
@@ -2595,7 +2671,8 @@ async function runFullstackServer(
         const headerTimer = setTimeout(() => {
           timedOut = true
           headerTimeout.abort()
-        }, 30_000)
+        }, devProxyHeaderTimeoutMs(30_000))
+        headerTimer.unref?.()
         const signal = req.signal
           ? AbortSignal.any([headerTimeout.signal, req.signal])
           : headerTimeout.signal
@@ -2903,6 +2980,8 @@ async function runFullstackServer(
   const gracefulExit = () => {
     void (async () => {
       revokeActiveSockets()
+      for (const c of [...sseClients]) c.close()
+      sseClients.clear()
       dbWorker?.close()
       if (backend) await backend.stop()
       try {
@@ -3007,10 +3086,12 @@ async function main() {
       ? new DevDbWorker(join(runDir, "plugin.sqlite"), api.dbSpec)
       : null
     let backend: BackendHandle | null = null
+    const apiIdleTimeout = devIdleTimeoutSeconds()
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port,
       development: false,
+      ...(apiIdleTimeout !== undefined ? { idleTimeout: apiIdleTimeout } : {}),
       maxRequestBodySize: SHELL_BODY_MAX,
       async fetch(req, listener) {
         const host = `127.0.0.1:${listener.port}`
@@ -3052,6 +3133,7 @@ async function main() {
               },
               413,
             )
+          listener.timeout(req, 0)
           const route = path.endsWith("/query") ? "query" : "exec"
           try {
             const body = JSON.parse(read.text || "{}") as Record<
@@ -3118,6 +3200,7 @@ async function main() {
             { headers: baseHeaders },
           )
         if (rel === "probe" && req.method === "GET") {
+          listener.timeout(req, 0)
           const result = await probeNonIframeSurfaces(
             api.manifest,
             backend,
@@ -3145,6 +3228,7 @@ async function main() {
         }
         const safeRest = sanitizePluginRest(`/${rel}`)
         if (!safeRest) return new Response("bad path", { status: 400 })
+        listener.timeout(req, 0)
         const fwdHeaders = stripFrameRequestHeaders(
           req.headers,
           backend.pageToken,
@@ -3152,6 +3236,17 @@ async function main() {
           backend.ownerToken,
         )
         const target = `http://127.0.0.1:${backend.backendPort}${safeRest}${url.search}`
+        // Headers-only timeout so proxied SSE/streaming responses stay open past 15s.
+        const headerTimeout = new AbortController()
+        let timedOut = false
+        const headerTimer = setTimeout(() => {
+          timedOut = true
+          headerTimeout.abort()
+        }, devProxyHeaderTimeoutMs(15_000))
+        headerTimer.unref?.()
+        const signal = req.signal
+          ? AbortSignal.any([headerTimeout.signal, req.signal])
+          : headerTimeout.signal
         try {
           const res = await fetch(target, {
             method: req.method,
@@ -3160,8 +3255,9 @@ async function main() {
               req.method === "GET" || req.method === "HEAD"
                 ? undefined
                 : req.body,
-            signal: AbortSignal.timeout(15000),
+            signal,
           })
+          clearTimeout(headerTimer)
           const outHeaders = new Headers(res.headers)
           for (const [k, v] of Object.entries(baseHeaders)) outHeaders.set(k, v)
           if (req.method === "HEAD") {
@@ -3178,9 +3274,10 @@ async function main() {
             headers: outHeaders,
           })
         } catch {
+          clearTimeout(headerTimer)
           return Response.json(
-            { error: "plugin backend unavailable" },
-            { status: 502, headers: baseHeaders },
+            { error: timedOut ? "upstream timed out" : "plugin backend unavailable" },
+            { status: timedOut ? 504 : 502, headers: baseHeaders },
           )
         }
       },
