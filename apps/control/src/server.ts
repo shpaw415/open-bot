@@ -1531,6 +1531,7 @@ async function ensure(user: User, db: Db) {
     auth.teamOpencodeAuth,
     resolveDesktopSharedVikingMode(db),
     resolveUserSharedProjectMounts(db, user.id),
+    auth.mode,
   )
   await ensureEssentialPacks(db, user.id)
   opencodeBases.delete(user.id)
@@ -3444,6 +3445,7 @@ async function api(
         auth.teamOpencodeAuth,
         resolveDesktopSharedVikingMode(db),
         resolveUserSharedProjectMounts(db, user.id),
+        auth.mode,
       ).catch(() => {})
       db.touchDesktop(user.id)
     }

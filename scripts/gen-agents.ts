@@ -73,6 +73,7 @@ const ADMIN_AND_DEV_SKILLS = new Set([
   "stack",
   "stress-test",
   "system1",
+  "team",
   "thread",
   "viking",
   "watchdog",

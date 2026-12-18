@@ -1591,6 +1591,7 @@ export async function fireCronJob(
       auth.teamOpencodeAuth,
       resolveDesktopSharedVikingMode(db),
       resolveUserSharedProjectMounts(db, job.userId),
+      auth.mode,
     )
     db.touchDesktop(job.userId)
     const headers = {

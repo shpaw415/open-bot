@@ -3,12 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type User, type VikingProvider } from "@open-bot/db"
+import { resolveDesktopProviders } from "./key-vault"
 
 // Bun replaces live module exports when installing a mock. Capture the
 // original functions by value so other suites don't recurse on delegation.
 const actualDocker = { ...(await import("./docker")) }
 const mine = new Set<string>()
 const syncedViking: { userId: string; viking: VikingProvider | null }[] = []
+const instructionModes = new Map<string, string>()
 const brokerConfigCalls: { userId: string; active: boolean }[] = []
 const opencodeAuthCalls: {
   userId: string
@@ -24,6 +26,11 @@ mock.module("./docker", () => ({
     mine.has(userId) ? "running" : actualDocker.desktopPhase(userId),
   desktopUsesSharedViking: async () => false,
   desktopSharedProjectMounts: async () => [],
+  syncAgentInstructions: async (userId: string, mode: "personal" | "team") => {
+    if (!mine.has(userId)) return actualDocker.syncAgentInstructions(userId, mode)
+    instructionModes.set(userId, mode)
+    return true
+  },
   captureOpencodeAuth: async (userId: string, options?: { allowSleeping?: boolean }) => {
     if (!mine.has(userId)) return actualDocker.captureOpencodeAuth(userId, options)
     if (!options?.allowSleeping) return null
@@ -196,6 +203,7 @@ const adminCookie = await login(admin.email)
 const memberCookie = await login(member.email)
 
 beforeEach(() => {
+  instructionModes.clear()
   syncedViking.length = 0
   brokerConfigCalls.length = 0
   opencodeAuthCalls.length = 0
@@ -207,6 +215,20 @@ beforeEach(() => {
 afterAll(() => {
   server.stop(true)
   rmSync(dir, { recursive: true, force: true })
+})
+
+test("a mode-only switch refreshes desktop instructions for admins and members", async () => {
+  for (const mode of ["team", "personal"] as const) {
+    const response = await fetch(`${base}/api/admin/team`, {
+      method: "PUT",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ mode }),
+    })
+    expect(response.status).toBe(200)
+    expect(resolveDesktopProviders(db, member.id).mode).toBe(mode)
+    expect(instructionModes.get(admin.id)).toBe(mode)
+    expect(instructionModes.get(member.id)).toBe(mode)
+  }
 })
 
 test("personal PUT keeps same-provider secrets and leaves switched keys vault-backed", async () => {

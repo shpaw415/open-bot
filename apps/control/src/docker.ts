@@ -41,6 +41,7 @@ import { imageAuthReady } from "./image-providers"
 import { isUploadPath } from "./join-file"
 import { model3dAuthReady } from "./model3d-providers"
 import { docker, sh } from "./shell"
+import type { TeamMode } from "./team"
 import { videoAuthReady } from "./video-providers"
 import { resolveVikingEmbedding } from "./viking-embedding-catalog"
 import {
@@ -1581,6 +1582,7 @@ export async function startDesktop(
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
   sharedViking: DesktopSharedVikingMode = null,
   sharedProjectMounts: SharedProjectVolumeMount[] = [],
+  mode: TeamMode = "personal",
 ) {
   const existing = starting.get(userId)
   if (existing) return existing
@@ -1614,6 +1616,7 @@ export async function startDesktop(
       teamOpencodeAuth,
       sharedViking,
       sharedProjectMounts,
+      mode,
     )
   })
     .catch((error: unknown) => {
@@ -1729,6 +1732,7 @@ async function startDesktopInner(
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null,
   sharedViking: DesktopSharedVikingMode = null,
   sharedProjectMounts: SharedProjectVolumeMount[] = [],
+  mode: TeamMode = "personal",
 ) {
   const n = names(userId)
   const [agentReady, computerReady, memoryReady] = await Promise.all([
@@ -1912,6 +1916,8 @@ async function startDesktopInner(
     `OPEN_BOT_LLM_TOKEN=${desktop.llmToken}`,
     "-e",
     `OPEN_BOT_CONTROL_URL=${controlBase(n.network)}`,
+    "-e",
+    `OPEN_BOT_BOOT_MODE=${mode}`,
     "-e",
     `OPENCODE_SERVER_PASSWORD=${desktop.opencodePassword}`,
     "-e",
@@ -2580,6 +2586,27 @@ export async function restartOpencode(
     return
   }
   await killOpencode(userId, opts.strict)
+}
+
+export async function syncAgentInstructions(userId: string, mode: TeamMode) {
+  const container = names(userId).opencode
+  if (!(await isRunning(container))) return false
+  await docker(
+    [
+      "exec",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      container,
+      "sh",
+      "/opt/open-bot/seed/apply-agents.sh",
+      mode,
+    ],
+    undefined,
+    10_000,
+  )
+  return true
 }
 
 export async function syncImageAuth(

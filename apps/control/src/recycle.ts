@@ -99,6 +99,7 @@ for (const userId of db.desktopUserIds()) {
       auth.teamOpencodeAuth,
       resolveDesktopSharedVikingMode(db),
       resolveUserSharedProjectMounts(db, userId),
+      auth.mode,
     )
     await pushTeamOpencodeAuth(db, userId).catch(() => null)
     db.touchDesktop(userId)

@@ -414,6 +414,7 @@ setInterval(() => {
           auth.teamOpencodeAuth,
           resolveDesktopSharedVikingMode(db),
           resolveUserSharedProjectMounts(db, row.userId),
+          auth.mode,
         ).catch((error: unknown) => {
           console.error(
             `desktop restart failed: ${

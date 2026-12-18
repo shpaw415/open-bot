@@ -37,7 +37,7 @@ fi
 cp "$idfile" /etc/machine-id
 mkdir -p /var/lib/dbus
 cp "$idfile" /var/lib/dbus/machine-id
-cp /opt/open-bot/seed/AGENTS.md /home/agent/.config/opencode/AGENTS.md
+sh /opt/open-bot/seed/apply-agents.sh "${OPEN_BOT_BOOT_MODE:-personal}" boot
 for skill_dir in /opt/open-bot/seed/skills/*/; do
   skill=$(basename "$skill_dir")
   mkdir -p "/home/agent/.config/opencode/skills/$skill"

@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { agentsPath, buildIndex, renderAgents } from "../../scripts/gen-agents"
 
@@ -18,6 +25,37 @@ test("every seed skill appears in the generated skills index", () => {
 
 test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
+})
+
+test("Team mode advertises the team skill on boot and live switches only", () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-agent-mode-"))
+  const dir = join(home, ".config/opencode")
+  const path = join(dir, "AGENTS.md")
+  const render = (...args: string[]) => {
+    const proc = Bun.spawnSync(
+      ["sh", join(seedDir, "apply-agents.sh"), ...args],
+      { env: { ...process.env, HOME: home } },
+    )
+    expect(proc.exitCode, proc.stderr.toString()).toBe(0)
+    return readFileSync(path, "utf8")
+  }
+  try {
+    mkdirSync(dir, { recursive: true })
+    const personal = render()
+    expect(personal).not.toContain("- `team` —")
+    expect(personal).toContain("- `council` —")
+    expect(personal).toContain("- `viking` —")
+    const team = render("team", "boot")
+    expect(team).toContain("- `team` — Team mode is enabled. Load")
+    expect(team).toContain("Team Packs")
+    appendFileSync(path, "\nExtra instructions\n")
+    expect(render("personal")).toBe(personal + "\nExtra instructions\n")
+    expect(render("team")).toBe(team + "\nExtra instructions\n")
+    expect(render("team")).toBe(team + "\nExtra instructions\n")
+    expect(render("personal", "boot")).toBe(personal)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 // Permanent invariant: every agent on OpenBot must always understand the

@@ -157,6 +157,7 @@ export async function resetDesktop(
           auth.teamOpencodeAuth,
           resolveDesktopSharedVikingMode(db),
           resolveUserSharedProjectMounts(db, userId),
+          auth.mode,
         )
       } catch (error) {
         const msg = error instanceof Error ? error.message : "restart failed"
@@ -229,6 +230,7 @@ export async function restoreDesktopVolumes(
             auth.teamOpencodeAuth,
             resolveDesktopSharedVikingMode(db),
             resolveUserSharedProjectMounts(db, userId),
+            auth.mode,
           )
           // If personal OpenViking was restored after a desktop reset rotated
           // vikingKey, re-seed the desktop/agent user key so OpenCode doesn't 401.
@@ -361,6 +363,7 @@ export function startSharedProjectRestore(
                 auth.teamOpencodeAuth,
                 resolveDesktopSharedVikingMode(db),
                 resolveUserSharedProjectMounts(db, userId),
+                auth.mode,
               )
             } catch (err) {
               restartErrors.push(

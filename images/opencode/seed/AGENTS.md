@@ -119,6 +119,7 @@ Every agent on OpenBot must know how the desktop, dashboard, and installed plugi
 - `stack` — Create, validate, publish, and install OpenBot plugin stacks — curated packs of published Marketplace plugins with a workflow-wide guided tour using ob-stack.
 - `stress-test` — Stress test a plugin you just built before calling it done. Use after ob-plugin install of your own new or updated plugin — run complex use cases from the user's seat, file defects, and iterate versions until every case passes.
 - `system1` — Run fast structured picks, scores, gating checks, or quick vision checks from the shell with ob-system1 — text or an image in, one JSON line out.
+- `team` — In Team mode, load this skill before using shared projects, company memory and skills, Team Packs, or admin-managed providers and quotas.
 - `thread` — Manage threads with ob-thread (read, activity, wait, post, stop, model, delete), run untrusted prompts in sandbox threads, relay authorized messages, or start a user-requested standalone thread.
 - `viking` — Manage shared company OpenViking projects with ob-viking and diagnose OpenViking memory/search failures via /api/viking/health. Use in Team mode for company/project memory or when memory search fails.
 - `watchdog` — Explains the desktop security watchdog — what it monitors, what happens when a finding stops your turn, and how to behave when that occurs.

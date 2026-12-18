@@ -273,6 +273,7 @@ async function syncOneUserDesktopMounts(
       auth.teamOpencodeAuth,
       resolveDesktopSharedVikingMode(db),
       resolveUserSharedProjectMounts(db, userId),
+      auth.mode,
     )
     pendingProjectMountSync.delete(userId)
     hub?.emit(userId, { type: "projects.changed" })

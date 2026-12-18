@@ -597,13 +597,15 @@ export function ensureTeamVikingOverlay(db: Db): boolean {
 }
 
 export function resolveDesktopProviders(db: Db, userId: string) {
+  const mode = teamMode(db)
   const teamAuth =
-    teamMode(db) === "team"
+    mode === "team"
       ? ((getTeamOpencodeAuth(db)?.entries as
           | Record<string, OpencodeAuthEntry>
           | undefined) ?? null)
       : null
   return {
+    mode,
     viking: resolveVikingProvider(db, userId)?.value ?? null,
     image: resolveImageProvider(db, userId)?.value ?? null,
     system1: resolveSystem1(db, userId)?.value ?? null,

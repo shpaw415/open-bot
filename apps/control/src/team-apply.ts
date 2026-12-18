@@ -12,6 +12,7 @@ import {
   restoreOpenAiOauthAuth,
   startDesktop,
   stopDesktop,
+  syncAgentInstructions,
   syncChatAuth,
   syncImageAuth,
   syncModel3dAuth,
@@ -114,6 +115,13 @@ async function applyTeamChangeForUser(
   // Resolve inside the per-desktop queue, even for jobs delayed by shared
   // Viking. Release before auth/recycle: startup may itself trigger fan-out.
   if (!vikingOnly) await serialized(userId, async () => {
+    if (all) {
+      try {
+        applied.instructions = await syncAgentInstructions(userId, teamMode(db))
+      } catch {
+        applied.instructionsError = true
+      }
+    }
     const image = resolveImageProvider(db, userId)
     if (all || (image && touches(imageVaultSlug(image.value.provider)))) {
       try {
@@ -254,6 +262,7 @@ async function applyTeamChangeForUser(
                 auth.teamOpencodeAuth,
                 resolveDesktopSharedVikingMode(db),
                 desiredMounts,
+                auth.mode,
               )
               applied.vikingSwitched = true
               hub?.emit(userId, { type: "projects.changed" })
