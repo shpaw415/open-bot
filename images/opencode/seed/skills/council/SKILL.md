@@ -45,7 +45,9 @@ Rules:
 - `--role TEXT` labels the member's job in the viewer ("Researcher",
   "Reviewer"). Keep it to a word or two.
 - Give each member a self-contained `--message`: they cannot see this chat.
-  Include the paths they need and where to write results.
+  Include the paths they need, where to write results, and the user's
+  conversation language (so any direct question card or user-facing output
+  matches them).
 - Members share ONE filesystem. Parallel members writing the same tree have
   silently overwritten each other's files and left shared crates
   uncompilable mid-campaign, repeatedly. Partition the work in the briefs:
@@ -66,10 +68,19 @@ Rules:
   --at <time> "continue: ..."`: the limit lifts at a known time, an early
   post fails on the same limit, so run that one command and end the turn
   — never a hand-scheduled cron job (the `thread` skill has the rules).
+  Whenever you end a foreground turn after scheduling a usage-limit defer
+  or relaunching a stalled/step-capped member, leave one brief
+  plain-language update (never saying "council", "slug", member IDs,
+  "STALLED", or "STEP CAP"): for a usage-limit defer, state in the user's
+  local time if known (or labeled UTC) that the AI service hit its usage
+  limit and the work will resume automatically then — and offer to switch
+  to another available model right away if they prefer not to wait.
 - One member is a valid council — the shape for a single helper or one
   persona teammate. Two to five members suit parallel work; more rarely
-  helps. A one-member council you wait on inline still closes the same way:
-  `ob-thread wait`, read, report, `ob-thread council close`.
+  helps. A one-member council still closes the same way (`read`, report,
+  `ob-thread council close`), and in interactive chat you should end the
+  turn promptly with the council marker unless the work finishes in under
+  a minute.
 - Mind the desktop's RAM: every member is a full session, and a Chromium tab
   or native build per member adds up fast. Budget roughly 1.5-2 GiB per
   active member (check the real cap with `ob-memory`); on an 8 GiB desktop,
@@ -111,7 +122,9 @@ Rules:
   wrap-up that reads like a completion: `ob-thread council status NAME`
   prints a STEP CAP line for it — verify its deliverables, then relaunch it
   with `ob-thread post ID --steps unlimited "continue: ..."` (history is
-  kept). Decide when you start when you can; relaunch when you could not.
+  kept) and leave a brief plain-language update (no "STEP CAP" or member IDs)
+  if ending the foreground turn. Decide when you start when you can; relaunch
+  when you could not.
 - Subagents you spawn inside a member with the built-in task tool show up
   under "Subagents" in the viewer automatically, transcripts included.
   There is no plain `ob-thread start --hidden` helper anymore — loose
@@ -127,14 +140,17 @@ Rules:
   has little text yet), and files you asked them to write are on disk —
   decide, and answer the user here. The council is their workspace, not
   the conversation.
-- To block until a single member finishes instead, use `ob-thread wait <id>`
-  (ids from `ob-thread list`) — it is recognized by the stuck-command
-  watchdog with a long budget (`--timeout` is minutes, `90s` for seconds;
-  cap it at 110 minutes). Never
-  hold a raw `sleep` loop or any other command in one bash call past ~15
-  minutes: the watchdog kills it and wraps your turn up. For longer waits,
-  end the turn — an idle session is never killed, and the wake-up brings you
-  back when the team finishes.
+- In **interactive foreground chat**, reserve `ob-thread wait <id>` (ids
+  from `ob-thread list`) strictly for brief waits (under ~1 minute) so a
+  live user never stares at a silent spinner; for anything longer, end the
+  turn promptly with `![council: <slug>](open-bot://council/<slug>)` — an
+  idle session is never killed, and the automatic wake-up brings you back
+  when the team finishes.
+- In **non-interactive orchestration or background workers**, `ob-thread
+  wait <id>` carries a long watchdog budget (`--timeout` is minutes, `90s`
+  for seconds; cap at 110 minutes). Never hold a raw `sleep` loop or any
+  other command in one bash call past ~15 minutes: the watchdog kills it
+  and wraps your turn up.
 - Close the team when the work is done: `ob-thread council close auth-review`
   deletes every member thread and the council. Then record the completed
   outcome — what shipped, and that the scopes in your briefs are released. A
@@ -143,9 +159,9 @@ Rules:
   that concludes the work, or a later one — `ob-thread councils` lists what
   is still open.
 
-Example reply that opens the viewer:
+Example reply that opens the viewer (use plain everyday language — never say "council", "slug", or "brief"):
 
-> I started a three-member review council. They are working now — watch them
-> in the pane, or ask me for a summary any time.
+> I've kicked off a three-part background review. You can watch progress live in
+> the side pane, and I'll bring the summary back here as soon as it's done.
 >
 > ![council: auth-review](open-bot://council/auth-review)

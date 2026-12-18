@@ -1,6 +1,6 @@
 ---
 name: viking
-description: Inspect shared company OpenViking status, list accessible company projects and roles, and focus a thread on one project with ob-viking. Use in Team mode when working across shared company knowledge or company projects.
+description: Manage shared company OpenViking projects with ob-viking and diagnose OpenViking memory/search failures via /api/viking/health. Use in Team mode for company/project memory or when memory search fails.
 ---
 
 # Shared company OpenViking
@@ -33,7 +33,23 @@ Or via MCP:
 - `openviking_recall(query="...", project="<slug>")` to bias an immediate recall toward a specific project
 
 Rules:
-- When a conversation refers to an accessible company project (by name, slug, or `@projects/<name>`) and the thread is not yet focused on it, select that project's memory for the thread so recall and shared decisions stay scoped to it.
+- When a conversation refers to an accessible company project (by name, slug, or `@projects/<name>`) and the thread is not yet focused on it, select that project's memory for the thread so recall and shared decisions stay scoped to it. Clear project focus (`ob-viking use none --session <id>` or `openviking_select_project(..., project="none")`) whenever the conversation clearly moves away from that project back to personal or unrelated topics.
 - Save personal preferences and private notes in personal memory (`openviking_remember` without `project`), never in company or project resources.
-- Save shared project architecture, decisions, and runbooks in `viking://resources/projects/<slug>/` or pass `project="<slug>"` to `openviking_remember` (requires `editor` or `admin` role).
+- Save shared project architecture, decisions, and runbooks in `viking://resources/projects/<slug>/` or pass `project="<slug>"` to `openviking_remember` (requires `editor` or `admin` role). Never silently publish tentative or personal remarks into team-visible spaces unless clearly intended for the team. If the user asks to save to a project where their role is `viewer` (read-only), explain plainly that they have read-only access to that shared project and offer to save the note in their private memory instead.
 - Never store secrets or credentials in shared company or project spaces.
+
+## Diagnosing search or memory errors
+
+When `openviking_find`, `openviking_search`, `openviking_remember`, or `openviking_forget` fails (e.g. `401` or `-32001` timeout) while `ob-skill get` still works, query the health endpoint **once** instead of retrying in a loop:
+
+```sh
+curl -s --max-time 30 -H "Authorization: Bearer $OPEN_BOT_LLM_TOKEN" \
+  "${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}/api/viking/health"
+```
+
+This returns one JSON line of verdicts and backend names (repeating within 15 s returns `cached: true`). `embeddingProvider` and `vlmBackend` show which credentials search needs (`ob-skill` needs neither, which is why it keeps working). Note that an `ok` on an empty collection only proves the search path, not the upstream credential.
+
+Translate `semantic.state` into plain language for the user (never retry credential/auth failures in a loop, and never expose internal terms like "OpenViking" or "embedding credential" to everyday users):
+- `auth` — Tell the user plainly once in the conversation (don't repeat on every turn unless they ask) that their memory service lost its connection and ask them to put their desktop to sleep and start it again — **Sleep (Mettre en veille)** → **Start desktop (Démarrer l’environnement)** (or **Démarrer** on the Desktop tab / mobile drawer; use exact French labels directly in French; you cannot restart it yourself).
+- `upstream_credential` — Tell the user plainly once in the conversation (don't repeat on every turn unless they ask) that their memory search key isn't working: in personal mode, ask them to update it under **Settings (Paramètres) → Memory (Mémoire)** (use **Paramètres → Mémoire** directly in French; mention **API Keys (Clés API)** fallback only if they ask); in shared Team mode, ask them to have their workspace administrator update the shared memory search key.
+- `upstream` / `slow` / `unavailable` (or if the health check itself fails, times out, or returns `ok` on an empty collection despite a live search error) — Proceed without memory if you can answer completely without it (keep transient hiccups silent when the answer is unaffected); mention plainly that past memory is temporarily unavailable only if the request actually depended on it. If the user explicitly asked to remember or forget something and the call failed, never pretend it succeeded — tell them plainly it couldn't be saved or removed right now.

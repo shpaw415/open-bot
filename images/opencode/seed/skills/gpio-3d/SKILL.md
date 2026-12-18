@@ -1,9 +1,10 @@
 ---
 name: gpio-3d
 description: >-
-  Create 3D-printable parts with the gpio-3d CLI. Use when the user wants a
-  3D-printed clip, spacer, shroud, bracket, knob, stand, case, or other part —
-  simple or complex, with or without text engraving. Run the gpio-3d command.
+  Create functional, parametric 3D-printable parts (clips, brackets, cases,
+  stands, enclosures) with the gpio-3d CLI; use gen-3d for artistic 3D renders.
+  Supports simple or complex parts, with or without text engraving. Run the
+  gpio-3d command.
   Output /home/agent/workspace/model/ as one glTF (.glb) and one STL per part,
   plus model/manifest.json. Meshes come from trimesh — never hand-written.
 ---

@@ -1,6 +1,6 @@
 ---
 name: gen-3d
-description: Generate 3D models from text prompts with the gen-3d CLI. It reads the provider configured on the open-bot config page and dispatches Meshy AI, Tripo AI, Replicate, or fal.ai. Use whenever the user asks for a 3D model, a mesh, a figurine, a prop, or any text-to-3D render. Triggers - gen-3d, 3d, 3d model, mesh, glb, text-to-3d, meshy, tripo, figurine, statue, prop.
+description: Generate artistic or visual 3D models (meshes, figurines, props) from text prompts with the gen-3d CLI using the configured provider; use gpio-3d for functional 3D-printable parts. Reads the OpenBot config page to dispatch Meshy AI, Tripo AI, Replicate, or fal.ai. Triggers - gen-3d, 3d, 3d model, mesh, glb, text-to-3d, meshy, tripo, figurine, statue, prop.
 ---
 
 # gen-3d — open-bot 3D model generation

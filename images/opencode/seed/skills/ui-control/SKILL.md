@@ -1,6 +1,6 @@
 ---
 name: ui-control
-description: Inspect and drive the user's live Open-bot dashboard tab (navigate, read, click, type, select, scroll, key, wait, split panes, and plugin iframes). Use when the user asks you to show or operate something directly in their Open-bot dashboard UI, never for external websites (use desktop/ob-chrome/ob-page for external web).
+description: Inspect and drive the user's live OpenBot dashboard tab (navigate, read, click, type, select, scroll, key, wait, split panes, and plugin iframes). Use when the user asks you to show or operate something directly in their OpenBot dashboard UI, never for external websites (use desktop/ob-chrome/ob-page for external web).
 ---
 
 # Dashboard UI Control (`ob-ui`)

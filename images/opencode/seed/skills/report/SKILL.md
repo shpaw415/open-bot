@@ -1,6 +1,6 @@
 ---
 name: report
-description: File bug, friction, or enhancement findings about a plugin you are building, stress-testing, or using from a local checkout, with ob-report. The reports live on this desktop so any thread here can pick them up and the dashboard can track the fix. Use ob-improve for open-bot product defects (or ob-improve --plugin for a defect in an installed plugin — it routes to that plugin's GitHub repo), and ob-plugin issue for a direct public GitHub issue.
+description: File bug, friction, or enhancement findings for a local plugin checkout you are developing or stress-testing with ob-report (use improve for OpenBot or installed plugins). The reports live on this desktop so any thread here can pick them up and the dashboard can track the fix. Use ob-improve for OpenBot product defects (or ob-improve --plugin for an installed plugin), and ob-plugin issue for a direct public GitHub issue.
 ---
 
 # Plugin reports

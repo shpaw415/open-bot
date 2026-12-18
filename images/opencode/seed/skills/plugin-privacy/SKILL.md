@@ -1,6 +1,6 @@
 ---
 name: plugin-privacy
-description: Keep personal information out of plugin source when creating or updating an open-bot plugin. Use before writing any manifest field, skill body, persona, cron text, tool, README, or CONFIG.md for a plugin — and again before publishing. Not for runtime storage of user data, which is by design.
+description: Keep personal information out of plugin source when creating or updating an OpenBot plugin. Use before writing any manifest field, skill body, persona, cron text, tool, README, or CONFIG.md for a plugin — and again before publishing. Not for runtime storage of user data, which is by design.
 ---
 
 # Plugin privacy: no personal information in plugin source

@@ -5,7 +5,7 @@ description: Schedule recurring or one-time tasks with ob-cron. Use when the use
 
 # Cron jobs
 
-Use the `ob-cron` CLI to manage scheduled jobs. Jobs live in the control plane: they survive desktop restarts and wake the desktop when they fire. A prompt job runs in a temporary session. The full result is copied into the job's thread and kept as a notification in the Cron tab, then that temporary session is deleted. A script job runs a shell command and posts its output to the thread the same way. A job with both runs the script first and adds that output to the prompt. An auto job runs the script and wakes the agent only when the output asks for it. Each run pushes into the same job thread; if that thread was deleted, the next run creates another and pushes there.
+Use the `ob-cron` CLI to manage scheduled jobs. Jobs live in the control plane: they survive desktop restarts and wake the desktop when they fire. A prompt job runs in a temporary session; the result is copied into the job's thread and kept as a notification under **Automatisations** (Automations), and the temporary session is deleted once finished (or held up to 7 days if it pauses with `[ob-ask]` for a dashboard decision). A script job runs a shell command and posts its output to the thread the same way. A job with both runs the script first and adds that output to the prompt. An auto job runs the script and wakes the agent only when the output asks for it. Each run pushes into the same job thread; if that thread was deleted, the next run creates another and pushes there.
 
 List jobs:
 
@@ -64,9 +64,21 @@ ob-cron run JOB_ID
 Rules:
 
 - Cron expressions are 5-field UTC (`minute hour day-of-month month day-of-week`), so `0 13 * * 1-5` is weekdays at 13:00 UTC.
+- Before computing timestamps, verify the live UTC clock (`date -u`). For relative offsets ("in 20 minutes"), `date -u` alone is enough — never ask for a timezone on a relative reminder. For local clock times, never convert DST offsets mentally: use `TZ=<iana-zone> date -d 'YYYY-MM-DD HH:MM' -u` for one-shot future dates/times (so upcoming DST boundaries are exact) and `TZ=<iana-zone> date` for recurring schedules.
+- Before creating a scheduled job:
+  - Flag any unattended blocker up front (for example, an API slot without unattended automation enabled, or a site requiring interactive login/2FA) and explain how to set it up so the job succeeds.
+  - If the job will perform an irreversible outbound or destructive action (emailing, posting, deleting, billing), confirm the concrete details (who, what, where) before creating the job and record that explicit authorization inside `--message`.
+- When confirming a schedule to the user:
+  - Lead naturally with their local time — **including the timezone name or abbreviation** (e.g., *"9:00 AM Eastern"*) whenever confirming a local-clock schedule, especially if recalled from memory so a traveling user can spot an outdated zone. For simple relative reminders ("in 20 minutes") when timezone is unknown, confirm relatively without asking for timezone. For simple relative or one-shot reminders, omit parenthetical UTC clutter so read-aloud stays natural; for **recurring** local-clock schedules, include UTC concisely in parentheses — and, if their timezone observes daylight saving time, note briefly that fixed UTC schedules do not auto-shift.
+  - If their timezone is unknown and they gave a local clock time ("9am"), ask for their timezone first — and once learned, save it to personal memory (`openviking_remember`) so you don't ask again.
+  - Tell them where results will appear: in the job's own thread with a notification under **Automations (Automatisations)** — use **Automatisations** directly in French — not back in this chat.
 - `--every` is seconds, minimum 60.
 - The message is the full prompt delivered at fire time; make it self-contained.
 - The script runs on the desktop, not on the host. Keep it under a couple of minutes. Output posted to the thread is capped.
 - The chosen model and personality apply only to the temporary run. The result copied into the job thread is the agent's own final answer, in full.
-- When a message starts with `[cron: name]`, do the work in that temporary session and end with what you did and found. Do not create another thread. The result is copied to the job thread, you are not asked to post it, and the temporary session is deleted. The user is notified when the result lands, and the notice clears once they open the thread or view the result.
+- When a message starts with `[cron: name]`:
+  - Do the work in that temporary session and write a clean, self-contained update that makes sense cold hours or days later (never open with "Running cron job..." or "In this temporary session...").
+  - **No foreground interactive gates:** never emit screen handovers (`![screen]`), secret approval cards (`ob-secret`), councils, CLI `ob-ask`, or plain-text follow-up questions.
+  - **When blocked or facing an unexpected action:** an irreversible action explicitly authorized in the job prompt may proceed at fire time. For a non-secret decision, missing info, or unexpected action only the user can unblock, end with a reply consisting **solely** of the `[ob-ask]{...}` JSON marker (no leading prose or markdown), if that guidance is appended to the `[cron: ...]` prompt (guard jobs omit it), so the user gets a 7-day dashboard decision card. If `[ob-ask]` guidance is not present or credentials/screen login are needed, stop cleanly and leave a self-contained plain-language note explaining what failed and how to unblock it in a normal chat.
+  - Do not create another thread; the result is copied to the job thread automatically and the user is notified under **Automations (Automatisations)**.
 - Do not use system crontab, `at`, or background loops for scheduling — only `ob-cron`.

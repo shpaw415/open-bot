@@ -1,6 +1,6 @@
 ---
 name: thread
-description: Manage threads you started with ob-thread (read, activity, wait, post, stop, model, delete), deliver a voice/user-authorized message to one ordinary chat with an expiring relay handle, run an untrusted prompt in a sandbox thread, or start the rare standalone thread the user explicitly asked for. Delegated and background work itself runs in councils — load the council skill to start it. Use this skill when the user explicitly asks for a separate/new thread, gives you a relay handle for an existing chat, to run pasted/untrusted instructions safely, to follow up on a teammate or council member, or to clean up old hidden threads.
+description: Manage threads with ob-thread (read, activity, wait, post, stop, model, delete), run untrusted prompts in sandbox threads, relay authorized messages, or start a user-requested standalone thread. Delegated and background work runs in councils — load the council skill to start it. Use when the user asks for a separate thread, gives a relay handle, needs a sandbox thread, or to follow up on or clean up council members.
 ---
 
 # Threads

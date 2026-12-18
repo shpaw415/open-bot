@@ -1,6 +1,6 @@
 ---
 name: sandbox
-description: Run reviewed-but-untrusted code (a project's build or test suite) offline on this desktop with ob-sandbox — check the box first, read its typed receipt, and never improvise a weaker sandbox when confinement is unverified. Use when a skill or a user authorization requires an OS-enforced sandbox, or when bwrap or unshare is refused.
+description: Run reviewed-but-untrusted code (builds or tests) offline on this desktop with ob-sandbox. Check the box first, read its typed receipt, and never improvise a weaker sandbox when confinement is unverified. Use when a skill or a user authorization requires an OS-enforced sandbox, or when bwrap or unshare is refused.
 ---
 
 # Sandbox (ob-sandbox)

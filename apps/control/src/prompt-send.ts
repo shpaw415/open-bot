@@ -34,6 +34,21 @@ import { VIDEO_REPLY } from "./workspace-video"
 
 const TOUR_CONTINUATION = /^\[tour: [^\]\n]+\] (?:completed|ended early)$/
 
+function isForegroundUserThread(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  root: string,
+): boolean {
+  if (sessionId !== root) return false
+  if (
+    typeof db.councilMemberBySession === "function" &&
+    db.councilMemberBySession(userId, root)
+  )
+    return false
+  return true
+}
+
 function isInteractiveHelpPrompt(
   db: Db,
   userId: string,
@@ -42,11 +57,7 @@ function isInteractiveHelpPrompt(
   text: string,
 ): boolean {
   const trimmed = text.trim()
-  if (!trimmed || sessionId !== root) return false
-  if (
-    typeof db.councilMemberBySession === "function" &&
-    db.councilMemberBySession(userId, root)
-  )
+  if (!trimmed || !isForegroundUserThread(db, userId, sessionId, root))
     return false
   if (isInternalPrompt(text)) return false
   if (trimmed.startsWith("[ob-answer:")) return false
@@ -111,10 +122,10 @@ export async function prepareDashboardPrompt(
     sharedVikingSystemLine(db, user, root),
     screenLine,
     // How this conversation's agent asks its user and stops for the answer.
-    askLine(
-      sessionId,
-      isInteractiveHelpPrompt(db, user.id, sessionId, root, text),
-    ),
+    askLine(sessionId, {
+      foreground: isForegroundUserThread(db, user.id, sessionId, root),
+      helpMode: isInteractiveHelpPrompt(db, user.id, sessionId, root, text),
+    }),
     forkIdentityLine(db, user.id, root),
     // A split conversation: a branch holding inherited delegations, or the
     // thread a branch took them from, is told where the wakes go.

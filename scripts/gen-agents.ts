@@ -39,10 +39,40 @@ export function parseFrontmatter(raw: string): Frontmatter {
 export function indexDescription(desc: string): string {
   let d = desc.replace(/\s+/g, " ").trim()
   const triggers = d.indexOf(" Triggers -")
-  if (triggers !== -1) d = d.slice(0, triggers)
-  if (d.length > 240) d = `${d.slice(0, 240).replace(/\s+\S*$/, "")}…`
-  return d
+  if (triggers !== -1) d = d.slice(0, triggers).trim()
+  if (d.length <= 185) return d
+  const sentences = d.split(/(?<=[.!?])\s+(?=[A-Z])/)
+  let out = sentences[0] ?? d
+  for (let i = 1; i < sentences.length; i++) {
+    const candidate = `${out} ${sentences[i]}`
+    if (candidate.length <= 195) out = candidate
+    else break
+  }
+  if (out.length > 220) {
+    out = `${out.slice(0, 220).replace(/\s+\S*$/, "")}…`
+  }
+  return out
 }
+
+const ADMIN_AND_DEV_SKILLS = new Set([
+  "cf-ai",
+  "council",
+  "experience",
+  "improve",
+  "pack",
+  "pages-logs",
+  "plugin",
+  "plugin-creator",
+  "plugin-privacy",
+  "processes",
+  "report",
+  "sandbox",
+  "stress-test",
+  "system1",
+  "thread",
+  "viking",
+  "watchdog",
+])
 
 export function buildIndex(dir = skillsDir): string {
   const skills: { name: string; description: string }[] = []
@@ -54,10 +84,21 @@ export function buildIndex(dir = skillsDir): string {
     if (!fm.name) continue
     skills.push({ name: fm.name, description: fm.description ?? "" })
   }
-  return skills
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((s) => `- \`${s.name}\` — ${indexDescription(s.description)}`)
-    .join("\n")
+  const fmt = (list: { name: string; description: string }[]) =>
+    list
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((s) => `- \`${s.name}\` — ${indexDescription(s.description)}`)
+      .join("\n")
+  const everyday = skills.filter((s) => !ADMIN_AND_DEV_SKILLS.has(s.name))
+  const adminDev = skills.filter((s) => ADMIN_AND_DEV_SKILLS.has(s.name))
+  if (everyday.length === 0 || adminDev.length === 0) return fmt(skills)
+  return [
+    "### Everyday & workspace",
+    fmt(everyday),
+    "",
+    "### Team, admin & developer",
+    fmt(adminDev),
+  ].join("\n")
 }
 
 export function renderAgents(current: string, dir = skillsDir): string {

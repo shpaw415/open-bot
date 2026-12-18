@@ -1,6 +1,6 @@
 ---
 name: plugin-creator
-description: Lean build playbook for creating an open-bot plugin — non-technical friendly, clarifies into DIRECTIVE.md, council-reviewed, live-tested for landing, nav and responsiveness — including a chat action button, a page that needs the open conversation, or data the plugin keeps. Use when building, extending, or publishing a plugin from a local checkout. For marketplace maintenance, installs, and the guard cron, use the plugin skill.
+description: Lean build playbook for creating an OpenBot plugin — including a chat action button, a page tied to the conversation, or persistent plugin data. Clarifies into DIRECTIVE.md, council-reviewed, and live-tested for landing, nav, and responsiveness. Use when building, extending, or publishing a plugin from a local checkout; for marketplace maintenance, installs, and the guard cron, use the plugin skill.
 ---
 
 # Plugin creator

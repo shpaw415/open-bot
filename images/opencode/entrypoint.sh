@@ -61,10 +61,6 @@ for old in refine shortcut; do
   fi
 done
 rm -f /usr/local/bin/blender-team
-cat >> /home/agent/.config/opencode/AGENTS.md <<'EOF'
-
-Product defects, frictions, and missing capabilities: load the `improve` skill and run `ob-improve` when you hit a product bug, repeated friction, or a missing capability during real work. Features and frictions are first-class: file the whole improvement report, not only defects. Recovering yourself does not make it not a bug: file especially when ob-nav errors, repeats one decision, gives up, or falls back to ob-vnc more than once in the same job, and name what you attempted. Do not file user mistakes, secrets, one-offs, or a path the experience skill can cover. One sentence in the reply that it was filed is enough. Do not ask first. If `ob-improve` is missing, do not file.
-EOF
 if [ ! -f /home/agent/.config/opencode/opencode.json ]; then
   cp /opt/open-bot/seed/opencode.json /home/agent/.config/opencode/opencode.json
 fi

@@ -1,6 +1,6 @@
 ---
 name: plugin
-description: Create, publish, install, and maintain open-bot plugins. Use when a task needs a capability the desktop does not have, when the user asks about plugins or the marketplace or wants one installed, configured, updated, paused or removed, or when a message starts with [cron: and mentions a plugin guard.
+description: Create, publish, install, and maintain OpenBot plugins. Use when a task needs a capability the desktop does not have, when the user asks about plugins or the marketplace or wants one installed, configured, updated, paused or removed, or when a message starts with [cron: and mentions a plugin guard.
 ---
 
 # Plugins

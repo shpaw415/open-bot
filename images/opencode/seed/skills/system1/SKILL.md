@@ -1,6 +1,6 @@
 ---
 name: system1
-description: Ask the configured System 1 decision model (Laya, Clef, or Jev) structured questions from the shell with ob-system1 — text or an image in, one JSON answer line out. Use for quick picks between options, scores, gating signals, or vision checks on a picture or screenshot that do not need a full chat model.
+description: Run fast structured picks, scores, gating checks, or quick vision checks from the shell with ob-system1 — text or an image in, one JSON line out. Uses the configured System 1 decision model when a full chat turn is unnecessary.
 ---
 
 # System 1 CLI (ob-system1)

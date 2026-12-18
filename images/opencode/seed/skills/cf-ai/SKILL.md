@@ -1,6 +1,6 @@
 ---
 name: cf-ai
-description: Drive the cf-ai CLI to run one-shot AI prompts and image generation through Cloudflare AI Gateway or Workers AI. Use when the user asks to query an AI model from the terminal, generate an image with Workers AI, set up or debug cf-ai login/auth, manage named agent profiles, or pipe prompts (e.g. summarize a file, write a commit message, generate a PNG). Triggers - cf-ai, cloudflare ai, ai gateway, workers ai, one-shot prompt, flux image.
+description: Run one-shot terminal AI prompts, profiles, or Workers AI calls through Cloudflare AI Gateway with cf-ai (use gen-image for ordinary image requests). Use when the user asks to query an AI model from the terminal, generate an image specifically with Workers AI, set up or debug cf-ai login/auth, manage named agent profiles, or pipe prompts. Triggers - cf-ai, cloudflare ai, ai gateway, workers ai, one-shot prompt, flux image.
 ---
 
 # cf-ai — Cloudflare AI CLI

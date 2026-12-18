@@ -79,22 +79,27 @@ export function visibleText(message: ChatMessage): string {
   return answerReplyText(text) ?? text
 }
 
-// Speakable prose for read-aloud: plugin-card payloads, screen handoffs, code
-// blocks, inline code, images, and link URLs carry no voice — strip them and
-// flatten light markdown so the sentence sounds natural.
+// Speakable prose for read-aloud: plugin-card payloads, screen/tour/council
+// markers, fenced code blocks, images, dividers, and link URLs carry no voice
+// — strip them, unwrap inline backticks and emphasis, and flatten light
+// markdown so the sentence sounds natural.
 export function speakableText(input: string): string {
   const text = splitPluginCards(input)
     .map((segment) => (segment.kind === "text" ? (segment.text ?? "") : ""))
     .join("\n\n")
   const clean = splitCouncil(splitPreview(splitScreenHandoff(text).text).text)
     .text.replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[\[ob-tour:[^\]]+\]\]/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*([-*_])(?:\s*\1){2,}\s*$/gm, " ")
     .replace(/^\s*#{1,6}\s+/gm, "")
     .replace(/^\s*[-*+]\s+/gm, "")
     .replace(/^\s*>\s?/gm, "")
     .replace(/(\*\*|__|~~)/g, "")
+    .replace(/(^|[^\w*])\*([^*\n]+)\*(?=[^\w*]|$)/g, "$1$2")
+    .replace(/(^|[^\w_])_([^_\n]+)_(?=[^\w_]|$)/g, "$1$2")
     .replace(/\n{2,}/g, " ")
     .replace(/\n/g, " ")
     .replace(/\s{2,}/g, " ")

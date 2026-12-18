@@ -33,6 +33,11 @@ test("an answer continuation shows the user's wording, not the machine prompt", 
   expect(answerReplyText(continuation("Oui, publie-le"))).toBe(
     "Réponse du tableau de bord : Oui, publie-le.",
   )
+  const signInContinuation =
+    '[ob-answer:q2] Connexion privée vérifiée (https://example.com).\nDashboard response for this run only.\nPrivate one-time sign-in verified.\n{"origin":"https://example.com","report":"ok"}'
+  expect(answerReplyText(signInContinuation)).toBe(
+    "Connexion privée vérifiée (https://example.com).",
+  )
   expect(answerReplyText("normal message")).toBeNull()
   const message: ChatMessage = {
     info: { id: "m1", role: "user", time: { created: 1_000 } },
@@ -528,10 +533,18 @@ test("speakableText keeps prose and drops non-speech content", () => {
   expect(speakableText("Here.\n\n![design](open-bot://preview)")).toBe("Here.")
   expect(speakableText("[docs](https://example.com) page")).toBe("docs page")
   expect(speakableText("![pic](/home/agent/workspace/a.png)")).toBe("")
+  expect(speakableText("Here is the tour.\n\n[[ob-tour:openbot.automation]]")).toBe(
+    "Here is the tour.",
+  )
   expect(speakableText('```plugin-card\n{"plugin":"x"}\n```')).toBe("")
   expect(speakableText("## Heading\n- one\n- two\n> quoted")).toBe(
     "Heading one two quoted",
   )
+  expect(
+    speakableText(
+      'Scheduled for *"9:00 AM Eastern"* and _tomorrow_.\n---\nKeep 2 * 3 and snake_case_var.',
+    ),
+  ).toBe('Scheduled for "9:00 AM Eastern" and tomorrow. Keep 2 * 3 and snake_case_var.')
   expect(speakableText("a\n\nb").length).toBeGreaterThan(0)
 })
 

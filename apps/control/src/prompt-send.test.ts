@@ -84,7 +84,12 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
     "[tour: personal.weekly] completed",
     "[tour: openbot.automation] ended early",
   ]) {
-    expect(await system(text)).not.toContain("ob-ask help-mode")
+    const out = await system(text)
+    expect(out).not.toContain("ob-ask help-mode")
+    // Foreground continuations still stay in foreground chat mode (inline screen
+    // handovers, no background-worker `ob-ask attention` or silent-turn rule).
+    expect(out).toContain("inline ![screen](open-bot://screen)")
+    expect(out).not.toContain("confirm|attention")
   }
   db.createCouncil({ id: "c1", name: "review", userId: user.id, createdAt: 1 })
   db.setCouncilMember({
@@ -94,9 +99,9 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
     role: "Reviewer",
     createdAt: 1,
   })
-  expect(await system("How do I set a reminder?")).not.toContain(
-    "ob-ask help-mode",
-  )
+  const memberOut = await system("How do I set a reminder?")
+  expect(memberOut).not.toContain("ob-ask help-mode")
+  expect(memberOut).toContain("confirm|attention")
 })
 
 test("revocation during prompt preparation prevents private report dispatch", async () => {

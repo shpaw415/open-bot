@@ -1,13 +1,13 @@
 ---
 name: improve
-description: File a product bug, repeated friction, or missing capability in open-bot — or in a plugin it references — when you observe it during real work. Use ob-improve (add --plugin SLUG for a plugin defect). Do not use for user mistakes, secrets, one-offs or routine lessons.
+description: File a product bug, repeated friction, or missing capability in OpenBot — or in an installed marketplace plugin — with ob-improve (use report for plugins you are developing locally). Do not use for user mistakes, secrets, one-offs or routine lessons.
 ---
 
 # Product reports
 
-If `ob-improve` is missing, stop. Do not invent a curl call.
+If `ob-improve` is missing, stop (never invent a curl call) — and if the user explicitly asked you to file a report, tell them plainly that reporting isn't available on this desktop.
 
-File the whole improvement report — not only defects. Features and frictions are first-class kinds, not chat leftovers: anything you would write down as "this product should ..." at the end of a task belongs here.
+File observed product defects and repeated friction — and file a `feature` report when a missing product capability clearly blocks a real task or the user asks for one. Keep background filing scoped to real observed issues rather than speculative wishlists.
 
 What each `--kind` means:
 
@@ -20,14 +20,14 @@ What each `--kind` means:
 
 File when all of these are true:
 
-- You observed a product defect, repeated friction, or a missing capability while doing real work.
+- You observed a product defect, repeated friction, or a missing capability while doing real work. Recovering yourself does not make it not a bug: file especially when `ob-nav` errors, repeats one decision, gives up, or falls back to `ob-vnc` more than once in the same job, and name what you attempted.
 - It is about this bot product (chat, desktop, nav, cron, persona, config) or about a plugin you were using, not the user's task content.
 - It is more than a routine execution lesson.
 - It is not a secret, not a user mistake, and not a one-off.
 
 Where it lands: the report always files into the local product-report queue. A new report is also relayed to the marketplace, which dedupes it against reports from every other instance and pushes it to GitHub — the open-bot repo by default, or the referenced plugin's repo with `--plugin SLUG`. When the marketplace cannot take it (unconfigured, unreachable, plugin not listed), this instance files the GitHub issue directly instead; when every external path is down, the report stays local and the output prints a `warning` saying so. A duplicate title opens nothing new — it bumps the existing report and reprints its issue.
 
-Do not ask first. File, then one sentence in the final reply that it was filed — include the issue URL from the output when there is one. Before the final reply of a multi-step task, check the improvement proposals you described in chat: they must be filed here, not just described.
+Do not ask first — sanitized, user-data-free product reports are exempt from the public-posting confirmation gate. Keep background bug reports silent in your reply when you recovered cleanly and the user's result was unaffected — never clutter everyday replies with internal tool hiccups. Only mention that an issue was logged when the defect actually blocked or degraded what the user asked for, or when the user explicitly asked you to file it, using plain language (never naming `ob-nav`, `ob-vnc`, or `ob-improve`; include the issue URL only if the user asked or prefers technical detail, and if a user-requested report printed a local-only `warning`, tell them plainly that it was saved locally because external submission is unavailable).
 
 ```sh
 ob-improve add --kind bug --surface nav --title "ob-nav exits blocked with no url" --detail "What happened. What you expected. How to repeat it." --session SCREEN_ID
@@ -36,6 +36,6 @@ ob-improve add --kind bug --surface other --title "Weather widget never refreshe
 
 - `--kind` is `bug`, `friction`, or `feature` (all first-class).
 - `--surface` is `chat`, `desktop`, `nav`, `cron`, `persona`, `config`, or `other`.
-- `--plugin SLUG` is optional. Add it when the defect is in that plugin (its code, tools, or behavior) rather than in open-bot itself; the issue then goes to the plugin's repo. Findings about a plugin you are building or stress-testing from a local checkout still belong in `ob-report`.
+- `--plugin SLUG` is optional. Add it when the defect is in that plugin (its code, tools, or behavior) rather than in OpenBot itself; the issue then goes to the plugin's repo. Findings about a plugin you are building or stress-testing from a local checkout still belong in `ob-report`.
 - `--session` is optional. Use this thread's screen id from the system line when you have one.
-- Do not put tokens, passwords, or API keys in the title or detail.
+- **Privacy (reports may become public GitHub issues):** never include secrets (tokens, passwords, API keys) OR any private/identifying user context — no user names, emails, private URLs/domains, personal file paths, company/project names, or user task content. Write generic, sanitized reproduction steps only.
