@@ -7,7 +7,20 @@ import type {
   VikingProjectVisibility,
 } from "@open-bot/db"
 import { HttpError } from "./http-error"
+import { SHARED_PROJECTS_ROOT } from "./projects"
 import { getTeamConfig, sharedVikingActive, teamMode } from "./team"
+
+export const LOCAL_PROJECT_REF_PREFIX = "local:"
+
+export function localProjectRef(projectId: string): string {
+  return `${LOCAL_PROJECT_REF_PREFIX}${projectId}`
+}
+
+export function parseLocalProjectRef(raw: string): string | null {
+  if (!raw.startsWith(LOCAL_PROJECT_REF_PREFIX)) return null
+  const id = raw.slice(LOCAL_PROJECT_REF_PREFIX.length).trim()
+  return id || null
+}
 
 export const PROJECT_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/
 export const PROJECT_NAME_MAX = 80
@@ -248,31 +261,211 @@ function projectAccessForUser(
   return role ? projectAccessFromRole(project, role) : null
 }
 
+export type ResolvedBoundProject =
+  | {
+      kind: "team"
+      access: EffectiveProjectAccess
+      storedId: string
+      id: string
+      slug: string
+      name: string
+      path: string
+      archived: boolean
+      role: VikingProjectRole
+      canWrite: boolean
+      uri: string
+    }
+  | {
+      kind: "local"
+      storedId: string
+      id: string
+      slug: string
+      name: string
+      path: string
+      archived: false
+      role: null
+      canWrite: true
+      uri: null
+    }
+
+function toTeamBoundProject(
+  access: EffectiveProjectAccess,
+): Extract<ResolvedBoundProject, { kind: "team" }> {
+  const { project } = access
+  return {
+    kind: "team",
+    access,
+    storedId: project.id,
+    id: project.id,
+    slug: project.slug,
+    name: project.name,
+    path: `${SHARED_PROJECTS_ROOT}/${project.slug}`,
+    archived: project.archivedAt !== null,
+    role: access.role,
+    canWrite: access.canWrite,
+    uri: projectVirtualRoot(project.slug),
+  }
+}
+
+function toLocalBoundProject(project: {
+  id: string
+  name: string
+  path: string
+}): Extract<ResolvedBoundProject, { kind: "local" }> {
+  const ref = localProjectRef(project.id)
+  return {
+    kind: "local",
+    storedId: ref,
+    id: project.id,
+    slug: ref,
+    name: project.name,
+    path: project.path,
+    archived: false,
+    role: null,
+    canWrite: true,
+    uri: null,
+  }
+}
+
+/**
+ * Resolves a stored folder/thread `projectId` column value to either a local
+ * desktop project (`local:<id>`) or an accessible shared company project
+ * (`viking_projects.id`, only when shared OpenViking is active).
+ */
+export function resolveBoundProjectByStoredId(
+  db: Db,
+  user: Pick<User, "id" | "role" | "disabled"> | undefined,
+  storedId: string | null | undefined,
+): ResolvedBoundProject | null {
+  if (!storedId || !user || user.disabled) return null
+  const localId = parseLocalProjectRef(storedId)
+  if (localId) {
+    if (typeof db.projectById !== "function") return null
+    const local = db.projectById(localId, user.id)
+    return local ? toLocalBoundProject(local) : null
+  }
+  if (!sharedVikingActive(db) || typeof db.vikingProjectById !== "function") {
+    return null
+  }
+  const project = db.vikingProjectById(storedId)
+  if (!project) return null
+  const access = projectAccessForUser(db, user, project)
+  return access ? toTeamBoundProject(access) : null
+}
+
+/**
+ * Resolves a user-supplied project reference (either `local:<id>` for a desktop
+ * project, or a team project slug/id when shared OpenViking is enabled).
+ */
+export function resolveUserBoundProjectRef(
+  db: Db,
+  user: Pick<User, "id" | "role" | "disabled">,
+  rawRef: string,
+):
+  | { project: ResolvedBoundProject }
+  | { errorStatus: 400 | 404; error: string } {
+  const ref = rawRef.trim()
+  const localId = parseLocalProjectRef(ref)
+  if (localId) {
+    if (user.disabled || typeof db.projectById !== "function") {
+      return {
+        errorStatus: 404,
+        error: `project not found or access denied: ${ref}`,
+      }
+    }
+    const local = db.projectById(localId, user.id)
+    if (!local) {
+      return {
+        errorStatus: 404,
+        error: `project not found or access denied: ${ref}`,
+      }
+    }
+    return { project: toLocalBoundProject(local) }
+  }
+  if (!sharedVikingActive(db)) {
+    return { errorStatus: 400, error: "shared OpenViking is not enabled" }
+  }
+  const access = resolveUserProjectRef(db, user, ref)
+  if (!access) {
+    return {
+      errorStatus: 404,
+      error: `project not found or access denied: ${ref}`,
+    }
+  }
+  return { project: toTeamBoundProject(access) }
+}
+
+export type ThreadFolderBoundProject = {
+  folder: { id: string; name: string }
+  project: ResolvedBoundProject
+}
+
+/** The local or team project carried by the folder a thread is filed in, if any. */
+export function threadFolderBoundProject(
+  db: Db,
+  user: Pick<User, "id" | "role" | "disabled">,
+  sessionId: string,
+): ThreadFolderBoundProject | null {
+  if (
+    !sessionId ||
+    typeof db.threadDirAssignment !== "function" ||
+    typeof db.threadDirById !== "function"
+  ) {
+    return null
+  }
+  const assignment = db.threadDirAssignment(user.id, sessionId)
+  const dir = assignment ? db.threadDirById(assignment.dirId, user.id) : null
+  if (!dir?.projectId) return null
+  const project = resolveBoundProjectByStoredId(db, user, dir.projectId)
+  if (!project) return null
+  return { folder: { id: dir.id, name: dir.name }, project }
+}
+
+export type ThreadBoundProjectSource = {
+  project: ResolvedBoundProject
+  /** The project comes from the thread's folder, not its own binding. */
+  inherited: boolean
+}
+
+/**
+ * The local or team project a thread is about: its own binding first, else
+ * its folder's project. A revoked/deleted explicit binding falls back to the
+ * folder.
+ */
+export function threadBoundProjectSource(
+  db: Db,
+  user: Pick<User, "id" | "role" | "disabled">,
+  sessionId: string,
+): ThreadBoundProjectSource | null {
+  if (!sessionId) return null
+  const binding =
+    typeof db.threadVikingProject === "function"
+      ? db.threadVikingProject(user.id, sessionId)
+      : null
+  const own = binding
+    ? resolveBoundProjectByStoredId(db, user, binding.projectId)
+    : null
+  if (own) return { project: own, inherited: false }
+  const fromFolder = threadFolderBoundProject(db, user, sessionId)
+  if (fromFolder) return { project: fromFolder.project, inherited: true }
+  return null
+}
+
 export type ThreadFolderProject = {
   folder: { id: string; name: string }
   access: EffectiveProjectAccess
 }
 
-/** The project carried by the folder a thread is filed in, if any. */
+/** The team project carried by the folder a thread is filed in, if any. */
 export function threadFolderProject(
   db: Db,
   user: Pick<User, "id" | "role" | "disabled">,
   sessionId: string,
 ): ThreadFolderProject | null {
-  if (
-    !sharedVikingActive(db) ||
-    !sessionId ||
-    typeof db.threadDirAssignment !== "function"
-  )
-    return null
-  const assignment = db.threadDirAssignment(user.id, sessionId)
-  const dir = assignment ? db.threadDirById(assignment.dirId, user.id) : null
-  if (!dir?.projectId) return null
-  const project = db.vikingProjectById(dir.projectId)
-  if (!project) return null
-  const access = projectAccessForUser(db, user, project)
-  if (!access) return null
-  return { folder: { id: dir.id, name: dir.name }, access }
+  if (!sharedVikingActive(db) || !sessionId) return null
+  const fromFolder = threadFolderBoundProject(db, user, sessionId)
+  if (!fromFolder || fromFolder.project.kind !== "team") return null
+  return { folder: fromFolder.folder, access: fromFolder.project.access }
 }
 
 export type ThreadProjectSource = {
@@ -282,10 +475,10 @@ export type ThreadProjectSource = {
 }
 
 /**
- * The project a thread is about: its own binding first, else the project of
- * the folder it is filed in. Moving the thread out of the folder (or clearing
- * the folder's project) drops the inherited reference with it. An explicit
- * binding the user can no longer reach falls back to the folder.
+ * The team project a thread is about for shared OpenViking routing.
+ * An explicit local-project binding on the thread overrides a team folder so
+ * shared OpenViking memory stays personal rather than writing to the folder's
+ * team project.
  */
 export function threadProjectSource(
   db: Db,
@@ -293,13 +486,9 @@ export function threadProjectSource(
   sessionId: string,
 ): ThreadProjectSource | null {
   if (!sharedVikingActive(db) || !sessionId) return null
-  const binding = db.threadVikingProject(user.id, sessionId)
-  const explicit = binding ? db.vikingProjectById(binding.projectId) : null
-  const own = explicit ? projectAccessForUser(db, user, explicit) : null
-  if (own) return { access: own, inherited: false }
-  const fromFolder = threadFolderProject(db, user, sessionId)
-  if (fromFolder) return { access: fromFolder.access, inherited: true }
-  return null
+  const source = threadBoundProjectSource(db, user, sessionId)
+  if (!source || source.project.kind !== "team") return null
+  return { access: source.project.access, inherited: source.inherited }
 }
 
 export type ResolvedThreadContext = {
@@ -308,16 +497,17 @@ export type ResolvedThreadContext = {
     id: string
     slug: string
     name: string
+    kind?: "team" | "local"
+    path?: string
     inherited: boolean
   } | null
 }
 
 /**
- * Authoritative folder and active team-project context for one thread:
+ * Authoritative folder and active project context for one thread:
  * - `folder` is the dashboard folder the thread is filed in (or null).
- * - `project` is the thread's own team-project binding or, failing that, its
- *   folder's project (only when shared OpenViking is active and the user has
- *   access).
+ * - `project` is the thread's own local or team project binding or, failing
+ *   that, its folder's project.
  */
 export function resolveThreadFolderAndProject(
   db: Db,
@@ -334,19 +524,34 @@ export function resolveThreadFolderAndProject(
     const dir = assignment ? db.threadDirById(assignment.dirId, user.id) : null
     if (dir) folder = { id: dir.id, name: dir.name }
   }
-  const source =
-    typeof db.threadVikingProject === "function"
-      ? threadProjectSource(db, user, sessionId)
-      : null
+  const source = threadBoundProjectSource(db, user, sessionId)
   const project = source
     ? {
-        id: source.access.project.id,
-        slug: source.access.project.slug,
-        name: source.access.project.name,
+        id: source.project.id,
+        slug: source.project.slug,
+        name: source.project.name,
+        kind: source.project.kind,
+        path: source.project.path,
         inherited: source.inherited,
       }
     : null
   return { folder, project }
+}
+
+/**
+ * Prompt guidance for a thread focused on a local desktop project (direct
+ * binding or inherited from its folder). Works in both personal and team mode.
+ */
+export function threadProjectSystemLine(
+  db: Db,
+  user: Pick<User, "id" | "role" | "disabled">,
+  sessionId: string,
+): string | null {
+  if (!sessionId) return null
+  const source = threadBoundProjectSource(db, user, sessionId)
+  if (!source || source.project.kind !== "local") return null
+  const origin = source.inherited ? ", inherited from its folder" : ""
+  return `This thread's active local project is "${source.project.name}" (directory: ${source.project.path} in the desktop container${origin}). Create, read, and edit this project's files there.`
 }
 
 export function resolveThreadVikingProject(
@@ -389,7 +594,7 @@ export function sharedVikingSystemLine(
       ? `Save shared project architecture, decisions, and docs under that project path or pass project="${bound.project.slug}" to openviking_remember.`
       : "This project is read-only for your role; read its shared context under that path without attempting writes."
     parts.push(
-      `This thread's active company project is "${bound.project.name}" (slug: ${bound.project.slug}, ${projectVirtualRoot(bound.project.slug)}/, access: ${mode}${origin}). ${writeGuidance}`,
+      `This thread's active company project is "${bound.project.name}" (slug: ${bound.project.slug}, directory: ${SHARED_PROJECTS_ROOT}/${bound.project.slug}, ${projectVirtualRoot(bound.project.slug)}/, access: ${mode}${origin}). ${writeGuidance}`,
     )
     const others = accessible.filter((e) => e.project.id !== bound.project.id)
     if (source?.inherited) {

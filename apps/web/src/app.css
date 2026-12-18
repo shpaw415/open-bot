@@ -3454,7 +3454,9 @@ body.ob-preview-dragging iframe {
   padding: 4px 12px;
 }
 
-.ob-blank-picks .ob-blank-pick + .ob-blank-pick {
+.ob-blank-picks .ob-blank-pick + .ob-blank-pick,
+.ob-blank-picks > * + .ob-blank-pick,
+.ob-blank-picks > * + .ob-blank-pick-group {
   border-top: 1px solid var(--ob-border);
 }
 
@@ -4616,6 +4618,289 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 }
 .ob-history-panel .ob-thread-title { font-weight: 500; color: var(--ob-text); }
 .ob-history-panel .ob-thread-primary + * { font-size: 12px; color: var(--ob-muted); }
+
+/* Folder groups in the history sidebar: give the folder name the full primary
+   row, place any linked project on a calm, WCAG-AA metadata sub-row inside the
+   same semantic toggle button, and visually group nested threads beneath a
+   subtle tree rail. */
+.ob-folder-group {
+  border-radius: 10px;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+.ob-folder-group + .ob-folder-group {
+  margin-top: 8px;
+}
+.ob-folder-group.ob-folder-dragover {
+  background: color-mix(in srgb, var(--ob-accent) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ob-accent) 45%, transparent);
+}
+.ob-folder-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 2px 6px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  transition: background-color 120ms ease;
+}
+.ob-folder-header:hover {
+  background: color-mix(in srgb, var(--ob-text) 4%, transparent);
+}
+.ob-folder-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px 3px 2px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ob-text-2);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+.ob-folder-toggle:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: -1px;
+}
+.ob-folder-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 22px;
+}
+.ob-folder-chevron,
+.ob-folder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ob-muted);
+}
+.ob-folder-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ob-text-2);
+}
+.ob-folder-header:hover .ob-folder-name {
+  color: var(--ob-text);
+}
+.ob-folder-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ob-muted);
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ob-text) 6%, transparent);
+}
+.ob-folder-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-top: 5px;
+  margin-left: 2px;
+}
+.ob-folder-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+.ob-folder-actions button {
+  min-width: 26px;
+  min-height: 26px;
+}
+.ob-folder-actions button:focus-visible {
+  outline-offset: -1px;
+}
+@media (hover: hover) {
+  .ob-folder-actions {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    transition: opacity 120ms ease, max-width 120ms ease;
+  }
+  .ob-folder-header:hover .ob-folder-actions,
+  .ob-folder-header:focus-within .ob-folder-actions,
+  .ob-folder-header.is-menu-open .ob-folder-actions {
+    max-width: 80px;
+    opacity: 1;
+    overflow: visible;
+  }
+}
+/* Quiet metadata sub-row aligned directly under the folder icon (14px chevron + 5px gap).
+   All text uses full-opacity --ob-text-2 / --ob-muted (WCAG AA+ on both dark & light). */
+.ob-folder-project-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 1px 2px 2px 19px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ob-muted);
+}
+.ob-folder-project-sub svg {
+  flex-shrink: 0;
+  color: var(--ob-muted);
+}
+.ob-folder-project-sub.is-team svg {
+  color: var(--ob-accent);
+}
+.ob-folder-project-sub.is-archived svg {
+  color: var(--ob-muted);
+}
+.ob-folder-project-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ob-text-2);
+}
+.ob-folder-project-sub.is-archived .ob-folder-project-name {
+  color: var(--ob-muted);
+}
+.ob-folder-project-kind {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--ob-muted);
+  padding-left: 5px;
+  border-left: 1px solid var(--ob-border);
+}
+/* Subtle tree rail for threads filed inside a custom folder. */
+.ob-folder-items {
+  margin-left: 15px;
+  padding-left: 5px;
+  border-left: 1px solid color-mix(in srgb, var(--ob-border) 85%, transparent);
+}
+.ob-folder-items .MUI_ListItemButton_Root {
+  padding-left: 10px;
+  border-radius: 8px;
+}
+/* Reclaim ~28px for thread titles at rest on pointer devices by revealing the
+   row action menu on hover, keyboard focus, or when that row's menu is open. */
+.ob-thread-row .ob-thread-row-btn {
+  padding-right: 40px;
+}
+.ob-thread-row .ob-thread-row-btn.is-select {
+  padding-right: 12px;
+}
+@media (hover: hover) {
+  .ob-thread-row:not(.is-menu-open) .ob-thread-row-menu {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+  .ob-thread-row:not(.is-menu-open):not(:hover):not(:focus-within) .ob-thread-row-btn:not(.is-select) {
+    padding-right: 12px;
+  }
+  .ob-thread-row:hover .ob-thread-row-menu,
+  .ob-thread-row:focus-within .ob-thread-row-menu,
+  .ob-thread-row.is-menu-open .ob-thread-row-menu {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (pointer: coarse) {
+  .ob-folder-toggle {
+    min-height: 44px;
+    justify-content: center;
+  }
+  .ob-folder-actions {
+    max-width: none;
+    opacity: 1;
+    overflow: visible;
+  }
+  .ob-folder-actions button {
+    min-width: 38px;
+    min-height: 38px;
+  }
+}
+.ob-workspace-narrow .ob-folder-toggle {
+  min-height: 44px;
+  justify-content: center;
+}
+.ob-workspace-narrow .ob-folder-actions {
+  max-width: none;
+  opacity: 1;
+  overflow: visible;
+}
+.ob-workspace-narrow .ob-folder-actions button {
+  min-width: 38px;
+  min-height: 38px;
+}
+.ob-project-pick-meta {
+  display: block;
+  padding: 0 12px 8px;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ob-thread-project-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 9px 2px 7px;
+  border: 1px solid var(--ob-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ob-text) 4%, transparent);
+  color: var(--ob-text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.ob-thread-project-btn:hover {
+  background: color-mix(in srgb, var(--ob-text) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ob-text) 24%, var(--ob-border));
+  color: var(--ob-text);
+}
+.ob-thread-project-btn:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 1px;
+}
+.ob-thread-project-btn svg {
+  flex-shrink: 0;
+  color: var(--ob-muted);
+}
+.ob-thread-project-btn.is-team svg {
+  color: var(--ob-accent);
+}
+.ob-thread-project-btn.is-archived {
+  color: var(--ob-muted);
+}
+.ob-thread-project-btn-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ob-thread-project-btn-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--ob-muted);
+}
 .ob-workspace-top { padding-inline: 8px; }
 .ob-workspace-top .ob-phase {
   padding: 5px 10px;
@@ -4673,14 +4958,41 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   font-weight: 500;
   border-radius: 12px;
 }
-.ob-context-bar button { border-color: transparent; color: var(--ob-accent); }
-.ob-context-bar span, .ob-context-bar strong {
+.ob-context-bar button {
+  border-color: transparent;
+  color: var(--ob-accent);
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.ob-context-bar button > svg {
+  flex-shrink: 0;
+}
+.ob-context-bar button > .ob-context-item,
+.ob-context-bar button > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ob-text);
   border-right: 1px solid var(--ob-border);
   padding-right: 10px;
+}
+.ob-context-bar button > .ob-context-item > svg {
+  flex-shrink: 0;
+  color: var(--ob-muted);
+}
+.ob-context-bar button > .ob-context-item.is-team > svg {
+  color: var(--ob-accent);
+}
+.ob-context-bar .ob-context-item-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ob-context-bar strong { color: var(--ob-accent); }
 .ob-welcome {
@@ -4807,7 +5119,13 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   padding-block: 6px;
   gap: 4px;
 }
-.ob-thread-settings .ob-blank-pick select { flex: none; border: 1px solid var(--ob-border); }
+.ob-thread-settings .ob-blank-pick select {
+  flex: none;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--ob-border);
+}
 [role=dialog]:has(.ob-thread-settings) { background: var(--ob-surface) !important; border-radius: 18px; }
 .ob-thread-settings { margin-bottom: 14px; }
 @container (height < 525px) {

@@ -144,7 +144,7 @@ test("a draft pick is kept by the caller, supports custom emptyLabel, and render
   )
   try {
     await flush()
-    expect(container.textContent).toContain("Mémoire de projet")
+    expect(container.textContent).toContain("Projet")
     expect(selectedLabel(container)).toBe("Aucun projet")
     await pick(container, "billing")
     expect(picks).toEqual(["billing"])
@@ -210,7 +210,7 @@ test("draft mode overridden inside a project folder never duplicates the folder 
     await flush()
     expect(selectEl(container).value).toBe("core")
     expect(optionTexts(container)).toEqual([
-      "Projet du dossier : Billing",
+      "Projet du dossier : Billing (équipe)",
       "Core API (éditeur)",
     ])
 
@@ -290,7 +290,7 @@ test("an overridden thread in a project folder returns to the folder default whe
     await flush()
     expect(selectEl(container).value).toBe("core")
     expect(optionTexts(container)).toEqual([
-      "Projet du dossier : Billing",
+      "Projet du dossier : Billing (équipe)",
       "Core API (éditeur)",
     ])
     await pick(container, "__folder__")
@@ -302,7 +302,7 @@ test("an overridden thread in a project folder returns to the folder default whe
       },
     ])
     expect(selectEl(container).value).toBe("__folder__")
-    expect(selectedLabel(container)).toBe("Projet du dossier : Billing")
+    expect(selectedLabel(container)).toBe("Projet du dossier : Billing (équipe)")
   } finally {
     cleanup()
     globalThis.fetch = realFetch
@@ -332,7 +332,7 @@ test("initial load stays disabled until GET resolves, and existing thread with 0
     })
     await flush()
     expect(selectEl(container).disabled).toBe(true)
-    expect(selectedLabel(container)).toBe("Aucun projet actif")
+    expect(selectedLabel(container)).toBe("Aucun projet disponible")
   } finally {
     cleanup()
     globalThis.fetch = realFetch
@@ -498,16 +498,123 @@ test("a failed read is named outside the pick row even with no active projects",
   try {
     await flush()
     expect(container.textContent).toContain(
-      "Impossible de lire la mémoire de projet",
+      "Impossible de lire le projet associé",
     )
     const row = container.querySelector(".ob-blank-pick")
     expect(row?.textContent).not.toContain(
-      "Impossible de lire la mémoire de projet",
+      "Impossible de lire le projet associé",
     )
-    expect(selectedLabel(container)).toBe("Mémoire indisponible")
+    expect(selectedLabel(container)).toBe("Projet indisponible")
     expect(selectEl(container).disabled).toBe(true)
   } finally {
     cleanup()
     globalThis.fetch = realFetch
+  }
+})
+
+test("renders local projects outside team mode and groups team + local projects when both exist", async () => {
+  const picks: string[] = []
+  const LOCAL_APP = {
+    id: "loc-1",
+    name: "Maza Local",
+    path: "/home/agent/workspace/maza-local",
+    category: "general" as const,
+  }
+  const LOCAL_PLUGIN = {
+    id: "loc-2",
+    name: "My Plugin",
+    path: "/home/agent/plugins-create/my-plugin",
+    category: "plugins" as const,
+  }
+  const { container, rerender, cleanup } = mount(
+    <ThreadProjectPicker
+      shared={false}
+      projects={[BILLING]}
+      localProjects={[LOCAL_APP, LOCAL_PLUGIN]}
+      draftValue=""
+      onDraftChange={(ref) => picks.push(ref)}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    // Outside team mode, only local projects appear (with compact paths, no optgroups needed)
+    expect(container.querySelectorAll("optgroup").length).toBe(0)
+    expect(optionTexts(container)).toEqual([
+      "Aucun projet",
+      "Maza Local — ~/workspace/maza-local",
+      "My Plugin · plugin — ~/plugins-create/my-plugin",
+    ])
+    // Proper <label htmlFor> association
+    const select = selectEl(container)
+    const label = container.querySelector<HTMLLabelElement>(
+      "label.ob-blank-pick-label",
+    )
+    expect(label?.getAttribute("for")).toBe(select.id)
+    await pick(container, "local:loc-1")
+    expect(picks).toEqual(["local:loc-1"])
+
+    // When both team and local projects exist, they are cleanly grouped
+    rerender(
+      <ThreadProjectPicker
+        shared
+        projects={[BILLING, CORE]}
+        localProjects={[LOCAL_APP]}
+        draftValue="local:loc-1"
+        onDraftChange={(ref) => picks.push(ref)}
+        subscribe={subscribe}
+      />,
+    )
+    await flush()
+    const groups = [...container.querySelectorAll("optgroup")].map((g) =>
+      g.getAttribute("label"),
+    )
+    expect(groups).toEqual(["Projets d’équipe", "Projets locaux"])
+    expect(selectEl(container).value).toBe("local:loc-1")
+    expect(container.textContent).toContain("~/workspace/maza-local")
+    expect(selectEl(container).getAttribute("aria-describedby")).toBeTruthy()
+
+    // Even when the only team project is already inherited from the folder,
+    // local projects stay explicitly grouped under "Projets locaux".
+    rerender(
+      <ThreadProjectPicker
+        shared
+        projects={[BILLING]}
+        localProjects={[LOCAL_APP]}
+        draftValue=""
+        folderDefault={{
+          slug: "billing",
+          name: "Billing",
+          archived: false,
+          kind: "team",
+        }}
+        onDraftChange={(ref) => picks.push(ref)}
+        subscribe={subscribe}
+      />,
+    )
+    await flush()
+    expect(
+      [...container.querySelectorAll("optgroup")].map((g) =>
+        g.getAttribute("label"),
+      ),
+    ).toEqual(["Projets locaux"])
+
+    // A deleted local project in draft mode uses draftFallbackName rather than raw local:<id>
+    rerender(
+      <ThreadProjectPicker
+        shared={false}
+        projects={[]}
+        localProjects={[]}
+        draftValue="local:gone-1"
+        draftFallbackName="Ancien Projet"
+        keepWhenEmpty
+        onDraftChange={(ref) => picks.push(ref)}
+        subscribe={subscribe}
+      />,
+    )
+    await flush()
+    expect(selectedLabel(container)).toBe("Ancien Projet (local · supprimé)")
+  } finally {
+    cleanup()
   }
 })

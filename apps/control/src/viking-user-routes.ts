@@ -5,15 +5,31 @@ import {
   accessibleVikingProjects,
   canWriteCompanySpace,
   projectVirtualRoot,
-  resolveUserProjectRef,
-  threadFolderProject,
-  threadProjectSource,
+  type ResolvedBoundProject,
+  resolveBoundProjectByStoredId,
+  resolveUserBoundProjectRef,
+  threadBoundProjectSource,
+  threadFolderBoundProject,
 } from "./viking-projects"
 
 const THREAD_VIKING_PROJECT_RE = /^\/api\/threads\/([^/]+)\/viking-project$/
 
 function json(body: unknown, status = 200) {
   return Response.json(body, { status })
+}
+
+function serializeBoundProject(project: ResolvedBoundProject) {
+  return {
+    id: project.id,
+    slug: project.slug,
+    name: project.name,
+    kind: project.kind,
+    path: project.path,
+    archived: project.archived,
+    role: project.role,
+    canWrite: project.canWrite,
+    uri: project.uri,
+  }
 }
 
 export function isVikingUserRoute(pathname: string, method: string): boolean {
@@ -68,30 +84,29 @@ export async function handleVikingUserRoutes(
 
   if (url.pathname === "/api/viking/thread-projects" && req.method === "GET") {
     const shared = sharedVikingActive(db)
-    if (!shared) return json({ shared: false, threads: [] })
-    const byId = new Map(
-      accessibleVikingProjects(db, user, true).map((entry) => [
-        entry.project.id,
-        entry,
-      ]),
-    )
     const threads = db
       .userThreadVikingProjects(user.id)
       .map((binding) => {
-        const entry = byId.get(binding.projectId)
-        if (!entry) return null
+        const resolved = resolveBoundProjectByStoredId(
+          db,
+          user,
+          binding.projectId,
+        )
+        if (!resolved) return null
         return {
           sessionId: binding.sessionId,
           project: {
-            id: entry.project.id,
-            slug: entry.project.slug,
-            name: entry.project.name,
-            archived: entry.project.archivedAt !== null,
+            id: resolved.id,
+            slug: resolved.slug,
+            name: resolved.name,
+            archived: resolved.archived,
+            kind: resolved.kind,
+            path: resolved.path,
           },
         }
       })
       .filter((row): row is NonNullable<typeof row> => row !== null)
-    return json({ shared: true, threads })
+    return json({ shared, threads })
   }
 
   const threadMatch = THREAD_VIKING_PROJECT_RE.exec(url.pathname)
@@ -101,23 +116,14 @@ export async function handleVikingUserRoutes(
 
   if (req.method === "GET") {
     const shared = sharedVikingActive(db)
-    const source = shared ? threadProjectSource(db, user, sessionId) : null
-    const bound = source?.access ?? null
+    const source = threadBoundProjectSource(db, user, sessionId)
+    const bound = source?.project ?? null
     // The folder's project is reported even when the thread's own binding
     // wins, so the picker can always offer the way back to it.
-    const fromFolder = shared ? threadFolderProject(db, user, sessionId) : null
+    const fromFolder = threadFolderBoundProject(db, user, sessionId)
     return json({
       shared,
-      project: bound
-        ? {
-            id: bound.project.id,
-            slug: bound.project.slug,
-            name: bound.project.name,
-            role: bound.role,
-            canWrite: bound.canWrite,
-            uri: projectVirtualRoot(bound.project.slug),
-          }
-        : null,
+      project: bound ? serializeBoundProject(bound) : null,
       // The project is the folder's, not this thread's own binding.
       inherited: source?.inherited ?? false,
       folder: fromFolder
@@ -125,11 +131,13 @@ export async function handleVikingUserRoutes(
             id: fromFolder.folder.id,
             name: fromFolder.folder.name,
             project: {
-              slug: fromFolder.access.project.slug,
-              name: fromFolder.access.project.name,
-              role: fromFolder.access.role,
-              canWrite: fromFolder.access.canWrite,
-              archived: fromFolder.access.project.archivedAt !== null,
+              slug: fromFolder.project.slug,
+              name: fromFolder.project.name,
+              kind: fromFolder.project.kind,
+              path: fromFolder.project.path,
+              role: fromFolder.project.role,
+              canWrite: fromFolder.project.canWrite,
+              archived: fromFolder.project.archived,
             },
           }
         : null,
@@ -137,9 +145,6 @@ export async function handleVikingUserRoutes(
   }
 
   if (req.method === "PUT") {
-    if (!sharedVikingActive(db)) {
-      return json({ error: "shared OpenViking is not enabled" }, 400)
-    }
     const parsed = await req.json().catch(() => ({}))
     const body =
       parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -153,42 +158,25 @@ export async function handleVikingUserRoutes(
     ) {
       db.clearThreadVikingProject(user.id, sessionId)
       hub?.emit(user.id, { type: "threads.changed" })
-      const fallback = threadProjectSource(db, user, sessionId)
+      const fallback = threadBoundProjectSource(db, user, sessionId)
       return json({
         ok: true,
-        project: fallback
-          ? {
-              id: fallback.access.project.id,
-              slug: fallback.access.project.slug,
-              name: fallback.access.project.name,
-              role: fallback.access.role,
-              canWrite: fallback.access.canWrite,
-              uri: projectVirtualRoot(fallback.access.project.slug),
-            }
-          : null,
+        project: fallback ? serializeBoundProject(fallback.project) : null,
         inherited: fallback?.inherited ?? false,
       })
     }
     if (typeof raw !== "string") {
       return json({ error: "project must be a slug, id, or null" }, 400)
     }
-    const ref = trimmed
-    const access = resolveUserProjectRef(db, user, ref)
-    if (!access) {
-      return json({ error: `project not found or access denied: ${ref}` }, 404)
+    const resolved = resolveUserBoundProjectRef(db, user, trimmed)
+    if ("error" in resolved) {
+      return json({ error: resolved.error }, resolved.errorStatus)
     }
-    db.setThreadVikingProject(user.id, sessionId, access.project.id)
+    db.setThreadVikingProject(user.id, sessionId, resolved.project.storedId)
     hub?.emit(user.id, { type: "threads.changed" })
     return json({
       ok: true,
-      project: {
-        id: access.project.id,
-        slug: access.project.slug,
-        name: access.project.name,
-        role: access.role,
-        canWrite: access.canWrite,
-        uri: projectVirtualRoot(access.project.slug),
-      },
+      project: serializeBoundProject(resolved.project),
     })
   }
 

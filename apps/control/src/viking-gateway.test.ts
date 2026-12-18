@@ -16,7 +16,10 @@ import {
   handleVikingRestGateway,
 } from "./viking-gateway"
 import { handleVikingMcp } from "./viking-mcp"
-import { sharedVikingSystemLine } from "./viking-projects"
+import {
+  sharedVikingSystemLine,
+  threadProjectSystemLine,
+} from "./viking-projects"
 import { createVikingSkills } from "./viking-skills"
 import {
   resetVikingAccountCache,
@@ -719,6 +722,8 @@ describe("Shared OpenViking Gateway (REST + MCP + Admin)", () => {
               slug: "billing",
               name: "Billing Platform",
               archived: false,
+              kind: "team",
+              path: "/home/agent/workspace/shared/billing",
             },
           },
         ],
@@ -1057,6 +1062,86 @@ describe("Shared OpenViking Gateway (REST + MCP + Admin)", () => {
       )
       expect(sharedVikingSystemLine(db, alice, "ses-folder")).not.toContain(
         "This thread's active company project",
+      )
+
+      // Local projects can be linked to folders and threads in both team and
+      // personal mode, and overriding a team folder with a local project keeps
+      // shared OpenViking personal.
+      db.createProject({
+        id: "proj-local-1",
+        userId: alice.id,
+        name: "Local Demo",
+        path: "/home/agent/workspace/local-demo",
+        createdAt: Date.now(),
+      })
+      await handleThreadDirs(
+        jsonReq(assignUrl, "PUT", { sessionId: "ses-folder", dirId: folder.id }),
+        assignUrl,
+        db,
+        alice,
+        hub,
+      )
+      const localBind = await handleVikingUserRoutes(
+        jsonReq(folderThreadUrl, "PUT", { project: "local:proj-local-1" }),
+        folderThreadUrl,
+        db,
+        alice,
+      )
+      expect(localBind?.status).toBe(200)
+      expect(await localBind?.json()).toMatchObject({
+        ok: true,
+        project: {
+          id: "proj-local-1",
+          slug: "local:proj-local-1",
+          name: "Local Demo",
+          kind: "local",
+          path: "/home/agent/workspace/local-demo",
+        },
+      })
+      expect(threadProjectSystemLine(db, alice, "ses-folder")).toContain(
+        "/home/agent/workspace/local-demo",
+      )
+      // Overriding a team folder with a local project does not claim the team
+      // project is active in shared OpenViking.
+      expect(sharedVikingSystemLine(db, alice, "ses-folder")).not.toContain(
+        "This thread's active company project",
+      )
+      // Clear local override -> returns to folder's team project.
+      await handleVikingUserRoutes(
+        jsonReq(folderThreadUrl, "PUT", { project: null }),
+        folderThreadUrl,
+        db,
+        alice,
+      )
+      expect((await read()).project?.slug).toBe("handbook")
+      // Re-point folder to local project -> inherited by thread, even after
+      // switching to personal mode.
+      const localFolderPut = await handleThreadDirs(
+        jsonReq(renameUrl, "PUT", { projectId: "local:proj-local-1" }),
+        renameUrl,
+        db,
+        alice,
+        hub,
+      )
+      expect(localFolderPut?.status).toBe(200)
+      expect(await localFolderPut?.json()).toMatchObject({
+        project: {
+          id: "proj-local-1",
+          slug: "local:proj-local-1",
+          name: "Local Demo",
+          kind: "local",
+          path: "/home/agent/workspace/local-demo",
+        },
+      })
+      expect(threadProjectSystemLine(db, alice, "ses-folder")).toContain(
+        "inherited from its folder",
+      )
+      await handleThreadDirs(
+        jsonReq(assignUrl, "PUT", { sessionId: "ses-folder", dirId: null }),
+        assignUrl,
+        db,
+        alice,
+        hub,
       )
 
       const deletedCalls: { account: string | null; path: string }[] = []

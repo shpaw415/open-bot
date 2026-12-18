@@ -418,6 +418,78 @@ describe("handleThreadDirs", () => {
     expect(database.events).toHaveLength(3)
   })
 
+  test("links and updates a local desktop project outside team mode", async () => {
+    const database = dirDb()
+    const localProjects = [
+      {
+        id: "loc-1",
+        userId: "user-1",
+        name: "Maza Local",
+        path: "/home/agent/workspace/maza-local",
+        createdAt: 1,
+      },
+      {
+        id: "loc-other",
+        userId: "user-2",
+        name: "Someone Else",
+        path: "/home/agent/workspace/other",
+        createdAt: 1,
+      },
+    ]
+    ;(database.db as unknown as Record<string, unknown>).projectById = (
+      id: string,
+      uid: string,
+    ) => localProjects.find((p) => p.id === id && p.userId === uid) ?? null
+
+    const created = await request(
+      "POST",
+      "/api/thread-dirs",
+      { name: "Maza", projectId: "local:loc-1" },
+      database,
+    )
+    expect((await created.call).status).toBe(201)
+    const dir = (await (await created.call).json()) as {
+      id: string
+      project: {
+        id: string
+        slug: string
+        name: string
+        archived: boolean
+        kind: string
+        path: string
+      } | null
+    }
+    expect(dir.project).toEqual({
+      id: "loc-1",
+      slug: "local:loc-1",
+      name: "Maza Local",
+      archived: false,
+      kind: "local",
+      path: "/home/agent/workspace/maza-local",
+    })
+
+    // Cannot link another user's local project
+    const forbidden = await request(
+      "PUT",
+      `/api/thread-dirs/${dir.id}`,
+      { projectId: "local:loc-other" },
+      database,
+    )
+    expect((await forbidden.call).status).toBe(404)
+
+    // Clearing removes the local project link
+    const cleared = await request(
+      "PUT",
+      `/api/thread-dirs/${dir.id}`,
+      { projectId: null },
+      database,
+    )
+    expect((await cleared.call).status).toBe(200)
+    expect(
+      ((await (await cleared.call).json()) as { project: unknown }).project,
+    ).toBeNull()
+  })
+
   test("unknown routes return null", () => {
     expect(
       handleThreadDirs(

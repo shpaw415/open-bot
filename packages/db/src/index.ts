@@ -4253,12 +4253,37 @@ export function openDatabase(path: string) {
       )
     },
     deleteProject(id: string, userId: string) {
-      if (!this.projectById(id, userId)) return false
-      orm
-        .delete(projects)
-        .where(and(eq(projects.id, id), eq(projects.userId, userId)))
-        .run()
-      return true
+      return orm.transaction((tx) => {
+        const existing = tx
+          .select({ id: projects.id })
+          .from(projects)
+          .where(and(eq(projects.id, id), eq(projects.userId, userId)))
+          .get()
+        if (!existing) return false
+        const localRef = `local:${id}`
+        tx.delete(threadVikingProjects)
+          .where(
+            and(
+              eq(threadVikingProjects.userId, userId),
+              eq(threadVikingProjects.projectId, localRef),
+            ),
+          )
+          .run()
+        // A folder keeps existing without its deleted local project reference.
+        tx.update(threadDirs)
+          .set({ projectId: null })
+          .where(
+            and(
+              eq(threadDirs.userId, userId),
+              eq(threadDirs.projectId, localRef),
+            ),
+          )
+          .run()
+        tx.delete(projects)
+          .where(and(eq(projects.id, id), eq(projects.userId, userId)))
+          .run()
+        return true
+      })
     },
     renameProject(id: string, userId: string, name: string) {
       if (!this.projectById(id, userId)) return false

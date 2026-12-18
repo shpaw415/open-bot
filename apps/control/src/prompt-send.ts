@@ -23,7 +23,10 @@ import { everydayAssistant } from "./setup-profile"
 import { staleWakeLineFor } from "./stale-wake"
 import { forkHandoverLine, forkIdentityLine } from "./thread-handover"
 import { claimThreadTitle, promptText, refineThreadTitle } from "./thread-title"
-import { sharedVikingSystemLine } from "./viking-projects"
+import {
+  sharedVikingSystemLine,
+  threadProjectSystemLine,
+} from "./viking-projects"
 import { FILE_REPLY } from "./workspace-file"
 import { IMAGE_REPLY } from "./workspace-image"
 import { MODEL3D_REPLY } from "./workspace-model3d"
@@ -104,6 +107,7 @@ export async function prepareDashboardPrompt(
       : null,
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
     teamSystemLine(db, user.id, root),
+    threadProjectSystemLine(db, user, root),
     sharedVikingSystemLine(db, user, root),
     screenLine,
     // How this conversation's agent asks its user and stops for the answer.

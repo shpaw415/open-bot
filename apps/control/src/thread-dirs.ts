@@ -1,9 +1,8 @@
 import type { Db, ThreadDir, User } from "@open-bot/db"
 import type { EventHub } from "./events"
-import { sharedVikingActive } from "./team"
 import {
-  resolveUserProjectAccess,
-  resolveUserProjectRef,
+  resolveBoundProjectByStoredId,
+  resolveUserBoundProjectRef,
 } from "./viking-projects"
 
 export const DIR_NAME_MAX = 48
@@ -13,6 +12,8 @@ export type ThreadDirProjectView = {
   slug: string
   name: string
   archived: boolean
+  kind: "team" | "local"
+  path?: string
 }
 
 export type ThreadDirView = {
@@ -49,18 +50,7 @@ export function dirView(
   row: ThreadDir,
   user?: Pick<User, "id" | "role" | "disabled">,
 ): ThreadDirView {
-  const project =
-    row.projectId && typeof db.vikingProjectById === "function"
-      ? db.vikingProjectById(row.projectId)
-      : null
-  // The project reference is a Team-mode fact: fail closed when outside
-  // shared OpenViking, when the viewer is unknown, or when access is revoked.
-  const visible =
-    project &&
-    sharedVikingActive(db) &&
-    Boolean(user && resolveUserProjectAccess(db, user, project.slug))
-      ? project
-      : null
+  const visible = resolveBoundProjectByStoredId(db, user, row.projectId)
   return {
     id: row.id,
     name: row.name,
@@ -70,7 +60,9 @@ export function dirView(
           id: visible.id,
           slug: visible.slug,
           name: visible.name,
-          archived: visible.archivedAt !== null,
+          archived: visible.archived,
+          kind: visible.kind,
+          path: visible.path,
         }
       : null,
   }
@@ -89,9 +81,8 @@ function nameTaken(
 }
 
 /**
- * A folder's project pick: a slug, a project id, or null to clear it.
- * Access is checked against the signed-in user, exactly like a thread's
- * own project binding.
+ * A folder's project pick: a local project ref (`local:<id>`), a team project
+ * slug/id, or null to clear it.
  */
 function resolveProjectPick(
   db: Db,
@@ -105,14 +96,13 @@ function resolveProjectPick(
     }
   const ref = raw.trim()
   if (!ref || ref === "none") return { projectId: null }
-  if (!sharedVikingActive(db))
-    return { error: json({ error: "shared OpenViking is not enabled" }, 400) }
-  const access = resolveUserProjectRef(db, user, ref)
-  if (!access)
+  const resolved = resolveUserBoundProjectRef(db, user, ref)
+  if ("error" in resolved) {
     return {
-      error: json({ error: `project not found or access denied: ${ref}` }, 404),
+      error: json({ error: resolved.error }, resolved.errorStatus),
     }
-  return { projectId: access.project.id }
+  }
+  return { projectId: resolved.project.storedId }
 }
 
 // Case-insensitive find-or-create used by POST /api/threads (ob-thread --dir):

@@ -402,7 +402,7 @@ import {
   canWriteCompanySpace,
   projectAccountId,
   resolveUserProjectAccess,
-  resolveUserProjectRef,
+  resolveUserBoundProjectRef,
 } from "./viking-projects"
 import {
   getDesktopVikingRebuildStatus,
@@ -942,24 +942,19 @@ async function createOpencodeSession(
       return json({ error: "unknown folder" }, 400)
     dirId = raw.dirId
   }
-  // Team project memory: the blank composer can focus the new thread on one
-  // company project before its first prompt, so that prompt already carries
-  // the project's guidance (the thread-viking-project binding).
+  // Project focus: the blank composer can focus the new thread on either a
+  // local desktop project (`local:<id>`) or a shared company project before its
+  // first prompt, so that prompt already carries the project's guidance.
   let projectId: string | null = null
   if (raw.projectId != null) {
     if (typeof raw.projectId !== "string")
       return json({ error: "projectId must be a string" }, 400)
     const ref = raw.projectId.trim()
     if (ref && ref !== "none") {
-      if (!sharedVikingActive(db))
-        return json({ error: "shared OpenViking is not enabled" }, 400)
-      const access = resolveUserProjectRef(db, user, ref)
-      if (!access)
-        return json(
-          { error: `project not found or access denied: ${ref}` },
-          404,
-        )
-      projectId = access.project.id
+      const resolved = resolveUserBoundProjectRef(db, user, ref)
+      if ("error" in resolved)
+        return json({ error: resolved.error }, resolved.errorStatus)
+      projectId = resolved.project.storedId
     }
   }
   // steps:"unlimited" binds the new session to the no-step-cap agent variant
@@ -2183,6 +2178,7 @@ async function handleProjectManage(
     }
     if (!db.deleteProject(id, user.id)) return json({ error: "not found" }, 404)
     hub.emit(user.id, { type: "projects.changed" })
+    hub.emit(user.id, { type: "threads.changed" })
     return json({ ok: true })
   }
   if (projectIdMatch && req.method === "PATCH") {
@@ -2208,6 +2204,7 @@ async function handleProjectManage(
       return json({ error: "a project with this name already exists" }, 409)
     db.renameProject(id, user.id, name)
     hub.emit(user.id, { type: "projects.changed" })
+    hub.emit(user.id, { type: "threads.changed" })
     return json({
       project: {
         id,

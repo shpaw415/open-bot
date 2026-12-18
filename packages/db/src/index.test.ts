@@ -1934,6 +1934,25 @@ describe("shared viking projects and scoped pending skills", () => {
     db.setThreadVikingProject("u-emp", "ses-1", project.id)
     expect(db.threadVikingProject("u-emp", "ses-1")?.projectId).toBe(project.id)
 
+    db.createProject({
+      id: "lp-1",
+      userId: "u-emp",
+      name: "Local App",
+      path: "/home/agent/workspace/local-app",
+      createdAt: 15,
+    })
+    db.createThreadDir({
+      id: "dir-local",
+      userId: "u-emp",
+      name: "Local Folder",
+      projectId: "local:lp-1",
+      createdAt: 16,
+    })
+    db.setThreadVikingProject("u-emp", "ses-local", "local:lp-1")
+    expect(db.deleteProject("lp-1", "u-emp")).toBe(true)
+    expect(db.threadDirById("dir-local", "u-emp")?.projectId).toBeNull()
+    expect(db.threadVikingProject("u-emp", "ses-local")).toBeNull()
+
     db.setPendingSkill({
       userId: "u-emp",
       scope: "personal",

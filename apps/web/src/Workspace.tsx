@@ -52,6 +52,7 @@ import {
   getJson,
   isTeamLockedError,
   type Me,
+  type ThreadProjectKind,
   type ThreadVikingProjectBinding,
   type UserVikingProject,
   waitForDesktop,
@@ -287,7 +288,12 @@ import { fitSidePanes, minPaneWidth, type SidePane } from "./side-panes"
 import Stack from "./stack"
 import { TeachDialog } from "./TeachDialog"
 import TextField from "./TextField"
-import { ThreadProjectPicker } from "./ThreadProjectPicker"
+import {
+  compactHomePath,
+  isLocalProjectRef,
+  localProjectRef,
+  ThreadProjectPicker,
+} from "./ThreadProjectPicker"
 import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
 import { chatLesson, type Demonstration, repeatedRequest } from "./teach"
@@ -346,6 +352,8 @@ type ProjectMention = {
   id: string
   name: string
   path: string
+  category?: "shared" | "plugins" | "general"
+  shared?: boolean
   createdAt?: number
 }
 type PackReferenceBundle = {
@@ -381,12 +389,14 @@ type ThreadDirInfo = {
   id: string
   name: string
   createdAt: number
-  /** Team project this folder's threads are about (absent on older planes). */
+  /** Local or team project this folder's threads are about (absent on older planes). */
   project?: {
     id: string
     slug: string
     name: string
     archived?: boolean
+    kind?: ThreadProjectKind
+    path?: string
   } | null
 }
 const FOLDERS_COLLAPSED_KEY = "ob-thread-folders-collapsed"
@@ -1139,6 +1149,8 @@ const ThreadsPanel = memo(function ThreadsPanel({
   selectedIds,
   dirs,
   threadDirMap,
+  openMenuThreadId,
+  openFolderMenuId,
   notifyFocus,
   actions,
 }: {
@@ -1163,6 +1175,8 @@ const ThreadsPanel = memo(function ThreadsPanel({
   selectedIds: ReadonlySet<string>
   dirs: ThreadDirInfo[]
   threadDirMap: Record<string, string>
+  openMenuThreadId?: string | null
+  openFolderMenuId?: string | null
   notifyFocus: { sessionId: string; seq: number }
   actions: {
     select: (id: string) => void
@@ -1278,6 +1292,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   const renderRow = (item: SessionInfo) => (
     <Box
       key={item.id}
+      className={`ob-thread-row${openMenuThreadId === item.id ? " is-menu-open" : ""}`}
       draggable={!selectMode}
       onContextMenu={(event) => {
         if (selectMode) return
@@ -1299,18 +1314,19 @@ const ThreadsPanel = memo(function ThreadsPanel({
       {selectMode ? (
         <CheckBox
           checked={selectedIds.has(item.id)}
-          aria-label={`Select ${threadTitle(item)}`}
+          aria-label={`Sélectionner ${threadTitle(item)}`}
           onClick={(event) => event.stopPropagation()}
           onChange={() => actions.toggleSelect(item.id)}
           sx={{ ml: 1.25, mr: 0.25 }}
         />
       ) : null}
       <ListItemButton
+        className={`ob-thread-row-btn${selectMode ? " is-select" : ""}`}
         selected={!selectMode && item.id === sessionId}
         onClick={() =>
           selectMode ? actions.toggleSelect(item.id) : actions.select(item.id)
         }
-        sx={{ flex: 1, minWidth: 0, pr: selectMode ? 1.5 : 5 }}
+        sx={{ flex: 1, minWidth: 0 }}
       >
         <ListItemText
           primary={
@@ -1320,7 +1336,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                 <span
                   className="ob-unread-dot"
                   role="img"
-                  aria-label="Unread"
+                  aria-label="Non lu"
                 />
               ) : null}
               <ThreadWaitingMark threadId={item.id} />
@@ -1352,6 +1368,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
       </ListItemButton>
       {selectMode ? null : (
         <IconButton
+          className="ob-thread-row-menu"
           size="small"
           aria-label={THREADS_UI.actionsFor(threadTitle(item))}
           onClick={(event) => {
@@ -1536,119 +1553,144 @@ const ThreadsPanel = memo(function ThreadsPanel({
               }
               const visibleItems = group.items.filter(matchesQuery)
               if (query && visibleItems.length === 0) return null
+              const project = dir?.project ?? null
+              const projectIsLocal = Boolean(
+                project &&
+                  (project.kind === "local" || isLocalProjectRef(project.slug)),
+              )
+              const projectSameName = Boolean(
+                dir &&
+                  project &&
+                  dir.name.trim().toLowerCase() ===
+                    project.name.trim().toLowerCase(),
+              )
+              const projectPrimaryText = project
+                ? projectSameName
+                  ? projectIsLocal
+                    ? project.path
+                      ? compactHomePath(project.path)
+                      : "Projet local"
+                    : "Projet d’équipe"
+                  : project.name
+                : ""
+              const projectKindTag = project
+                ? project.archived
+                  ? "Archivé"
+                  : projectIsLocal
+                    ? "Local"
+                    : "Équipe"
+                : ""
+              const projectTooltip = project
+                ? projectIsLocal
+                  ? `Projet local : ${project.name}${project.path ? ` (${compactHomePath(project.path)})` : ""}`
+                  : project.archived
+                    ? `Projet d’équipe : ${project.name} (archivé · lecture seule)`
+                    : `Projet d’équipe (mémoire partagée) : ${project.name}`
+                : ""
+              const countLabel = `${visibleItems.length} conversation${visibleItems.length > 1 ? "s" : ""}`
+              const toggleAriaLabel = `${isCollapsed ? "Déplier" : "Replier"} ${group.label} (${countLabel}${projectTooltip ? ` · ${projectTooltip}` : ""})`
+              const renderedItems = isCollapsed
+                ? null
+                : (query ? visibleItems : group.items).map((item) =>
+                    renderRow(item),
+                  )
               return (
-                <Box key={group.key || "unfiled"}>
-                  <Stack
-                    direction="row"
-                    spacing={0.5}
-                    alignItems="center"
-                    onDragOver={overGroup(group.key)}
-                    onDragLeave={() =>
-                      setDragOver((current) =>
-                        current === group.key ? null : current,
+                <Box
+                  key={group.key || "unfiled"}
+                  className={`ob-folder-group${dragOver === group.key ? " ob-folder-dragover" : ""}`}
+                  onDragOver={overGroup(group.key)}
+                  onDragLeave={(event: React.DragEvent) => {
+                    if (
+                      event.currentTarget.contains(
+                        event.relatedTarget as Node | null,
                       )
+                    ) {
+                      return
                     }
-                    onDrop={dropToGroup(group.key)}
-                    sx={{
-                      px: 1,
-                      pt: 1,
-                      pb: 0.5,
-                      bgcolor:
-                        dragOver === group.key ? "action.hover" : undefined,
-                    }}
+                    setDragOver((current) =>
+                      current === group.key ? null : current,
+                    )
+                  }}
+                  onDrop={dropToGroup(group.key)}
+                >
+                  <div
+                    className={`ob-folder-header${openFolderMenuId === dir?.id && dir ? " is-menu-open" : ""}`}
                   >
-                    <IconButton
-                      size="small"
-                      aria-label={
-                        isCollapsed
-                          ? `Expand ${group.label}`
-                          : `Collapse ${group.label}`
-                      }
+                    <button
+                      type="button"
+                      className="ob-folder-toggle"
+                      aria-expanded={!isCollapsed}
+                      aria-label={toggleAriaLabel}
                       onClick={() => toggleCollapsed(group.key)}
-                      sx={{ p: 0.25 }}
                     >
-                      {isCollapsed ? (
-                        <ChevronRightIcon width={14} height={14} />
-                      ) : (
-                        <ChevronDownIcon width={14} height={14} />
-                      )}
-                    </IconButton>
-                    {dir ? (
-                      <Box
-                        Element="span"
-                        aria-hidden
-                        onClick={() => toggleCollapsed(group.key)}
-                        sx={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          cursor: "pointer",
-                        }}
-                      >
-                        {isCollapsed ? (
-                          <FolderIcon width={14} height={14} />
-                        ) : (
-                          <FolderOpenIcon width={14} height={14} />
-                        )}
-                      </Box>
-                    ) : null}
-                    <Typography
-                      variant="caption"
-                      color="textSecondary"
-                      onClick={() => toggleCollapsed(group.key)}
-                      sx={{
-                        flex: 1,
-                        minWidth: 0,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {group.label} ({visibleItems.length})
-                    </Typography>
-                    {dir?.project ? (
-                      <Chip
-                        size="small"
-                        variant="outlined"
-                        icon={<MemoryIcon width={12} height={12} />}
-                        label={
-                          dir.project.archived
-                            ? `${dir.project.name} (archivé)`
-                            : dir.project.name
-                        }
-                        title={
-                          dir.project.archived
-                            ? `Mémoire de projet : ${dir.project.name} (archivé · lecture seule)`
-                            : `Mémoire de projet : ${dir.project.name}`
-                        }
-                        sx={{
-                          flexShrink: 1,
-                          minWidth: 0,
-                          maxWidth: 112,
-                          height: 20,
-                          fontSize: 11,
-                          "& .MUI_Chip_Content": {
-                            minWidth: 0,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          },
-                        }}
-                      />
-                    ) : null}
-                    {isCollapsed ? (
-                      <>
+                      <span className="ob-folder-top">
+                        <span className="ob-folder-chevron" aria-hidden>
+                          {isCollapsed ? (
+                            <ChevronRightIcon width={14} height={14} />
+                          ) : (
+                            <ChevronDownIcon width={14} height={14} />
+                          )}
+                        </span>
+                        {dir ? (
+                          <span className="ob-folder-icon" aria-hidden>
+                            {isCollapsed ? (
+                              <FolderIcon width={14} height={14} />
+                            ) : (
+                              <FolderOpenIcon width={14} height={14} />
+                            )}
+                          </span>
+                        ) : null}
+                        <span className="ob-folder-name" title={group.label}>
+                          {group.label}
+                        </span>
+                        <span className="ob-folder-count" aria-hidden>
+                          {visibleItems.length}
+                        </span>
+                      </span>
+                      {project ? (
+                        <span
+                          className={`ob-folder-project-sub${projectIsLocal ? " is-local" : " is-team"}${project.archived ? " is-archived" : ""}`}
+                          title={projectTooltip}
+                        >
+                          {projectIsLocal ? (
+                            <ComputerIcon width={12} height={12} aria-hidden />
+                          ) : (
+                            <MemoryIcon width={12} height={12} aria-hidden />
+                          )}
+                          <span className="ob-folder-project-name">
+                            {projectPrimaryText}
+                          </span>
+                          {!(
+                            projectSameName &&
+                            !project.archived &&
+                            ((projectIsLocal && !project.path) ||
+                              !projectIsLocal)
+                          ) ? (
+                            <span className="ob-folder-project-kind">
+                              {projectKindTag}
+                            </span>
+                          ) : null}
+                        </span>
+                      ) : null}
+                    </button>
+                    {isCollapsed &&
+                    (activity.unread > 0 || activity.busy > 0) ? (
+                      <div className="ob-folder-status">
                         {activity.unread > 0 ? (
                           <>
                             <span
                               className="ob-unread-dot"
                               role="img"
-                              aria-label={`${activity.unread} unread`}
+                              aria-label={`${activity.unread} non lu${activity.unread > 1 ? "s" : ""}`}
                             />
                             <Typography
                               variant="caption"
                               color="primary"
-                              sx={{ flexShrink: 0, fontWeight: 600 }}
+                              sx={{
+                                flexShrink: 0,
+                                fontWeight: 600,
+                                fontSize: 11,
+                              }}
                             >
                               {activity.unread}
                             </Typography>
@@ -1662,41 +1704,43 @@ const ThreadsPanel = memo(function ThreadsPanel({
                             active={panelVisible}
                           />
                         ) : null}
-                      </>
+                      </div>
                     ) : null}
                     {dir ? (
-                      <>
+                      <div className="ob-folder-actions">
                         <Tip title={THREADS_UI.newThreadIn(dir.name)}>
                           <IconButton
                             size="small"
-                            aria-label={`New thread in ${dir.name}`}
+                            aria-label={THREADS_UI.newThreadIn(dir.name)}
                             disabled={actionBusy}
                             onClick={() => actions.createIn(dir.id)}
-                            sx={{ p: 0.25 }}
+                            sx={{ p: 0.5 }}
                           >
                             <AddIcon width={14} height={14} />
                           </IconButton>
                         </Tip>
-                        <Tip title={`Folder actions for ${dir.name}`}>
+                        <Tip title={THREADS_UI.actionsForFolder(dir.name)}>
                           <IconButton
                             size="small"
                             aria-label={THREADS_UI.actionsForFolder(dir.name)}
                             onClick={(event) =>
                               actions.folderMenu(dir, event.currentTarget)
                             }
-                            sx={{ p: 0.25 }}
+                            sx={{ p: 0.5 }}
                           >
                             <MoreVertIcon width={14} height={14} />
                           </IconButton>
                         </Tip>
-                      </>
+                      </div>
                     ) : null}
-                  </Stack>
-                  {isCollapsed
-                    ? null
-                    : query
-                      ? visibleItems.map((item) => renderRow(item))
-                      : group.items.map((item) => renderRow(item))}
+                  </div>
+                  {renderedItems ? (
+                    dir ? (
+                      <div className="ob-folder-items">{renderedItems}</div>
+                    ) : (
+                      renderedItems
+                    )
+                  ) : null}
                 </Box>
               )
             })}
@@ -1705,7 +1749,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
               (group) => group.items.filter(matchesQuery).length === 0,
             ) ? (
               <Typography variant="body2" color="textSecondary" sx={{ p: 1.5 }}>
-                No loaded threads match “{threadQuery.trim()}”.
+                Aucune conversation chargée ne correspond à « {threadQuery.trim()} ».
               </Typography>
             ) : null}
           </List>
@@ -3410,6 +3454,9 @@ export function Workspace({
   const [openThreadProject, setOpenThreadProject] = useState<{
     name: string
     slug: string
+    kind: ThreadProjectKind
+    path?: string
+    archived?: boolean
     inherited: boolean
     folderName?: string
   } | null>(null)
@@ -3889,14 +3936,32 @@ export function Workspace({
     if (packRefsRequestedRef.current) return
     loadPackRefs()
   }, [loadPackRefs])
-  // projects power @project(s)/ mentions in the composer and chat bubbles
+  // projects power @project(s)/ mentions and local-project linking on folders/threads
+  const [projectsLoaded, setProjectsLoaded] = useState(false)
+  const loadProjects = useCallback(async () => {
+    projectsRequestedRef.current = true
+    try {
+      const body = await api<{ projects?: ProjectMention[] }>("/api/projects")
+      setProjectList(body.projects ?? [])
+      setProjectsLoaded(true)
+    } catch {
+      // Keep the last good catalog: a hiccup must not wipe a valid pick.
+    }
+  }, [])
   const ensureProjects = useCallback(() => {
     if (projectsRequestedRef.current) return
-    projectsRequestedRef.current = true
-    api<{ projects?: ProjectMention[] }>("/api/projects")
-      .then((body) => setProjectList(body.projects ?? []))
-      .catch(() => setProjectList([]))
-  }, [])
+    void loadProjects()
+  }, [loadProjects])
+  useEffect(() => {
+    void loadProjects()
+  }, [loadProjects])
+  const localProjects = useMemo(
+    () =>
+      projectList.filter(
+        (project) => !project.shared && project.category !== "shared",
+      ),
+    [projectList],
+  )
   // plugins with reports power @reports/ mentions in the composer
   const ensureReports = useCallback(() => {
     if (reportsRequestedRef.current) return
@@ -3927,8 +3992,7 @@ export function Workspace({
         const dirId = threadDirMap[item.id]
         const dir = dirId ? (dirById.get(dirId) ?? null) : null
         const folder = dir ? { id: dir.id, name: dir.name } : null
-        const eligible =
-          vikingShared && !sandboxBySession.has(item.id) && !item.parentID
+        const eligible = !sandboxBySession.has(item.id) && !item.parentID
         const own = eligible ? threadProjectMap[item.id] : undefined
         const fromFolder = eligible ? (dir?.project ?? null) : null
         const project = own
@@ -4116,10 +4180,7 @@ export function Workspace({
         event.type === "projects.changed" ||
         (event.type === "team.changed" && projectsRequestedRef.current)
       ) {
-        projectsRequestedRef.current = true
-        api<{ projects?: ProjectMention[] }>("/api/projects")
-          .then((body) => setProjectList(body.projects ?? []))
-          .catch(() => {})
+        void loadProjects()
       }
       if (
         event.type === "catalog.changed" ||
@@ -4168,33 +4229,50 @@ export function Workspace({
   }, [subscribe, loadVikingProjects])
   // A pick that left the catalog (team mode off, project deleted, access
   // lost) must not survive to the first send or the folder save. Judged only
-  // on a real catalog answer, never on a failed refresh. A transient team-off
-  // flicker must not wipe an open folder dialog's stored pick (saving outside
-  // team mode omits projectId anyway).
+  // on real catalog answers, never on a failed refresh.
   useEffect(() => {
-    if (!vikingLoaded) return
-    const known = (slug: string) =>
-      vikingShared && vikingProjects.some((p) => p.slug === slug)
+    if (!vikingLoaded || !projectsLoaded) return
+    const known = (ref: string) => {
+      if (isLocalProjectRef(ref)) {
+        return localProjects.some((p) => localProjectRef(p.id) === ref)
+      }
+      return vikingShared && vikingProjects.some((p) => p.slug === ref)
+    }
     if (newThreadProject && !known(newThreadProject)) setNewThreadProject("")
+    if (folderDialog && folderProject && !known(folderProject)) {
+      // Preserve a stored project that is already on this folder (e.g. an
+      // archived team project or a deleted local project) so the picker shows
+      // it honestly and lets the user explicitly unlink or replace it instead
+      // of silently wiping it during a plain rename.
+      const isStoredOnFolder = folderDialog.dir?.project?.slug === folderProject
+      if (!isStoredOnFolder && (isLocalProjectRef(folderProject) || vikingShared)) {
+        setFolderProject("")
+      }
+    }
     if (
-      vikingShared &&
-      folderDialog &&
-      folderProject &&
-      !vikingProjects.some((p) => p.slug === folderProject)
-    )
-      setFolderProject("")
-    if (!vikingShared && projectThread) setProjectThread(null)
+      !vikingShared &&
+      localProjects.length === 0 &&
+      projectThread &&
+      !threadProjectMap[projectThread.id]
+    ) {
+      setProjectThread(null)
+    }
   }, [
     vikingLoaded,
+    projectsLoaded,
     vikingShared,
     vikingProjects,
+    localProjects,
     newThreadProject,
     folderProject,
     folderDialog,
     projectThread,
+    threadProjectMap,
   ])
   const hasActiveVikingProjects =
     vikingShared && vikingProjects.some((p) => !p.archived)
+  const hasSelectableProjects =
+    hasActiveVikingProjects || localProjects.length > 0
   const openSessionIsSandbox = Boolean(
     sessionId && sandboxBySession.has(sessionId),
   )
@@ -4203,12 +4281,7 @@ export function Workspace({
   )
   const loadOpenThreadProject = useCallback(async () => {
     const seq = ++openThreadProjectSeq.current
-    if (
-      !vikingShared ||
-      !sessionId ||
-      openSessionIsSandbox ||
-      openSessionIsChild
-    ) {
+    if (!sessionId || openSessionIsSandbox || openSessionIsChild) {
       setOpenThreadProject(null)
       return
     }
@@ -4220,6 +4293,11 @@ export function Workspace({
           ? {
               name: body.project.name,
               slug: body.project.slug,
+              kind:
+                body.project.kind ??
+                (isLocalProjectRef(body.project.slug) ? "local" : "team"),
+              path: body.project.path,
+              archived: Boolean(body.project.archived),
               inherited: Boolean(body.inherited),
               folderName: body.folder?.name,
             }
@@ -4228,7 +4306,7 @@ export function Workspace({
     } catch {
       if (seq === openThreadProjectSeq.current) setOpenThreadProject(null)
     }
-  }, [vikingShared, sessionId, openSessionIsSandbox, openSessionIsChild])
+  }, [sessionId, openSessionIsSandbox, openSessionIsChild])
   useEffect(() => {
     // Clear immediately on thread/mode change so the previous thread's badge
     // never flashes on the next thread while its binding loads.
@@ -4237,22 +4315,19 @@ export function Workspace({
     void loadOpenThreadProject()
   }, [loadOpenThreadProject])
   useEffect(() => {
-    if (
-      !vikingShared ||
-      !sessionId ||
-      openSessionIsSandbox ||
-      openSessionIsChild
-    )
-      return
+    if (!sessionId || openSessionIsSandbox || openSessionIsChild) return
     return subscribe((event) => {
-      if (event.type === "team.changed" || event.type === "threads.changed") {
+      if (
+        event.type === "team.changed" ||
+        event.type === "threads.changed" ||
+        event.type === "projects.changed"
+      ) {
         void loadOpenThreadProject()
       }
     })
   }, [
     subscribe,
     loadOpenThreadProject,
-    vikingShared,
     sessionId,
     openSessionIsSandbox,
     openSessionIsChild,
@@ -4260,16 +4335,30 @@ export function Workspace({
   // The folder the blank composer will file its new thread in may already
   // carry a project: the thread inherits it at creation, so the draft shows
   // it even though it sends nothing.
-  const blankFolderProject =
-    vikingShared && newThreadDir
-      ? (dirs.find((dir) => dir.id === newThreadDir)?.project ?? null)
+  const blankFolderProject = newThreadDir
+    ? (dirs.find((dir) => dir.id === newThreadDir)?.project ?? null)
+    : null
+  const blankProjectSelectedLocal = newThreadProject
+    ? (localProjects.find((p) => localProjectRef(p.id) === newThreadProject) ??
+      null)
+    : null
+  const blankProjectSelectedTeam =
+    newThreadProject && vikingShared
+      ? (vikingProjects.find((p) => p.slug === newThreadProject) ?? null)
       : null
-  const blankProjectName = !vikingShared
-    ? ""
-    : newThreadProject
-      ? (vikingProjects.find((p) => p.slug === newThreadProject)?.name ??
-        newThreadProject)
-      : (blankFolderProject?.name ?? "")
+  const blankProjectName = newThreadProject
+    ? (blankProjectSelectedLocal?.name ??
+      blankProjectSelectedTeam?.name ??
+      newThreadProject)
+    : (blankFolderProject?.name ?? "")
+  const blankProjectKind: ThreadProjectKind | null = newThreadProject
+    ? isLocalProjectRef(newThreadProject)
+      ? "local"
+      : "team"
+    : blankFolderProject
+      ? (blankFolderProject.kind ??
+        (isLocalProjectRef(blankFolderProject.slug) ? "local" : "team"))
+      : null
   const baseSections = useMemo<RefSectionView[]>(
     () => [
       {
@@ -4994,11 +5083,9 @@ export function Workspace({
           string,
           ThreadVikingProjectBinding["project"]
         > = {}
-        if (threadProjectsBody.shared) {
-          for (const row of threadProjectsBody.threads ?? []) {
-            if (row.sessionId && row.project?.slug) {
-              projectAssigned[row.sessionId] = row.project
-            }
+        for (const row of threadProjectsBody.threads ?? []) {
+          if (row.sessionId && row.project?.slug) {
+            projectAssigned[row.sessionId] = row.project
           }
         }
         setThreadProjectMap(projectAssigned)
@@ -6816,13 +6903,15 @@ export function Workspace({
     setError("")
     setActionBusy(true)
     try {
-      // Team mode only: outside it the picker is hidden and the stored
-      // reference is left alone (omitted field = keep on a rename).
       const changed =
         folderDialog.mode === "create" ||
         (folderDialog.dir?.project?.slug ?? "") !== folderProject
+      const canSendProject =
+        hasSelectableProjects ||
+        Boolean(folderDialog.dir?.project) ||
+        Boolean(folderProject)
       const sentProject =
-        vikingShared && changed ? folderProject || null : undefined
+        canSendProject && changed ? folderProject || null : undefined
       const body = JSON.stringify({
         name,
         ...(sentProject !== undefined ? { projectId: sentProject } : {}),
@@ -7865,6 +7954,8 @@ export function Workspace({
                   selectedIds={selectedThreads}
                   dirs={dirs}
                   threadDirMap={threadDirMap}
+                  openMenuThreadId={menuThread?.id ?? null}
+                  openFolderMenuId={folderMenuDir?.id ?? null}
                   notifyFocus={notifyFocus}
                   actions={threadActions}
                 />
@@ -7911,21 +8002,20 @@ export function Workspace({
                         </Typography>
                       ) : null}
                       {openThreadProject ? (
-                        <Button
-                          size="small"
-                          variant="text"
-                          startIcon={<MemoryIcon width={14} height={14} />}
+                        <button
+                          type="button"
+                          className={`ob-thread-project-btn${openThreadProject.kind === "local" ? " is-local" : " is-team"}${openThreadProject.archived ? " is-archived" : ""}`}
                           aria-label={
                             openThreadProject.inherited &&
                             openThreadProject.folderName
-                              ? `Mémoire de projet héritée du dossier ${openThreadProject.folderName} : ${openThreadProject.name}`
-                              : `Mémoire de projet active : ${openThreadProject.name}`
+                              ? `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}hérité du dossier ${openThreadProject.folderName} : ${openThreadProject.name}${openThreadProject.archived ? " (archivé)" : ""}`
+                              : `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}actif : ${openThreadProject.name}${openThreadProject.archived ? " (archivé)" : ""}`
                           }
                           title={
                             openThreadProject.inherited &&
                             openThreadProject.folderName
-                              ? `Mémoire de projet héritée du dossier « ${openThreadProject.folderName} » — cliquer pour modifier`
-                              : "Mémoire de projet active sur ce fil — cliquer pour modifier"
+                              ? `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}hérité du dossier « ${openThreadProject.folderName} »${openThreadProject.path ? ` (${compactHomePath(openThreadProject.path)})` : ""}${openThreadProject.archived ? " · archivé" : ""} — cliquer pour modifier`
+                              : `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}actif sur ce fil${openThreadProject.path ? ` (${compactHomePath(openThreadProject.path)})` : ""}${openThreadProject.archived ? " · archivé" : ""} — cliquer pour modifier`
                           }
                           onClick={() =>
                             setProjectThread(
@@ -7934,18 +8024,28 @@ export function Workspace({
                               },
                             )
                           }
-                          sx={{
-                            minHeight: chatMobile ? 36 : 26,
-                            py: 0,
-                            px: 0.75,
-                            fontSize: 12,
-                            textTransform: "none",
+                          style={{
+                            minHeight: chatMobile ? 44 : 28,
                           }}
                         >
-                          {openThreadProject.inherited
-                            ? `${openThreadProject.name} (dossier)`
-                            : openThreadProject.name}
-                        </Button>
+                          {openThreadProject.kind === "local" ? (
+                            <ComputerIcon width={13} height={13} aria-hidden />
+                          ) : (
+                            <MemoryIcon width={13} height={13} aria-hidden />
+                          )}
+                          <span className="ob-thread-project-btn-name">
+                            {openThreadProject.name}
+                          </span>
+                          {openThreadProject.archived ? (
+                            <span className="ob-thread-project-btn-tag">
+                              · archivé
+                            </span>
+                          ) : openThreadProject.inherited ? (
+                            <span className="ob-thread-project-btn-tag">
+                              · dossier
+                            </span>
+                          ) : null}
+                        </button>
                       ) : null}
                     </Stack>
                   ) : null}
@@ -7980,57 +8080,109 @@ export function Workspace({
                     assistant/folder choice the old new-thread dialog owned.
                     They apply when the first send creates the session. */}
                   {!sessionId && running ? (
-                    <div className="ob-context-bar">
-                      <button
-                        type="button"
-                        aria-haspopup="dialog"
-                        aria-expanded={optionsOpen}
-                        onClick={() => setOptionsOpen(true)}
-                      >
-                        <TuneIcon width={18} height={18} />
-                        <span>{personaName(newPersonaId)}</span>
-                        {newSandboxProfile ? (
-                          <strong>Bac à sable : {newSandboxProfile}</strong>
-                        ) : (
-                          <>
-                            {newThreadDir && (
-                              <span>
-                                {
-                                  dirs.find((dir) => dir.id === newThreadDir)
-                                    ?.name
-                                }
+                    (() => {
+                      const blankDirName = newThreadDir
+                        ? (dirs.find((dir) => dir.id === newThreadDir)?.name ??
+                          "")
+                        : ""
+                      const foldProjectIntoDir = Boolean(
+                        blankDirName &&
+                          blankProjectName &&
+                          blankDirName.trim().toLowerCase() ===
+                            blankProjectName.trim().toLowerCase(),
+                      )
+                      const contextSummary = [
+                        `Assistant : ${personaName(newPersonaId)}`,
+                        ...(newSandboxProfile
+                          ? [`Bac à sable : ${newSandboxProfile}`]
+                          : [
+                              ...(blankDirName
+                                ? [`Dossier : ${blankDirName}`]
+                                : []),
+                              ...(blankProjectName
+                                ? [`Projet : ${blankProjectName}`]
+                                : []),
+                              ...(newUnlimitedSteps
+                                ? ["Sans limite d’étapes"]
+                                : []),
+                            ]),
+                        "Options du fil",
+                      ].join(" · ")
+                      return (
+                        <div className="ob-context-bar">
+                          <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            aria-expanded={optionsOpen}
+                            aria-label={contextSummary}
+                            onClick={() => setOptionsOpen(true)}
+                          >
+                            <TuneIcon width={18} height={18} aria-hidden />
+                            <span className="ob-context-item">
+                              <span className="ob-context-item-text">
+                                {personaName(newPersonaId)}
                               </span>
+                            </span>
+                            {newSandboxProfile ? (
+                              <strong>Bac à sable : {newSandboxProfile}</strong>
+                            ) : (
+                              <>
+                                {blankDirName ? (
+                                  <span
+                                    className={`ob-context-item${foldProjectIntoDir && blankProjectKind === "team" ? " is-team" : ""}`}
+                                  >
+                                    {foldProjectIntoDir ? (
+                                      blankProjectKind === "local" ? (
+                                        <ComputerIcon
+                                          width={14}
+                                          height={14}
+                                          aria-hidden
+                                        />
+                                      ) : (
+                                        <MemoryIcon
+                                          width={14}
+                                          height={14}
+                                          aria-hidden
+                                        />
+                                      )
+                                    ) : null}
+                                    <span className="ob-context-item-text">
+                                      {blankDirName}
+                                    </span>
+                                  </span>
+                                ) : null}
+                                {blankProjectName && !foldProjectIntoDir ? (
+                                  <span
+                                    className={`ob-context-item${blankProjectKind === "team" ? " is-team" : ""}`}
+                                  >
+                                    {blankProjectKind === "local" ? (
+                                      <ComputerIcon
+                                        width={14}
+                                        height={14}
+                                        aria-hidden
+                                      />
+                                    ) : (
+                                      <MemoryIcon
+                                        width={14}
+                                        height={14}
+                                        aria-hidden
+                                      />
+                                    )}
+                                    <span className="ob-context-item-text">
+                                      {blankProjectName}
+                                    </span>
+                                  </span>
+                                ) : null}
+                                {newUnlimitedSteps && (
+                                  <strong>Sans limite</strong>
+                                )}
+                              </>
                             )}
-                            {blankProjectName && (
-                              <span
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: 4,
-                                  minWidth: 0,
-                                }}
-                              >
-                                <MemoryIcon
-                                  width={14}
-                                  height={14}
-                                  style={{ flexShrink: 0 }}
-                                />
-                                <span
-                                  style={{
-                                    borderRight: "none",
-                                    paddingRight: 0,
-                                  }}
-                                >
-                                  {blankProjectName}
-                                </span>
-                              </span>
-                            )}
-                            {newUnlimitedSteps && <strong>Sans limite</strong>}
-                          </>
-                        )}
-                        Options
-                      </button>
-                    </div>
+                            Options
+                          </button>
+                        </div>
+                      )
+                    })()
                   ) : null}
                   {optionsOpen && !sessionId && running ? (
                     <AccessibleDialog
@@ -8042,12 +8194,15 @@ export function Workspace({
                       <DialogContent>
                         <Box className="ob-blank-picks ob-thread-settings">
                           <div className="ob-blank-pick">
-                            <span className="ob-blank-pick-label">
+                            <label
+                              htmlFor="ob-blank-persona"
+                              className="ob-blank-pick-label"
+                            >
                               Assistant
-                            </span>
+                            </label>
                             <select
+                              id="ob-blank-persona"
                               name="blank-persona"
-                              aria-label="Assistant"
                               value={newPersonaId}
                               disabled={actionBusy}
                               onChange={(event) =>
@@ -8072,10 +8227,15 @@ export function Workspace({
                             </select>
                           </div>
                           <div className="ob-blank-pick">
-                            <span className="ob-blank-pick-label">Dossier</span>
+                            <label
+                              htmlFor="ob-blank-folder"
+                              className="ob-blank-pick-label"
+                            >
+                              Dossier
+                            </label>
                             <select
+                              id="ob-blank-folder"
                               name="blank-folder"
-                              aria-label="Dossier"
                               value={newSandboxProfile ? "" : newThreadDir}
                               disabled={
                                 actionBusy || Boolean(newSandboxProfile)
@@ -8109,6 +8269,7 @@ export function Workspace({
                           <ThreadProjectPicker
                             shared={vikingShared}
                             projects={vikingProjects}
+                            localProjects={localProjects}
                             draftValue={newSandboxProfile ? "" : newThreadProject}
                             onDraftChange={setNewThreadProject}
                             folderDefault={
@@ -8145,15 +8306,16 @@ export function Workspace({
                             </span>
                           </label>
                           <div className="ob-blank-pick">
-                            <span
+                            <label
+                              htmlFor="ob-blank-sandbox"
                               className="ob-blank-pick-label"
                               title="Exécute ce fil dans un conteneur jetable, isolé du bureau — pour un prompt non fiable (texte collé, instructions inconnues). Profils dans Config → Bac à sable."
                             >
                               Bac à sable
-                            </span>
+                            </label>
                             <select
+                              id="ob-blank-sandbox"
                               name="blank-sandbox"
-                              aria-label="Bac à sable"
                               value={newSandboxProfile}
                               disabled={actionBusy}
                               onChange={(event) =>
@@ -8176,7 +8338,7 @@ export function Workspace({
                         <Typography variant="body2">
                           Le bac à sable isole ce fil du bureau. Son profil fixe
                           la limite d’étapes et désactive le classement par
-                          dossier.
+                          dossier ainsi que le projet associé.
                         </Typography>
                       </DialogContent>
                       <DialogActions>
@@ -9108,20 +9270,44 @@ export function Workspace({
                     <ListItemText primary={THREADS_UI.voiceRelay} />
                   </ListItemButton>
                 ) : null}
-                {vikingShared &&
-                vikingProjects.length > 0 &&
+                {(hasSelectableProjects ||
+                  Boolean(threadProjectMap[menuThread.id]) ||
+                  Boolean(
+                    dirs.find((d) => d.id === threadDirMap[menuThread.id])
+                      ?.project,
+                  )) &&
                 !menuThread.parentID &&
-                !sandboxBySession.has(menuThread.id) ? (
-                  <ListItemButton
-                    onClick={() => {
-                      setProjectThread(menuThread)
-                      setMenuThread(null)
-                    }}
-                  >
-                    <MemoryIcon />
-                    <ListItemText primary="Mémoire de projet" />
-                  </ListItemButton>
-                ) : null}
+                !sandboxBySession.has(menuThread.id)
+                  ? (() => {
+                      const own = threadProjectMap[menuThread.id]
+                      const fromDir = dirs.find(
+                        (d) => d.id === threadDirMap[menuThread.id],
+                      )?.project
+                      const active = own ?? fromDir ?? null
+                      const activeIsLocal = active
+                        ? active.kind === "local" ||
+                          isLocalProjectRef(active.slug)
+                        : !hasActiveVikingProjects && localProjects.length > 0
+                      return (
+                        <ListItemButton
+                          onClick={() => {
+                            setProjectThread(menuThread)
+                            setMenuThread(null)
+                          }}
+                        >
+                          {activeIsLocal ? <ComputerIcon /> : <MemoryIcon />}
+                          <ListItemText
+                            primary="Projet"
+                            secondary={
+                              active
+                                ? `${active.name}${!own && fromDir ? " (dossier)" : ""}`
+                                : undefined
+                            }
+                          />
+                        </ListItemButton>
+                      )
+                    })()
+                  : null}
                 {onOpenPluginPanel && threadCommands.length > 0 ? (
                   <Box sx={{ maxHeight: "32vh", overflowY: "auto" }}>
                     {threadCommands.map((cmd) => (
@@ -9233,7 +9419,7 @@ export function Workspace({
                   <EditIcon />
                   <ListItemText
                     primary={
-                      hasActiveVikingProjects || Boolean(folderMenuDir.project)
+                      hasSelectableProjects || Boolean(folderMenuDir.project)
                         ? "Modifier le dossier"
                         : THREADS_UI.renameFolder
                     }
@@ -9261,14 +9447,14 @@ export function Workspace({
             onClose={() => setRelayTarget(null)}
           />
 
-          {projectThread && vikingShared ? (
+          {projectThread ? (
             <AccessibleDialog
               open
               onClose={() => setProjectThread(null)}
               aria-labelledby={dialogIds.threadProject}
             >
               <DialogTitle id={dialogIds.threadProject}>
-                Mémoire de projet
+                Projet du fil
               </DialogTitle>
               <DialogContent>
                 <Typography
@@ -9283,13 +9469,15 @@ export function Workspace({
                     sessionId={projectThread.id}
                     shared={vikingShared}
                     projects={vikingProjects}
+                    localProjects={localProjects}
+                    keepWhenEmpty
                     subscribe={subscribe}
                   />
                 </Box>
                 <Typography variant="body2" sx={{ mt: 1 }}>
-                  Le projet choisi oriente la mémoire et les instructions de ce
-                  fil : l’agent enregistre et rappelle les connaissances
-                  partagées de ce projet.
+                  Le projet choisi oriente l’agent sur ce fil : un projet local
+                  pointe vers son répertoire sur le bureau, tandis qu’un projet
+                  d’équipe associe aussi sa mémoire partagée.
                 </Typography>
               </DialogContent>
               <DialogActions>
@@ -9474,7 +9662,7 @@ export function Workspace({
               <DialogTitle id={dialogIds.folder}>
                 {folderDialog.mode === "create"
                   ? THREADS_UI.newFolderTitle
-                  : hasActiveVikingProjects || Boolean(folderDialog.dir?.project)
+                  : hasSelectableProjects || Boolean(folderDialog.dir?.project)
                     ? "Modifier le dossier"
                     : THREADS_UI.renameFolderTitle}
               </DialogTitle>
@@ -9500,27 +9688,41 @@ export function Workspace({
                     }
                   }}
                 />
-                {vikingShared &&
-                (hasActiveVikingProjects ||
-                  Boolean(folderProject) ||
-                  Boolean(folderDialog.dir?.project)) ? (
-                  <Box className="ob-blank-picks ob-thread-settings" sx={{ mt: 1 }}>
-                    <ThreadProjectPicker
-                      shared={vikingShared}
-                      projects={vikingProjects}
-                      draftValue={folderProject}
-                      onDraftChange={setFolderProject}
-                      emptyLabel="Aucun projet"
-                      keepWhenEmpty={Boolean(folderDialog.dir?.project)}
-                      disabled={actionBusy}
-                      subscribe={subscribe}
-                    />
-                  </Box>
+                {hasSelectableProjects ||
+                Boolean(folderProject) ||
+                Boolean(folderDialog.dir?.project) ? (
+                  <>
+                    <Box
+                      className="ob-blank-picks ob-thread-settings"
+                      sx={{ mt: 1, mb: 0.75 }}
+                    >
+                      <ThreadProjectPicker
+                        shared={vikingShared}
+                        projects={vikingProjects}
+                        localProjects={localProjects}
+                        draftValue={folderProject}
+                        draftFallbackName={folderDialog.dir?.project?.name}
+                        onDraftChange={setFolderProject}
+                        emptyLabel="Aucun projet"
+                        keepWhenEmpty={Boolean(folderDialog.dir?.project)}
+                        disabled={actionBusy}
+                        subscribe={subscribe}
+                      />
+                    </Box>
+                    <Typography
+                      variant="caption"
+                      color="textSecondary"
+                      sx={{ display: "block" }}
+                    >
+                      Les conversations placées dans ce dossier héritent
+                      automatiquement de ce projet.
+                    </Typography>
+                  </>
                 ) : null}
               </DialogContent>
               <DialogActions>
                 <Button variant="text" onClick={() => setFolderDialog(null)}>
-                  Cancel
+                  {STATES.cancel}
                 </Button>
                 <Button
                   variant="contained"
@@ -9554,7 +9756,7 @@ export function Workspace({
                   variant="text"
                   onClick={() => setFolderDeleteTarget(null)}
                 >
-                  Cancel
+                  {STATES.cancel}
                 </Button>
                 <Button
                   color="error"
@@ -9563,7 +9765,7 @@ export function Workspace({
                   startIcon={<DeleteIcon />}
                   onClick={() => void removeFolder()}
                 >
-                  Delete folder
+                  {THREADS_UI.deleteFolder}
                 </Button>
               </DialogActions>
             </AccessibleDialog>

@@ -793,7 +793,8 @@ describe("team project memory on a new dashboard thread", () => {
       expect(String(prompts[0]?.system)).toContain("Billing Platform")
       expect(String(prompts[0]?.system)).toContain("inherited from its folder")
 
-      // Outside shared OpenViking, passing projectId is refused with 400.
+      // Outside shared OpenViking, passing a team projectId is refused with 400,
+      // while a local desktop project (`local:<id>`) still works.
       saveTeamConfig(db, { mode: "personal" })
       const countBeforePersonal = created
       const personalRefused = await call("/api/opencode/session", {
@@ -803,6 +804,35 @@ describe("team project memory on a new dashboard thread", () => {
       })
       expect(personalRefused.status).toBe(400)
       expect(created).toBe(countBeforePersonal)
+
+      db.createProject({
+        id: "p-local-solo",
+        userId: user.id,
+        name: "Solo App",
+        path: "/home/agent/workspace/solo-app",
+        createdAt: Date.now(),
+      })
+      const localBound = await call("/api/opencode/session", {
+        method: "POST",
+        cookie,
+        body: { projectId: "local:p-local-solo" },
+      })
+      expect(localBound.status).toBe(201)
+      const localThread = (await localBound.json()) as { id: string }
+      prompts.length = 0
+      const localSent = await call(
+        `/api/opencode/session/${localThread.id}/message`,
+        {
+          method: "POST",
+          cookie,
+          body: { parts: [{ type: "text", text: "build it" }] },
+        },
+      )
+      expect(localSent.status).toBe(200)
+      expect(String(prompts[0]?.system)).toContain("Solo App")
+      expect(String(prompts[0]?.system)).toContain(
+        "/home/agent/workspace/solo-app",
+      )
     } finally {
       saveTeamConfig(db, { mode: "personal" })
     }
