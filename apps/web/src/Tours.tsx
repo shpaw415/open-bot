@@ -9,7 +9,7 @@ import {useOverlayA11y} from './dialog-a11y'
 import {normalizeSearchText} from './search'
 import {Player} from './TourPlayer'
 import {takeSetupChoice} from './tour-setup'
-import {frames,resumeIndex, visitPath} from './tour-targets'
+import {frames,matchesTourPage,resumeIndex, visitPath} from './tour-targets'
 import {tourText} from './tour-text'
 import './tours.css'
 
@@ -48,7 +48,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   function start(o:Offer,mode:Mode,catalog=data,companion=false){
     const steps=catalog?route(o.tour,catalog):[]
     if(!steps.length){fail(t('Lesson unavailable','Leçon indisponible'));return}
-    invite(undefined);open(false);pick(false)
+    fail('');invite(undefined);open(false);pick(false)
     play({...o,mode,steps,origin:location.pathname+location.search,instance:++serial.current,companion})
   }
   function launch(catalog:Catalog,tour:Tour,step:string|undefined,highlight:boolean){
@@ -153,23 +153,82 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     window.addEventListener('ob-tour',request);window.addEventListener('message',message)
     return ()=>{window.removeEventListener('ob-tour',request);window.removeEventListener('message',message)}
   },[run,data,fr])
+  const close=useCallback(()=>{serial.current++;invite(undefined);open(false);pick(false);fail('')},[])
   useEffect(()=>{
     if(!inspect||!data)return
     document.body.classList.add('tour-inspect')
+    const token=crypto.getRandomValues(new Uint32Array(4)).join('-')
+    const notified=new Set<HTMLIFrameElement>()
+    const activeFrames=()=>frames().filter(f=>f.closest('#ob-main')&&f.getClientRects().length)
+    const sendInspect=(f:HTMLIFrameElement,active:boolean)=>
+      f.contentWindow?.postMessage({source:'open-bot-shell',type:'ob-tour-inspect',active,token},'*')
+    const syncFrames=(active:boolean)=>{
+      if(!active){
+        for(const f of new Set([...notified,...activeFrames()]))sendInspect(f,false)
+        notified.clear()
+        return
+      }
+      const current=new Set(activeFrames())
+      for(const f of [...notified]){
+        if(!current.has(f)){
+          sendInspect(f,false)
+          notified.delete(f)
+        }
+      }
+      for(const f of current){
+        sendInspect(f,true)
+        notified.add(f)
+      }
+    }
+    const resolveTarget=(target:string,owner?:string)=>{
+      if(!target||target==='page'){fail(t('Select an outlined control','Choisissez une commande encadrée'));return}
+      fail('')
+      const candidates=owner
+        ? data!.tours.filter(tour=>tour.plugin===owner||tour.group==='personal')
+        : data!.tours
+      for(const tour of candidates){
+        const step=route(tour,data!).find(s=>{
+          if(s.target!==target&&!s.targets?.includes(target))return false
+          if(owner){
+            return s.page.startsWith(`/${owner}:`)&&matchesTourPage(s)
+          }
+          return !/^\/[a-z0-9-]+:/.test(s.page)&&matchesTourPage(s)
+        })
+        if(step){start({tour,step:step.id,highlight:true},'explore');return}
+      }
+      explain(owner?`plugin.${owner}.${target}`:target,data!)
+    }
     function hit(e:MouseEvent){
       if(!(e.target instanceof Element)||e.target.closest('.ob-tour'))return
       e.preventDefault();e.stopImmediatePropagation()
-      const target=e.target.closest<HTMLElement>('[data-ob-tour]')?.dataset.obTour
-      if(!target||target==='page'){fail(t('Select an outlined control','Choisissez une commande encadrée'));return}
-      for(const tour of data!.tours){
-        const step=route(tour,data!).find(s=>(s.target===target||s.targets?.includes(target))&&s.page.split('?')[0]===location.pathname)
-        if(step){start({tour,step:step.id,highlight:true},'explore');return}
-      }
-      explain(target,data!)
+      const target=e.target.closest<HTMLElement>('[data-ob-tour]')?.dataset.obTour??''
+      resolveTarget(target)
     }
+    function frameMessage(e:MessageEvent){
+      const d=e.data
+      if(d?.source!=='open-bot-frame'||d.token!==token)return
+      if(d.type==='ob-tour-inspect-cancel'){
+        const fromKnown=[...notified,...activeFrames()].some(f=>f.contentWindow===e.source)
+        if(fromKnown)close()
+        return
+      }
+      if(d.type!=='ob-tour-inspect-hit')return
+      const frame=activeFrames().find(f=>f.contentWindow===e.source)
+      if(!frame?.dataset.tourFrame)return
+      resolveTarget(typeof d.target==='string'?d.target:'',frame.dataset.tourFrame)
+    }
+    syncFrames(true)
+    const timer=setInterval(()=>syncFrames(true),250)
     window.addEventListener('click',hit,true)
-    return ()=>{window.removeEventListener('click',hit,true);document.body.classList.remove('tour-inspect')}
-  },[inspect,data])
+    window.addEventListener('message',frameMessage)
+    return ()=>{
+      clearInterval(timer)
+      syncFrames(false)
+      window.removeEventListener('click',hit,true)
+      window.removeEventListener('message',frameMessage)
+      document.body.classList.remove('tour-inspect')
+    }
+  },[inspect,data,fr,admin,close])
   const active=busy.current
   useEffect(()=>{
     if(!active)return
@@ -183,7 +242,6 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
       else if(trigger?.isConnected)trigger.focus()
     })}
   },[active])
-  const close=useCallback(()=>{serial.current++;invite(undefined);open(false);pick(false);fail('')},[])
   const dialog=useRef<HTMLElement>(null)
   useOverlayA11y(!!(library||offer),close,dialog,true,{backName:'tours',backEnabled:false})
   useEffect(()=>{

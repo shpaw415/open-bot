@@ -74,7 +74,12 @@ export function matchesTourPage(
   here = location,
 ) {
   const [path, query] = step.page.split("?")
-  if (path !== here.pathname) return false
+  let actualPath = here.pathname
+  try {
+    actualPath = decodeURIComponent(actualPath)
+  } catch {}
+  actualPath = actualPath.replace(/\/+$/, "") || "/"
+  if (path !== actualPath) return false
   const wanted = new URLSearchParams(query),
     actual = new URLSearchParams(here.search)
   if (step.thread && step.thread !== actual.get("thread")) return false
@@ -236,10 +241,15 @@ export function watchTargets(
         }
       if (within) {
         const path = new URLSearchParams(location.search).get("obpath")
+        let tabKey = location.pathname.slice(1)
+        try {
+          tabKey = decodeURIComponent(tabKey)
+        } catch {}
+        tabKey = tabKey.replace(/\/+$/, "")
         const current = frames().find(
           (f) =>
             f.dataset.tourFrame === owner &&
-            f.dataset.tourTab === location.pathname.slice(1) &&
+            f.dataset.tourTab === tabKey &&
             (!path || f.dataset.tourPath === path) &&
             f.closest("#ob-main") &&
             f.getClientRects().length,
@@ -260,6 +270,7 @@ export function watchTargets(
                 token,
                 names,
                 strict,
+                scroll: mode !== "explore",
                 step: step.id,
                 demo,
                 restrict: mode === "guide" && step.restrict,

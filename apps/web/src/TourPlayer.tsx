@@ -287,7 +287,7 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       setAnchorBox(undefined)
       miss(true)
     }
-    const stop=watchTargets(s,appOwner,reviewing?'explore':companion&&highlight?'guide':mode,render,advance,unavailable,confirmInput,builtin,personal||companion||live)
+    const stop=watchTargets(s,appOwner,reviewing?'explore':companion&&highlight?'guide':mode,render,advance,unavailable,confirmInput,builtin,personal||(!(tour.plugin&&s.page.startsWith(`/${tour.plugin}:`))&&(companion||live)))
     return ()=>{stop();clearTimeout(pending)}
   },[s.id,paused,retry,away,compact,reviewing,live])
   useEffect(()=>{
@@ -369,7 +369,7 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         return <g key={i} stroke="currentColor" strokeWidth={3} fill="none" strokeLinecap="round" strokeLinejoin="round">
           {s.highlight==='underline'?<path pathLength={1} d={`M${x} ${y+d+5} q${a/2} 5 ${a} -1`}/>:s.highlight==='pulse'||a>160||d>h*.5||s.target==='job.create'?<rect className={exploring?'':'tour-pulse'} x={x-3} y={y-3} width={a+6} height={d+6} rx="12"/>:s.highlight!=='arrow'&&<ellipse pathLength={1} cx={u} cy={v} rx={a*.55+8} ry={d*.61+6} transform={`rotate(-2 ${u} ${v})`}/>}
           {!exploring&&(s.highlight==='arrow'||wide&&s.arrow!==false&&a<160&&!demo)&&d<h*.6&&<path pathLength={1} d={`M${px+dir*61} ${py+dy*54} q${-dir*52} 1 ${-dir*61} ${-dy*54} l${-dir*6} ${dy*17} m${dir*6} ${-dy*17} l${dir*15} ${dy*9}`}/>}
-          {demo&&<g transform={`translate(${a>180?x+a-42:u},${v})`}><path className="tour-cursor" fill="currentColor" stroke="white" strokeWidth="1.5" d="M0 0L5 28 12 21 19 32 24 29 17 18 28 16Z"/></g>}
+          {demo&&<g transform={`translate(${a>180?x+a-42:u},${Math.min(v,Math.max(0,h-34))})`}><path className="tour-cursor" fill="currentColor" stroke="white" strokeWidth="1.5" d="M0 0L5 28 12 21 19 32 24 29 17 18 28 16Z"/></g>}
         </g>
       })}
       </g>}

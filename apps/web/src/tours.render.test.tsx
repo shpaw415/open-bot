@@ -731,3 +731,240 @@ test("delayed iframe Step 1 does not fly in on mount, and slow Step 2 arrival ho
     globals.IS_REACT_ACT_ENVIRONMENT = previous
   }
 })
+
+test("plugin tour keeps CSS selector fallback when Voice Companion is live and inspect picker resolves plugin iframe hits", async () => {
+  const { act } = await import("react")
+  const { createRoot } = await import("react-dom/client")
+  const { Player } = await import("./TourPlayer")
+  const { Tours } = await import("./Tours")
+  const { matchesTourPage } = await import("./tour-targets")
+  const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  const prevUrl = location.pathname + location.search
+  const originalFetch = globalThis.fetch
+
+  // Encoded colon and trailing slash still match plugin tour routes.
+  expect(
+    matchesTourPage(
+      { page: "/sellbird:home" },
+      { pathname: "/sellbird%3Ahome/", search: "" } as Location,
+    ),
+  ).toBe(true)
+
+  const main = document.createElement("div")
+  main.id = "ob-main"
+  const frame = document.createElement("iframe")
+  frame.dataset.tourFrame = "sellbird"
+  frame.dataset.tourTab = "sellbird:home"
+  const frameRect = {
+    x: 100,
+    y: 40,
+    width: 900,
+    height: 700,
+    top: 40,
+    left: 100,
+    right: 1000,
+    bottom: 740,
+    toJSON() {},
+  } as DOMRect
+  frame.getClientRects = () => [frameRect] as unknown as DOMRectList
+  frame.getBoundingClientRect = () => frameRect
+  const received: Array<Record<string, unknown>> = []
+  const fakeWindow = {
+    postMessage(msg: Record<string, unknown>) {
+      received.push(msg)
+    },
+  }
+  Object.defineProperty(frame, "contentWindow", { value: fakeWindow })
+  main.append(frame)
+  const host = document.createElement("div")
+  document.body.append(main, host)
+  history.replaceState(null, "", "/sellbird:home")
+  const root = createRoot(host)
+
+  const pluginTour = {
+    id: "plugin.sellbird.walkthrough",
+    group: "plugins",
+    plugin: "sellbird",
+    version: 1,
+    title: "Sellbird",
+    steps: [
+      { id: "discover", page: "/sellbird:home", target: "#discover-run", title: "Discovery", description: "Run discovery." },
+    ],
+  }
+
+  try {
+    // 1. Live Voice Companion does NOT force strict=true on plugin-owned iframe steps,
+    //    but personal tours targeting plugin frames MUST still send strict=true.
+    await act(async () => {
+      root.render(
+        <Player
+          tour={pluginTour}
+          steps={pluginTour.steps}
+          mode="show"
+          live
+          fr={false}
+          go={() => {}}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+    })
+    const watchMsg = received.find((m) => m.type === "ob-tour-watch" && !m.stop)
+    expect(watchMsg).toBeDefined()
+    expect(watchMsg?.strict).toBe(false)
+    expect(watchMsg?.scroll).toBe(true)
+    await act(async () => root.unmount())
+
+    received.length = 0
+    const personalRoot = createRoot(host)
+    const personalPluginTour = {
+      id: "personal.sellbird.guide",
+      group: "personal",
+      version: 1,
+      title: "Personal Sellbird",
+      steps: [
+        { id: "s1", page: "/sellbird:home", target: "discover.city", title: "City", description: "Enter cities." },
+      ],
+    }
+    await act(async () => {
+      personalRoot.render(
+        <Player
+          tour={personalPluginTour}
+          steps={personalPluginTour.steps}
+          mode="guide"
+          live
+          fr={false}
+          go={() => {}}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+    })
+    expect(received.find((m) => m.type === "ob-tour-watch" && !m.stop)?.strict).toBe(true)
+    await act(async () => personalRoot.unmount())
+
+    // 2. "What is this?" inspect picker sends ob-tour-inspect to the plugin iframe, ignores forged/stale hits,
+    //    clears stale error alerts on valid picks, handles Escape cancel from iframe, and cleans up hidden frames.
+    received.length = 0
+    const highlightRequests: string[] = []
+    const catalog = {
+      tours: [pluginTour],
+      progress: {},
+      seen: ["welcome"],
+      auto: false,
+      fresh: false,
+      team: false,
+    }
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith("/api/tours?ui=highlight&q=")) {
+        highlightRequests.push(decodeURIComponent(url.split("q=")[1] ?? ""))
+        return Response.json({
+          id: "target.plugin.sellbird.discover.city",
+          group: "personal",
+          version: 1,
+          title: "City input",
+          steps: [{ id: "help", page: "/sellbird:home", target: "discover.city", title: "City input", description: "Enter cities." }],
+        })
+      }
+      if (url === "/api/tours") return Response.json(catalog)
+      return Response.json({})
+    }) as typeof fetch
+
+    const toursRoot = createRoot(host)
+    try {
+      await act(async () => {
+        toursRoot.render(
+          <Tours
+            me={{ id: "u1", email: "u@example.com", role: "admin", language: "en" } as Me}
+            path="/sellbird:home"
+            go={() => {}}
+            plugins={[]}
+          />,
+        )
+      })
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("ob-tour", { detail: { id: "library" } }))
+        await Bun.sleep(20)
+      })
+      const inspectBtn = Array.from(document.querySelectorAll<HTMLButtonElement>(".ob-tour button")).find((b) =>
+        b.textContent?.includes("What is this?"),
+      )
+      expect(inspectBtn).toBeDefined()
+      await act(async () => {
+        inspectBtn!.click()
+        await Bun.sleep(20)
+      })
+      const startInspect = received.find((m) => m.type === "ob-tour-inspect" && m.active === true)
+      expect(startInspect).toBeDefined()
+      expect(typeof startInspect?.token).toBe("string")
+
+      // Forged source and wrong token must be ignored.
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: {} as Window,
+            data: { source: "open-bot-frame", type: "ob-tour-inspect-hit", token: startInspect!.token, target: "discover.city" },
+          }),
+        )
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: fakeWindow as unknown as Window,
+            data: { source: "open-bot-frame", type: "ob-tour-inspect-hit", token: "stale-token", target: "discover.city" },
+          }),
+        )
+        await Bun.sleep(20)
+      })
+      expect(highlightRequests).toEqual([])
+
+      // Empty target sets the hint error, and a valid pick clears it cleanly!
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: fakeWindow as unknown as Window,
+            data: { source: "open-bot-frame", type: "ob-tour-inspect-hit", token: startInspect!.token, target: "" },
+          }),
+        )
+        await Bun.sleep(20)
+      })
+      expect(document.querySelector(".tour-error")?.textContent).toContain("Select an outlined control")
+
+      // Hide the frame right before resolving so cleanup must still deactivate the previously notified frame.
+      frame.getClientRects = () => [] as unknown as DOMRectList
+      await act(async () => {
+        // Restore visibility for the hit delivery, then hide before unmount/exit cleanup runs.
+        frame.getClientRects = () => [frameRect] as unknown as DOMRectList
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: fakeWindow as unknown as Window,
+            data: {
+              source: "open-bot-frame",
+              type: "ob-tour-inspect-hit",
+              token: startInspect!.token,
+              target: "discover.city",
+            },
+          }),
+        )
+        frame.getClientRects = () => [] as unknown as DOMRectList
+        await Bun.sleep(40)
+      })
+      expect(highlightRequests).toEqual(["plugin.sellbird.discover.city"])
+      const stopInspect = received.find((m) => m.type === "ob-tour-inspect" && m.active === false && m.token === startInspect!.token)
+      expect(stopInspect).toBeDefined()
+      expect(document.querySelector(".tour-error")).toBeNull()
+      expect(document.querySelector(".tour-card")?.textContent).toContain("City input")
+    } finally {
+      await act(async () => toursRoot.unmount())
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    main.remove()
+    host.remove()
+    history.replaceState(null, "", prevUrl)
+    globals.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+})

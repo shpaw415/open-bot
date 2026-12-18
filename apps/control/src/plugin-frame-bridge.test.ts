@@ -1009,4 +1009,314 @@ describe("thread context headers", () => {
     sentNav.ports![0]!.postMessage({ type: "result", value: { route: "/automations" } })
     expect(await pNav).toEqual({ route: "/automations" })
   })
+
+  test("guided tour bridge filters hidden duplicates, allows programmatic demo clicks, runs late callbacks, and supports iframe inspect", async () => {
+    const scripts = bodies(pluginFrameBridge({ db: false }))
+    const posted: Record<string, unknown>[] = []
+    const listeners = new Map<string, Array<{ fn: (e: unknown) => void; capture: boolean }>>()
+    const addListener = (type: string, fn: (e: unknown) => void, opts?: boolean | AddEventListenerOptions) => {
+      const capture = typeof opts === "boolean" ? opts : !!opts?.capture
+      const list = listeners.get(type) ?? []
+      const entry = { fn, capture }
+      list.push(entry)
+      listeners.set(type, list)
+      if (typeof opts === "object" && opts?.signal) {
+        opts.signal.addEventListener("abort", () => {
+          const cur = listeners.get(type)
+          const idx = cur?.indexOf(entry) ?? -1
+          if (cur && idx >= 0) cur.splice(idx, 1)
+        })
+      }
+    }
+    const emit = (type: string, props: Record<string, unknown> = {}) => {
+      let defaultPrevented = false
+      let stopped = false
+      const ev = {
+        type,
+        isTrusted: false,
+        target: null,
+        ...props,
+        get defaultPrevented() {
+          return defaultPrevented
+        },
+        preventDefault() {
+          defaultPrevented = true
+        },
+        stopImmediatePropagation() {
+          stopped = true
+        },
+      }
+      for (const entry of [...(listeners.get(type) ?? [])]) {
+        entry.fn(ev)
+        if (stopped) break
+      }
+      return ev
+    }
+    const headChildren: Array<{ id?: string; textContent?: string; remove: () => void }> = []
+    type FakeEl = {
+      dataset: { obTour?: string }
+      isConnected: boolean
+      hidden?: boolean
+      parentElement?: FakeEl | null
+      opacity?: string
+      rect: { x: number; y: number; width: number; height: number; top: number; left: number; bottom: number; right: number }
+      scrolled: number
+      closest: (sel: string) => FakeEl | null
+      contains: (node: unknown) => boolean
+      checkVisibility?: (opts?: unknown) => boolean
+      getClientRects: () => unknown[]
+      getBoundingClientRect: () => FakeEl["rect"]
+      scrollIntoView: () => void
+    }
+    const makeEl = (obTour: string, visible: boolean, y = 40, opacity = "1"): FakeEl => {
+      const el: FakeEl = {
+        dataset: { obTour },
+        isConnected: true,
+        hidden: !visible,
+        parentElement: null,
+        opacity,
+        rect: visible
+          ? { x: 20, y, width: 120, height: 36, top: y, left: 20, bottom: y + 36, right: 140 }
+          : { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 },
+        scrolled: 0,
+        closest: (sel: string) => {
+          if (sel.startsWith("[data-ob-tour]")) return obTour ? el : null
+          if (sel.includes("[hidden]") && el.hidden) return el
+          return null
+        },
+        contains: (node: unknown) => node === el,
+        checkVisibility: () => {
+          for (let cur: FakeEl | null | undefined = el; cur; cur = cur.parentElement) {
+            if (cur.hidden || cur.opacity === "0") return false
+          }
+          return true
+        },
+        getClientRects: () => (visible ? [el.rect] : []),
+        getBoundingClientRect: () => el.rect,
+        scrollIntoView: () => {
+          el.scrolled++
+          if (el.rect.y > 600) {
+            el.rect = { x: 20, y: 200, width: 120, height: 36, top: 200, left: 20, bottom: 236, right: 140 }
+          }
+        },
+      }
+      return el
+    }
+    const hiddenDup = makeEl("discover.run", false)
+    const fadedAncestor = makeEl("", true, 40, "0")
+    const fadedDup = makeEl("discover.run", true, 40)
+    fadedDup.parentElement = fadedAncestor
+    const visibleTarget = makeEl("discover.run", true, 900)
+    const fakeDocument = Object.assign(new EventTarget(), {
+      readyState: "complete",
+      visibilityState: "visible",
+      hidden: false,
+      body: makeEl("page", true, 0),
+      documentElement: { clientWidth: 800, clientHeight: 600, dataset: {}, style: { setProperty: () => {} } },
+      head: {
+        appendChild: (node: { id?: string; textContent?: string; remove: () => void }) => {
+          headChildren.push(node)
+          return node
+        },
+      },
+      createElement: () => {
+        const node = {
+          id: "",
+          textContent: "",
+          remove() {
+            const idx = headChildren.indexOf(node)
+            if (idx >= 0) headChildren.splice(idx, 1)
+          },
+        }
+        return node
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel === "[data-ob-tour]") return [hiddenDup, fadedDup, visibleTarget]
+        if (sel === "[invalid:selector") throw new SyntaxError("invalid selector")
+        if (sel === ".discover-btn") return [hiddenDup, fadedDup, visibleTarget]
+        return []
+      },
+    })
+    const parent = {
+      postMessage(msg: Record<string, unknown>) {
+        posted.push(structuredClone(msg))
+      },
+    }
+    const fakeWindow: Record<string, unknown> = {
+      __openBotBoot: { db: false },
+      innerWidth: 800,
+      innerHeight: 600,
+      addEventListener: addListener,
+      removeEventListener: () => {},
+      parent,
+      location: { pathname: "/api/pages/_frame/tok/", search: "", origin: "http://localhost", href: "http://localhost/api/pages/_frame/tok/" },
+    }
+    new Function("window", "self", "parent", "document", "location", "XMLHttpRequest", scripts[1]!)(
+      fakeWindow,
+      fakeWindow,
+      parent,
+      fakeDocument,
+      fakeWindow.location,
+      class {
+        open() {}
+        send() {}
+        setRequestHeader() {}
+      },
+    )
+    const answer = (data: Record<string, unknown>) => emit("message", { data, source: parent })
+
+    const tours = (
+      fakeWindow.openbot as {
+        tours: {
+          simulate: (name: string, fn: () => () => void) => () => void
+          register: (name: string, fn: () => Promise<void>) => () => void
+        }
+      }
+    ).tours
+
+    // 1. Hidden duplicate before visible target + offscreen scrollIntoView + late-registered simulate callback.
+    let simRan = 0
+    let undone = 0
+    answer({
+      source: "open-bot-shell",
+      type: "ob-tour-watch",
+      token: "t-demo",
+      names: ["discover.run"],
+      demo: true,
+      callback: "open-discover",
+      step: "discover",
+    })
+    const measures = posted.filter((m) => m.type === "ob-tour-report" && m.kind === "measure" && m.token === "t-demo")
+    expect(measures.at(-1)?.boxes).toEqual([[20, 200, 120, 36]])
+    expect(visibleTarget.scrolled).toBe(1)
+
+    // Register simulate AFTER ob-tour-watch arrived: must run immediately for the active visit!
+    const offSim = tours.simulate("open-discover", () => {
+      simRan++
+      return () => {
+        undone++
+      }
+    })
+    await Bun.sleep(10)
+    expect(simRan).toBe(1)
+
+    // 2. Demo mode allows untrusted programmatic clicks (SPA tab switching) while blocking trusted user clicks.
+    let programmaticReachedBubble = false
+    addListener("click", () => {
+      programmaticReachedBubble = true
+    })
+    const programmaticClick = emit("click", { isTrusted: false })
+    expect(programmaticClick.defaultPrevented).toBe(false)
+    expect(programmaticReachedBubble).toBe(true)
+
+    const trustedClick = emit("click", { isTrusted: true })
+    expect(trustedClick.defaultPrevented).toBe(true)
+
+    // Invalid CSS selector target does not crash measure().
+    answer({
+      source: "open-bot-shell",
+      type: "ob-tour-watch",
+      token: "t-bad-sel",
+      names: ["[invalid:selector"],
+      demo: true,
+    })
+    expect(undone).toBe(1)
+    offSim()
+    answer({ source: "open-bot-shell", type: "ob-tour-watch", token: "t-bad-sel", stop: true })
+
+    // 3. CSS selector fallback respects strict flag: works when strict=false, rejected when strict=true.
+    answer({
+      source: "open-bot-shell",
+      type: "ob-tour-watch",
+      token: "t-css-open",
+      names: [".discover-btn"],
+      strict: false,
+      scroll: false,
+    })
+    expect(posted.filter((m) => m.type === "ob-tour-report" && m.token === "t-css-open").at(-1)?.boxes).toEqual([
+      [20, 200, 120, 36],
+    ])
+    answer({
+      source: "open-bot-shell",
+      type: "ob-tour-watch",
+      token: "t-css-strict",
+      names: [".discover-btn"],
+      strict: true,
+    })
+    expect(posted.filter((m) => m.type === "ob-tour-report" && m.token === "t-css-strict").at(-1)?.boxes).toEqual([])
+    answer({ source: "open-bot-shell", type: "ob-tour-watch", token: "t-css-strict", stop: true })
+
+    // 4. Late tours.register() in guide mode resolves before missingTimer fails, and throwing undo() never breaks pagehide cleanup.
+    let regRuns = 0
+    answer({
+      source: "open-bot-shell",
+      type: "ob-tour-watch",
+      token: "t-guide-cb",
+      names: ["discover.run"],
+      demo: false,
+      callback: "saved-cb",
+      waitCallback: true,
+      step: "save",
+    })
+    const offReg = tours.register("saved-cb", async () => {
+      regRuns++
+    })
+    await Bun.sleep(10)
+    expect(regRuns).toBe(1)
+    expect(posted.some((m) => m.type === "ob-tour-report" && m.token === "t-guide-cb" && m.kind === "event")).toBe(true)
+    offReg()
+
+    tours.simulate("throwing-undo", () => () => {
+      throw new Error("cleanup boom")
+    })
+    answer({
+      source: "open-bot-shell",
+      type: "ob-tour-watch",
+      token: "t-throw-undo",
+      names: ["discover.run"],
+      demo: true,
+      callback: "throwing-undo",
+      step: "boom",
+    })
+    await Bun.sleep(10)
+
+    // 5. Iframe "What is this?" inspect mode: rejects foreign source, ignores untrusted clicks, handles text nodes + Escape, and cleans up on pagehide even when visit undo() throws.
+    emit("message", {
+      data: { source: "open-bot-shell", type: "ob-tour-inspect", active: true, token: "forged" },
+      source: {},
+    })
+    expect(headChildren).toHaveLength(0)
+
+    answer({ source: "open-bot-shell", type: "ob-tour-inspect", active: true, token: "insp-1" })
+    expect(headChildren).toHaveLength(1)
+    expect(headChildren[0]?.id).toBe("ob-tour-inspect-style")
+
+    const beforeUntrusted = posted.length
+    emit("click", { isTrusted: false, target: visibleTarget })
+    expect(posted.length).toBe(beforeUntrusted)
+
+    const textNodeHit = { nodeType: 3, parentElement: visibleTarget }
+    const inspectClick = emit("click", { isTrusted: true, target: textNodeHit })
+    expect(inspectClick.defaultPrevented).toBe(true)
+    expect(posted.at(-1)).toMatchObject({
+      source: "open-bot-frame",
+      type: "ob-tour-inspect-hit",
+      token: "insp-1",
+      target: "discover.run",
+    })
+
+    const escKey = emit("keydown", { isTrusted: true, key: "Escape" })
+    expect(escKey.defaultPrevented).toBe(true)
+    expect(posted.at(-1)).toMatchObject({
+      source: "open-bot-frame",
+      type: "ob-tour-inspect-cancel",
+      token: "insp-1",
+    })
+
+    // Mismatched token cannot deactivate inspect; pagehide cleans up both throwing visit undo and inspect style.
+    answer({ source: "open-bot-shell", type: "ob-tour-inspect", active: false, token: "wrong-token" })
+    expect(headChildren).toHaveLength(1)
+    emit("pagehide", { persisted: false })
+    expect(headChildren).toHaveLength(0)
+  })
 })
