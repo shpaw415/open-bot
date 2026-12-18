@@ -4714,9 +4714,6 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 }
 .ob-workspace-narrow .ob-workspace-top button { min-width: 40px; min-height: 40px; }
 .ob-workspace-narrow .ob-threads-bar { flex-shrink: 0; }
-html:not([data-theme="light"]) .ob-chat-log img[src="/logo-mark.png"] {
-  filter: invert(1) hue-rotate(180deg);
-}
 @container (width < 350px) {
   .ob-chat-paper .ob-chat-log .ob-md { font-size: 15px; line-height: 1.45; }
 }

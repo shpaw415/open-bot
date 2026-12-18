@@ -78,9 +78,6 @@
   letter-spacing: -0.7px;
   gap: 9px;
 }
-.laya-brand img {
-  border-radius: 9px;
-}
 .laya-scroll {
   overflow: auto;
   overscroll-behavior: contain;

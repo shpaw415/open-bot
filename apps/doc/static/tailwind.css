@@ -14,6 +14,8 @@
   --color-card: #18181b;
   --color-card-hover: #27272a;
   --color-accent: #8b5cf6;
+  --logo-body: #3565d4;
+  --logo-eyes: #5d8cff;
 }
 
 /* Light theme */
@@ -25,6 +27,8 @@
   --color-card: #f4f4f5;
   --color-card-hover: #e4e4e7;
   --color-accent: #8b5cf6;
+  --logo-body: #2f5fd0;
+  --logo-eyes: #ffffff;
 }
 
 /* Dark theme */
@@ -36,6 +40,8 @@
   --color-card: #18181b;
   --color-card-hover: #27272a;
   --color-accent: #8b5cf6;
+  --logo-body: #3565d4;
+  --logo-eyes: #5d8cff;
 }
 
 /* ========================================

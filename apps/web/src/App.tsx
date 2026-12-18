@@ -734,7 +734,6 @@ export function App() {
           width={40}
           height={40}
           style={{
-            borderRadius: 8,
             animation: "ob-pulse 1.6s ease-in-out infinite",
           }}
         />

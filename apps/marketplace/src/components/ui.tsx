@@ -633,33 +633,27 @@ export function IconTile({
 export function RobotMark({ className = "" }: { className?: string }) {
   return (
     <svg
-      viewBox="0 0 24 24"
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="84 80 360 360"
       className={className}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
       aria-hidden="true"
     >
-      <circle cx="12" cy="2.9" r="1.1" fill="currentColor" stroke="none" />
-      <path d="M12 5.6V4" />
-      <path d="M1.7 12.4v3.2" />
-      <path d="M22.3 12.4v3.2" />
-      <rect x="4" y="7.6" width="16" height="11.4" rx="3.6" />
-      <path d="M8.7 12.1v2.5" strokeWidth={2.4} />
-      <path d="M15.3 12.1v2.5" strokeWidth={2.4} />
+      <g fill="#2f5fd0">
+        <path d="M220 120H307C373 120 426 173 426 239V267Q426 297 414 322Q412 328 406 326L340 306C329 302 319 311 322 323L335 371Q336 375 331 378Q319 386 302 386H214C152 386 101 335 101 273V239C101 173 154 120 220 120Z" />
+        <path
+          fill="#181b22"
+          d="M222 161H305C349 161 384 196 384 240V268Q384 295 369 315L340 306C329 302 319 311 322 323L325.4 335.6Q318 345 300 345H217C176 345 143 312 143 271V240C143 196 178 161 222 161Z"
+        />
+        <g fill="#ffffff">
+          <rect x="200" y="207" width="36" height="70" rx="18" />
+          <rect x="292" y="207" width="36" height="70" rx="18" />
+        </g>
+        <path d="M331 321Q329 311 339 314L409 335C415 337 416 345 410 348L394 355L420 380Q424 385 419 390L410 399Q405 403 400 399L372 371L359 385C355 390 348 388 347 382Z" />
+      </g>
     </svg>
   )
 }
 
 export function LogoMark({ className = "" }: { className?: string }) {
-  return (
-    <span
-      className={`grid size-8 shrink-0 place-items-center rounded-[9px] text-white ${className}`}
-      style={{ background: "linear-gradient(135deg, #2B3DE8, #7A86FF)" }}
-    >
-      <RobotMark className="size-[22px]" />
-    </span>
-  )
+  return <RobotMark className={`block size-8 shrink-0 ${className}`} />
 }
