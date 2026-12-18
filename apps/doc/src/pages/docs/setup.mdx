@@ -5,7 +5,33 @@ import { DocsShell } from "../../components/DocsShell";
 
 # Setup
 
-From a clean clone, one command starts an interactive wizard:
+Run the quick installer on your Docker host (checks Git and Docker with Linux containers, installs Bun if missing, clones `open-bot` into `~/open-bot`, and launches the setup wizard):
+
+**Linux / macOS:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.ps1 | iex
+```
+
+For a zero-prompt local start on `http://127.0.0.1:8787`:
+
+```sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.sh | OPEN_BOT_QUICK=1 bash
+```
+
+```powershell
+# Windows (PowerShell)
+$env:OPEN_BOT_QUICK="1"; irm https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.ps1 | iex
+```
+
+Or from a clean clone, start the interactive wizard directly (or pass `--quick` / `OPEN_BOT_QUICK=1` for zero-prompt local defaults, `--custom` for full server configuration):
 
 ```sh
 bun run setup
@@ -13,50 +39,71 @@ bun run setup
 
 The wizard:
 
-1. Writes `deploy/.env` (mode 0600) with your publish host and port.
-2. Optionally installs dependencies, builds images, pulls OpenViking, and starts Compose.
-3. Prints the URL of your instance.
+1. Checks prerequisites (`bun`, `docker`, Compose v2, running daemon, Linux containers on Windows).
+2. Offers **Local quick start** (`http://127.0.0.1:8787`, picking the next free port if `8787` is in use, starting immediately) or **Custom / server** mode for HTTPS, marketplace, GitHub, and advanced options. On re-runs, you can keep your saved settings in one step or edit them.
+3. Writes `deploy/.env` (mode 0600) and `config/ai.ts`, installs dependencies, builds images, pulls OpenViking, and starts Compose.
+4. Waits for `/api/health` and prints a connect tutorial with the dashboard URL and generated admin password.
 
-It does **not** ask for an AI provider — chat models are connected later, per user, inside the desktop.
+It does **not** ask for an AI provider — chat models are connected later, per user, in the dashboard.
 
-## What it asks
+## What Custom mode asks
 
 | Question | Default | Written to |
 | --- | --- | --- |
-| Publish host | `100.96.0.3` | `PUBLISH_HOST` |
+| Publish host (IPv4) | `127.0.0.1` | `PUBLISH_HOST` |
 | Publish port | `8787` | `PUBLISH_PORT` |
+| Public URL | empty | `OPEN_BOT_PUBLIC_URL` |
+| Marketplace URL & token (opt-in) | off (URL defaults to `https://market.open-bot.app` when enabled) | `OPEN_BOT_MARKETPLACE_URL`, `OPEN_BOT_MARKETPLACE_TOKEN` |
+| GitHub token & repo (opt-in) | empty / `shpaw415/open-bot` | `OPEN_BOT_GITHUB_TOKEN`, `OPEN_BOT_GITHUB_REPO` |
+| Pages origin (opt-in) | empty | `OPEN_BOT_PAGES_ORIGIN` |
+| Plugin runtimes & sign-in sites (opt-in) | empty (JSON) | `OPEN_BOT_PLUGIN_RUNTIMES`, `OPEN_BOT_SIGN_IN_SITES` |
+| Secure-only session cookies | derived from Public URL (`1` for `https://`, `0` otherwise) | `COOKIE_SECURE` |
 
-Both can be an IPv4 address or hostname. The Compose file maps `${PUBLISH_HOST}:${PUBLISH_PORT}` to the control plane's internal port 8787.
+`PUBLISH_HOST` must be an IPv4 address (`127.0.0.1` keeps it local to this computer; `0.0.0.0` or a LAN IP exposes it on the network — Docker Compose does not accept hostnames). The Compose file maps `${PUBLISH_HOST}:${PUBLISH_PORT}` to the control plane's internal port 8787. Re-running `bun run setup -- --custom` preserves saved values and hand-added `deploy/.env` lines; enter `-` to clear a saved value.
+
+### HTTPS behind a reverse proxy
+
+Set **Public URL** to your HTTPS origin (e.g. `https://bot.example.com`) so Secure-only cookies are enabled automatically, and configure your proxy to:
+
+- Forward to `http://127.0.0.1:8787` (or your chosen publish address/port)
+- Preserve the `Host` header
+- Set `X-Forwarded-Proto: https`
+- Enable WebSockets
 
 ## First login
 
-Open the printed URL (default `http://100.96.0.3:8787`) and sign in with:
+Open the printed URL and sign in as `admin@localhost`. On an empty database, the server generates a random password once at startup. When the wizard starts Compose, it reads and prints that password automatically. If you started Compose manually, retrieve it from the logs:
 
-```text
-admin@localhost / changeme
+```sh
+# Linux / macOS
+docker logs open-bot 2>&1 | grep "bootstrap admin"
 ```
 
-The first login forces new credentials, stored hashed in sqlite.
+```powershell
+# Windows (PowerShell)
+docker logs open-bot 2>&1 | Select-String "bootstrap admin"
+```
+
+The first login requires choosing a new password, stored hashed in sqlite.
 
 ## Connect a chat model
 
-Chat models are per user, connected **inside** the desktop:
+Chat models are per user:
 
-1. Open a thread (the desktop starts on demand).
-2. On the **Providers** page — or via a terminal on the thread screen — run `opencode auth login` inside the user container.
-3. Pick the model per thread from the model selector.
+1. Open **Config → Providers** (`/config/providers`) and connect a provider.
+2. Open a thread and pick the model from the model selector.
 
 ## Configure OpenViking memory
 
-Set the OpenViking embedding and VLM providers on the Config page. The full walkthrough — including the Cloudflare Workers AI option — is in [OpenViking setup](/docs/openviking).
+Set the OpenViking embedding and VLM providers in **Config → Memory** (`/config/memory`). The full walkthrough — including the Cloudflare Workers AI option — is in [OpenViking setup](/docs/openviking).
 
 ## Manual Compose
 
-Everything the wizard does, by hand:
+First run `bun run setup -- --custom` and decline the final start prompt so `deploy/.env` and `config/ai.ts` are created for you (running `docker compose up` before `config/ai.ts` exists causes Docker to create `config/ai.ts` as an empty directory). Then start the stack by hand:
 
 ```sh
 bun install
-bun run images                                        # build control + desktop images
+bun run images                                        # build desktop, computer, and sandbox images
 docker pull ghcr.io/volcengine/openviking:latest
 docker compose --env-file deploy/.env -f deploy/compose.yml up --build -d
 ```

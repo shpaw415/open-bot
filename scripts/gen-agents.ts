@@ -12,7 +12,8 @@ const END = "<!-- skills:auto:end -->"
 type Frontmatter = { name?: string; description?: string }
 
 export function parseFrontmatter(raw: string): Frontmatter {
-  const match = /^---\n([\s\S]*?)\n---/.exec(raw)
+  const normalized = raw.replace(/\r\n/g, "\n")
+  const match = /^---\n([\s\S]*?)\n---/.exec(normalized)
   if (!match) return {}
   const out: Record<string, string> = {}
   const lines = match[1].split("\n")

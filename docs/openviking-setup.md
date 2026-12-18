@@ -1,6 +1,6 @@
 # OpenViking models via Cloudflare Workers AI
 
-Each desktop's OpenViking instance needs an embedding model and a VLM. Every user sets their own on the **Config** page (`/config`); an admin can set a fallback default under **Admin → OpenViking models (default)** that applies to users who have not saved their own values.
+Each desktop's OpenViking instance needs an embedding model and a VLM. Every user sets their own in **Config → Memory** (`/config/memory`); an admin can set a fallback default under **Admin → OpenViking models (default)** that applies to users who have not saved their own values.
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ Each desktop's OpenViking instance needs an embedding model and a VLM. Every use
 ## Set the models
 
 1. Log in to the control plane.
-2. Open **Config** (every user; saves to your own desktop) — or **Admin → OpenViking models (default)** for the account-wide fallback.
+2. Open **Config → Memory** (`/config/memory`, saves to your own desktop) — or **Admin → OpenViking models (default)** for the account-wide fallback.
 3. Fill the form:
 
 | Field | Value |
@@ -45,4 +45,4 @@ The Admin form sends no extra fields, so it cannot set:
 
 ## Related
 
-- Chat models are not set here. Connect them on the **Providers** page with `opencode auth login` inside the user container.
+- Chat models are not set here. Connect them in **Config → Providers** (`/config/providers`).

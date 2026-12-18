@@ -9,9 +9,18 @@ import {
   defaultMarketplaceUrl,
   defaultPublishHost,
   defaultPublishPort,
+  hasExistingConfig,
+  isValidIpv4,
   manualCommands,
+  maskToken,
+  mergeQuickAnswers,
+  normalizeOriginUrl,
+  normalizePublishHost,
   parseDeployEnv,
+  parseSetupArgs,
+  quickStartAnswers,
   renderDeployEnv,
+  resolvePromptValue,
   stubAiSource,
   stubMarker,
   validateOriginUrl,
@@ -141,6 +150,201 @@ describe("setup config", () => {
     expect(
       validateServices({ ...fullAnswers, signInSites: "{}" }),
     ).toHaveLength(1)
+  })
+
+  test("quick start defaults are valid out of the box and preserve saved config on merge", () => {
+    const fresh = quickStartAnswers()
+    expect(fresh.publishHost).toBe("127.0.0.1")
+    expect(fresh.publishPort).toBe(8787)
+    expect(fresh.cookieSecure).toBe(false)
+    expect(validatePublish(fresh)).toHaveLength(0)
+    expect(validateServices(fresh)).toHaveLength(0)
+
+    const altPort = quickStartAnswers(8788)
+    expect(altPort.publishPort).toBe(8788)
+
+    // Re-running --quick with an existing deploy/.env preserves saved values
+    // instead of wiping HTTPS or marketplace settings.
+    const merged = mergeQuickAnswers(fullAnswers, 8799)
+    expect(merged).toEqual(fullAnswers)
+
+    // Partial saved config with https public URL derives cookieSecure=true.
+    const partial = mergeQuickAnswers({
+      publishHost: "10.0.0.5",
+      publicUrl: "https://bot.example.com",
+    })
+    expect(partial.publishHost).toBe("10.0.0.5")
+    expect(partial.cookieSecure).toBe(true)
+
+    expect(hasExistingConfig(parseDeployEnv(""))).toBe(false)
+    expect(hasExistingConfig(parseDeployEnv("PUBLISH_HOST=127.0.0.1\n"))).toBe(
+      true,
+    )
+  })
+
+  test("setup CLI argument parser recognizes --quick, --custom, env, conflicts, and unknown flags", () => {
+    expect(parseSetupArgs([])).toEqual({
+      quick: false,
+      custom: false,
+      help: false,
+      conflict: false,
+      unknown: [],
+    })
+    expect(parseSetupArgs(["--quick"])).toEqual({
+      quick: true,
+      custom: false,
+      help: false,
+      conflict: false,
+      unknown: [],
+    })
+    expect(parseSetupArgs([], { OPEN_BOT_QUICK: "1" })).toEqual({
+      quick: true,
+      custom: false,
+      help: false,
+      conflict: false,
+      unknown: [],
+    })
+    expect(parseSetupArgs(["--custom"], { OPEN_BOT_QUICK: "1" })).toEqual({
+      quick: false,
+      custom: true,
+      help: false,
+      conflict: false,
+      unknown: [],
+    })
+    expect(parseSetupArgs(["-y", "--custom"])).toEqual({
+      quick: true,
+      custom: true,
+      help: false,
+      conflict: true,
+      unknown: [],
+    })
+    expect(parseSetupArgs(["--help", "--wat"])).toEqual({
+      quick: false,
+      custom: false,
+      help: true,
+      conflict: false,
+      unknown: ["--wat"],
+    })
+  })
+
+  test("IPv4 validation, empty port guard, origin normalization, and 0.0.0.0 dashboardUrl", () => {
+    expect(isValidIpv4("127.0.0.1")).toBe(true)
+    expect(isValidIpv4("0.0.0.0")).toBe(true)
+    expect(isValidIpv4("192.168.1.42")).toBe(true)
+    expect(isValidIpv4("localhost")).toBe(false)
+    expect(isValidIpv4("myserver.local")).toBe(false)
+    expect(isValidIpv4("256.0.0.1")).toBe(false)
+    expect(isValidIpv4("01.2.3.4")).toBe(false)
+
+    expect(normalizePublishHost(" localhost ")).toBe("127.0.0.1")
+    expect(
+      validatePublish({
+        publishHost: "localhost",
+        publishPort: 8787,
+        publicUrl: "",
+      }),
+    ).toHaveLength(0)
+    expect(
+      validatePublish({
+        publishHost: "myserver.local",
+        publishPort: 8787,
+        publicUrl: "",
+      }),
+    ).toHaveLength(1)
+
+    expect(
+      parseDeployEnv("PUBLISH_PORT=\n").answers.publishPort,
+    ).toBeUndefined()
+    expect(
+      parseDeployEnv("PUBLISH_PORT=0\n").answers.publishPort,
+    ).toBeUndefined()
+    expect(normalizeOriginUrl("https://bot.example.com/")).toBe(
+      "https://bot.example.com",
+    )
+    expect(
+      parseDeployEnv("OPEN_BOT_PUBLIC_URL=https://bot.example.com/\n").answers
+        .publicUrl,
+    ).toBe("https://bot.example.com")
+
+    expect(
+      dashboardUrl({
+        publishHost: "0.0.0.0",
+        publishPort: 8787,
+        publicUrl: "",
+      }),
+    ).toBe("http://127.0.0.1:8787")
+    expect(maskToken("abc")).toBe("••••")
+    expect(maskToken("abcdef12")).toBe("••••ef12")
+  })
+
+  test("connect tutorial adapts to unstarted, unhealthy, Windows, SSH, HTTPS, and returning users", () => {
+    const base = { publishHost: "127.0.0.1", publishPort: 8787, publicUrl: "" }
+
+    const unstarted = connectTutorialLines(base, null, {
+      started: false,
+      healthy: false,
+    }).join("\n")
+    expect(unstarted).toContain("Next steps once open-bot is running")
+    expect(unstarted).not.toContain("open-bot is ready!")
+
+    const booting = connectTutorialLines(base, null, {
+      started: true,
+      healthy: false,
+    }).join("\n")
+    expect(booting).toContain("open-bot is still starting")
+    expect(booting).not.toContain("open-bot is ready!")
+
+    const returning = connectTutorialLines(base, null, {
+      existingAccount: true,
+    }).join("\n")
+    expect(returning).toContain(
+      "2. Sign in with your existing account (database already initialized).",
+    )
+    expect(returning).not.toContain("Sign in with these credentials:")
+    expect(returning).not.toContain("bootstrap admin")
+
+    const allInterfaces = connectTutorialLines({
+      publishHost: "0.0.0.0",
+      publishPort: 8787,
+      publicUrl: "",
+    }).join("\n")
+    expect(allInterfaces).toContain("Open http://127.0.0.1:8787 in a browser")
+    expect(allInterfaces).toContain("plain HTTP on a non-local address")
+
+    const win = connectTutorialLines(base, null, {
+      platform: "win32",
+      installDir: "C:\\Users\\me\\open-bot",
+      bunInstalledNow: true,
+    }).join("\n")
+    expect(win).toContain('Select-String "bootstrap admin"')
+    expect(win).toContain('Set-Location "C:\\Users\\me\\open-bot"')
+    expect(win).toContain("open a new PowerShell window")
+
+    const ssh = connectTutorialLines(base, "pw", {
+      isSsh: true,
+      installDir: "/home/me/open-bot",
+      bunInstalledNow: true,
+    }).join("\n")
+    expect(ssh).toContain("ssh -L 8787:127.0.0.1:8787")
+    expect(ssh).toContain('cd "/home/me/open-bot" && bun run setup -- --custom')
+    expect(ssh).toContain('export PATH="$HOME/.bun/bin:$PATH"')
+
+    const proxy = connectTutorialLines({
+      publishHost: "127.0.0.1",
+      publishPort: 8787,
+      publicUrl: "https://bot.example.com",
+    }).join("\n")
+    expect(proxy).toContain("Reverse proxy checklist:")
+    expect(proxy).toContain("X-Forwarded-Proto: https")
+    expect(proxy).toContain("WebSockets")
+  })
+
+  test("prompt values keep defaults on Enter and clear on -", () => {
+    expect(resolvePromptValue("", "saved-token")).toBe("saved-token")
+    expect(resolvePromptValue("   ", "saved-token")).toBe("saved-token")
+    expect(resolvePromptValue("-", "saved-token")).toBe("")
+    expect(resolvePromptValue(" - ", "")).toBe("")
+    expect(resolvePromptValue("  new-token  ", "saved-token")).toBe("new-token")
   })
 
   test("compose publish defaults match the wizard", () => {

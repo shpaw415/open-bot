@@ -1,10 +1,19 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import { createServer } from "node:net"
 import { networkInterfaces } from "node:os"
 import { join } from "node:path"
 import {
   bootstrapPasswordFromLog,
+  type ConnectTutorialOptions,
   connectTutorialLines,
   type DeployAnswers,
   dashboardUrl,
@@ -12,10 +21,17 @@ import {
   defaultMarketplaceUrl,
   defaultPublishHost,
   defaultPublishPort,
+  hasExistingConfig,
   manualCommands,
+  maskToken,
+  mergeQuickAnswers,
+  normalizeOriginUrl,
+  normalizePublishHost,
   type ParsedDeployEnv,
   parseDeployEnv,
+  parseSetupArgs,
   renderDeployEnv,
+  resolvePromptValue,
   stubAiSource,
   validatePublish,
   validateServices,
@@ -29,131 +45,196 @@ const envPath = join(root, "deploy/.env")
 // the remainder waits for the next read instead of being dropped. Declared
 // here because top-level `await main()` suspends before later lets run.
 let pending = ""
-// The bootstrap password exists only in the control plane's first startup
-// logs, printed once on an empty database. Poll briefly so a fresh install
-// that is still booting is covered; a re-run finds the old line at once.
-const BOOTSTRAP_LOG_WAIT_MS = 30_000
-const BOOTSTRAP_LOG_POLL_MS = 2_000
+// Wait for the control plane to pass /api/health and emit its first-boot
+// bootstrap password before printing the connect tutorial.
+const STARTUP_WAIT_MS = 60_000
+const STARTUP_POLL_MS = 1_500
 
 await main()
 
 async function main() {
+  const flags = parseSetupArgs(process.argv.slice(2), process.env)
+  if (flags.help) {
+    printUsage()
+    return
+  }
+  if (flags.conflict) {
+    console.error("cannot combine --quick and --custom (choose one)")
+    process.exit(2)
+  }
+  if (flags.unknown.length > 0) {
+    console.error(`unknown argument: ${flags.unknown[0]} (try --help)`)
+    process.exit(2)
+  }
+
   if (existsSync("/.dockerenv") || process.env.OPEN_BOT_IN_DOCKER === "1") {
     console.error("run setup on the host, not inside the open-bot container")
     process.exit(1)
   }
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    console.error("setup needs an interactive terminal")
+  if (!flags.quick && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+    console.error(
+      "setup needs an interactive terminal (or pass --quick / OPEN_BOT_QUICK=1 for local defaults)",
+    )
     process.exit(1)
+  }
+
+  const tutorialBase: ConnectTutorialOptions = {
+    platform: process.platform,
+    isSsh: Boolean(process.env.SSH_CONNECTION || process.env.SSH_TTY),
+    installDir: process.env.OPEN_BOT_INSTALL_DIR || undefined,
+    bunInstalledNow: process.env.OPEN_BOT_BUN_INSTALLED === "1",
   }
 
   console.log(
     [
       "",
       "open-bot setup",
-      "──────────────",
-      "This wizard installs open-bot, the self-hosted AI workstation.",
-      "It asks a few questions, writes deploy/.env, builds the Docker",
-      "images and starts the stack. Five steps:",
-      "",
-      "  1. prerequisites   bun, docker, compose, running daemon",
-      "  2. address         where your browser reaches the dashboard",
-      "  3. services        marketplace, GitHub identity, plugin frames",
-      "  4. review          a plain-language summary, then write deploy/.env",
-      "  5. bring up        install, build, pull, compose up",
-      "",
-      "Re-running is safe: previous answers come back pre-filled and",
-      "hand-edited lines in deploy/.env survive the rewrite.",
+      "--------------",
+      "Self-hosted AI assistant with its own Linux desktop.",
+      "Re-running is safe: saved settings are preserved and hand-edited",
+      "lines in deploy/.env stay intact.",
       "",
     ].join("\n"),
   )
 
-  step(1, "Prerequisites", "checking bun, docker, compose and a running daemon")
-  const missing = await missingTools()
-  if (missing.length > 0) {
-    for (const label of missing) console.log(`  missing ${label}`)
-    console.log(
-      "install the missing tools, start Docker, then re-run bun run setup",
-    )
-    process.exit(1)
+  step(1, 4, "Prerequisites", "checking bun, docker, compose and daemon")
+  if (process.env.OPEN_BOT_PREREQS_OK === "1") {
+    console.log("  ok (verified by installer)")
+  } else {
+    const prereqProblem = await checkPrerequisites()
+    if (prereqProblem) {
+      for (const line of prereqProblem) console.log(`  ${line}`)
+      process.exit(1)
+    }
+    console.log("  ok: bun, docker, compose, daemon")
   }
-  console.log("  bun, docker, compose, daemon ok")
 
   const env = loadDeployEnv()
-  step(
-    2,
-    "Address",
-    "where the dashboard will be reachable — everything else keeps this default",
-  )
-  console.log(
-    "  The host is the address the dashboard is published on. 127.0.0.1 means",
-  )
-  console.log(
-    "  only this computer can open it; a LAN IP or hostname lets others in.",
-  )
-  const hints = ipv4Hosts()
-  if (hints.length > 0)
-    console.log(`  this machine's addresses: ${hints.join(", ")}`)
-  const publish = await collectPublish(env.answers)
-  step(
-    3,
-    "Services",
-    "optional extras — pressing Enter keeps the defaults shown",
-  )
-  const services = await collectServices(publish.publicUrl, env.answers)
-  const answers: DeployAnswers = { ...publish, ...services }
+  const existing = hasExistingConfig(env)
+  const preferredPort = env.answers.publishPort ?? defaultPublishPort
+  const portProbe = existing
+    ? { port: preferredPort, busy: false }
+    : await pickFreeLocalPort(preferredPort)
+  const existingPreview = existing
+    ? mergeQuickAnswers(env.answers, preferredPort)
+    : null
 
-  step(
-    4,
-    "Review",
-    "check the summary below, then the wizard writes deploy/.env",
+  const useQuick = await chooseQuickMode(
+    flags,
+    existing,
+    existingPreview ? dashboardUrl(existingPreview) : null,
+    portProbe.port,
   )
+
+  let answers: DeployAnswers
+  if (useQuick) {
+    answers = mergeQuickAnswers(env.answers, portProbe.port)
+    step(
+      2,
+      4,
+      existing ? "Saved configuration" : "Local quick start",
+      dashboardUrl(answers),
+    )
+    if (!existing && portProbe.busy) {
+      console.log(
+        `  warning: ports ${preferredPort}-${preferredPort + 19} appear busy — attempting ${portProbe.port} anyway`,
+      )
+    } else if (!existing && portProbe.port !== preferredPort) {
+      console.log(
+        `  note: port ${preferredPort} is already in use — using ${portProbe.port} instead`,
+      )
+    }
+    console.log(
+      existing
+        ? "  Keeping your existing deploy/.env settings."
+        : "  Using local loopback defaults (re-run with --custom anytime for HTTPS, marketplace, or GitHub).",
+    )
+  } else {
+    step(2, 4, "Configuration", "address and optional integrations")
+    console.log(
+      "  The host is the IPv4 address the dashboard binds to. 127.0.0.1 keeps it",
+    )
+    console.log(
+      "  local to this computer; 0.0.0.0 or a LAN IP lets other devices reach it.",
+    )
+    const hints = ipv4Hosts()
+    if (hints.length > 0)
+      console.log(`  this machine's IPv4 addresses: ${hints.join(", ")}`)
+    const publish = await collectPublish({
+      ...env.answers,
+      publishPort: env.answers.publishPort ?? portProbe.port,
+    })
+    const services = await collectServices(publish.publicUrl, env.answers)
+    answers = { ...publish, ...services }
+  }
+
+  step(3, 4, "Review & write config", "saving deploy/.env")
   printReview(answers)
-  console.log(
-    "  OpenViking models and chat providers are set in the web UI after startup.",
-  )
-  if (!(await confirm("  Write deploy/.env?", true))) {
-    console.log("aborted; nothing written")
-    return
+  if (!useQuick) {
+    if (!(await confirm("  Write deploy/.env?", true))) {
+      console.log("aborted; nothing written")
+      return
+    }
   }
   mkdirSync(join(root, "deploy"), { recursive: true })
   writeFileSync(envPath, renderDeployEnv(answers, env.others), { mode: 0o600 })
   console.log(`  wrote ${envPath}`)
-  if (!existsSync(aiPath)) {
-    mkdirSync(join(root, "config"), { recursive: true })
-    writeFileSync(aiPath, stubAiSource(), { mode: 0o600 })
-    console.log(`  wrote ${aiPath}`)
-  }
+  ensureStubAiConfig()
 
   step(
-    5,
-    "Bring up",
+    4,
+    4,
+    "Build & start",
     "install dependencies, build images, pull OpenViking, start Compose",
   )
   console.log(
-    "  This runs four commands and can take several minutes (image builds",
+    "  First run downloads base images and builds the Linux desktop (~3-8 min",
   )
   console.log(
-    "  and a container pull). Declining prints them so you can run them later.",
+    "  depending on your connection and CPU). Later runs reuse Docker cache.",
   )
-  const start = await confirm(
-    "  Install, build images, pull OpenViking, and start Compose?",
-    true,
-  )
+  const start =
+    useQuick || (await confirm("  Build images and start open-bot now?", true))
   if (!start) {
-    console.log("\nwhen you are ready, run:")
+    console.log("\nWhen you are ready, run:")
+    if (tutorialBase.installDir) {
+      console.log(
+        process.platform === "win32"
+          ? `  Set-Location "${tutorialBase.installDir}"`
+          : `  cd "${tutorialBase.installDir}"`,
+      )
+    }
     for (const command of manualCommands()) console.log(`  ${command}`)
-    console.log("\nThen connect:")
-    printConnectTutorial(answers)
+    printConnectTutorial(answers, null, {
+      ...tutorialBase,
+      started: false,
+      healthy: false,
+      existingAccount: existing,
+    })
     return
   }
-  const commands: [string, string[]][] = [
-    ["bun", ["install"]],
-    ["bun", ["run", "images"]],
-    ["docker", ["pull", vikingImage]],
-    [
-      "docker",
-      [
+
+  const bootStartedIso = new Date().toISOString()
+  const commands: { label: string; command: string; args: string[] }[] = [
+    {
+      label: "Installing workspace dependencies",
+      command: "bun",
+      args: ["install"],
+    },
+    {
+      label: "Building desktop & sandbox Docker images",
+      command: "bun",
+      args: ["run", "images"],
+    },
+    {
+      label: "Pulling OpenViking memory image",
+      command: "docker",
+      args: ["pull", vikingImage],
+    },
+    {
+      label: "Building & starting control plane",
+      command: "docker",
+      args: [
         "compose",
         "--env-file",
         "deploy/.env",
@@ -163,43 +244,229 @@ async function main() {
         "--build",
         "-d",
       ],
-    ],
+    },
   ]
-  for (const [command, args] of commands) {
-    console.log(`\n> ${command} ${args.join(" ")}`)
-    const code = await runInherit(command, args)
+  for (const [i, item] of commands.entries()) {
+    console.log(`\n  [${i + 1}/${commands.length}] ${item.label}`)
+    console.log(`  > ${item.command} ${item.args.join(" ")}`)
+    const code = await runInherit(item.command, item.args)
     if (code !== 0) {
+      const rerunCmd = tutorialBase.installDir
+        ? process.platform === "win32"
+          ? `Set-Location "${tutorialBase.installDir}"; bun run setup`
+          : `cd "${tutorialBase.installDir}" && bun run setup`
+        : "bun run setup"
       console.log(
-        "\nthe stack did not come up — fix the error above and re-run",
+        "\nThe stack did not come up — fix the error above and re-run:",
       )
-      console.log(
-        "bun run setup (answers are kept) or the failing command alone.",
-      )
+      console.log(`  ${rerunCmd}`)
+      console.log("Your settings in deploy/.env are already saved.")
+      if (tutorialBase.bunInstalledNow) {
+        console.log(
+          process.platform === "win32"
+            ? "Note: open a new PowerShell window first so `bun` is on your PATH."
+            : 'Note: open a new terminal (or run `export PATH="$HOME/.bun/bin:$PATH"`) first so `bun` is on your PATH.',
+        )
+      }
       process.exit(code)
     }
   }
-  console.log("\nthe stack is up — containers run in the background")
+
   console.log(
-    "reading the generated admin password from the first startup logs…",
+    "\n  Containers started — waiting for the dashboard to respond...",
   )
-  printConnectTutorial(answers, await fetchBootstrapPassword())
-}
-
-function step(n: number, title: string, detail: string) {
-  console.log(`\n${n}/5 ${title} — ${detail}`)
-}
-
-async function fetchBootstrapPassword(): Promise<string | null> {
-  const deadline = Date.now() + BOOTSTRAP_LOG_WAIT_MS
-  while (Date.now() < deadline) {
-    const output = await runCapture("docker", ["logs", "open-bot"])
-    if (output) {
-      const password = bootstrapPasswordFromLog(output)
-      if (password) return password
-    }
-    await new Promise((resolve) => setTimeout(resolve, BOOTSTRAP_LOG_POLL_MS))
+  const startup = await waitForStartup(answers, bootStartedIso, existing)
+  if (startup.healthy) {
+    console.log(`  dashboard is responding at ${dashboardUrl(answers)}`)
+  } else {
+    console.log(
+      "  warning: control plane is still starting — give it a few seconds and refresh,",
+    )
+    console.log("  or inspect logs with `docker logs open-bot`.")
   }
-  return null
+  printConnectTutorial(answers, startup.password, {
+    ...tutorialBase,
+    started: true,
+    healthy: startup.healthy,
+    existingAccount: startup.existingAccount,
+  })
+}
+
+function ensureStubAiConfig() {
+  if (existsSync(aiPath)) {
+    const stats = statSync(aiPath)
+    if (stats.isDirectory()) {
+      try {
+        rmdirSync(aiPath)
+        console.log(
+          "  note: removed empty config/ai.ts directory left by an earlier Docker mount",
+        )
+      } catch {
+        console.error(
+          `error: ${aiPath} is a non-empty directory (expected a file). Remove it and re-run setup.`,
+        )
+        process.exit(1)
+      }
+    } else {
+      return
+    }
+  }
+  mkdirSync(join(root, "config"), { recursive: true })
+  writeFileSync(aiPath, stubAiSource(), { mode: 0o600 })
+  console.log(`  wrote ${aiPath}`)
+}
+
+function printUsage() {
+  console.log(
+    [
+      "Usage: bun run setup [-- --quick | --custom]",
+      "",
+      "Options:",
+      "  --quick, -y   Zero-prompt local start (or keep saved deploy/.env) and start Compose",
+      "  --custom      Walk through all address, marketplace, GitHub, and advanced settings",
+      "  -h, --help    Show this help",
+      "",
+      "Environment:",
+      "  OPEN_BOT_QUICK=1   Same as --quick (ignored when --custom is passed)",
+    ].join("\n"),
+  )
+}
+
+function step(n: number, total: number, title: string, detail: string) {
+  console.log(`\n[${n}/${total}] ${title} — ${detail}`)
+}
+
+async function chooseQuickMode(
+  flags: { quick: boolean; custom: boolean },
+  existing: boolean,
+  existingUrl: string | null,
+  freePort: number,
+): Promise<boolean> {
+  if (flags.quick) return true
+  if (flags.custom) return false
+  if (existing) {
+    console.log("\n  Found existing deploy/.env. What would you like to do?")
+    console.log(
+      `    1. Keep saved settings (${existingUrl}) and build/start now (recommended)`,
+    )
+    console.log(
+      "    2. Edit settings (address, HTTPS, marketplace, GitHub, advanced)",
+    )
+  } else {
+    console.log("\n  How would you like to set up open-bot?")
+    console.log(
+      `    1. Local quick start  — http://127.0.0.1:${freePort}, starts immediately (recommended)`,
+    )
+    console.log(
+      "    2. Custom / server    — HTTPS reverse proxy, marketplace, GitHub, advanced options",
+    )
+  }
+  while (true) {
+    const answer = (await readLine("  Choose [1/2] (default 1): "))
+      .trim()
+      .toLowerCase()
+    if (
+      answer === "" ||
+      answer === "1" ||
+      answer === "local" ||
+      answer === "quick" ||
+      answer === "keep"
+    )
+      return true
+    if (
+      answer === "2" ||
+      answer === "custom" ||
+      answer === "server" ||
+      answer === "edit"
+    )
+      return false
+    console.log("  enter 1 or 2")
+  }
+}
+
+async function currentOpenBotPort(): Promise<number | null> {
+  const out = await runCapture("docker", ["port", "open-bot", "8787/tcp"])
+  if (!out) return null
+  const match = out.match(/:(\d+)\s*$/)
+  return match ? Number(match[1]) : null
+}
+
+function canBindPort(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = createServer()
+    server.unref()
+    server.once("error", () => resolve(false))
+    server.listen({ host, port, exclusive: true }, () => {
+      server.close(() => resolve(true))
+    })
+  })
+}
+
+async function pickFreeLocalPort(
+  preferred: number,
+): Promise<{ port: number; busy: boolean }> {
+  const runningPort = await currentOpenBotPort()
+  if (runningPort === preferred) return { port: preferred, busy: false }
+  for (let port = preferred; port < preferred + 20 && port <= 65535; port++) {
+    if (await canBindPort(defaultPublishHost, port)) {
+      return { port, busy: false }
+    }
+  }
+  return { port: preferred, busy: true }
+}
+
+async function waitForStartup(
+  answers: DeployAnswers,
+  bootStartedIso: string,
+  existing: boolean,
+): Promise<{
+  healthy: boolean
+  password: string | null
+  existingAccount: boolean
+}> {
+  const healthHost =
+    answers.publishHost === "0.0.0.0" ? "127.0.0.1" : answers.publishHost
+  const healthUrl = `http://${healthHost}:${answers.publishPort}/api/health`
+  const startedAt = Date.now()
+  const deadline = startedAt + STARTUP_WAIT_MS
+  let healthy = false
+  let password: string | null = null
+
+  while (Date.now() < deadline) {
+    if (!healthy) {
+      try {
+        const res = await fetch(healthUrl, {
+          signal: AbortSignal.timeout(2_500),
+        })
+        if (res.ok) healthy = true
+      } catch {
+        // Still booting
+      }
+    }
+    if (!password) {
+      const freshLogs = await runCapture("docker", [
+        "logs",
+        "--since",
+        bootStartedIso,
+        "open-bot",
+      ])
+      if (freshLogs) password = bootstrapPasswordFromLog(freshLogs)
+      if (!password && !existing) {
+        const allLogs = await runCapture("docker", ["logs", "open-bot"])
+        if (allLogs) password = bootstrapPasswordFromLog(allLogs)
+      }
+    }
+    if (healthy && password) {
+      return { healthy: true, password, existingAccount: false }
+    }
+    // Once healthy, give the log buffer a short window to flush any bootstrap
+    // line; if none arrives, the database already had an admin account.
+    if (healthy && Date.now() - startedAt > 5_000) {
+      return { healthy: true, password: null, existingAccount: true }
+    }
+    await new Promise((resolve) => setTimeout(resolve, STARTUP_POLL_MS))
+  }
+  return { healthy, password, existingAccount: false }
 }
 
 function printReview(answers: DeployAnswers) {
@@ -209,30 +476,14 @@ function printReview(answers: DeployAnswers) {
     [
       "marketplace",
       answers.marketplaceUrl
-        ? `${answers.marketplaceUrl} (token …${answers.marketplaceToken.slice(-4)})`
-        : "off (no plugin catalogue, installs, or paid plugins)",
+        ? `${answers.marketplaceUrl} (token ${maskToken(answers.marketplaceToken)})`
+        : "off (local plugin installs still work)",
     ],
     [
       "github token",
       answers.githubToken
         ? `set (issues go to ${answers.githubRepo})`
-        : "none (desktop agents get no gh/git identity)",
-    ],
-    [
-      "pages origin",
-      answers.pagesOrigin || "none (app-tab frames run sandboxed)",
-    ],
-    [
-      "plugin runtimes",
-      answers.pluginRuntimes === ""
-        ? "none (plugins use built-in providers)"
-        : "set (desktop runtime registry)",
-    ],
-    [
-      "sign-in sites",
-      answers.signInSites === ""
-        ? "none (no private sign-in form adapters)"
-        : "set (reviewed sign-in adapters)",
+        : "none (optional)",
     ],
     [
       "secure cookies",
@@ -241,38 +492,120 @@ function printReview(answers: DeployAnswers) {
         : "off (plain HTTP works)",
     ],
   ]
+  if (answers.pagesOrigin) rows.push(["pages origin", answers.pagesOrigin])
+  if (answers.pluginRuntimes)
+    rows.push(["plugin runtimes", "set (desktop runtime registry)"])
+  if (answers.signInSites)
+    rows.push(["sign-in sites", "set (reviewed sign-in adapters)"])
+
   console.log("  summary")
   for (const [label, value] of rows)
     console.log(`    ${label.padEnd(15)} ${value}`)
+  console.log(
+    "  OpenViking models and chat providers are set in the web UI after startup.",
+  )
 }
 
 function printConnectTutorial(
   answers: DeployAnswers,
   bootstrapPassword?: string | null,
+  options?: ConnectTutorialOptions,
 ) {
-  for (const line of connectTutorialLines(answers, bootstrapPassword))
+  for (const line of connectTutorialLines(answers, bootstrapPassword, options))
     console.log(line)
+}
+
+function runCommandResult(command: string, args: string[]) {
+  return new Promise<{ code: number; stdout: string; stderr: string }>(
+    (resolve) => {
+      const child = spawn(command, args, {
+        cwd: root,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 8_000,
+      })
+      let stdout = ""
+      let stderr = ""
+      child.stdout?.on("data", (chunk) => {
+        stdout += chunk
+      })
+      child.stderr?.on("data", (chunk) => {
+        stderr += chunk
+      })
+      child.on("error", () => resolve({ code: 127, stdout, stderr }))
+      child.on("exit", (code) => resolve({ code: code ?? 1, stdout, stderr }))
+    },
+  )
 }
 
 // Captures stdout+stderr with a hard timeout; null when the command could
 // not run at all (docker missing, no such container yet).
-function runCapture(command: string, args: string[]) {
-  return new Promise<string | null>((resolve) => {
-    const child = spawn(command, args, {
-      cwd: root,
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 8_000,
-    })
-    let out = ""
-    child.stdout?.on("data", (chunk) => {
-      out += chunk
-    })
-    child.stderr?.on("data", (chunk) => {
-      out += chunk
-    })
-    child.on("error", () => resolve(null))
-    child.on("exit", () => resolve(out === "" ? null : out))
-  })
+async function runCapture(command: string, args: string[]) {
+  const res = await runCommandResult(command, args)
+  const combined = `${res.stdout}${res.stderr}`
+  return combined === "" ? null : combined
+}
+
+async function checkPrerequisites(): Promise<string[] | null> {
+  if ((await runCommandResult("bun", ["--version"])).code !== 0) {
+    return ["missing bun — install it from https://bun.sh and re-run."]
+  }
+  if ((await runCommandResult("docker", ["--version"])).code !== 0) {
+    if (process.platform === "darwin") {
+      return [
+        "missing docker — install Docker Desktop: https://docs.docker.com/desktop/setup/install/mac-install/",
+      ]
+    }
+    if (process.platform === "win32") {
+      return [
+        "missing docker — install Docker Desktop (WSL 2): https://docs.docker.com/desktop/setup/install/windows-install/",
+      ]
+    }
+    return [
+      "missing docker — install Docker Engine: https://docs.docker.com/engine/install/",
+    ]
+  }
+  if ((await runCommandResult("docker", ["compose", "version"])).code !== 0) {
+    return [
+      "missing Docker Compose v2 — install the Compose plugin or update Docker Desktop.",
+    ]
+  }
+  const info = await runCommandResult("docker", [
+    "info",
+    "--format",
+    "{{.OSType}}",
+  ])
+  if (info.code !== 0) {
+    const err = `${info.stdout}\n${info.stderr}`
+    if (/permission denied/i.test(err)) {
+      const user = process.env.USER || "$USER"
+      return [
+        "cannot access /var/run/docker.sock (permission denied).",
+        `Run: sudo usermod -aG docker "${user}"`,
+        "Then log out and back in (or run `newgrp docker`) and re-run `bun run setup`.",
+      ]
+    }
+    if (process.platform === "darwin") {
+      return [
+        "Docker daemon is not running — start Docker Desktop (`open -a Docker`), wait until ready, then re-run.",
+      ]
+    }
+    if (process.platform === "win32") {
+      return [
+        "Docker daemon is not running — start Docker Desktop, wait until ready, then re-run.",
+      ]
+    }
+    return [
+      "Docker daemon is not running — start it (e.g. `sudo systemctl start docker`) and re-run.",
+    ]
+  }
+  const osType = info.stdout.trim()
+  if (process.platform === "win32" && osType && osType !== "linux") {
+    return [
+      `Docker Desktop is in '${osType}' container mode, but open-bot requires Linux containers.`,
+      "Right-click the Docker tray icon → 'Switch to Linux containers...', then re-run.",
+    ]
+  }
+  return null
 }
 
 function loadDeployEnv(): ParsedDeployEnv {
@@ -283,30 +616,33 @@ async function collectPublish(
   saved: Partial<DeployAnswers>,
   answered: Partial<DeployAnswers> = {},
 ): Promise<PublishAnswersShape> {
-  const publishHost = await ask(
-    "Host (127.0.0.1 = local trial; a LAN IP or hostname lets others reach it)",
+  const rawHost = await ask(
+    "Host IPv4 (127.0.0.1 = local only; 0.0.0.0 = all interfaces; or a LAN IP)",
     answered.publishHost ?? saved.publishHost ?? defaultPublishHost,
   )
+  const publishHost = normalizePublishHost(rawHost)
+  if (rawHost.trim().toLowerCase() === "localhost") {
+    console.log(
+      "  note: using 127.0.0.1 for localhost (Docker Compose requires an IPv4 address)",
+    )
+  }
   const publishPort = await askInt(
-    "Port (the TCP port published on the host)",
+    "Port (TCP port published on the host)",
     answered.publishPort ?? saved.publishPort ?? defaultPublishPort,
     1,
     65535,
   )
   console.log(
-    "  Public URL is the https origin users open (reverse proxy or domain);",
+    "  Public URL is the https origin users open behind a reverse proxy",
   )
-  console.log(
-    "  leave empty for a local HTTP trial. Written as OPEN_BOT_PUBLIC_URL.",
-  )
-  const publicUrl = await ask(
-    "Public URL",
-    answered.publicUrl ?? saved.publicUrl ?? "",
+  console.log("  (e.g. https://bot.example.com). Leave empty for local HTTP.")
+  const publicUrl = normalizeOriginUrl(
+    await ask("Public URL", answered.publicUrl ?? saved.publicUrl ?? ""),
   )
   const next = { publishHost, publishPort, publicUrl }
   const errors = validatePublish(next)
   if (errors.length === 0) return next
-  for (const error of errors) console.log(`  ${error}`)
+  for (const error of errors) console.log(`  error: ${error}`)
   return collectPublish(saved, { ...answered, ...next })
 }
 
@@ -321,79 +657,93 @@ async function collectServices(
   saved: Partial<DeployAnswers>,
   answered: Partial<DeployAnswers> = {},
 ): Promise<ServiceAnswersShape> {
-  console.log(
-    "  The marketplace serves the plugin catalogue, security reviews, and",
+  let marketplaceUrl = answered.marketplaceUrl ?? saved.marketplaceUrl ?? ""
+  let marketplaceToken =
+    answered.marketplaceToken ?? saved.marketplaceToken ?? ""
+  const hasMarketplace = marketplaceUrl !== "" || marketplaceToken !== ""
+  const configureMarketplace = await confirm(
+    "\n  Connect to a plugin marketplace? (needs an instance token; local installs work without it)",
+    hasMarketplace,
   )
-  console.log(
-    "  paid installs. Without it, plugins only install from local paths.",
-  )
-  console.log(
-    "  Enter keeps the URL shown; type - on both prompts to run without it.",
-  )
-  const marketplaceUrl = await ask(
-    "Marketplace URL (Enter keeps, - disables)",
-    answered.marketplaceUrl ?? saved.marketplaceUrl ?? defaultMarketplaceUrl,
-  )
-  console.log(
-    "  Its instance token (MARKETPLACE_TOKEN on the marketplace deployment)",
-  )
-  console.log("  rides publish relays and download counting. Input is masked.")
-  const marketplaceToken = await askSecret(
-    "Marketplace token (paste yours, or Enter to keep/remove)",
-    answered.marketplaceToken ?? saved.marketplaceToken ?? "",
-  )
-  if (marketplaceUrl !== "" && marketplaceToken !== "") {
-    await checkMarketplace(marketplaceUrl, marketplaceToken)
+  if (configureMarketplace) {
+    marketplaceUrl = normalizeOriginUrl(
+      await ask(
+        "Marketplace URL (Enter keeps, - disables)",
+        marketplaceUrl || defaultMarketplaceUrl,
+      ),
+    )
+    marketplaceToken = await askSecret(
+      "Marketplace token (paste yours, Enter keeps, - clears)",
+      marketplaceToken,
+    )
+    if (marketplaceUrl !== "" && marketplaceToken !== "") {
+      await checkMarketplace(marketplaceUrl, marketplaceToken)
+    }
+  } else {
+    marketplaceUrl = ""
+    marketplaceToken = ""
   }
-  console.log(
-    "  GitHub token gives the desktop agents their gh/git identity; empty skips.",
+
+  let githubToken = answered.githubToken ?? saved.githubToken ?? ""
+  let githubRepo = answered.githubRepo ?? saved.githubRepo ?? defaultGithubRepo
+  const hasGithub =
+    githubToken !== "" ||
+    (githubRepo !== "" && githubRepo !== defaultGithubRepo)
+  const configureGithub = await confirm(
+    "  Configure GitHub token for desktop agents' git/gh identity?",
+    hasGithub,
   )
-  const githubToken = await askSecret(
-    "GitHub token (paste yours, or Enter to keep/remove)",
-    answered.githubToken ?? saved.githubToken ?? "",
+  if (configureGithub) {
+    githubToken = await askSecret(
+      "GitHub token (paste yours, Enter keeps, - clears)",
+      githubToken,
+    )
+    githubRepo = await ask(
+      "GitHub repo plugin issues file to (owner/repo)",
+      githubRepo || defaultGithubRepo,
+    )
+  } else {
+    githubToken = ""
+    githubRepo = defaultGithubRepo
+  }
+
+  let pagesOrigin = answered.pagesOrigin ?? saved.pagesOrigin ?? ""
+  let pluginRuntimes = answered.pluginRuntimes ?? saved.pluginRuntimes ?? ""
+  let signInSites = answered.signInSites ?? saved.signInSites ?? ""
+  const hasAdvanced =
+    pagesOrigin !== "" || pluginRuntimes !== "" || signInSites !== ""
+  const configureAdvanced = await confirm(
+    "  Configure advanced options (Pages origin, plugin runtimes, sign-in adapters)?",
+    hasAdvanced,
   )
-  const githubRepo = await ask(
-    "GitHub repo plugin issues file to (owner/repo)",
-    answered.githubRepo ?? saved.githubRepo ?? defaultGithubRepo,
-  )
-  console.log(
-    "  Pages origin is the https origin serving plugin app-tab frames,",
-  )
-  console.log("  when one exists; usually empty.")
-  const pagesOrigin = await ask(
-    "Pages origin",
-    answered.pagesOrigin ?? saved.pagesOrigin ?? "",
-  )
-  console.log(
-    "  Desktop runtimes let plugin inference providers run local CLI/ACP",
-  )
-  console.log(
-    '  commands — advanced; JSON like {"name":{"protocol":"cli","argv":["/opt/tool"]}}.',
-  )
-  const pluginRuntimes = await ask(
-    "Plugin runtimes (Enter skips)",
-    answered.pluginRuntimes ?? saved.pluginRuntimes ?? "",
-  )
-  console.log(
-    "  Sign-in sites are reviewed HTML form adapters letting the agent read",
-  )
-  console.log(
-    "  figures from a private account — advanced; a JSON array, usually empty.",
-  )
-  const signInSites = await ask(
-    "Sign-in sites (Enter skips)",
-    answered.signInSites ?? saved.signInSites ?? "",
-  )
+  if (configureAdvanced) {
+    console.log(
+      "  Pages origin is an optional https origin serving plugin app-tab frames.",
+    )
+    pagesOrigin = normalizeOriginUrl(await ask("Pages origin", pagesOrigin))
+    console.log(
+      '  Desktop runtimes: JSON like {"name":{"protocol":"cli","argv":["/opt/tool"]}}.',
+    )
+    pluginRuntimes = await ask("Plugin runtimes (Enter skips)", pluginRuntimes)
+    console.log("  Sign-in sites: JSON array of reviewed HTML form adapters.")
+    signInSites = await ask("Sign-in sites (Enter skips)", signInSites)
+  } else {
+    pagesOrigin = ""
+    pluginRuntimes = ""
+    signInSites = ""
+  }
+
   const secureDefault = publicUrl.startsWith("https://")
   console.log(
     secureDefault
       ? "  Secure-only session cookies suit an https public URL."
-      : "  Plain HTTP origins need cookies without the Secure flag or no login sticks.",
+      : "  Plain HTTP origins need Secure-only cookies off or logins will not stick.",
   )
   const cookieSecure = await confirm(
-    `  Secure-only session cookies`,
+    "  Secure-only session cookies?",
     secureDefault,
   )
+
   const next = {
     marketplaceUrl,
     marketplaceToken,
@@ -406,7 +756,7 @@ async function collectServices(
   }
   const errors = validateServices(next)
   if (errors.length === 0) return next
-  for (const error of errors) console.log(`  ${error}`)
+  for (const error of errors) console.log(`  error: ${error}`)
   return collectServices(publicUrl, saved, { ...answered, ...next })
 }
 
@@ -438,30 +788,8 @@ async function checkMarketplace(url: string, token: string) {
   if (response.ok) console.log("  marketplace answered ok")
   else
     console.log(
-      `  marketplace answered HTTP ${response.status} — check the URL and token, continuing anyway`,
+      `  warning: marketplace answered HTTP ${response.status} — check the URL and token, continuing anyway`,
     )
-}
-
-async function missingTools() {
-  const checks: [string, string, string[]][] = [
-    ["bun", "bun", ["--version"]],
-    ["docker", "docker", ["--version"]],
-    ["compose", "docker", ["compose", "version"]],
-    ["daemon", "docker", ["info"]],
-  ]
-  const missing: string[] = []
-  for (const [label, command, args] of checks) {
-    if (!(await runOk(command, args))) missing.push(label)
-  }
-  return missing
-}
-
-function runOk(command: string, args: string[]) {
-  return new Promise<boolean>((resolve) => {
-    const child = spawn(command, args, { stdio: "ignore" })
-    child.on("error", () => resolve(false))
-    child.on("exit", (code) => resolve(code === 0))
-  })
 }
 
 function runInherit(command: string, args: string[]) {
@@ -490,26 +818,22 @@ function readText(path: string) {
   }
 }
 
-// "-" clears a saved or default value to empty (the marketplace URL and
-// token pair is the one that needs it: Enter keeps, - turns it off).
+// "-" clears a saved or default value to empty (both plain and secret prompts,
+// so the marketplace URL/token pair and saved tokens can be turned off cleanly).
 async function ask(label: string, current: string) {
   const shown = current === "" ? "" : ` [${current}]`
-  const answer = (await readLine(`  ${label}${shown}: `)).trim()
-  if (answer === "-") return ""
-  return answer === "" ? current : answer
+  return resolvePromptValue(await readLine(`  ${label}${shown}: `), current)
 }
 
 // Secret input: keystrokes echo as *, the stored value never reprints. The
 // shown default is the saved token's tail so re-running setup can keep it
-// without exposing it.
+// without exposing it; "-" clears a saved value to empty.
 async function askSecret(label: string, current: string) {
   const shown = current === "" ? " [empty]" : ` […${maskToken(current)}]`
-  const answer = await readLineHidden(`  ${label}${shown}: `)
-  return answer === "" ? current : answer.trim()
-}
-
-function maskToken(value: string) {
-  return value.length <= 4 ? "••••" : `••••${value.slice(-4)}`
+  return resolvePromptValue(
+    await readLineHidden(`  ${label}${shown}: `),
+    current,
+  )
 }
 
 async function askInt(
@@ -550,17 +874,24 @@ function readLineRaw(prompt: string, hidden: boolean) {
     const stdin = process.stdin
     const stdout = process.stdout
     stdout.write(prompt)
-    stdin.setRawMode(true)
+    const rawCapable = typeof stdin.setRawMode === "function"
+    if (rawCapable) stdin.setRawMode(true)
     stdin.resume()
     stdin.setEncoding("utf8")
     let value = ""
     const cleanup = () => {
       stdin.off("data", onData)
-      stdin.setRawMode(false)
+      stdin.off("end", onEnd)
+      if (rawCapable) stdin.setRawMode(false)
       stdin.pause()
     }
+    const onEnd = () => {
+      cleanup()
+      stdout.write("\n")
+      process.exit(130)
+    }
     const onData = (text: string) => {
-      if (text.includes("\u0003")) {
+      if (text.includes("\u0003") || text.includes("\u0004")) {
         cleanup()
         stdout.write("\n")
         process.exit(130)
@@ -568,7 +899,23 @@ function readLineRaw(prompt: string, hidden: boolean) {
       let rest = pending + text
       pending = ""
       while (rest.length > 0) {
-        if (rest.startsWith("\u001b")) return
+        // Strip ANSI CSI / bracketed-paste escape sequences without dropping
+        // the pasted characters that follow them.
+        if (rest.startsWith("\u001b")) {
+          const afterEsc = rest.slice(1)
+          const csi = /^\[[0-9;?]*[ -/]*[@-~]/.exec(afterEsc)
+          if (csi) {
+            rest = afterEsc.slice(csi[0].length)
+            continue
+          }
+          const ss3 = /^O./.exec(afterEsc)
+          if (ss3) {
+            rest = afterEsc.slice(ss3[0].length)
+            continue
+          }
+          rest = afterEsc
+          continue
+        }
         let newlineLength = 0
         if (rest.startsWith("\r\n")) newlineLength = 2
         else if (rest.startsWith("\n") || rest.startsWith("\r"))
@@ -582,7 +929,7 @@ function readLineRaw(prompt: string, hidden: boolean) {
         }
         if (rest.startsWith("\u007f") || rest.startsWith("\b")) {
           if (value.length > 0) {
-            value = value.slice(0, -1)
+            value = [...value].slice(0, -1).join("")
             stdout.write("\b \b")
           }
           rest = rest.slice(1)
@@ -599,6 +946,7 @@ function readLineRaw(prompt: string, hidden: boolean) {
       }
     }
     stdin.on("data", onData)
+    stdin.once("end", onEnd)
     // A line left over from the previous read must answer this prompt even
     // when no new bytes ever arrive (all input was already delivered).
     if (pending !== "") onData("")

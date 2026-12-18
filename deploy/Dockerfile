@@ -3,7 +3,13 @@ FROM oven/bun:1.4
 COPY --from=cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar gzip \
-    && curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-28.3.3.tgz \
+    && arch=$(dpkg --print-architecture) \
+    && case "$arch" in \
+         amd64) docker_arch=x86_64 ;; \
+         arm64) docker_arch=aarch64 ;; \
+         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://download.docker.com/linux/static/stable/${docker_arch}/docker-28.3.3.tgz" \
       | tar -xz -C /usr/local/bin --strip-components=1 docker/docker \
     && rm -rf /var/lib/apt/lists/*
 

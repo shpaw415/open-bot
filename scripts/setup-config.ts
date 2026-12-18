@@ -1,9 +1,131 @@
-export const defaultPublishHost = "100.96.0.3"
+export const defaultPublishHost = "127.0.0.1"
 export const defaultPublishPort = 8787
 export const defaultMarketplaceUrl = "https://market.open-bot.app"
 export const defaultGithubRepo = "shpaw415/open-bot"
 export const stubMarker = "replace config/ai.ts with your provider"
 export const vikingImage = "ghcr.io/volcengine/openviking:latest"
+
+export type SetupCliFlags = {
+  quick: boolean
+  custom: boolean
+  help: boolean
+  conflict: boolean
+  unknown: string[]
+}
+
+export function parseSetupArgs(
+  argv: string[],
+  env: Record<string, string | undefined> = {},
+): SetupCliFlags {
+  const flags: SetupCliFlags = {
+    quick: false,
+    custom: false,
+    help: false,
+    conflict: false,
+    unknown: [],
+  }
+  let explicitQuick = false
+  for (const arg of argv) {
+    if (arg === "--quick" || arg === "--yes" || arg === "-y") {
+      flags.quick = true
+      explicitQuick = true
+    } else if (arg === "--custom") {
+      flags.custom = true
+    } else if (arg === "-h" || arg === "--help") {
+      flags.help = true
+    } else {
+      flags.unknown.push(arg)
+    }
+  }
+  if (explicitQuick && flags.custom) {
+    flags.conflict = true
+  } else if (!flags.custom && env.OPEN_BOT_QUICK === "1") {
+    flags.quick = true
+  }
+  return flags
+}
+
+export function quickStartAnswers(port = defaultPublishPort): DeployAnswers {
+  return {
+    publishHost: defaultPublishHost,
+    publishPort: port,
+    publicUrl: "",
+    marketplaceUrl: "",
+    marketplaceToken: "",
+    githubToken: "",
+    githubRepo: defaultGithubRepo,
+    pagesOrigin: "",
+    pluginRuntimes: "",
+    signInSites: "",
+    cookieSecure: false,
+  }
+}
+
+export function mergeQuickAnswers(
+  saved: Partial<DeployAnswers>,
+  port = defaultPublishPort,
+): DeployAnswers {
+  const base = quickStartAnswers(port)
+  const publicUrl = normalizeOriginUrl(saved.publicUrl ?? base.publicUrl)
+  return {
+    publishHost: normalizePublishHost(saved.publishHost ?? base.publishHost),
+    publishPort: saved.publishPort ?? base.publishPort,
+    publicUrl,
+    marketplaceUrl: normalizeOriginUrl(
+      saved.marketplaceUrl ?? base.marketplaceUrl,
+    ),
+    marketplaceToken: saved.marketplaceToken ?? base.marketplaceToken,
+    githubToken: saved.githubToken ?? base.githubToken,
+    githubRepo: saved.githubRepo ?? base.githubRepo,
+    pagesOrigin: normalizeOriginUrl(saved.pagesOrigin ?? base.pagesOrigin),
+    pluginRuntimes: saved.pluginRuntimes ?? base.pluginRuntimes,
+    signInSites: saved.signInSites ?? base.signInSites,
+    cookieSecure: saved.cookieSecure ?? publicUrl.startsWith("https://"),
+  }
+}
+
+export function hasExistingConfig(parsed: ParsedDeployEnv): boolean {
+  return Object.keys(parsed.answers).length > 0
+}
+
+export function normalizePublishHost(host: string): string {
+  const trimmed = host.trim()
+  return trimmed.toLowerCase() === "localhost" ? "127.0.0.1" : trimmed
+}
+
+export function isValidIpv4(host: string): boolean {
+  const parts = host.split(".")
+  if (parts.length !== 4) return false
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false
+    if (part.length > 1 && part.startsWith("0")) return false
+    const n = Number(part)
+    if (n < 0 || n > 255) return false
+  }
+  return true
+}
+
+// Strips trailing slash on valid origin URLs (browsers append `/` when
+// copying from the address bar) while leaving paths/queries intact so
+// validateOriginUrl still catches them.
+export function normalizeOriginUrl(url: string): string {
+  const trimmed = url.trim()
+  if (trimmed === "") return ""
+  try {
+    const parsed = new URL(trimmed)
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.pathname === "/" &&
+      parsed.search === "" &&
+      parsed.hash === ""
+    ) {
+      return parsed.origin
+    }
+  } catch {
+    // Let validateOriginUrl report the error.
+  }
+  return trimmed
+}
 
 export type PublishAnswers = {
   publishHost: string
@@ -71,15 +193,18 @@ export function parseDeployEnv(source: string): ParsedDeployEnv {
     if (eq === -1) continue
     seen.set(trimmed.slice(0, eq), trimmed.slice(eq + 1))
   }
-  const port = Number(seen.get("PUBLISH_PORT"))
+  const rawPort = seen.get("PUBLISH_PORT")
+  const port = rawPort && rawPort.trim() !== "" ? Number(rawPort) : Number.NaN
   const answers: Partial<DeployAnswers> = {}
   const publishHost = seen.get("PUBLISH_HOST")
-  if (publishHost) answers.publishHost = publishHost
-  if (Number.isInteger(port)) answers.publishPort = port
+  if (publishHost) answers.publishHost = normalizePublishHost(publishHost)
+  if (Number.isInteger(port) && port >= 1 && port <= 65535)
+    answers.publishPort = port
   const publicUrl = seen.get("OPEN_BOT_PUBLIC_URL")
-  if (publicUrl !== undefined) answers.publicUrl = publicUrl
+  if (publicUrl !== undefined) answers.publicUrl = normalizeOriginUrl(publicUrl)
   const marketplaceUrl = seen.get("OPEN_BOT_MARKETPLACE_URL")
-  if (marketplaceUrl !== undefined) answers.marketplaceUrl = marketplaceUrl
+  if (marketplaceUrl !== undefined)
+    answers.marketplaceUrl = normalizeOriginUrl(marketplaceUrl)
   const marketplaceToken = seen.get("OPEN_BOT_MARKETPLACE_TOKEN")
   if (marketplaceToken !== undefined)
     answers.marketplaceToken = marketplaceToken
@@ -88,7 +213,8 @@ export function parseDeployEnv(source: string): ParsedDeployEnv {
   const githubRepo = seen.get("OPEN_BOT_GITHUB_REPO")
   if (githubRepo !== undefined) answers.githubRepo = githubRepo
   const pagesOrigin = seen.get("OPEN_BOT_PAGES_ORIGIN")
-  if (pagesOrigin !== undefined) answers.pagesOrigin = pagesOrigin
+  if (pagesOrigin !== undefined)
+    answers.pagesOrigin = normalizeOriginUrl(pagesOrigin)
   const pluginRuntimes = seen.get("OPEN_BOT_PLUGIN_RUNTIMES")
   if (pluginRuntimes !== undefined) answers.pluginRuntimes = pluginRuntimes
   const signInSites = seen.get("OPEN_BOT_SIGN_IN_SITES")
@@ -106,8 +232,15 @@ export function renderDeployEnv(
   answers: DeployAnswers,
   others: [string, string][] = [],
 ): string {
-  const lines = ANSWER_ORDER.map((key) => `${ENV_KEYS[key]}=${answers[key]}`)
-  lines.push(`COOKIE_SECURE=${answers.cookieSecure ? "1" : "0"}`)
+  const normalized: DeployAnswers = {
+    ...answers,
+    publishHost: normalizePublishHost(answers.publishHost),
+    publicUrl: normalizeOriginUrl(answers.publicUrl),
+    marketplaceUrl: normalizeOriginUrl(answers.marketplaceUrl),
+    pagesOrigin: normalizeOriginUrl(answers.pagesOrigin),
+  }
+  const lines = ANSWER_ORDER.map((key) => `${ENV_KEYS[key]}=${normalized[key]}`)
+  lines.push(`COOKIE_SECURE=${normalized.cookieSecure ? "1" : "0"}`)
   const owned = new Set(Object.values(ENV_KEYS))
   for (const [key, value] of others)
     if (!owned.has(key)) lines.push(`${key}=${value}`)
@@ -139,8 +272,11 @@ export function validatePublicUrl(url: string) {
 
 export function validatePublish(input: PublishAnswers) {
   const errors: string[] = []
-  if (!input.publishHost || /[\s:]/.test(input.publishHost)) {
-    errors.push("publish host must be an IPv4 address or hostname")
+  const host = normalizePublishHost(input.publishHost)
+  if (!isValidIpv4(host)) {
+    errors.push(
+      "publish host must be an IPv4 address (e.g. 127.0.0.1, 0.0.0.0, or a LAN IP — Docker Compose does not accept hostnames)",
+    )
   }
   if (
     !Number.isInteger(input.publishPort) ||
@@ -204,6 +340,16 @@ export function validateServices(input: ServiceAnswers) {
   return errors
 }
 
+export function resolvePromptValue(raw: string, current: string): string {
+  const answer = raw.trim()
+  if (answer === "-") return ""
+  return answer === "" ? current : answer
+}
+
+export function maskToken(value: string): string {
+  return value.length <= 4 ? "••••" : `••••${value.slice(-4)}`
+}
+
 export function stubAiSource() {
   return `import { defineAi } from "../packages/ai/src/index.ts"
 
@@ -236,15 +382,18 @@ export function manualCommands() {
 }
 
 // The URL users open: the public https origin when one exists, else the
-// host:port the compose file publishes.
+// host:port the compose file publishes (mapping 0.0.0.0 to 127.0.0.1 so the
+// printed URL works in Windows and macOS browsers).
 export function dashboardUrl(answers: {
   publishHost: string
   publishPort: number
   publicUrl: string
 }): string {
-  return (
-    answers.publicUrl || `http://${answers.publishHost}:${answers.publishPort}`
-  )
+  const publicUrl = normalizeOriginUrl(answers.publicUrl)
+  if (publicUrl) return publicUrl
+  const host =
+    answers.publishHost === "0.0.0.0" ? "127.0.0.1" : answers.publishHost
+  return `http://${host}:${answers.publishPort}`
 }
 
 // The control plane prints this line once, on the first boot of an empty
@@ -254,6 +403,16 @@ export function dashboardUrl(answers: {
 export function bootstrapPasswordFromLog(text: string): string | null {
   const match = text.match(/open-bot bootstrap admin \S+ password: (\S+)/)
   return match?.[1] ?? null
+}
+
+export type ConnectTutorialOptions = {
+  started?: boolean
+  healthy?: boolean
+  existingAccount?: boolean
+  platform?: NodeJS.Platform
+  isSsh?: boolean
+  installDir?: string
+  bunInstalledNow?: boolean
 }
 
 // The post-install tutorial: how to reach the dashboard and which
@@ -270,59 +429,140 @@ export function connectTutorialLines(
     publicUrl: string
   },
   bootstrapPassword?: string | null,
+  options: ConnectTutorialOptions = {},
 ): string[] {
+  const started = options.started ?? true
+  const healthy = options.healthy ?? true
+  const existingAccount = options.existingAccount ?? false
+  const isWin = options.platform === "win32"
+  const logLookupCmd = isWin
+    ? 'docker logs open-bot 2>&1 | Select-String "bootstrap admin"'
+    : 'docker logs open-bot 2>&1 | grep "bootstrap admin"'
   const url = dashboardUrl(answers)
-  const credentials = bootstrapPassword
-    ? [
-        "      email:    admin@localhost",
-        `      password: ${bootstrapPassword}`,
-        "",
-        "    (Generated on first start and read from the server's logs. If you",
-        "     already chose a password on an earlier install, use yours instead.)",
-        '    (Lost it? docker logs open-bot 2>&1 | grep "bootstrap admin")',
-      ]
-    : [
-        "      email:    admin@localhost",
-        "      password: generated on first start — read it from the logs:",
-        "",
-        '        docker logs open-bot 2>&1 | grep "bootstrap admin"',
-        "",
-        "    The line looks like:",
-        "      open-bot bootstrap admin admin@localhost password: <random>",
-        "    (If the log is empty, the stack is still starting — try again",
-        "     after the first boot finishes. If you already chose a password",
-        "     on an earlier install, use yours instead.)",
-      ]
+  const localBindHost =
+    answers.publishHost === "0.0.0.0" ? "127.0.0.1" : answers.publishHost
+
+  const heading = !started
+    ? "Next steps once open-bot is running"
+    : !healthy
+      ? "open-bot is still starting"
+      : "open-bot is ready!"
+
+  let step2Lines: string[]
+  if (bootstrapPassword) {
+    step2Lines = [
+      "  2. Sign in with these credentials:",
+      "",
+      "      email:    admin@localhost",
+      `      password: ${bootstrapPassword}`,
+      "",
+      "    (Generated on first start and read from the server's logs. If you",
+      "     already chose a password on an earlier install, use yours instead.)",
+      `    (Lost it? ${logLookupCmd})`,
+    ]
+  } else if (existingAccount) {
+    step2Lines = [
+      "  2. Sign in with your existing account (database already initialized).",
+    ]
+  } else {
+    step2Lines = [
+      "  2. Sign in with these credentials:",
+      "",
+      "      email:    admin@localhost",
+      "      password: generated on first start — read it from the logs:",
+      "",
+      `        ${logLookupCmd}`,
+      "",
+      "    The line looks like:",
+      "      open-bot bootstrap admin admin@localhost password: <random>",
+      "    (If the log is empty, the stack is still starting — try again",
+      "     after the first boot finishes. If you already chose a password",
+      "     on an earlier install, use yours instead.)",
+    ]
+  }
+
   const lines = [
     "",
-    "──────────────────────────────────────────────────────────",
-    " Connect to your dashboard",
-    "──────────────────────────────────────────────────────────",
+    "==========================================================",
+    `  ${heading}`,
+    "==========================================================",
     "",
-    ` 1. Open ${url} in a browser.`,
+    `  1. Open ${url} in a browser.`,
     "",
-    " 2. Sign in with these credentials:",
-    "",
-    ...credentials,
-    "",
-    " 3. The first sign-in asks you to choose a new password — do it.",
-    "",
-    " 4. Finish configuring in the dashboard:",
-    "      • Config → Memory: pick the embedding and vision models",
-    "        for OpenViking.",
-    "      • Config → Providers: connect a chat provider, then pick",
-    "        a model in a thread.",
-    '      • Try the desktop: "Open the Bun website in your browser',
-    '        and send me a screenshot."',
+    ...step2Lines,
   ]
+
+  let stepNum = 3
+  if (!existingAccount) {
+    lines.push(
+      "",
+      `  ${stepNum}. The first sign-in asks you to choose a new password — do it.`,
+    )
+    stepNum += 1
+  }
+
+  lines.push(
+    "",
+    `  ${stepNum}. Finish configuring in the dashboard:`,
+    "       • Config → Memory: pick the embedding and vision models",
+    "         for OpenViking.",
+    "       • Config → Providers: connect a chat provider, then pick",
+    "         a model in a thread.",
+    '       • Try the desktop: "Open the Bun website in your browser',
+    '         and send me a screenshot."',
+  )
+
+  if (url.startsWith("https://")) {
+    lines.push(
+      "",
+      "  Reverse proxy checklist:",
+      `    • Forward ${url} to the published port (${localBindHost}:${answers.publishPort})`,
+      "    • Preserve the Host header, set X-Forwarded-Proto: https, and enable WebSockets.",
+    )
+  }
+
+  const isLoopback =
+    answers.publicUrl === "" &&
+    /^(127\.|localhost$|::1$)/.test(answers.publishHost)
+  if (options.isSsh && isLoopback) {
+    lines.push(
+      "",
+      "  Remote SSH session detected — forward the port from your local machine:",
+      `    ssh -L ${answers.publishPort}:127.0.0.1:${answers.publishPort} <user>@<host>`,
+      `  Then open http://127.0.0.1:${answers.publishPort} locally (or re-run with --custom for HTTPS).`,
+    )
+  }
+
   const plainHttpOffHost =
     answers.publicUrl === "" &&
     !/^(127\.|localhost$|::1$)/.test(answers.publishHost)
-  if (plainHttpOffHost)
+  if (plainHttpOffHost) {
     lines.push(
       "",
-      " note: this dashboard is plain HTTP on a non-local address — keep it",
-      " on a trusted network, or rerun setup with an https public URL.",
+      "  note: this dashboard is plain HTTP on a non-local address — keep it",
+      "  on a trusted network, or rerun setup with an https public URL.",
     )
+  }
+
+  const customCmd = options.installDir
+    ? isWin
+      ? `Set-Location "${options.installDir}"; bun run setup -- --custom`
+      : `cd "${options.installDir}" && bun run setup -- --custom`
+    : "bun run setup -- --custom"
+  lines.push(
+    "",
+    `  Tip: re-run \`${customCmd}\` anytime to add HTTPS,`,
+    "  the plugin marketplace, GitHub identity, or advanced options.",
+  )
+
+  if (options.bunInstalledNow) {
+    lines.push(
+      "",
+      isWin
+        ? "  note: Bun was installed during this run — open a new PowerShell window before running `bun` commands manually."
+        : '  note: Bun was installed during this run — open a new terminal (or run `export PATH="$HOME/.bun/bin:$PATH"`) before running `bun` manually.',
+    )
+  }
+
   return lines
 }

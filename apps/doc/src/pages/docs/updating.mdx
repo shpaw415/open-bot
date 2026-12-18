@@ -9,13 +9,14 @@ import { DocsShell } from "../../components/DocsShell";
 bun run update
 ```
 
-This rebuilds the desktop images, recreates the control container, and restarts running desktops. **Volumes are kept** — browser logins and extra installed packages survive.
+Works on Linux, macOS, and Windows (PowerShell). It rebuilds the desktop images, recreates the control container, waits for `/api/health`, and restarts idle desktops. **Volumes are kept** — browser logins and extra installed packages survive.
 
 ## Flags
 
 | Flag | Effect |
 | --- | --- |
 | `--pull-viking` | Also `docker pull` the OpenViking image before restarting. |
+| `--force` | Also restart busy desktops (skipped by default). |
 | `--dev` | Accepted for compatibility; product reports are always on now (see [Product reports](/docs/product-reports)). |
 
 ## What persists across updates
@@ -29,10 +30,12 @@ This rebuilds the desktop images, recreates the control container, and restarts 
 Seed content (skills, CLIs, AGENTS.md) is baked into the image and copied into desktops at start. After pulling changes to open-bot:
 
 ```sh
-bun run images && bun run update
+git pull --ff-only
+bun install
+bun run update
 ```
 
-Existing desktops only see new seed skills, CLIs, and AGENTS.md changes after this.
+Existing desktops pick up new seed skills, CLIs, and AGENTS.md changes once restarted. On v0.1.0+, admins can also apply GitHub releases directly from **Admin → Updates**.
 
 <Callout type="note">
 Manifest or DB changes (plugins, voice, media vault...) need `bun run db:generate` for new tables, then the image rebuild + restart above.

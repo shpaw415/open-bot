@@ -9,16 +9,21 @@ Every knob in one place.
 
 ## deploy/.env
 
-Written by the setup wizard (only the first two):
+Written by the setup wizard (`bun run setup`):
 
 | Var | Default | Meaning |
 | --- | --- | --- |
-| `PUBLISH_HOST` | `100.96.0.3` | Published bind address |
+| `PUBLISH_HOST` | `127.0.0.1` | Published bind IPv4 address |
 | `PUBLISH_PORT` | `8787` | Published port |
+| `OPEN_BOT_PUBLIC_URL` | — | Public HTTPS origin behind a reverse proxy |
 | `OPEN_BOT_MARKETPLACE_URL` | — | Marketplace base URL |
 | `OPEN_BOT_MARKETPLACE_TOKEN` | — | Instance marketplace write token fallback |
 | `OPEN_BOT_GITHUB_TOKEN` | — | Agent GitHub identity injected into desktops |
 | `OPEN_BOT_GITHUB_REPO` | `shpaw415/open-bot` | Repo that receives open-bot product-report issues (`ob-improve`) |
+| `OPEN_BOT_PAGES_ORIGIN` | — | Optional HTTPS origin serving plugin app-tab frames |
+| `OPEN_BOT_PLUGIN_RUNTIMES` | — | JSON map of plugin desktop CLI/ACP runtimes |
+| `OPEN_BOT_SIGN_IN_SITES` | — | JSON array of reviewed sign-in form adapters |
+| `COOKIE_SECURE` | `0` (local HTTP) / `1` (HTTPS) | Marks session cookies `Secure` |
 | `DATA_DIR` | `/data` | sqlite + media vault volume |
 | `OPEN_BOT_AI_CONFIG` | `/app/config/ai.ts` | AI config bind mount (read-only) |
 

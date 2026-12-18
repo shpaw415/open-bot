@@ -10,11 +10,15 @@ open-bot is a self-hosted AI assistant with its own Linux desktop. Ask it to
 use a website, work with files or run a task on a schedule. Watch its screen
 from your browser, take over when you need to, then hand it back.
 
-[Quick start](#quick-start) · [Plugins](#plugins) · [Documentation](https://docs.open-bot.app) · [Marketplace](https://market.open-bot.app)
+[Quick start](#quick-start) · [Why open-bot?](#why-open-bot) · [Plugins](#plugins) · [Documentation](https://docs.open-bot.app) · [Marketplace](https://market.open-bot.app)
 
 </div>
 
 ## From a conversation to a weekly report
+
+<p align="center">
+  <img src="assets/demos/workflow-loop.svg" alt="Three-step loop: ask in chat, save the corrected rule as a reusable skill, and wake the desktop on a schedule" width="900">
+</p>
 
 Put two dated price lists in `~/workspace/supplier-lists/` on the bot's desktop and ask:
 
@@ -41,7 +45,201 @@ runs them, even when your browser is closed. Open the job's thread from
   <img src="assets/screenshots/desktop.webp" alt="Linux desktop with a browser and terminal, alongside the mobile app launcher and a plugin dashboard" width="900">
 </p>
 
+## Quick start
+
+Run the quick installer on your **Docker host** (`amd64` or `arm64`, 2+ CPU
+cores, 4+ GB RAM recommended, ~6–8 GB free disk for the first image build).
+You'll need Git and a running Docker daemon with Compose v2 (Docker Engine on
+Linux, or Docker Desktop with Linux containers on macOS and Windows); the
+installer checks for [Bun](https://bun.sh) and installs it automatically if
+missing, clones `open-bot` into `~/open-bot`, and launches the setup wizard.
+
+**Linux / macOS:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.ps1 | iex
+```
+
+Prefer to clone and run manually?
+
+```sh
+git clone https://github.com/shpaw415/open-bot.git
+cd open-bot
+bun run setup
+```
+
+- **Local quick start (default):** press Enter once to accept
+  `http://127.0.0.1:8787` (or the next free local port if `8787` is taken) and
+  start immediately — no extra prompts. The wizard builds the images (~3–8
+  minutes on first run), waits for the dashboard to respond, and prints your
+  generated `admin@localhost` password.
+- **Custom / HTTPS server:** choose option `2` (or re-run
+  `bun run setup -- --custom` anytime) to set a reverse-proxy **Public URL**
+  (e.g. `https://bot.example.com`, which enables Secure-only cookies
+  automatically), connect a plugin marketplace, add a GitHub token, or edit
+  advanced options. For HTTPS behind a reverse proxy, forward to
+  `http://127.0.0.1:8787`, preserve `Host`, set `X-Forwarded-Proto: https`, and
+  enable WebSockets.
+
+<details>
+<summary><strong>Zero-prompt install, installer flags, wizard settings, and manual startup</strong></summary>
+
+Inspect [scripts/install.sh](scripts/install.sh) or
+[scripts/install.ps1](scripts/install.ps1) before running. For a completely
+zero-prompt local install:
+
+```sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.sh | OPEN_BOT_QUICK=1 bash
+```
+
+```powershell
+# Windows (PowerShell)
+$env:OPEN_BOT_QUICK="1"; irm https://raw.githubusercontent.com/shpaw415/open-bot/main/scripts/install.ps1 | iex
+```
+
+Supported environment variables (and direct script flags):
+
+- `OPEN_BOT_DIR` (`--dir` / `-Dir`): custom install folder (default `~/open-bot`)
+- `OPEN_BOT_QUICK=1` (`--quick` / `-Quick`): zero-prompt local start (also honored by `bun run setup`)
+- `OPEN_BOT_NO_SETUP=1` (`--no-setup` / `-NoSetup`): clone and check prerequisites only
+- `OPEN_BOT_NO_BUN_INSTALL=1` (`--no-bun-install` / `-NoBunInstall`): fail instead of installing Bun
+
+In **Custom** mode (`bun run setup -- --custom`), the wizard walks through
+every setting `deploy/compose.yml` consumes with opt-in sections:
+
+- **Address:** publish IPv4 address (default `127.0.0.1`; `0.0.0.0` or a LAN
+  IP for remote access), port (`8787`), and optional `OPEN_BOT_PUBLIC_URL`
+  (the HTTPS origin users open).
+- **Marketplace (opt-in):** URL and instance token for the plugin catalogue,
+  security reviews, and paid installs (local plugin installs work without it).
+- **GitHub (opt-in):** token for desktop agents' `gh`/`git` identity, and the
+  `owner/repo` plugin issues file to.
+- **Advanced (opt-in):** optional **Pages origin** serving plugin app-tab
+  frames, JSON prompts for plugin desktop runtimes and reviewed sign-in form
+  adapters, and **Secure-only session cookies** (`COOKIE_SECURE`, derived
+  automatically from the Public URL).
+
+Re-running `bun run setup` is safe: you can keep your saved settings in one
+step or edit them (type `-` to clear a saved value), and hand-added
+`deploy/.env` lines survive.
+
+If you decline the wizard's bring-up prompt in Custom mode (after it has
+written `deploy/.env` and `config/ai.ts`), start the stack manually from the
+repository root:
+
+```sh
+bun install
+bun run images
+docker pull ghcr.io/volcengine/openviking:latest
+docker compose --env-file deploy/.env -f deploy/compose.yml up --build -d
+```
+
+</details>
+
+<details>
+<summary><strong>Reverse-proxy recipes (Caddy &amp; Nginx)</strong></summary>
+
+Set **Public URL** to `https://bot.example.com` in `bun run setup -- --custom`
+(so Secure-only cookies are enabled automatically), keep `PUBLISH_HOST=127.0.0.1`
+and `PUBLISH_PORT=8787`, then use one of these configs:
+
+**Caddy** (automatic TLS + WebSockets + `Host`/`X-Forwarded-Proto` out of the box):
+
+```caddyfile
+bot.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+**Nginx:**
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name bot.example.com;
+
+    # ssl_certificate / ssl_certificate_key ...
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+</details>
+
+### First sign-in and setup
+
+1. **Sign in as `admin@localhost`.** On an empty database, the server generates
+   a random password. When the setup wizard brings the stack up, it reads this
+   password from the startup logs and prints it — sign in with what it shows
+   and change the password at first login. If you started the stack manually,
+   find the generated password with:
+
+   ```sh
+   # Linux / macOS
+   docker logs open-bot 2>&1 | grep "bootstrap admin"
+   ```
+
+   ```powershell
+   # Windows (PowerShell)
+   docker logs open-bot 2>&1 | Select-String "bootstrap admin"
+   ```
+
+2. **Set up memory** in `/config/memory`. Choose an embedding model for search
+   and a vision-language model for OpenViking. See the
+   [Cloudflare Workers AI walkthrough](docs/openviking-setup.md) for one configuration.
+3. **Connect a chat provider** in `/config/providers`, then open a thread and
+   pick a model. To try the desktop, ask: *“Open the Bun website in your
+   browser and send me a screenshot.”*
+
+## Why open-bot?
+
+Most AI tools make you choose between a chat box, a brittle scraper, or a
+cloud-hosted workflow canvas. open-bot gives each user a **stateful Linux
+workstation** you host yourself:
+
+| Approach | Stateful browser &amp; desktop | Live human takeover (2FA / sign-in) | Self-hosted data &amp; model choice | Plugins ship agent tools + user UI |
+| --- | --- | --- | --- | --- |
+| **open-bot** | Yes (per-user Linux container + volumes) | Yes (watch &amp; take control via noVNC) | Yes (Docker host, any provider) | Yes (`open-bot.plugin.json`) |
+| Coding-only CLI agents | Terminal &amp; repo only | No | Varies | No dashboard UI |
+| Cloud browser agents | Ephemeral cloud sessions | Limited | Hosted by vendor | No |
+| Workflow builders (n8n / Zapier) | API nodes only | No | Partial | Separate UI required |
+
+## Inside the workstation
+
+| Feature | What you can do |
+| --- | --- |
+| [Thread screens](https://docs.open-bot.app/docs/desktop) | Watch the browser or a native Linux app alongside chat. Take control to sign in, then let the assistant continue on the same screen. |
+| [Projects and previews](https://docs.open-bot.app/docs/thread-preview) | Mention a project with `@projects`, inspect files in the editor or open a live web preview beside the conversation. |
+| [Memory](https://docs.open-bot.app/docs/openviking) | Keep preferences, project references, learned experiences and custom skills available across conversations. |
+| Models and personas | Choose a model per thread. Give each persona its own instructions and select the skills and MCP servers it can use. |
+| [Councils](https://docs.open-bot.app/docs/councils) | Split a job among agents with different roles and models. Follow each transcript live while the coordinating assistant gathers the results. |
+| [Voice](https://docs.open-bot.app/docs/voice) and [media](https://docs.open-bot.app/docs/media-vault) | Dictate a request, listen to a reply or use configured providers to create images, videos and 3D models. Revisit them in the thread's album. |
+| Guided tours and companion | Learn the workspace and installed plugins with interactive walkthroughs (**Help → Guided Tours**) and an optional live voice companion. |
+| [Team mode](https://docs.open-bot.app/docs/team) | Manage shared model settings, usage quotas and desktop resource limits while each person keeps their own files and memory. |
+| [Sandbox threads](https://docs.open-bot.app/docs/sandbox) | Run a task in a disposable container with a chosen set of tools, network access and time limits. Export the files you want to keep. |
+| Account security and vault | Protect sign-in with opt-in two-factor authentication (TOTP authenticator codes, WebAuthn passkeys and recovery codes) and keep API/Git credentials in the protected secret vault (`ob-secret`). |
+
 ## Teach Mode
+
+<p align="center">
+  <img src="assets/demos/desktop-takeover.webp" alt="Real open-bot workspace: thread screen beside chat, taking control for 2FA sign-in with the agent paused, and drafting a reusable skill with {{folder}} inputs in Teach Mode" width="900">
+</p>
 
 Use the timer button **Turn into automation** below an assistant reply, or
 open the thread's desktop, take control and select **Teach**. Capture up to
@@ -62,83 +260,6 @@ disabled; images require vision support. You can also write the steps manually.
 - **Export as a plugin** downloads a validated manifest with the skill and an
   optional thread event trigger. Review it for personal details before sharing.
 
-## Quick start
-
-Run these commands in an interactive terminal on the **Docker host**. You'll
-need Git, [Bun](https://bun.sh), a running Docker daemon and Docker Compose v2.
-
-```sh
-git clone https://github.com/shpaw415/open-bot.git
-cd open-bot
-bun run setup
-```
-
-The wizard asks for the publish host and port, then a public URL — the https
-origin users open (your domain or reverse-proxy host), written as
-`OPEN_BOT_PUBLIC_URL` in `deploy/.env`. Choose `127.0.0.1` as the host and
-`8787` as the port; leave the public URL empty for a local trial. It then asks
-for every service setting compose consumes: the plugin **marketplace URL and
-instance token** (the catalogue, security reviews, and paid installs ride
-them — type `-` on both prompts to run without the marketplace), a **GitHub
-token** for the desktop agents' gh/git identity, the **GitHub repo** plugin
-issues file to, the **Pages origin** serving app-tab frames, two **advanced
-JSON prompts** (plugin desktop runtimes and sign-in form adapters; Enter
-skips both), and whether session cookies are **Secure-only** (derived from
-the public URL: on for https, off for a plain-HTTP trial). It ends with a
-review, then a connect tutorial. Values are re-offered on a re-run and
-hand-added `deploy/.env` lines survive. Let the wizard write `deploy/.env`,
-then answer **no** to the install and start prompt so you can configure
-sign-in before the first launch.
-
-### Choose how you'll connect
-
-Append the setting for **one** of these setups to `deploy/.env`:
-
-- **Local trial on this computer:** add `COOKIE_SECURE=0` and open
-  `http://127.0.0.1:8787` after startup. Keep this HTTP setup bound to loopback.
-- **HTTPS through a reverse proxy:** enter your dashboard origin (e.g.
-  `https://bot.example.com`) at the wizard's public URL prompt. Have the proxy
-  forward to `http://127.0.0.1:8787`, preserve `Host`, set
-  `X-Forwarded-Proto: https` and support WebSockets. Open the HTTPS address
-  after startup.
-
-### Start the services and sign in
-
-```sh
-bun install
-bun run images
-docker pull ghcr.io/volcengine/openviking:latest
-docker compose --env-file deploy/.env -f deploy/compose.yml up --build -d
-docker logs --follow open-bot
-```
-
-1. **Sign in as `admin@localhost`.** On an empty database, the server generates
-   a random password. When the setup wizard brings the stack up it reads this
-   password from the startup logs and prints it — sign in with what it shows
-   and change the password at the first login. If you started the services
-   yourself, find the `open-bot bootstrap admin` line with
-   `docker logs open-bot 2>&1 | grep "bootstrap admin"`, then press `Ctrl+C`
-   to stop following the logs.
-2. **Set up memory** in `/config/memory`. Choose an embedding model for search
-   and a vision-language model for OpenViking. See the
-   [Cloudflare Workers AI walkthrough](docs/openviking-setup.md) for one configuration.
-3. **Connect a chat provider** in `/config/providers`, then open a thread and
-   pick a model. To try the desktop, ask: *“Open the Bun website in your
-   browser and send me a screenshot.”*
-
-## Inside the workstation
-
-| Feature | What you can do |
-| --- | --- |
-| [Thread screens](https://docs.open-bot.app/docs/desktop) | Watch the browser or a native Linux app alongside chat. Take control to sign in, then let the assistant continue on the same screen. |
-| [Projects and previews](https://docs.open-bot.app/docs/thread-preview) | Mention a project with `@projects`, inspect files in the editor or open a live web preview beside the conversation. |
-| [Memory](https://docs.open-bot.app/docs/openviking) | Keep preferences, project references and custom skills available across conversations. |
-| Models and personas | Choose a model per thread. Give each persona its own instructions and select the skills and MCP servers it can use. |
-| [Councils](https://docs.open-bot.app/docs/councils) | Split a job among agents with different roles and models. Follow each transcript live while the coordinating assistant gathers the results. |
-| [Voice](https://docs.open-bot.app/docs/voice) and [media](https://docs.open-bot.app/docs/media-vault) | Dictate a request, listen to a reply or use configured providers to create images, videos and 3D models. Revisit them in the thread's album. |
-| [Team mode](https://docs.open-bot.app/docs/team) | Manage shared model settings, usage quotas and desktop resource limits while each person keeps their own files and memory. |
-| [Sandbox threads](https://docs.open-bot.app/docs/sandbox) | Run a task in a disposable container with a chosen set of tools, network access and time limits. Export the files you want to keep. |
-
 ## Plugins
 
 A skill tells the assistant how to do a job. A plugin can give it new tools
@@ -153,6 +274,10 @@ Browse the [marketplace](https://market.open-bot.app) or ask the built-in
 without publishing. Marketplace releases go through automated security and
 privacy reviews.
 
+<p align="center">
+  <img src="assets/demos/plugin-dashboard.webp" alt="Real open-bot Applications view running the Stock Dashboard example plugin: the Stock inventory app tab and the native Summary stat card and table tab" width="900">
+</p>
+
 <details>
 <summary><strong>Build a plugin: manifest and local install</strong></summary>
 
@@ -161,7 +286,7 @@ manifest. This smaller example shows how a dashboard card reads `count` from
 a Bun server at `server/server.ts`. The server supplies the data; open-bot
 renders the card and refreshes it every ten seconds.
 
-```jsonc
+```json
 {
   "id": "stock-summary",
   "name": "Stock Summary",
@@ -171,7 +296,8 @@ renders the card and refreshes it every ten seconds.
   "repo": "you/open-bot-stock-summary",
   "category": "utilities",
   "files": [{ "name": "server.ts", "source": "server/server.ts" }],
-  "dashboard": { "pages": { "entry": "server.ts" },
+  "dashboard": {
+    "pages": { "entry": "server.ts" },
     "tabs": [{
       "id": "summary",
       "title": "Summary",
@@ -219,7 +345,7 @@ You host the workstation and choose the models. If you connect a cloud
 provider, it processes the requests sent to it, including any files or
 context included in those requests.
 
-[Architecture](https://docs.open-bot.app/docs/architecture) · [Configuration](https://docs.open-bot.app/docs/configuration) · [Security watchdog](https://docs.open-bot.app/docs/watchdog)
+[Architecture](https://docs.open-bot.app/docs/architecture) · [Configuration](https://docs.open-bot.app/docs/configuration) · [Security watchdog](https://docs.open-bot.app/docs/watchdog) · [Security policy](SECURITY.md)
 
 ## Updating
 
@@ -233,8 +359,9 @@ bun run update
 
 The updater rebuilds the images, brings up the control plane and restarts
 idle desktops. It keeps the volumes and skips busy desktops by default.
-Restart skipped desktops once their work finishes to pick up the new image.
-Use `bun run update -- --pull-viking` to refresh OpenViking as well.
+Restart skipped desktops once their work finishes to pick up the new image, or
+pass `bun run update -- --force` to restart busy desktops as well. Use
+`bun run update -- --pull-viking` to refresh OpenViking.
 
 ### Versioned updates
 
@@ -253,7 +380,24 @@ check triggers an attempt to restore the previous control image, not the
 database or desktop images. Back up before updating. The host source tree
 doesn't change: sync it to the installed tag before rebuilding manually.
 
-Maintainers: bump the root `package.json` version on `main` to publish
-`vX.Y.Z` with `open-bot.tar.gz`. Add `release-notes/vX.Y.Z.md` or let GitHub
-generate notes. Hyphenated versions are prereleases. Run **Open-bot release**
-manually on main to retry; published versions are skipped.
+## Development
+
+Requires [Bun](https://bun.sh) and Docker (for integration/container workflows):
+
+```sh
+bun install
+bun run dev          # build dashboard + start control plane in watch mode
+bun run dev:web      # Vite dev server for the dashboard UI
+bun run dev:doc      # local documentation site (apps/doc)
+bun test             # run unit & integration tests
+bun run typecheck    # typecheck all workspace apps and packages
+bun run check        # Biome lint & format check (--write)
+bun run gen:agents   # regenerate seed AGENTS.md skills index
+```
+
+## Maintainers
+
+Bump the root `package.json` version on `main` to publish `vX.Y.Z` with
+`open-bot.tar.gz`. Add `release-notes/vX.Y.Z.md` or let GitHub generate notes.
+Hyphenated versions are prereleases. Run **Open-bot release** manually on
+`main` to retry; published versions are skipped.
