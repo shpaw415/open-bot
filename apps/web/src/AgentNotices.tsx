@@ -17,7 +17,12 @@ import AccessibleDialog, {
 import { api } from "./api"
 import type { ChatMessage } from "./chat-view"
 import { formatFrWhen } from "./dashboard-data"
-import { useEventStream, useMobile } from "./hooks"
+import {
+  sendEventSocket,
+  subscribeEventSocket,
+  useEventStream,
+  useMobile,
+} from "./hooks"
 import {
   AdminPanelSettingsIcon,
   ChatIcon,
@@ -30,10 +35,13 @@ import {
   TimerIcon,
 } from "./icons"
 import {
+  type CronNoticeEventProps,
   type NoticeInput,
   type NoticeItem,
   type NoticeKind,
+  noticeFromCronEvent,
   noticeFromHardwareEvent,
+  noticeFromNewQuestionEvent,
   noticeFromPermissionEvent,
   noticeFromPluginEvent,
   noticeFromQuestionEvent,
@@ -52,10 +60,18 @@ import {
   freshReply,
   getNoticeFocus,
   idleSessionId,
+  nativeNoticeTag,
   noteThreadUnread,
+  readNativePermission,
   shouldNotify,
+  subscribeNoticeFocus,
 } from "./notify"
 import { playNotifySound } from "./notify-sound"
+import {
+  showBrowserNotification,
+  subscribeServiceWorkerClicks,
+  syncPushSubscription,
+} from "./push"
 import { CONFIG_TAB_LABELS, isConfigTab } from "./routes"
 import Stack from "./stack"
 import { STATES } from "./texts"
@@ -189,6 +205,10 @@ export function NoticeDialog({
 // Several notices of the same kind can arrive in the same millisecond.
 let sequence = 0
 const TOAST_MS = 6000
+// Short cross-tab dedupe window for repeatable events (reminders, recurring
+// plugin jobs, hardware/permission alerts) so open tabs don't double-chime
+// while later repeat occurrences still notify normally.
+const REPEATABLE_CLAIM_TTL_MS = 5_000
 
 function sessionTitle(body: unknown): string {
   if (!body || typeof body !== "object") return "open-bot"
@@ -196,10 +216,17 @@ function sessionTitle(body: unknown): string {
   return typeof title === "string" && title.trim() ? title.trim() : "open-bot"
 }
 
+function pageFocused(): boolean {
+  if (typeof document === "undefined") return true
+  if (document.hidden) return false
+  return typeof document.hasFocus === "function" ? document.hasFocus() : true
+}
+
 function watching(sessionId: string): boolean {
   const focus = getNoticeFocus()
   return !shouldNotify({
     hidden: document.hidden,
+    focused: pageFocused(),
     path: focus.path,
     tab: focus.tab,
     viewingSessionId: focus.sessionId,
@@ -211,39 +238,28 @@ function showNative(
   notice: NoticeItem,
   onOpenNotice: (notice: NoticeItem) => void,
 ) {
-  if (
-    typeof window === "undefined" ||
-    !window.isSecureContext ||
-    typeof Notification === "undefined" ||
-    Notification.permission !== "granted"
-  )
-    return
-  try {
-    const note = new Notification(notice.title, {
-      body: notice.body,
-      tag: `ob-${notice.sessionId ?? notice.id}`,
-    })
-    note.onclick = () => {
-      window.focus()
-      onOpenNotice(notice)
-      note.close()
-    }
-  } catch {}
+  void showBrowserNotification(notice, onOpenNotice, { fullNotice: notice })
 }
 
 /**
  * One delivery path for every notified event: the shared notice store (bell
- * panel), the toast, the notify sound, and the native notification
- * when the user granted it. Dedup stays in claimNotice — every consumer of
- * the same event runs once.
+ * panel), the toast, and (claimed once across open tabs) the notify sound +
+ * native browser notification when granted.
  */
 function deliver(
   notice: NoticeInput,
   onOpenNotice: (notice: NoticeItem) => void,
+  opts?: { alreadyClaimed?: boolean; claimTtlMs?: number },
 ): Toast {
   const stored = pushNotice(notice)
-  playNotifySound()
-  showNative(stored, onOpenNotice)
+  const claimId = notice.dedupeKey ?? nativeNoticeTag(stored)
+  if (
+    opts?.alreadyClaimed ||
+    claimNotice(localStorage, claimId, undefined, undefined, opts?.claimTtlMs)
+  ) {
+    playNotifySound()
+    showNative(stored, onOpenNotice)
+  }
   return {
     delivery: notice.id,
     notice: stored,
@@ -259,13 +275,13 @@ async function deliverReply(
   const sessionBody = await api<unknown>(
     `/api/opencode/session/${sessionId}`,
   ).catch(() => null)
-  // Never notify for hidden worker/council/cron-run or subagent sessions.
-  if (sessionBody && typeof sessionBody === "object") {
-    const row = sessionBody as { parentID?: unknown; title?: unknown }
-    const title = typeof row.title === "string" ? row.title : ""
-    if (row.parentID || title.startsWith("worker:") || title.startsWith("cron-run:"))
-      return null
-  }
+  // Fail closed: never notify if session metadata cannot be verified, or for
+  // hidden worker/council/cron-run or subagent sessions.
+  if (!sessionBody || typeof sessionBody !== "object") return null
+  const row = sessionBody as { parentID?: unknown; title?: unknown }
+  const title = typeof row.title === "string" ? row.title : ""
+  if (row.parentID || title.startsWith("worker:") || title.startsWith("cron-run:"))
+    return null
   const messagePage = await api<unknown>(
     `/api/opencode/session/${sessionId}/message?limit=5`,
   ).catch(() => null)
@@ -290,17 +306,21 @@ async function deliverReply(
       sessionId,
     },
     onOpenNotice,
+    { alreadyClaimed: true },
   )
 }
 
 export function AgentNotices({
   onOpenNotice,
+  onNavigate,
 }: {
   onOpenNotice: (notice: NoticeItem) => void
+  onNavigate?: (href: string) => void
 }) {
   const { subscribe } = useEventStream(true)
   const armed = useRef(new Map<string, number>())
   const onOpenRef = useRef(onOpenNotice)
+  const onNavigateRef = useRef(onNavigate)
   const [toasts, setToasts] = useState<Toast[]>([])
   const mobile = useMobile()
   const toast = toasts[0]
@@ -311,6 +331,79 @@ export function AgentNotices({
     setToasts((current) => (current[0] === toast ? [] : current))
   }, [toast])
   onOpenRef.current = onOpenNotice
+  onNavigateRef.current = onNavigate
+
+  // Keep Service Worker + Web Push subscription synced whenever permission is
+  // already granted, report live focus/presence to the server (so Web Push
+  // skips active foreground views), and route SW notification clicks in-app.
+  useEffect(() => {
+    const syncPushIfGranted = () => {
+      if (readNativePermission() === "granted") {
+        void syncPushSubscription().catch(() => {})
+      }
+    }
+    syncPushIfGranted()
+
+    const sendPresence = () => {
+      const focus = getNoticeFocus()
+      sendEventSocket({
+        type: "presence",
+        properties: {
+          visible: typeof document !== "undefined" ? !document.hidden : false,
+          focused: pageFocused(),
+          tab: focus.tab,
+          sessionId: focus.sessionId,
+        },
+      })
+    }
+    sendPresence()
+    const unsubSocket = subscribeEventSocket({ onOpen: sendPresence })
+    const unsubFocus = subscribeNoticeFocus(sendPresence)
+    const onVisibility = () => {
+      sendPresence()
+      if (!document.hidden) syncPushIfGranted()
+    }
+    window.addEventListener("focus", sendPresence)
+    window.addEventListener("blur", sendPresence)
+    document.addEventListener("visibilitychange", onVisibility)
+
+    const unsubClicks = subscribeServiceWorkerClicks((payload) => {
+      if (payload.noticeId) {
+        const stored = readNotices().find((n) => n.id === payload.noticeId)
+        if (stored) {
+          onOpenRef.current(stored)
+          return
+        }
+      }
+      if (payload.sessionId || (payload.command && payload.installId)) {
+        onOpenRef.current({
+          id: payload.noticeId ?? `sw-${Date.now()}`,
+          kind: payload.command ? "plugin" : "reply",
+          title: "open-bot",
+          body: "",
+          at: Date.now(),
+          sessionId: payload.sessionId,
+          href: payload.href,
+          read: true,
+          command: payload.command,
+          installId: payload.installId,
+        })
+        return
+      }
+      const target = payload.href || payload.url
+      if (target && target.startsWith("/") && onNavigateRef.current) {
+        onNavigateRef.current(target)
+      }
+    })
+    return () => {
+      unsubSocket()
+      unsubFocus()
+      unsubClicks()
+      window.removeEventListener("focus", sendPresence)
+      window.removeEventListener("blur", sendPresence)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [])
 
   useEffect(() => {
     const openFromNative = (notice: NoticeItem) => onOpenRef.current(notice)
@@ -351,7 +444,12 @@ export function AgentNotices({
         // Progress ticks refresh the bell silently; completion gets the alert.
         if (notice.progress !== undefined && notice.progress < 100)
           pushNotice(notice)
-        else show(deliver(notice, openFromNative))
+        else
+          show(
+            deliver(notice, openFromNative, {
+              claimTtlMs: REPEATABLE_CLAIM_TTL_MS,
+            }),
+          )
         return
       }
       if (event.type === "hardware.notice") {
@@ -363,7 +461,11 @@ export function AgentNotices({
             }
           | undefined
         const id = `hardware-notice-${++sequence}`
-        show(deliver(noticeFromHardwareEvent(props, id), openFromNative))
+        show(
+          deliver(noticeFromHardwareEvent(props, id), openFromNative, {
+            claimTtlMs: REPEATABLE_CLAIM_TTL_MS,
+          }),
+        )
         return
       }
       if (event.type === "subscription.notice") {
@@ -381,7 +483,11 @@ export function AgentNotices({
             }
           | undefined
         const id = `permission-notice-${++sequence}`
-        show(deliver(noticeFromPermissionEvent(props, id), openFromNative))
+        show(
+          deliver(noticeFromPermissionEvent(props, id), openFromNative, {
+            claimTtlMs: REPEATABLE_CLAIM_TTL_MS,
+          }),
+        )
         return
       }
       if (event.type === "question.reminder") {
@@ -390,10 +496,110 @@ export function AgentNotices({
         const props = event.properties as QuestionNoticeProps | undefined
         const id = `question-reminder-${++sequence}`
         show(
-          deliver(noticeFromQuestionEvent(props, id), (sessionId) =>
-            onOpenRef.current(sessionId),
+          deliver(
+            noticeFromQuestionEvent(props, id),
+            (sessionId) => onOpenRef.current(sessionId),
+            { claimTtlMs: REPEATABLE_CLAIM_TTL_MS },
           ),
         )
+        return
+      }
+      if (event.type === "questions.changed") {
+        const created = (
+          event.properties as { created?: QuestionNoticeProps } | undefined
+        )?.created
+        if (!created || typeof created !== "object") return
+        const qid =
+          typeof created.id === "string" && created.id ? created.id : ""
+        if (!qid) return
+        const targetSession =
+          typeof created.coordinator === "string" && created.coordinator
+            ? created.coordinator
+            : typeof created.threadId === "string" && created.threadId
+              ? created.threadId
+              : ""
+        // If the user is actively focused on that thread, the inline card is
+        // right in front of them; claim it so background tabs don't chime too.
+        if (targetSession && watching(targetSession)) {
+          claimNotice(localStorage, `question:${qid}`)
+          return
+        }
+        if (!targetSession && pageFocused()) {
+          claimNotice(localStorage, `question:${qid}`)
+          return
+        }
+        if (!claimNotice(localStorage, `question:${qid}`)) return
+        const notice = noticeFromNewQuestionEvent(created, qid)
+        show(deliver(notice, openFromNative, { alreadyClaimed: true }))
+        return
+      }
+      if (event.type === "cron.notices") {
+        const props = event.properties as CronNoticeEventProps | undefined
+        if (props?.viewed) return
+        // Bare `{ type: "cron.notices" }` without an id is a refresh signal only.
+        const rawId =
+          typeof props?.id === "string" && props.id.trim()
+            ? props.id.trim()
+            : ""
+        if (!rawId) return
+        // When the tab is focused, NewCronResults pops up the dialog directly;
+        // claim the id so background tabs don't also fire a native alert.
+        if (pageFocused()) {
+          claimNotice(localStorage, `cron:${rawId}`)
+          return
+        }
+        if (!claimNotice(localStorage, `cron:${rawId}`)) return
+        const notice = noticeFromCronEvent(props, rawId)
+        show(deliver(notice, openFromNative, { alreadyClaimed: true }))
+        return
+      }
+      if (event.type === "reset.request") {
+        const props = event.properties as
+          | { id?: unknown; kind?: unknown }
+          | undefined
+        const reqId = typeof props?.id === "string" ? props.id : ""
+        if (!reqId) return
+        if (pageFocused()) {
+          claimNotice(localStorage, `reset:${reqId}`)
+          return
+        }
+        if (!claimNotice(localStorage, `reset:${reqId}`)) return
+        const kind =
+          props?.kind === "restore" ? "restauration" : "réinitialisation"
+        void showBrowserNotification({
+          id: `reset:${reqId}`,
+          kind: "security",
+          title: `Approbation requise (${kind})`,
+          body: "L’agent demande votre confirmation par mot de passe.",
+          dedupeKey: `reset:${reqId}`,
+        })
+        playNotifySound()
+        return
+      }
+      if (event.type === "plugin.trustRequest") {
+        const props = event.properties as
+          | { id?: unknown; pluginName?: unknown }
+          | undefined
+        const reqId = typeof props?.id === "string" ? props.id : ""
+        if (!reqId) return
+        if (pageFocused()) {
+          claimNotice(localStorage, `trust:${reqId}`)
+          return
+        }
+        if (!claimNotice(localStorage, `trust:${reqId}`)) return
+        const pluginName =
+          typeof props?.pluginName === "string" && props.pluginName.trim()
+            ? props.pluginName.trim().slice(0, 80)
+            : "Extension"
+        void showBrowserNotification({
+          id: `trust:${reqId}`,
+          kind: "plugin",
+          title: `Évaluer ${pluginName} ?`,
+          body: "L’agent vous propose de publier un avis de fiabilité.",
+          href: "/config/plugins?tab=policies",
+          dedupeKey: `trust:${reqId}`,
+        })
+        playNotifySound()
         return
       }
       const armId = armsSession(event)

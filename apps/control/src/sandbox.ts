@@ -1141,6 +1141,20 @@ export async function launchSandbox(
 
 const sandboxStreams = new Map<string, AbortController>()
 
+type SandboxEventObserver = (
+  userId: string,
+  event: HubEvent,
+  upstream: { base: string; auth: string },
+) => void
+
+let sandboxEventObserver: SandboxEventObserver | null = null
+
+export function registerSandboxEventObserver(
+  observer: SandboxEventObserver | null,
+) {
+  sandboxEventObserver = observer
+}
+
 function handleSandboxEvent(
   hub: EventHub,
   db: Db,
@@ -1171,6 +1185,12 @@ function handleSandboxEvent(
         signal: AbortSignal.timeout(10_000),
       }).catch(() => null)
     }
+  }
+  try {
+    const auth = daemon.headers.authorization ?? ""
+    sandboxEventObserver?.(userId, event, { base: daemon.base, auth })
+  } catch {
+    // observers are best-effort
   }
   hub.emit(userId, sandboxBusyTracker.observeEvent(userId, event))
 }

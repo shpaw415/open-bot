@@ -239,7 +239,18 @@ export async function askThread(
       { status: 409 },
     )
   if (site) registerSignIn(row, site)
-  hub.emit(userId, { type: "questions.changed" })
+  const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
+  hub.emit(userId, {
+    type: "questions.changed",
+    properties: {
+      created: {
+        id: row.id,
+        title: row.spec.title,
+        threadId: row.threadId,
+        ...(coordinator ? { coordinator } : {}),
+      },
+    },
+  })
   return Response.json(
     {
       waiting: true,

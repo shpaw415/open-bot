@@ -36,6 +36,7 @@ import {
 } from "./openai-oauth-broker"
 import { randomToken } from "./passwords"
 import { deleteUserPluginDatabases } from "./plugin-db"
+import { deleteUserPushSubscriptions } from "./web-push"
 import { revokeUserPluginPageAccess } from "./plugin-pages"
 import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
@@ -983,6 +984,7 @@ export async function handleAdmin(
     deleteUserMedia(db, target.id)
     deleteUserVault(db, target.id)
     deleteUserPluginDatabases(target.id)
+    deleteUserPushSubscriptions(db, target.id)
     revokeUserPluginPageAccess(target.id)
     revokeUiControlUser(target.id)
     hub?.forget(target.id)

@@ -69,6 +69,7 @@ import {
 } from "./notices"
 import { resetSubscriptionUsageStore } from "./subscription-usage"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
+import { unsubscribePush } from "./push"
 import { PluginSurfaces } from "./PluginSurfaces"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
 import { shellRegistry, useShellCommands } from "./plugin-commands"
@@ -743,9 +744,14 @@ export function App() {
     }
   }, [])
 
+  // When signed out (including after session expiry on a shared browser),
+  // detach any lingering local PushSubscription so the previous account's
+  // notifications cannot arrive here.
   useEffect(() => {
-    setNoticeFocus({ path })
-  }, [path])
+    if (ready && !me) {
+      void unsubscribePush({ notifyServer: false })
+    }
+  }, [ready, me])
 
   if (!ready) {
     return (
@@ -1007,6 +1013,16 @@ function Shell({
   )
   const focusedParsed =
     splitOpen && focusPane === 2 && secondaryParsed ? secondaryParsed : parsed
+  const focusedPath =
+    splitOpen && focusPane === 2 && secondaryUrl
+      ? splitUrl(secondaryUrl).pathname
+      : path
+  const focusedIsWorkspace = focusedParsed.route.view === "workspace"
+
+  useEffect(() => {
+    if (focusedIsWorkspace) setNoticeFocus({ path: focusedPath })
+    else setNoticeFocus({ path: focusedPath, tab: "", sessionId: "" })
+  }, [focusedPath, focusedIsWorkspace])
 
   const currentFullUrl = () => location.pathname + location.search
 
@@ -1454,7 +1470,11 @@ function Shell({
     blankChatRef2.current = false
     clearThreadDraftSession(me?.id)
     clearComposerSeed()
-    void api("/api/auth/logout", { method: "POST" }).then(() => setMe(null))
+    void unsubscribePush()
+      .catch(() => {})
+      .finally(() => {
+        void api("/api/auth/logout", { method: "POST" }).then(() => setMe(null))
+      })
   }, [me?.id, setMe])
 
   const activeKey = navActiveKey(focusedParsed.route)
@@ -2126,7 +2146,7 @@ function Shell({
           openDock={openDock}
           fr={me.language === "fr"}
         />
-        <AgentNotices onOpenNotice={openNotice} />
+        <AgentNotices onOpenNotice={openNotice} onNavigate={navGo} />
         <Snackbar
           key={commandToast}
           open={!!commandToast}

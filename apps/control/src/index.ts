@@ -46,6 +46,8 @@ import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { hashPassword, randomToken } from "./passwords"
 import { schedulePluginCompatSweep } from "./plugin-compat"
 import { dispatchPermissionAsks } from "./permission-asks"
+import { PushNotifier } from "./push-notify"
+import { registerSandboxEventObserver } from "./sandbox"
 import { dispatchPluginHooks, dispatchPluginLifecycle } from "./plugin-hooks"
 import {
   dispatchScreenCapacityWake,
@@ -141,6 +143,10 @@ const middlewareEvents = messageEvents(db, (user, event) => hub.emit(user, event
 function notifyMiddleware(user: string, event: import("./events").HubEvent) {
   void middlewareEvents(user, event).catch(() => {})
 }
+const pushNotifier = new PushNotifier(db, (userId) => eventTarget(db, userId))
+registerSandboxEventObserver((userId, event, upstream) => {
+  pushNotifier.observeUpstream(userId, event, upstream)
+})
 const hub: EventHub = new EventHub(
   (userId) => eventTarget(db, userId),
   (userId, event) => {
@@ -151,9 +157,15 @@ const hub: EventHub = new EventHub(
     dispatchThreadQueueFlush(db, hub, userId, event)
     dispatchPermissionAsks(db, hub, userId, event)
     dispatchScreenCapacityWake(db, hub, userId, event)
+    pushNotifier.observeUpstream(userId, event)
   },
   notifyMiddleware,
+  undefined,
+  (userId, event) => {
+    pushNotifier.observeEmitted(userId, event)
+  },
 )
+pushNotifier.setPresenceLookup(hub)
 registerScreenHub(hub)
 function scheduleBriefRecovery(userId: string) {
   const boot = Date.now()
@@ -169,6 +181,7 @@ function scheduleBriefRecovery(userId: string) {
 setInterval(()=>refreshPacks(db,hub),60000).unref()
 onDesktopStopping((userId) => {
   sessionBusyTracker.clearUser(userId)
+  pushNotifier.clearUser(userId)
   return dispatchPluginLifecycle(db, userId, "desktop.stop")
 })
 onDesktopReady(async (userId) => {

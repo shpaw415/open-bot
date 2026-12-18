@@ -372,12 +372,82 @@ export function noticeFromQuestionEvent(
     typeof props?.coordinator === "string" && props.coordinator
       ? props.coordinator
       : own
+  const qid = typeof props?.id === "string" && props.id ? props.id : undefined
   return {
     id,
     kind: "question",
     title: `L’agent attend toujours votre réponse : ${heading}`,
     body: "Répondez à la demande pour reprendre le travail — dans la conversation, ou sous la cloche (À traiter).",
     sessionId,
+    ...(qid ? { dedupeKey: `question-reminder:${qid}` } : {}),
+  }
+}
+
+export function noticeFromNewQuestionEvent(
+  props: QuestionNoticeProps | undefined,
+  id: string,
+): NoticeInput {
+  const heading =
+    typeof props?.title === "string" && props.title.trim()
+      ? props.title.trim().slice(0, 120)
+      : "une demande"
+  const own =
+    typeof props?.threadId === "string" && props.threadId
+      ? props.threadId
+      : undefined
+  const sessionId =
+    typeof props?.coordinator === "string" && props.coordinator
+      ? props.coordinator
+      : own
+  const qid = typeof props?.id === "string" && props.id ? props.id : id
+  return {
+    id: `question:${qid}`,
+    kind: "question",
+    title: `Votre réponse est nécessaire : ${heading}`,
+    body: "L’agent attend votre réponse pour continuer.",
+    sessionId,
+    dedupeKey: `question:${qid}`,
+  }
+}
+
+export type CronNoticeEventProps = {
+  id?: unknown
+  jobName?: unknown
+  summary?: unknown
+  deliverySessionId?: unknown
+  viewed?: unknown
+}
+
+export function noticeFromCronEvent(
+  props: CronNoticeEventProps | undefined,
+  id: string,
+): NoticeInput {
+  const jobName =
+    typeof props?.jobName === "string" && props.jobName.trim()
+      ? props.jobName.trim().slice(0, 100)
+      : "Automatisation"
+  const rawSummary =
+    typeof props?.summary === "string" && props.summary.trim()
+      ? props.summary.replace(/\s+/g, " ").trim()
+      : "Nouveau résultat disponible."
+  const body =
+    rawSummary.length <= 180
+      ? rawSummary
+      : `${rawSummary.slice(0, 179).trimEnd()}…`
+  const sessionId =
+    typeof props?.deliverySessionId === "string" && props.deliverySessionId
+      ? props.deliverySessionId
+      : undefined
+  const noticeId =
+    typeof props?.id === "string" && props.id ? props.id : id
+  return {
+    id: `cron:${noticeId}`,
+    kind: "plugin",
+    title: jobName,
+    body,
+    sessionId,
+    href: sessionId ? undefined : "/automations",
+    dedupeKey: `cron:${noticeId}`,
   }
 }
 

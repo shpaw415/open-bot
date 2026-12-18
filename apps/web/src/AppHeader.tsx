@@ -55,6 +55,10 @@ import {
   readNotifySound,
   writeNotifySound,
 } from "./notify-sound"
+import {
+  readNativeSupport,
+  sendTestBrowserNotification,
+} from "./push"
 import { openProjectById } from "./open-project"
 import { usePluginInbox } from "./plugin-inbox"
 import { HOME_PATH, workspacePath } from "./routes"
@@ -341,18 +345,77 @@ function NoticeRow({
   )
 }
 
-function NativeNoticeToggle() {
+function NativeNoticeToggle({ fr }: { fr: boolean }) {
   const [permission, setPermission] = useState<NativePermission>(() =>
     readNativePermission(),
   )
+  const [support] = useState(() => readNativeSupport())
+  const [statusNote, setStatusNote] = useState("")
+  const [busy, setBusy] = useState(false)
+
+  // Reflect external browser permission changes without requiring a reload.
+  useEffect(() => {
+    let active = true
+    const refresh = () => {
+      if (active) setPermission(readNativePermission())
+    }
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    let permStatus: PermissionStatus | null = null
+    const navPerms =
+      typeof navigator !== "undefined" ? navigator.permissions : undefined
+    if (navPerms && typeof navPerms.query === "function") {
+      void navPerms
+        .query({ name: "notifications" as PermissionName })
+        .then((status) => {
+          if (!active) return
+          permStatus = status
+          status.addEventListener("change", refresh)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      active = false
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+      permStatus?.removeEventListener("change", refresh)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!statusNote) return
+    const timer = setTimeout(() => setStatusNote(""), 4000)
+    return () => clearTimeout(timer)
+  }, [statusNote])
+
+  const unsupportedLabel =
+    support === "needs_https"
+      ? fr
+        ? "Notifications du navigateur nécessitent HTTPS"
+        : "Browser notifications require HTTPS"
+      : support === "needs_homescreen"
+        ? fr
+          ? "Ajoutez à l’écran d’accueil pour les notifications"
+          : "Add to Home Screen to enable notifications"
+        : fr
+          ? "Notifications non prises en charge par ce navigateur"
+          : "Browser notifications are not supported"
+
   const label =
-    permission === "granted"
-      ? "Notifications du navigateur activées"
+    statusNote ||
+    (permission === "granted"
+      ? fr
+        ? "Notifications du navigateur activées (tester)"
+        : "Browser notifications enabled (test)"
       : permission === "denied"
-        ? "Notifications du navigateur bloquées"
+        ? fr
+          ? "Notifications du navigateur bloquées"
+          : "Browser notifications blocked"
         : permission === "unsupported"
-          ? "Notifications du navigateur nécessitent HTTPS"
-          : "Activer les notifications du navigateur"
+          ? unsupportedLabel
+          : fr
+            ? "Activer les notifications du navigateur"
+            : "Enable browser notifications")
   const blocked = permission === "denied" || permission === "unsupported"
   return (
     <Button
@@ -367,15 +430,62 @@ function NativeNoticeToggle() {
           <NotificationsOffIcon width={16} height={16} />
         )
       }
-      disabled={blocked}
+      disabled={blocked || busy}
       onClick={() => {
-        if (permission !== "default" || typeof Notification === "undefined")
+        if (typeof Notification === "undefined") return
+        if (permission === "granted") {
+          setBusy(true)
+          void sendTestBrowserNotification(fr)
+            .then((res) => {
+              setStatusNote(
+                res.ok
+                  ? fr
+                    ? "Notification de test envoyée"
+                    : "Test notification sent"
+                  : fr
+                    ? "Échec de l’envoi — vérifiez le navigateur ou l’OS"
+                    : "Delivery failed — check browser or OS settings",
+              )
+            })
+            .catch(() => {
+              setStatusNote(
+                fr
+                  ? "Échec de l’envoi — vérifiez le navigateur ou l’OS"
+                  : "Delivery failed — check browser or OS settings",
+              )
+            })
+            .finally(() => setBusy(false))
           return
-        void Notification.requestPermission().then((next) => {
-          setPermission(
-            next === "granted" || next === "denied" ? next : "default",
-          )
-        })
+        }
+        if (permission !== "default") return
+        setBusy(true)
+        let reqPromise: Promise<NotificationPermission>
+        try {
+          reqPromise = Promise.resolve(Notification.requestPermission())
+        } catch {
+          setBusy(false)
+          return
+        }
+        void reqPromise
+          .then(async (next) => {
+            const resolved: NativePermission =
+              next === "granted" || next === "denied" ? next : "default"
+            setPermission(resolved)
+            if (resolved === "granted") {
+              const res = await sendTestBrowserNotification(fr)
+              setStatusNote(
+                res.ok
+                  ? fr
+                    ? "Notifications activées — test envoyé"
+                    : "Notifications enabled — test sent"
+                  : fr
+                    ? "Autorisées, mais le test a échoué (vérifiez l’OS)"
+                    : "Granted, but test failed (check OS settings)",
+              )
+            }
+          })
+          .catch(() => {})
+          .finally(() => setBusy(false))
       }}
       sx={{ justifyContent: "flex-start", textTransform: "none" }}
     >
@@ -416,9 +526,11 @@ function SoundToggleRow() {
  * explicit act (item click or "Mark all read").
  */
 function NoticeBellButton({
+  fr,
   onOpenNotice,
   onOpenThread,
 }: {
+  fr: boolean
   onOpenNotice: (notice: NoticeItem) => void
   onOpenThread: (sessionId: string) => void
 }) {
@@ -609,7 +721,7 @@ function NoticeBellButton({
             </Box>
             <Divider />
             <Stack spacing={0.25} sx={{ px: 1, py: 0.75 }}>
-              <NativeNoticeToggle />
+              <NativeNoticeToggle fr={fr} />
               <SoundToggleRow />
               <Typography
                 variant="caption"
@@ -1394,6 +1506,7 @@ export function AppHeader({
             </IconButton>
           </Tip>
           <NoticeBellButton
+            fr={me.language !== "en"}
             onOpenNotice={handleOpenNotice}
             onOpenThread={onOpenThread}
           />

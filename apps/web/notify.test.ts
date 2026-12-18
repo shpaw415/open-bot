@@ -9,6 +9,7 @@ import {
   freshReply,
   idleSessionId,
   markThreadUnread,
+  nativeNoticeTag,
   notificationPreview,
   readUnread,
   shouldNotify,
@@ -64,11 +65,30 @@ describe("reply notices", () => {
     expect(
       idleSessionId({ type: "session.idle", properties: { sessionID: "s1" } }),
     ).toBe("s1")
+    expect(
+      idleSessionId({
+        type: "session.status",
+        properties: { sessionID: "s1", status: { type: "idle" } },
+      }),
+    ).toBe("s1")
+    expect(
+      armsSession({
+        type: "message.updated",
+        properties: { info: { sessionID: "s1", role: "assistant" } },
+      }),
+    ).toBe("s1")
+    expect(
+      armsSession({
+        type: "message.updated",
+        properties: { info: { sessionID: "s1", role: "user" } },
+      }),
+    ).toBe("")
   })
 
-  test("skips only the visible chat for that thread", () => {
+  test("skips only the visible and focused chat for that thread", () => {
     const base = {
       hidden: false,
+      focused: true,
       path: "/",
       tab: "chat",
       viewingSessionId: "s1",
@@ -76,12 +96,25 @@ describe("reply notices", () => {
     }
     expect(shouldNotify(base)).toBe(false)
     expect(shouldNotify({ ...base, hidden: true })).toBe(true)
+    expect(shouldNotify({ ...base, focused: false })).toBe(true)
     expect(shouldNotify({ ...base, tab: "desktop" })).toBe(true)
     expect(shouldNotify({ ...base, tab: "cron" })).toBe(true)
     expect(shouldNotify({ ...base, viewingSessionId: "other" })).toBe(true)
     expect(shouldNotify({ ...base, path: "/config" })).toBe(true)
     expect(shouldNotify({ ...base, path: "/providers" })).toBe(true)
     expect(shouldNotify({ ...base, path: "/admin" })).toBe(true)
+  })
+
+  test("generates deterministic per-notice native tags so repeat replies alert", () => {
+    expect(nativeNoticeTag({ id: "m1", kind: "reply" })).toBe("ob-reply:m1")
+    expect(nativeNoticeTag({ id: "m2", kind: "reply" })).toBe("ob-reply:m2")
+    expect(
+      nativeNoticeTag({
+        id: "x",
+        kind: "security",
+        dedupeKey: "security:f1",
+      }),
+    ).toBe("ob-security:f1")
   })
 
   test("flattens and truncates the preview", () => {
@@ -115,12 +148,19 @@ describe("reply notices", () => {
     expect(freshReply([stale, tools], armedAt)).toBeNull()
   })
 
-  test("claims a message once until the ttl expires", () => {
+  test("claims a message once until the ttl expires, supporting short repeatable windows", () => {
     const storage = memory()
     expect(claimNotice(storage, "m1", 1_000, "a")).toBe(true)
     expect(claimNotice(storage, "m1", 1_000, "b")).toBe(false)
     expect(claimNotice(storage, "m1", 1_000 + CLAIM_TTL_MS, "c")).toBe(true)
     expect(claimNotice(storage, "", 1_000, "d")).toBe(false)
+
+    // Short 5s window deduplicates simultaneous tabs while allowing later repeat reminders
+    expect(claimNotice(storage, "rem:1", 2_000, "t1", 5_000)).toBe(true)
+    expect(claimNotice(storage, "rem:1", 4_000, "t2", 5_000)).toBe(false)
+    expect(claimNotice(storage, "rem:1", 7_001, "t3", 5_000)).toBe(true)
+    // Short-TTL claim did not evict the 24h claim for m1
+    expect(claimNotice(storage, "m1", 1_000 + CLAIM_TTL_MS + 100, "e")).toBe(false)
   })
 
   test("marks a thread unread until it is opened", () => {

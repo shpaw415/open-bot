@@ -358,6 +358,15 @@ import {
   twoFactorEnabled,
 } from "./two-factor"
 import {
+  getOrCreateVapidKeys,
+  listPushSubscriptions,
+  removePushSubscription,
+  sendWebPushToUser,
+  upsertPushSubscription,
+  validatePushEndpoint,
+  validatePushSubscriptionAsync,
+} from "./web-push"
+import {
   videoAuthReady,
   videoModelCatalog,
   videoModelLooksLikeImage,
@@ -1559,19 +1568,29 @@ async function staticFile(pathname: string, requestHeaders?: Headers) {
     if (!info.isFile()) throw new Error("missing")
     const ext = file.slice(file.lastIndexOf("."))
     const messageWorker = pathname.startsWith("/message-db/") && ext === ".js"
+    const serviceWorker = pathname === "/sw.js"
     const etag = `W/"${info.size}-${info.mtimeMs}"`
-    if (messageWorker && requestHeaders?.get("if-none-match") === etag)
+    if (
+      (messageWorker || serviceWorker) &&
+      requestHeaders?.get("if-none-match") === etag
+    )
       return new Response(null, {
         status: 304,
-        headers: { ...STATIC_HEADERS, etag, "cache-control": "no-cache" },
+        headers: {
+          ...STATIC_HEADERS,
+          etag,
+          "cache-control": "no-cache",
+          ...(serviceWorker ? { "service-worker-allowed": "/" } : {}),
+        },
       })
     return new Response(createReadStream(file) as unknown as BodyInit, {
       headers: {
         ...STATIC_HEADERS,
         "content-type": types[ext] ?? "application/octet-stream",
-        ...(messageWorker ? { etag } : {}),
+        ...(messageWorker || serviceWorker ? { etag } : {}),
+        ...(serviceWorker ? { "service-worker-allowed": "/" } : {}),
         "cache-control":
-          ext === ".html" || ext === ".mp3" || messageWorker
+          ext === ".html" || ext === ".mp3" || messageWorker || serviceWorker
             ? "no-cache"
             : "public, max-age=31536000",
       },
@@ -1591,6 +1610,29 @@ async function staticFile(pathname: string, requestHeaders?: Headers) {
       return new Response("UI is not built", { status: 503 })
     }
   }
+}
+
+const pushRateBuckets = new Map<string, number[]>()
+function allowPushRate(
+  key: string,
+  limit: number,
+  windowMs: number,
+  now = Date.now(),
+): boolean {
+  const cutoff = now - windowMs
+  const existing = (pushRateBuckets.get(key) ?? []).filter((ts) => ts > cutoff)
+  if (existing.length >= limit) {
+    pushRateBuckets.set(key, existing)
+    return false
+  }
+  existing.push(now)
+  pushRateBuckets.set(key, existing)
+  if (pushRateBuckets.size > 500) {
+    for (const [k, list] of pushRateBuckets) {
+      if (list.every((ts) => ts <= cutoff)) pushRateBuckets.delete(k)
+    }
+  }
+  return true
 }
 
 export function createServer(
@@ -1914,6 +1956,22 @@ export function createServer(
         if (ws.data.kind === "companion")
           return ws.data.stream?.message(message)
         if (ws.data.kind === "events") {
+          if (typeof message === "string" && message.length <= 2048) {
+            try {
+              const parsed = JSON.parse(message) as {
+                type?: unknown
+                properties?: Record<string, unknown>
+              }
+              if (
+                parsed?.type === "presence" &&
+                parsed.properties &&
+                typeof parsed.properties === "object"
+              ) {
+                hub.updatePresence?.(ws.data.userId, ws, parsed.properties)
+                return
+              }
+            } catch {}
+          }
           if (handleThreadDraftFrame(ws, ws.data, message, db, hub)) return
           uiControl.handleClientFrame(ws, message)
           return
@@ -3037,6 +3095,132 @@ async function api(
       }
     } else void resumeThread(db, hub, resolved).catch(() => {})
     return json({ ok: true }, 202)
+  }
+  // Browser Web Push (RFC 8291/8292): session-cookie only, never desktop LLM token.
+  if (url.pathname.startsWith("/api/push/")) {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (url.pathname === "/api/push/config" && req.method === "GET") {
+      const vapid = await getOrCreateVapidKeys(db)
+      const subs = listPushSubscriptions(db, user.id)
+      return json(
+        {
+          publicKey: vapid.publicKey,
+          count: subs.length,
+        },
+        200,
+        { "cache-control": "no-store" },
+      )
+    }
+    if (req.method !== "POST") return json({ error: "not found" }, 404)
+    const csrfError = csrfErrorForCookieMutation(
+      req,
+      url,
+      rpInfoFor(req, url, db).origin,
+    )
+    if (csrfError) return json({ error: csrfError }, 403)
+    if (url.pathname === "/api/push/subscribe") {
+      if (!allowPushRate(`sub:${user.id}`, 20, 60_000)) {
+        return json({ error: "too many requests" }, 429)
+      }
+      let body: Record<string, unknown>
+      try {
+        body = await readJson(req)
+      } catch (err) {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid JSON body" }, 400)
+      }
+      let valid: Awaited<ReturnType<typeof validatePushSubscriptionAsync>>
+      try {
+        valid = await validatePushSubscriptionAsync(body)
+      } catch (err) {
+        return json(
+          { error: err instanceof Error ? err.message : "Invalid subscription" },
+          400,
+        )
+      }
+      const subs = upsertPushSubscription(db, user.id, {
+        endpoint: valid.endpoint,
+        keys: valid.keys,
+        userAgent: req.headers.get("user-agent") ?? undefined,
+      })
+      return json({ ok: true, count: subs.length })
+    }
+    if (url.pathname === "/api/push/unsubscribe") {
+      let body: Record<string, unknown>
+      try {
+        body = await readJson(req)
+      } catch (err) {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid JSON body" }, 400)
+      }
+      let endpoint: string
+      try {
+        endpoint = validatePushEndpoint(body?.endpoint)
+      } catch (err) {
+        return json(
+          { error: err instanceof Error ? err.message : "Invalid endpoint" },
+          400,
+        )
+      }
+      const subs = removePushSubscription(db, user.id, endpoint)
+      return json({ ok: true, count: subs.length })
+    }
+    if (url.pathname === "/api/push/test") {
+      if (!allowPushRate(`test:${user.id}`, 5, 60_000)) {
+        return json({ error: "too many requests" }, 429)
+      }
+      holdOpen?.()
+      let body: Record<string, unknown> = {}
+      try {
+        body = await readJson(req)
+      } catch (err) {
+        if (err instanceof HttpError) throw err
+        body = {}
+      }
+      const endpointRaw =
+        typeof body.endpoint === "string" && body.endpoint.trim()
+          ? body.endpoint.trim()
+          : undefined
+      let endpoint: string | undefined
+      if (endpointRaw) {
+        try {
+          endpoint = validatePushEndpoint(endpointRaw)
+        } catch (err) {
+          return json(
+            { error: err instanceof Error ? err.message : "Invalid endpoint" },
+            400,
+          )
+        }
+      }
+      const id = `test-${Date.now()}`
+      const summary = await sendWebPushToUser(
+        db,
+        user.id,
+        {
+          id,
+          tag: `ob-test:${id}`,
+          kind: "test",
+          title: "open-bot",
+          body:
+            instanceLanguage(db) === "en"
+              ? "Browser notifications are active on this device."
+              : "Les notifications du navigateur sont actives sur cet appareil.",
+          url: "/",
+          at: Date.now(),
+        },
+        { endpoint, urgency: "high" },
+      )
+      return json(
+        {
+          sent: summary.sent,
+          failed: summary.failed,
+          pruned: summary.pruned,
+        },
+        200,
+        { "cache-control": "no-store" },
+      )
+    }
+    return json({ error: "not found" }, 404)
   }
   // Only a signed-in dashboard visit consumes results, never a desktop token.
   if (url.pathname === "/api/cron/notices/claim" && req.method === "POST") {

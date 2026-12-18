@@ -1152,12 +1152,17 @@ async function settleCronNotice(
         guardSessionOps,
       )
       if (outcome.pending) return { done: false, busy: true }
-      db.settleCronNotice(
-        current.id,
-        outcome.summary,
-        outcome.deliveryThreadId ?? q.threadId,
-      )
-      hub?.emit(current.userId, { type: "cron.notices" })
+      const deliverySessionId = outcome.deliveryThreadId ?? q.threadId
+      db.settleCronNotice(current.id, outcome.summary, deliverySessionId)
+      hub?.emit(current.userId, {
+        type: "cron.notices",
+        properties: {
+          id: current.id,
+          jobName: current.jobName,
+          summary: outcome.summary,
+          deliverySessionId,
+        },
+      })
       hub?.emit(current.userId, { type: "questions.changed" })
       return { done: true, busy: false }
     }
@@ -1362,7 +1367,17 @@ async function settleCronNotice(
         createdAt: now,
         expiresAt: now + 7 * 86_400_000,
       })
-      if (created) hub?.emit(current.userId, { type: "questions.changed" })
+      if (created)
+        hub?.emit(current.userId, {
+          type: "questions.changed",
+          properties: {
+            created: {
+              id: created.id,
+              title: created.spec.title,
+              threadId: created.threadId,
+            },
+          },
+        })
       return { done: true, busy: false }
     }
     let text = stopped
@@ -1405,7 +1420,16 @@ async function settleCronNotice(
           expiresAt: now + 7 * 86_400_000,
         })
         if (pending) {
-          hub?.emit(current.userId, { type: "questions.changed" })
+          hub?.emit(current.userId, {
+            type: "questions.changed",
+            properties: {
+              created: {
+                id: pending.id,
+                title: pending.spec.title,
+                threadId: pending.threadId,
+              },
+            },
+          })
           await postCronResult(
             base,
             headers,
@@ -1443,7 +1467,15 @@ async function settleCronNotice(
         current.jobName,
         text,
       )
-    hub?.emit(current.userId, { type: "cron.notices" })
+    hub?.emit(current.userId, {
+      type: "cron.notices",
+      properties: {
+        id: current.id,
+        jobName: current.jobName,
+        summary: text,
+        deliverySessionId: delivery,
+      },
+    })
     return { done: true, busy }
   } finally {
     settling.delete(notice.id)
@@ -1711,9 +1743,22 @@ export async function fireCronJob(
         guardIssue,
         desktop.llmToken,
       )
-      queueGuardDecision(db, job, thread, proposal)
+      const guardQuestion = queueGuardDecision(db, job, thread, proposal)
       db.recordCronRun(job.id, null)
-      hub?.emit(job.userId, { type: "questions.changed" })
+      hub?.emit(job.userId, {
+        type: "questions.changed",
+        ...(guardQuestion
+          ? {
+              properties: {
+                created: {
+                  id: guardQuestion.id,
+                  title: guardQuestion.spec.title,
+                  threadId: guardQuestion.threadId,
+                },
+              },
+            }
+          : {}),
+      })
       hub?.emit(job.userId, { type: "cron.changed" })
       return null
     }
@@ -1739,8 +1784,9 @@ export async function fireCronJob(
         // The thread still records a successful empty run, but it has no
         // output to announce to the next visitor.
         if (error || ran.output.trim()) {
+          const noticeRowId = crypto.randomUUID()
           db.createCronNotice({
-            id: crypto.randomUUID(),
+            id: noticeRowId,
             userId: job.userId,
             jobId: job.id,
             jobName: job.name,
@@ -1750,7 +1796,15 @@ export async function fireCronJob(
             createdAt: Date.now(),
             viewedAt: null,
           })
-          hub?.emit(job.userId, { type: "cron.notices" })
+          hub?.emit(job.userId, {
+            type: "cron.notices",
+            properties: {
+              id: noticeRowId,
+              jobName: job.name,
+              summary: text,
+              deliverySessionId,
+            },
+          })
           deliverPackResult(db, hub, job.userId, job.id, job.name, text)
         }
       } else if (runKind === "auto") {
@@ -1791,13 +1845,15 @@ export async function fireCronJob(
       )
       noteCronRunSession(runSessionId)
       const noticeId = crypto.randomUUID()
+      let approvalQuestion: ReturnType<typeof db.createAgentQuestion> | null =
+        null
       if (approval) {
         if (db.hasActiveCronRun(job.id, job.userId)) {
           await deleteRunSession(db, job.userId, base, headers, runSessionId)
           return "Pending approval"
         }
         const now = Date.now()
-        db.createAgentQuestion({
+        approvalQuestion = db.createAgentQuestion({
           id: crypto.randomUUID(),
           userId: job.userId,
           source: "cron",
@@ -1862,7 +1918,21 @@ export async function fireCronJob(
         createdAt: Date.now(),
         viewedAt: null,
       })
-      if (approval) hub?.emit(job.userId, { type: "questions.changed" })
+      if (approval)
+        hub?.emit(job.userId, {
+          type: "questions.changed",
+          ...(approvalQuestion
+            ? {
+                properties: {
+                  created: {
+                    id: approvalQuestion.id,
+                    title: approvalQuestion.spec.title,
+                    threadId: approvalQuestion.threadId,
+                  },
+                },
+              }
+            : {}),
+        })
       else void watchCronPublish(db, noticeId, hub)
     }
   } catch (caught) {
@@ -1926,8 +1996,9 @@ function deliverPackResult(
   if (!assigned(owner) || !db.cronJobById(jobId, owner)?.enabled) return
   for (const userId of new Set(recipients))
     if (userId !== owner && assigned(userId)) {
+      const noticeRowId = crypto.randomUUID()
       db.createCronNotice({
-        id: crypto.randomUUID(),
+        id: noticeRowId,
         userId,
         jobId,
         jobName: name,
@@ -1937,6 +2008,14 @@ function deliverPackResult(
         createdAt: Date.now(),
         viewedAt: null,
       })
-      hub?.emit(userId, { type: "cron.notices" })
+      hub?.emit(userId, {
+        type: "cron.notices",
+        properties: {
+          id: noticeRowId,
+          jobName: name,
+          summary: text,
+          deliverySessionId: null,
+        },
+      })
     }
 }

@@ -17,6 +17,13 @@ export type HubSocket = {
 
 export type HubEvent = { type: string; properties?: unknown }
 
+export type ClientPresence = {
+  visible: boolean
+  focused: boolean
+  tab: string
+  sessionId: string
+}
+
 export type Upstream = { base: string; auth: string }
 
 const FORWARDED = new Set([
@@ -88,6 +95,7 @@ export function createSseParser(onEvent: (event: HubEvent) => void, delta?: (eve
 
 type Pump = {
   sockets: Set<HubSocket>
+  presence: Map<HubSocket, ClientPresence>
   abort: AbortController
   attempts: number
   up: boolean
@@ -112,6 +120,7 @@ export class EventHub {
     private readonly observe?: (userId: string, event: HubEvent) => void,
     private readonly observeDelta?: (userId: string, event: HubEvent) => void,
     private readonly busyTracker: SessionBusyTracker = sessionBusyTracker,
+    private readonly onEmit?: (userId: string, event: HubEvent) => void,
   ) {}
 
   private nudge(pump: Pump) {
@@ -129,6 +138,7 @@ export class EventHub {
     if (!pump) {
       const created: Pump = {
         sockets: new Set(),
+        presence: new Map(),
         abort: new AbortController(),
         attempts: 0,
         up: false,
@@ -164,6 +174,7 @@ export class EventHub {
   detach(ws: HubSocket) {
     for (const [, pump] of this.users) {
       if (!pump.sockets.delete(ws)) continue
+      pump.presence.delete(ws)
       if (pump.sockets.size === 0) {
         // Last dashboard socket left: keep the upstream pump alive in the
         // background so observers (plugin hooks, media capture) still see
@@ -175,7 +186,52 @@ export class EventHub {
     }
   }
 
+  /** Record a dashboard tab's foreground/focus state so background push can skip active views. */
+  updatePresence(
+    userId: string,
+    ws: HubSocket,
+    input: { visible?: unknown; focused?: unknown; tab?: unknown; sessionId?: unknown },
+  ) {
+    const pump = this.users.get(userId)
+    if (!pump || !pump.sockets.has(ws)) return
+    pump.presence.set(ws, {
+      visible: input.visible === true,
+      focused: input.focused === true,
+      tab: typeof input.tab === "string" ? input.tab.slice(0, 32) : "",
+      sessionId:
+        typeof input.sessionId === "string" ? input.sessionId.slice(0, 160) : "",
+    })
+  }
+
+  /** True if the user has at least one live focused & visible dashboard tab. */
+  hasFocusedClient(userId: string): boolean {
+    const pump = this.users.get(userId)
+    if (!pump) return false
+    for (const p of pump.presence.values()) {
+      if (p.visible && p.focused) return true
+    }
+    return false
+  }
+
+  /** True if the user is actively watching `sessionId` in a focused chat tab. */
+  isWatchingSession(userId: string, sessionId: string): boolean {
+    if (!sessionId) return false
+    const pump = this.users.get(userId)
+    if (!pump) return false
+    for (const p of pump.presence.values()) {
+      if (p.visible && p.focused && p.tab === "chat" && p.sessionId === sessionId) {
+        return true
+      }
+    }
+    return false
+  }
+
   emit(userId: string, event: HubEvent) {
+    try {
+      this.onEmit?.(userId, event)
+    } catch {
+      // observers are best-effort; never block live fan-out
+    }
     this.deliver(userId, event)
   }
 
@@ -210,6 +266,7 @@ export class EventHub {
     }
     const created: Pump = {
       sockets: new Set(),
+      presence: new Map(),
       abort: new AbortController(),
       attempts: 0,
       up: false,
@@ -241,6 +298,7 @@ export class EventHub {
       } catch {}
     }
     pump.sockets.clear()
+    pump.presence.clear()
     this.users.delete(userId)
   }
 

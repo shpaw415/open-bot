@@ -462,17 +462,27 @@ function recordOutcome(
     }
   }
   const prefix = named ? `[council: ${named.name}]` : "[teammate]"
+  const noticeId = crypto.randomUUID()
+  const summary = deferredPostNotice(outcome, target, job.message)
   db.createCronNotice({
-    id: crypto.randomUUID(),
+    id: noticeId,
     userId: job.userId,
     jobId: job.id,
     jobName: job.name,
     runSessionId: null,
-    summary: deferredPostNotice(outcome, target, job.message),
+    summary,
     createdAt: now,
     viewedAt: null,
   })
-  hub?.emit(job.userId, { type: "cron.notices" })
+  hub?.emit(job.userId, {
+    type: "cron.notices",
+    properties: {
+      id: noticeId,
+      jobName: job.name,
+      summary,
+      deliverySessionId: target || null,
+    },
+  })
   const creator = target ? delegationCreatorOf(db, job.userId, target) : null
   if (!creator) return
   enqueueDelegationMessage(

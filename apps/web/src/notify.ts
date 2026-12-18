@@ -33,9 +33,32 @@ export type ClaimStorage = {
 type Claim = { at: number; token: string }
 
 let focus: NoticeFocus = { path: "/", tab: "", sessionId: "" }
+const focusListeners = new Set<(next: NoticeFocus) => void>()
 
 export function setNoticeFocus(next: Partial<NoticeFocus>) {
-  focus = { ...focus, ...next }
+  const updated = { ...focus, ...next }
+  if (
+    updated.path === focus.path &&
+    updated.tab === focus.tab &&
+    updated.sessionId === focus.sessionId
+  ) {
+    return
+  }
+  focus = updated
+  for (const listener of [...focusListeners]) {
+    try {
+      listener(focus)
+    } catch {}
+  }
+}
+
+export function subscribeNoticeFocus(
+  listener: (next: NoticeFocus) => void,
+): () => void {
+  focusListeners.add(listener)
+  return () => {
+    focusListeners.delete(listener)
+  }
 }
 
 export function getNoticeFocus(): NoticeFocus {
@@ -52,12 +75,14 @@ export function onWorkspacePath(path: string): boolean {
 
 export function shouldNotify(input: {
   hidden: boolean
+  focused?: boolean
   path: string
   tab: string
   viewingSessionId: string
   replySessionId: string
 }): boolean {
   if (input.hidden) return true
+  if (input.focused === false) return true
   if (!onWorkspacePath(input.path)) return true
   if (input.tab !== "chat") return true
   return input.viewingSessionId !== input.replySessionId
@@ -94,6 +119,11 @@ export function armsSession(event: StreamEvent): string {
   const id = sessionIdOf(event)
   if (!id) return ""
   if (event.type === "message.part.updated") return id
+  if (event.type === "message.updated") {
+    const info = (event.properties as { info?: { role?: unknown } } | undefined)
+      ?.info
+    return info?.role === "assistant" ? id : ""
+  }
   if (event.type !== "session.status") return ""
   const status = (event.properties as { status?: { type?: unknown } }).status
   const type = status && typeof status === "object" ? status.type : ""
@@ -101,8 +131,16 @@ export function armsSession(event: StreamEvent): string {
 }
 
 export function idleSessionId(event: StreamEvent): string {
-  if (event.type !== "session.idle") return ""
-  return sessionIdOf(event)
+  if (event.type === "session.idle") return sessionIdOf(event)
+  if (event.type === "session.status") {
+    const status = (
+      event.properties as { status?: { type?: unknown } } | undefined
+    )?.status
+    if (status && typeof status === "object" && status.type === "idle") {
+      return sessionIdOf(event)
+    }
+  }
+  return ""
 }
 
 function messageId(message: ChatMessage): string {
@@ -165,6 +203,7 @@ export function claimNotice(
   id: string,
   now = Date.now(),
   token = `${now}-${Math.random().toString(36).slice(2)}`,
+  ttlMs = CLAIM_TTL_MS,
 ): boolean {
   if (!id) return false
   try {
@@ -172,7 +211,8 @@ export function claimNotice(
     for (const [key, claim] of Object.entries(readClaims(storage))) {
       if (now - claim.at < CLAIM_TTL_MS) kept[key] = claim
     }
-    if (kept[id]) {
+    const existing = kept[id]
+    if (existing && now - existing.at < ttlMs) {
       storage.setItem(CLAIMS_KEY, JSON.stringify(kept))
       return false
     }
@@ -281,4 +321,20 @@ export function readNativePermission(): NativePermission {
     return Notification.permission
   }
   return "default"
+}
+
+/**
+ * Deterministic notification tag shared with server-side Web Push
+ * (`apps/control/src/push-notify.ts`). Using a per-notice tag (never a
+ * per-session tag without renotify) ensures duplicate deliveries of the same
+ * notice deduplicate cleanly while every new reply still alerts the user.
+ */
+export function nativeNoticeTag(notice: {
+  id: string
+  kind: string
+  dedupeKey?: string
+}): string {
+  if (notice.kind === "reply") return `ob-reply:${notice.id}`
+  if (notice.dedupeKey) return `ob-${notice.dedupeKey}`
+  return `ob-${notice.kind}:${notice.id}`
 }
