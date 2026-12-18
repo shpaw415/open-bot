@@ -20,6 +20,7 @@ import {
 } from "./delegations"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import { sessionBusyTracker } from "./session-busy"
+import { consumeThreadDraft } from "./thread-drafts"
 import {
   applyModelChoice,
   resolveThreadModel,
@@ -631,6 +632,7 @@ export async function handleThreads(
   db: Db,
   agent: User,
   hub?: EventHub,
+  opts?: { allowDraftConsume?: boolean },
 ): Promise<Response> {
   const screenRelease = url.pathname.match(
     /^\/api\/threads\/([^/]+)\/screen\/release$/,
@@ -771,7 +773,7 @@ export async function handleThreads(
     )
   }
   if (url.pathname === "/api/threads" && req.method === "POST")
-    return startThread(req, db, agent, hub)
+    return startThread(req, db, agent, hub, opts)
   if (url.pathname === "/api/threads" && req.method === "GET")
     return listThreads(db, agent)
   if (url.pathname === "/api/threads" && req.method === "DELETE")
@@ -1221,9 +1223,10 @@ async function startSandboxThread(
     visible: boolean
     persona: PersonaMatch | null
     modelChoice: ThreadModelChoice | null
+    allowDraftConsume?: boolean
   },
 ) {
-  const { body, title, message, visible, persona, modelChoice } = args
+  const { body, title, message, visible, persona, modelChoice, allowDraftConsume } = args
   const resolvedProfile = resolveSandboxProfileRef(db, agent.id, body.sandbox)
   if ("error" in resolvedProfile)
     return json({ error: resolvedProfile.error }, 400)
@@ -1313,6 +1316,7 @@ async function startSandboxThread(
     if (!posted || !posted.ok)
       warning = "sandbox thread created but the first message failed to post"
   }
+  if (allowDraftConsume) consumeThreadDraft(db, agent.id, body.draftId, hub)
   hub?.emit(agent.id, { type: "threads.changed" })
   const result: Record<string, unknown> = {
     id: sessionId,
@@ -1337,7 +1341,13 @@ async function startSandboxThread(
   return json(result, 201)
 }
 
-async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
+async function startThread(
+  req: Request,
+  db: Db,
+  agent: User,
+  hub?: EventHub,
+  opts?: { allowDraftConsume?: boolean },
+) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const title = sanitizeThreadTitle(body.title)
   if (title === null) return json({ error: "title must be a string" }, 400)
@@ -1457,6 +1467,7 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
       visible: effectiveVisible,
       persona,
       modelChoice,
+      allowDraftConsume: opts?.allowDraftConsume,
     })
   }
 

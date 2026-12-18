@@ -1993,3 +1993,242 @@ describe("shared viking projects and scoped pending skills", () => {
     expect(db.vikingProjectById(project.id)).toBeNull()
   })
 })
+
+describe("thread drafts", () => {
+  test("round-trips drafts with version conflict detection, soft tombstones, delta sync, and TTL pruning", () => {
+    const db = openDatabase(
+      join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
+    )
+    const t0 = 1_700_000_000_000
+    const created = db.upsertThreadDraft("u1", {
+      id: "d_alpha1234",
+      text: "Hello persona",
+      personaId: "coder",
+      dirId: "dir-1",
+      projectId: "local:proj-1",
+      unlimitedSteps: true,
+      sandboxProfile: null,
+      modelKey: "openai/gpt-5",
+      effort: "high",
+      now: t0,
+    })
+    expect(created.status).toBe("ok")
+    if (created.status !== "ok") throw new Error("expected ok")
+    expect(created.draft.version).toBe(1)
+    expect(created.draft.personaId).toBe("coder")
+    expect(created.draft.unlimitedSteps).toBe(true)
+
+    // User isolation
+    expect(db.threadDrafts("u2").drafts).toHaveLength(0)
+    expect(db.threadDraftById("u2", "d_alpha1234")).toBeNull()
+
+    // Versioned update succeeds with matching baseVersion
+    const updated = db.upsertThreadDraft("u1", {
+      id: "d_alpha1234",
+      text: "Hello persona updated",
+      personaId: "coder",
+      dirId: "dir-1",
+      projectId: "local:proj-1",
+      unlimitedSteps: true,
+      sandboxProfile: null,
+      modelKey: "openai/gpt-5",
+      effort: "high",
+      baseVersion: 1,
+      now: t0 + 100,
+    })
+    expect(updated.status).toBe("ok")
+    if (updated.status !== "ok") throw new Error("expected ok")
+    expect(updated.draft.version).toBe(2)
+
+    // Stale baseVersion returns conflict with current server row
+    const conflict = db.upsertThreadDraft("u1", {
+      id: "d_alpha1234",
+      text: "Stale edit",
+      personaId: "assistant",
+      dirId: null,
+      projectId: null,
+      unlimitedSteps: false,
+      sandboxProfile: null,
+      modelKey: null,
+      effort: null,
+      baseVersion: 1,
+      now: t0 + 200,
+    })
+    expect(conflict.status).toBe("conflict")
+    if (conflict.status !== "conflict") throw new Error("expected conflict")
+    expect(conflict.draft.version).toBe(2)
+    expect(conflict.draft.text).toBe("Hello persona updated")
+
+    // Soft-delete leaves a tombstone for delta sync and removes from active list
+    const tomb = db.deleteThreadDraft("u1", "d_alpha1234", t0 + 300)
+    expect(tomb).toEqual({
+      status: "deleted",
+      tombstone: {
+        id: "d_alpha1234",
+        version: 3,
+        deletedAt: t0 + 300,
+      },
+    })
+    // Tombstoned draft ID can never be revived by a racing upsert
+    const revive = db.upsertThreadDraft("u1", {
+      id: "d_alpha1234",
+      text: "Resurrect?",
+      personaId: "coder",
+      dirId: null,
+      projectId: null,
+      unlimitedSteps: false,
+      sandboxProfile: null,
+      modelKey: null,
+      effort: null,
+      now: t0 + 310,
+    })
+    expect(revive.status).toBe("conflict")
+    if (revive.status === "conflict") {
+      expect(revive.draft.deletedAt).toBe(t0 + 300)
+    }
+
+    // createTombstoneIfMissing blocks a late WS upsert for an un-synced draft
+    const preTomb = db.deleteThreadDraft("u1", "d_never_synced", t0 + 320, {
+      createTombstoneIfMissing: true,
+    })
+    expect(preTomb.status).toBe("deleted")
+    expect(
+      db.upsertThreadDraft("u1", {
+        id: "d_never_synced",
+        text: "Late WS frame",
+        personaId: "assistant",
+        dirId: null,
+        projectId: null,
+        unlimitedSteps: false,
+        sandboxProfile: null,
+        modelKey: null,
+        effort: null,
+        now: t0 + 325,
+      }).status,
+    ).toBe("conflict")
+
+    expect(db.threadDrafts("u1", { now: t0 + 350 }).drafts).toHaveLength(0)
+    // Same-millisecond inclusive gte(since) never misses edits at timestamp T
+    const delta = db.threadDrafts("u1", { since: t0 + 300, now: t0 + 350 })
+    expect(delta.full).toBe(false)
+    expect(delta.drafts).toHaveLength(0)
+    expect(delta.deleted.map((d) => d.id)).toContain("d_alpha1234")
+
+    // Tombstone pruned after TTL and triggers full snapshot fallback
+    const afterTtl = db.threadDrafts("u1", {
+      since: t0,
+      now: t0 + 15 * 24 * 60 * 60 * 1000,
+    })
+    expect(afterTtl.full).toBe(true)
+    expect(afterTtl.deleted).toHaveLength(0)
+  })
+
+  test("cascades persona, folder, project, sandbox profile, reset, and user deletes", () => {
+    const db = openDatabase(
+      join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
+    )
+    db.createUser(user({ id: "u1", email: "u1@localhost", role: "user" }))
+    db.createPersona({
+      id: "p-custom",
+      userId: "u1",
+      name: "Reviewer",
+      instruction: "Review code",
+      createdAt: 1,
+      skills: null,
+      skillsExtra: null,
+      skillsNone: false,
+      mcp: null,
+      mcpExtra: null,
+      mcpNone: false,
+    })
+    db.createThreadDir({
+      id: "dir-1",
+      userId: "u1",
+      name: "Work",
+      projectId: null,
+      createdAt: 1,
+    })
+    db.createProject({
+      id: "proj-1",
+      userId: "u1",
+      name: "My App",
+      path: "/home/agent/project/app",
+      createdAt: 1,
+    })
+    db.saveSandboxProfile({
+      id: "sb-1",
+      userId: "u1",
+      name: "locked-down",
+      profile: "{}",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+
+    // Draft with text + options + a persona-only draft (auto-tombstoned on persona delete)
+    const futureTs = Date.now() + 5_000
+    db.upsertThreadDraft("u1", {
+      id: "d_cascade123",
+      text: "Check this",
+      personaId: "p-custom",
+      dirId: "dir-1",
+      projectId: "local:proj-1",
+      unlimitedSteps: false,
+      sandboxProfile: "locked-down",
+      modelKey: null,
+      effort: null,
+      now: futureTs,
+    })
+    db.upsertThreadDraft("u1", {
+      id: "d_persona_only",
+      text: "",
+      personaId: "p-custom",
+      dirId: null,
+      projectId: null,
+      unlimitedSteps: false,
+      sandboxProfile: null,
+      modelKey: null,
+      effort: null,
+      now: futureTs,
+    })
+
+    // Monotonic updatedAt advances even when existing updatedAt > Date.now()
+    db.deletePersona("p-custom", "u1")
+    const afterPersona = db.threadDraftById("u1", "d_cascade123")
+    expect(afterPersona?.personaId).toBe("assistant")
+    expect((afterPersona?.updatedAt ?? 0) > futureTs).toBe(true)
+    // Persona-only draft became meaningless -> auto-tombstoned!
+    expect(db.threadDraftById("u1", "d_persona_only")).toBeNull()
+    expect(db.threadDraftById("u1", "d_persona_only", true)?.deletedAt).not.toBeNull()
+
+    db.deleteThreadDir("dir-1", "u1")
+    expect(db.threadDraftById("u1", "d_cascade123")?.dirId).toBeNull()
+
+    db.deleteProject("proj-1", "u1")
+    expect(db.threadDraftById("u1", "d_cascade123")?.projectId).toBeNull()
+
+    db.deleteSandboxProfile("u1", "sb-1")
+    expect(db.threadDraftById("u1", "d_cascade123")?.sandboxProfile).toBeNull()
+
+    // resetDesktopState soft-tombstones drafts so delta sync informs clients
+    const beforeReset = db.threadDraftById("u1", "d_cascade123")!.updatedAt
+    db.resetDesktopState("u1")
+    expect(db.threadDrafts("u1").drafts).toHaveLength(0)
+    const resetDelta = db.threadDrafts("u1", { since: beforeReset + 1 })
+    expect(resetDelta.deleted.map((d) => d.id)).toContain("d_cascade123")
+
+    db.upsertThreadDraft("u1", {
+      id: "d_userdel123",
+      text: "Bye",
+      personaId: "assistant",
+      dirId: null,
+      projectId: null,
+      unlimitedSteps: false,
+      sandboxProfile: null,
+      modelKey: null,
+      effort: null,
+      now: futureTs + 1000,
+    })
+    db.deleteUser("u1")
+    expect(db.threadDrafts("u1").drafts).toHaveLength(0)
+  })
+})

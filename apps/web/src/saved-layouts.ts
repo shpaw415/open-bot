@@ -1,6 +1,7 @@
 import { splitUrl } from "./back-nav"
 import { pluginPanelUrl, THREAD_ID_SHAPE } from "./plugin-panel"
-import { CHAT_PATH, PARAM_THREAD } from "./routes"
+import { CHAT_PATH, PARAM_DRAFT, PARAM_THREAD } from "./routes"
+import { isThreadDraftId } from "./thread-draft-sync"
 import { buildSplitUrl, clampSplitRatio, MAX_PANE_URL, stripSplit } from "./split"
 
 export const MAX_LAYOUTS = 12
@@ -70,6 +71,17 @@ function capture(url: string): Pane {
     : { app: pathname.slice(1), action: params.get("obaction") }
 }
 
+function stripTransientDraft(url: string): string {
+  const { pathname, search } = splitUrl(url)
+  if (pathname !== CHAT_PATH || !search) return url
+  const params = new URLSearchParams(search)
+  const draft = params.get(PARAM_DRAFT)
+  if (!draft || !isThreadDraftId(draft)) return url
+  params.delete(PARAM_DRAFT)
+  const next = params.toString()
+  return next ? `${pathname}?${next}` : pathname
+}
+
 export function captureLayout(url: string, state: Pick<SavedLayout, "ratio" | "focus" | "reversed">, catalog: Catalog) {
   const params = new URLSearchParams(splitUrl(url).search)
   const secondary = params.get("split")
@@ -77,10 +89,12 @@ export function captureLayout(url: string, state: Pick<SavedLayout, "ratio" | "f
     url.includes("#") || secondary.includes("#")) return null
   const primary = stripSplit(url)
   if (primary.length > MAX_PANE_URL) return null
-  const layout = { ...state, primary: capture(primary), secondary: capture(secondary) }
+  const cleanPrimary = stripTransientDraft(primary)
+  const cleanSecondary = stripTransientDraft(secondary)
+  const layout = { ...state, primary: capture(cleanPrimary), secondary: capture(cleanSecondary) }
   // Exact round trip rejects extra/duplicate params, nested splits and stale actions.
   const canonical = layoutUrl({ ...layout, name: "_" }, catalog)
-  return canonical && canonical === buildSplitUrl(primary, secondary) &&
+  return canonical && canonical === buildSplitUrl(cleanPrimary, cleanSecondary) &&
     !new URLSearchParams(splitUrl(secondary).search).has("split") ? layout : null
 }
 

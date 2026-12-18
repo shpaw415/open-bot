@@ -4859,6 +4859,33 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
     pointer-events: auto;
   }
 }
+.ob-drafts-section {
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ob-border) 75%, transparent);
+}
+.ob-drafts-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ob-muted);
+}
+.ob-draft-row .ob-thread-title {
+  font-style: italic;
+}
+.ob-draft-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ob-accent);
+  opacity: 0.75;
+}
 @media (pointer: coarse) {
   .ob-folder-toggle {
     min-height: 44px;

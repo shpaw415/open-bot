@@ -138,14 +138,7 @@ import {
   threadCouncils,
 } from "./delegations"
 import { overlayDepth, useOverlayA11y } from "./dialog-a11y"
-import {
-  blankDraftKey,
-  clearBlankDraft,
-  readBlankDraft,
-  readDraft,
-  writeBlankDraft,
-  writeDraft,
-} from "./draft"
+import { readDraft, writeDraft } from "./draft"
 import { FilePreviewOverlay, FilePreviewPane } from "./FileView"
 import { FilePreviewContext, filePathFromSrc } from "./file-view"
 import {
@@ -273,6 +266,7 @@ import {
 } from "./references"
 import {
   PARAM_COUNCIL,
+  PARAM_DRAFT,
   PARAM_FILEVIEW,
   PARAM_MEMBER,
   PARAM_PREVIEW,
@@ -307,6 +301,17 @@ import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
 import { chatLesson, type Demonstration, repeatedRequest } from "./teach"
 import { STATES, THREAD, THREADS_UI } from "./texts"
+import {
+  createThreadDraftId,
+  defaultThreadDraftFields,
+  isThreadDraftId,
+  readLastChatTarget,
+  type ThreadDraft,
+  type ThreadDraftPatch,
+  threadDraftClient,
+  threadDraftTitle,
+  writeLastChatTarget,
+} from "./thread-draft-sync"
 import {
   applySessionStatusEvent,
   computeThreadBusySince,
@@ -690,16 +695,30 @@ function Dock({
 function IdeThreadBar({
   sessions,
   sessionId,
+  drafts,
+  activeDraftId,
   actionBusy,
   onSelect,
+  onOpenDraft,
   onCreate,
 }: {
   sessions: SessionInfo[]
   sessionId: string
+  drafts: ThreadDraft[]
+  activeDraftId: string
   actionBusy: boolean
   onSelect: (id: string) => void
+  onOpenDraft: (id: string) => void
   onCreate: () => void
 }) {
+  const activeDraft = !sessionId
+    ? drafts.find((item) => item.id === activeDraftId) ?? null
+    : null
+  const selectValue = sessionId
+    ? sessionId
+    : activeDraft
+      ? `draft:${activeDraft.id}`
+      : ""
   return (
     <Stack
       direction="row"
@@ -718,18 +737,25 @@ function IdeThreadBar({
         <Select
           name="ide-thread"
           label="Thread"
-          value={sessionId}
-          disabled={actionBusy || sessions.length === 0}
-          onSelect={(id) => {
-            if (id) onSelect(id)
+          value={selectValue}
+          disabled={actionBusy || (sessions.length === 0 && drafts.length === 0)}
+          onSelect={(value) => {
+            if (!value) return
+            if (value.startsWith("draft:")) onOpenDraft(value.slice(6))
+            else onSelect(value)
           }}
         >
           {[
             <option key="none" value="">
-              {sessions.length === 0
+              {sessions.length === 0 && drafts.length === 0
                 ? "Aucune conversation pour l’instant"
                 : "Choisissez une conversation"}
             </option>,
+            ...drafts.map((item) => (
+              <option key={`draft:${item.id}`} value={`draft:${item.id}`}>
+                {`${THREADS_UI.draftBadge} · ${threadDraftTitle(item) || THREAD.untitled}`}
+              </option>
+            )),
             ...sessions.map((item) => (
               <option key={item.id} value={item.id}>
                 {threadTitle(item)}
@@ -1156,6 +1182,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
   mid,
   open,
   personaLabel,
+  personaName,
+  drafts,
+  activeDraftId,
+  isDraftPendingSync,
   sandboxBySession,
   busySince,
   unread,
@@ -1182,6 +1212,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
   mid?: boolean
   open: boolean
   personaLabel: (id: string) => string
+  personaName: (id: string | undefined) => string
+  drafts: ThreadDraft[]
+  activeDraftId: string
+  isDraftPendingSync: (id: string) => boolean
   sandboxBySession: ReadonlyMap<string, SandboxThreadInfo>
   busySince: ReadonlyMap<string, number | undefined>
   unread: ReadonlySet<string>
@@ -1195,6 +1229,8 @@ const ThreadsPanel = memo(function ThreadsPanel({
   notifyFocus: { sessionId: string; seq: number }
   actions: {
     select: (id: string) => void
+    openDraft: (id: string) => void
+    discardDraft: (id: string) => void
     menu: (item: SessionInfo, anchor: HTMLElement) => void
     create: () => void
     newFolder: () => void
@@ -1222,6 +1258,25 @@ const ThreadsPanel = memo(function ThreadsPanel({
     !query ||
     threadTitle(item).toLowerCase().includes(query) ||
     personaLabel(item.id).toLowerCase().includes(query)
+  const dirNameById = useMemo(
+    () => new Map(dirs.map((dir) => [dir.id, dir.name])),
+    [dirs],
+  )
+  const visibleDrafts = useMemo(() => {
+    if (!query) return drafts
+    return drafts.filter((item) => {
+      const title = (threadDraftTitle(item) || THREAD.untitled).toLowerCase()
+      const persona = personaName(item.personaId).toLowerCase()
+      const dirName = item.dirId
+        ? (dirNameById.get(item.dirId) ?? "").toLowerCase()
+        : ""
+      return (
+        title.includes(query) ||
+        persona.includes(query) ||
+        dirName.includes(query)
+      )
+    })
+  }, [drafts, query, personaName, dirNameById])
   const groups = useMemo(() => {
     const sections: {
       key: string
@@ -1536,6 +1591,101 @@ const ThreadsPanel = memo(function ThreadsPanel({
       )}
       <Divider />
       <Box sx={{ flex: 1, overflow: "auto", minHeight: 0 }}>
+        {visibleDrafts.length > 0 && !selectMode ? (
+          <List dense disablePadding>
+            <Box className="ob-drafts-section" data-testid="ob-drafts-section">
+              <div className="ob-drafts-heading">
+                <span>{THREADS_UI.draftsSection}</span>
+                <span className="ob-folder-count" aria-hidden>
+                  {visibleDrafts.length}
+                </span>
+              </div>
+              {visibleDrafts.map((item) => {
+                const title = threadDraftTitle(item) || THREAD.untitled
+                const dirLabel = item.dirId ? dirNameById.get(item.dirId) : ""
+                const pending = isDraftPendingSync(item.id)
+                const subParts = [
+                  personaName(item.personaId),
+                  ...(dirLabel && !item.sandboxProfile ? [dirLabel] : []),
+                  formatAgo(item.updatedAt),
+                ]
+                return (
+                  <Box
+                    key={`draft:${item.id}`}
+                    className="ob-thread-row ob-draft-row"
+                    sx={{
+                      position: "relative",
+                      display: "flex",
+                      alignItems: "center",
+                    }}
+                  >
+                    <ListItemButton
+                      className="ob-thread-row-btn"
+                      selected={!sessionId && item.id === activeDraftId}
+                      onClick={() => actions.openDraft(item.id)}
+                      sx={{ flex: 1, minWidth: 0 }}
+                    >
+                      <ListItemText
+                        primary={
+                          <span className="ob-thread-label">
+                            {pending ? (
+                              <span
+                                className="ob-draft-sync-dot"
+                                role="img"
+                                title={THREADS_UI.draftPendingSync}
+                                aria-label={THREADS_UI.draftPendingSync}
+                              />
+                            ) : null}
+                            <span className="ob-thread-title">{title}</span>
+                            <Chip
+                              label={THREADS_UI.draftBadge}
+                              size="small"
+                              variant="outlined"
+                            />
+                            {item.sandboxProfile ? (
+                              <Chip
+                                label="Bac à sable"
+                                size="small"
+                                variant="outlined"
+                                title={item.sandboxProfile}
+                              />
+                            ) : null}
+                          </span>
+                        }
+                        secondary={subParts.join(" · ")}
+                        SlotProps={{
+                          primary: {
+                            className: "ob-thread-primary",
+                          } as never,
+                          secondary: { noWrap: true } as never,
+                        }}
+                      />
+                    </ListItemButton>
+                    <Tip title={THREADS_UI.discardDraft}>
+                      <IconButton
+                        className="ob-thread-row-menu"
+                        size="small"
+                        aria-label={THREADS_UI.discardDraftFor(title)}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          actions.discardDraft(item.id)
+                        }}
+                        sx={{
+                          position: "absolute",
+                          right: 4,
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                        }}
+                      >
+                        <CloseIcon width={16} height={16} />
+                      </IconButton>
+                    </Tip>
+                  </Box>
+                )
+              })}
+            </Box>
+          </List>
+        ) : null}
         {loading && sessions.length === 0 ? (
           <Stack spacing={1} sx={{ p: 1 }}>
             <Skeleton height={36} />
@@ -1552,14 +1702,15 @@ const ThreadsPanel = memo(function ThreadsPanel({
               Réessayer
             </Button>
           </Stack>
-        ) : sessions.length === 0 ? (
+        ) : sessions.length === 0 && drafts.length === 0 ? (
           <Typography variant="body2" color="textSecondary" sx={{ p: 1.5 }}>
             Aucune conversation pour l’instant — envoyez un message ou créez-en
             une.
           </Typography>
         ) : (
           <List dense disablePadding>
-            {groups.map((group) => {
+            {sessions.length > 0 &&
+              groups.map((group) => {
               const isCollapsed = collapsed.has(group.key)
               const dir = group.dir
               const activity = groupActivity[group.key] ?? {
@@ -1760,6 +1911,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
               )
             })}
             {query &&
+            visibleDrafts.length === 0 &&
             groups.every(
               (group) => group.items.filter(matchesQuery).length === 0,
             ) ? (
@@ -1889,8 +2041,18 @@ function Composer({
   onManageProviders,
   onReloadModels,
   deadThreadsRef,
+  draftId,
+  initialDraftText,
+  externalDraftText,
+  onDraftTextChange,
+  onDraftTextFlush,
 }: {
   sessionId: string
+  draftId?: string
+  initialDraftText?: string
+  externalDraftText?: string
+  onDraftTextChange?: (draftId: string, text: string) => void
+  onDraftTextFlush?: (draftId: string) => void
   running: boolean
   sending: boolean
   reviewing: boolean
@@ -1958,17 +2120,13 @@ function Composer({
   const [skippedSeed, setSkippedSeed] = useState(() => {
     if (sessionId) return ""
     const seed = peekComposerSeed()
-    const stored =
-      readDraft(localStorage, sessionId) || readBlankDraft(localStorage, userId)
+    const stored = readDraft(localStorage, sessionId) || initialDraftText || ""
     return stored && seed ? seed : ""
   })
+  const seededInitRef = useRef("")
   const [draft, setDraft] = useState(() => {
     const stored =
-      readDraft(localStorage, sessionId) ||
-      // A thread that does not exist server-side yet keeps its text under
-      // the user-scoped blank key, so a detour through Home or Settings
-      // never loses it.
-      (!sessionId ? readBlankDraft(localStorage, userId) : "")
+      readDraft(localStorage, sessionId) || (!sessionId ? initialDraftText || "" : "")
     if (stored) return stored
     // adopt a draft typed before this thread existed
     if (sessionId && migrateDraft) {
@@ -1979,10 +2137,26 @@ function Composer({
     // consumed once, and never over a draft the user already has
     if (!sessionId) {
       const seed = consumeComposerSeed()
-      if (seed) return seed
+      if (seed) {
+        seededInitRef.current = seed
+        return seed
+      }
     }
     return ""
   })
+  const lastExternalTextRef = useRef(externalDraftText ?? draft)
+  const onDraftTextChangeRef = useRef(onDraftTextChange)
+  onDraftTextChangeRef.current = onDraftTextChange
+  const onDraftTextFlushRef = useRef(onDraftTextFlush)
+  onDraftTextFlushRef.current = onDraftTextFlush
+  // If initialized from a fallback composerSeed, sync it into the draft store.
+  useEffect(() => {
+    const seeded = seededInitRef.current
+    if (!seeded || sessionId || !draftId) return
+    seededInitRef.current = ""
+    lastExternalTextRef.current = seeded
+    onDraftTextChangeRef.current?.(draftId, seeded)
+  }, [sessionId, draftId])
   const [caret, setCaret] = useState(0)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [mentionHidden, setMentionHidden] = useState(false)
@@ -2176,31 +2350,46 @@ function Composer({
     }
   }
 
-  /** The draft's storage target: the thread, or the user-scoped blank slot. */
-  function draftTarget(): string {
-    return sessionId || blankDraftKey(userId)
-  }
+  // Live WS sync: when another tab or device edits this open draft, apply its
+  // text directly without disturbing local typing echoes.
+  useEffect(() => {
+    if (sessionId || externalDraftText === undefined) return
+    if (externalDraftText === lastExternalTextRef.current) return
+    lastExternalTextRef.current = externalDraftText
+    if (externalDraftText === draftRef.current) return
+    draftRef.current = externalDraftText
+    sharedDraftRef.current = externalDraftText
+    setDraft(externalDraftText)
+  }, [sessionId, externalDraftText, sharedDraftRef])
 
   function persistDraftNow(text: string) {
     if (writeTimer.current) {
       clearTimeout(writeTimer.current)
       writeTimer.current = null
     }
-    if (sessionId) writeDraft(localStorage, sessionId, text)
-    else writeBlankDraft(localStorage, userId, text)
+    if (sessionId) {
+      writeDraft(localStorage, sessionId, text)
+    } else if (draftId) {
+      lastExternalTextRef.current = text
+      onDraftTextChangeRef.current?.(draftId, text)
+      onDraftTextFlushRef.current?.(draftId)
+    }
   }
 
   function updateDraft(text: string) {
     draftRef.current = text
     sharedDraftRef.current = text
     setDraft(text)
+    if (!sessionId && draftId) {
+      lastExternalTextRef.current = text
+      onDraftTextChangeRef.current?.(draftId, text)
+      return
+    }
     if (writeTimer.current) clearTimeout(writeTimer.current)
-    const target = draftTarget()
+    const target = sessionId
     writeTimer.current = setTimeout(() => {
       writeTimer.current = null
-      if (target.startsWith("ob-draft:blank:"))
-        writeBlankDraft(localStorage, userId, text)
-      else writeDraft(localStorage, target, text)
+      if (target) writeDraft(localStorage, target, text)
     }, DRAFT_WRITE_DELAY)
   }
 
@@ -2216,7 +2405,10 @@ function Composer({
         if (sessionId) {
           if (!deadThreadsRef?.current.has(sessionId))
             writeDraft(localStorage, sessionId, draftRef.current)
-        } else writeBlankDraft(localStorage, userId, draftRef.current)
+        }
+      }
+      if (!sessionId && draftId) {
+        onDraftTextFlushRef.current?.(draftId)
       }
     }
     window.addEventListener("pagehide", flush)
@@ -2224,7 +2416,7 @@ function Composer({
       window.removeEventListener("pagehide", flush)
       flush()
     }
-  }, [sessionId, userId])
+  }, [sessionId, draftId, userId])
 
   const [pluginMentionItems, setPluginMentionItems] = useState<
     Record<string, RefItemView[]>
@@ -2533,7 +2725,14 @@ function Composer({
     const issue = validationMessage(text, pluginValidators)
     if (issue !== null) return onError(issue)
     sharedDraftRef.current = draft
-    persistDraftNow(draft)
+    if (sessionId) {
+      persistDraftNow(draft)
+    } else if (draftId) {
+      // Write locally synchronously without firing a WS drafts.upsert right
+      // before HTTP session creation consumes draftId (avoids first-send race).
+      lastExternalTextRef.current = draft
+      onDraftTextChangeRef.current?.(draftId, draft)
+    }
     if (await onSubmit(text, joined)) {
       clearAcceptedRef.current?.(draft)
     } else {
@@ -3349,8 +3548,37 @@ export function Workspace({
   paneNavRef.current = paneNav
   const locationSearch = paneNav.search
   const threadParam = searchParam(locationSearch, PARAM_THREAD)
+  const draftParam = searchParam(locationSearch, PARAM_DRAFT)
   const [sessionId, setSessionId] = useState(() =>
     searchParam(locationSearch, PARAM_THREAD),
+  )
+  const draftClient = useMemo(() => threadDraftClient(me.id), [me.id])
+  const [drafts, setDrafts] = useState<ThreadDraft[]>(() => draftClient.list())
+  const [draftSyncError, setDraftSyncError] = useState(() =>
+    draftClient.getLastError(),
+  )
+  const [activeDraftId, setActiveDraftId] = useState<string>(() => {
+    if (searchParam(locationSearch, PARAM_THREAD)) return ""
+    const fromUrl = searchParam(locationSearch, PARAM_DRAFT)
+    if (isThreadDraftId(fromUrl)) return fromUrl
+    const last = paneNav.active ? readLastChatTarget() : null
+    if (
+      !blankChatRef.current &&
+      last?.kind === "draft" &&
+      draftClient.get(last.id)
+    ) {
+      return last.id
+    }
+    return createThreadDraftId()
+  })
+  const activeDraftIdRef = useRef(activeDraftId)
+  activeDraftIdRef.current = activeDraftId
+  const rotatingDraftRef = useRef("")
+  const consumedDraftsRef = useRef(new Set<string>())
+  const initialDraft = useMemo(
+    () => (!sessionId && activeDraftId ? draftClient.get(activeDraftId) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
   )
   // Threads deleted in this tab: Back can still land on their old
   // ?thread= entries (and a delete dialog's own layer pop can, too) —
@@ -3490,22 +3718,17 @@ export function Workspace({
     drawerPaperRef,
   )
   const [personas, setPersonas] = useState<PersonaInfo[]>([])
+  const [personasLoaded, setPersonasLoaded] = useState(false)
   const [threadPersona, setThreadPersona] = useState<Record<string, string>>({})
-  const [hasBlankDraft, setHasBlankDraft] = useState(() =>
-    Boolean(readBlankDraft(localStorage, me.id)),
+  const [newPersonaId, setNewPersonaId] = useState(
+    () => initialDraft?.personaId || "assistant",
   )
-  // Re-read whenever the visible thread changes: typing in the blank
-  // composer (or sending, which clears the slot) is reflected here, so the
-  // "Reprendre le brouillon" affordance only shows while a draft exists.
-  useEffect(() => {
-    setHasBlankDraft(Boolean(readBlankDraft(localStorage, me.id)))
-  }, [me.id, sessionId])
-  const [newPersonaId, setNewPersonaId] = useState("assistant")
   const [optionsOpen, setOptionsOpen] = useState(false)
   const starterRef = useRef<((text: string) => void) | null>(null)
   const clearAcceptedRef = useRef<((expected: string) => void) | null>(null)
   const [menuThread, setMenuThread] = useState<SessionInfo | null>(null)
   const [dirs, setDirs] = useState<ThreadDirInfo[]>([])
+  const [dirsLoaded, setDirsLoaded] = useState(false)
   const [threadDirMap, setThreadDirMap] = useState<Record<string, string>>({})
   // Delegation watches (GET /api/delegations): creator → subject pairs so a
   // hidden member's busy state (council `worker:` threads the list filters
@@ -3531,11 +3754,15 @@ export function Workspace({
     useState<ThreadDirInfo | null>(null)
   const [folderMenuDir, setFolderMenuDir] = useState<ThreadDirInfo | null>(null)
   const [moveMenuThread, setMoveMenuThread] = useState<SessionInfo | null>(null)
-  const [newThreadDir, setNewThreadDir] = useState("")
+  const [newThreadDir, setNewThreadDir] = useState(
+    () => initialDraft?.dirId ?? "",
+  )
   // Team project memory: the blank composer's project pick (applied when the
   // first send creates the session), the accessible catalog, and the thread
   // whose binding the thread-menu dialog edits.
-  const [newThreadProject, setNewThreadProject] = useState("")
+  const [newThreadProject, setNewThreadProject] = useState(
+    () => initialDraft?.projectId ?? "",
+  )
   const [vikingShared, setVikingShared] = useState(false)
   const [vikingProjects, setVikingProjects] = useState<UserVikingProject[]>([])
   const [threadProjectMap, setThreadProjectMap] = useState<
@@ -3554,7 +3781,9 @@ export function Workspace({
   const openThreadProjectSeq = useRef(0)
   // Blank-composer pick: bind the new session to the no-step-cap agent so a
   // long coordinating turn is never cut at the default step guard (512).
-  const [newUnlimitedSteps, setNewUnlimitedSteps] = useState(false)
+  const [newUnlimitedSteps, setNewUnlimitedSteps] = useState(
+    () => Boolean(initialDraft?.unlimitedSteps),
+  )
   // Sandbox threads: live rows by session id (badge/bar/merge) and the
   // blank composer's profile pick.
   const [sandboxBySession, setSandboxBySession] = useState<
@@ -3565,7 +3794,10 @@ export function Workspace({
   const [sandboxProfiles, setSandboxProfiles] = useState<SandboxProfileEntry[]>(
     [],
   )
-  const [newSandboxProfile, setNewSandboxProfile] = useState("")
+  const [sandboxProfilesLoaded, setSandboxProfilesLoaded] = useState(false)
+  const [newSandboxProfile, setNewSandboxProfile] = useState(
+    () => initialDraft?.sandboxProfile ?? "",
+  )
   const [sandboxNotice, setSandboxNotice] = useState("")
   const [renameTarget, setRenameTarget] = useState<SessionInfo | null>(null)
   const [relayTarget, setRelayTarget] = useState<SessionInfo | null>(null)
@@ -3586,12 +3818,16 @@ export function Workspace({
   const setupLabel =
     me.language === "fr" ? "Connecter un compte IA" : "Connect an AI account"
   const [model, setModel] = useState(
-    me.model?.providerID && me.model.modelID
-      ? `${me.model.providerID}/${me.model.modelID}`
-      : "",
+    () =>
+      initialDraft?.modelKey ||
+      (me.model?.providerID && me.model.modelID
+        ? `${me.model.providerID}/${me.model.modelID}`
+        : ""),
   )
   // Saved thinking effort for the current model; "" means model default.
-  const [effort, setEffort] = useState(me.model?.thinkingEffort ?? "")
+  const [effort, setEffort] = useState(
+    () => initialDraft?.effort || me.model?.thinkingEffort || "",
+  )
   const [effortSaving, setEffortSaving] = useState(false)
   // Per-thread picker scoping: the model/effort state above always belongs
   // to one thread — modelForRef names it ("" = the blank composer). A pick
@@ -3603,10 +3839,15 @@ export function Workspace({
   const modelForRef = useRef("")
   const pickExplicitRef = useRef({ model: false, effort: false })
   const pickSeqRef = useRef(0)
-  // Blank composer pick, kept local until the first send creates the
-  // thread and stores it as that thread's own pick.
+  // Blank composer pick, synchronized with the active thread draft until the
+  // first send creates the thread and stores it as that thread's own pick.
   const blankPickRef = useRef<{ modelKey?: string; effort?: string } | null>(
-    null,
+    initialDraft && (initialDraft.modelKey || initialDraft.effort)
+      ? {
+          ...(initialDraft.modelKey ? { modelKey: initialDraft.modelKey } : {}),
+          ...(initialDraft.effort ? { effort: initialDraft.effort } : {}),
+        }
+      : null,
   )
   const threadModelGuard = useRef(createLatestGuard())
   // Model/effort writes are coordinated (serialized, per-channel staleness)
@@ -4329,7 +4570,6 @@ export function Workspace({
       }
       return vikingShared && vikingProjects.some((p) => p.slug === ref)
     }
-    if (newThreadProject && !known(newThreadProject)) setNewThreadProject("")
     if (folderDialog && folderProject && !known(folderProject)) {
       // Preserve a stored project that is already on this folder (e.g. an
       // archived team project or a deleted local project) so the picker shows
@@ -4354,7 +4594,6 @@ export function Workspace({
     vikingShared,
     vikingProjects,
     localProjects,
-    newThreadProject,
     folderProject,
     folderDialog,
     projectThread,
@@ -4950,6 +5189,8 @@ export function Workspace({
   )
   const threadActionsRef = useRef({
     select: (_id: string) => {},
+    openDraft: (_id: string) => {},
+    discardDraft: (_id: string) => {},
     menu: (_item: SessionInfo, _anchor: HTMLElement) => {},
     create: () => {},
     newFolder: () => {},
@@ -4964,6 +5205,8 @@ export function Workspace({
   const threadActions = useMemo(
     () => ({
       select: (id: string) => threadActionsRef.current.select(id),
+      openDraft: (id: string) => threadActionsRef.current.openDraft(id),
+      discardDraft: (id: string) => threadActionsRef.current.discardDraft(id),
       menu: (item: SessionInfo, anchor: HTMLElement) =>
         threadActionsRef.current.menu(item, anchor),
       create: () => threadActionsRef.current.create(),
@@ -5031,6 +5274,8 @@ export function Workspace({
   }
   threadActionsRef.current = {
     select: selectThread,
+    openDraft,
+    discardDraft,
     menu: (item, anchor) => {
       menuAnchor.current = anchor
       setMenuThread(item)
@@ -5145,8 +5390,10 @@ export function Workspace({
             sandboxBody.threads.map((row) => [row.sessionId, row] as const),
           ),
         )
-      if (sandboxProfilesBody?.profiles)
+      if (sandboxProfilesBody?.profiles) {
         setSandboxProfiles(sandboxProfilesBody.profiles)
+        setSandboxProfilesLoaded(true)
+      }
       const merged = mergeSandboxSessions(
         (Array.isArray(list) ? (list as SessionInfo[]) : []).filter(
           (item) =>
@@ -5174,7 +5421,10 @@ export function Workspace({
           sandboxBody?.serverNow,
         ),
       )
-      if (personaBody) setPersonas(personaBody.personas ?? [])
+      if (personaBody) {
+        setPersonas(personaBody.personas ?? [])
+        setPersonasLoaded(true)
+      }
       if (assignmentBody) {
         const assigned: Record<string, string> = {}
         for (const row of assignmentBody.threads ?? []) {
@@ -5183,7 +5433,10 @@ export function Workspace({
         }
         setThreadPersona(assigned)
       }
-      if (dirsBody) setDirs(dirsBody.dirs ?? [])
+      if (dirsBody) {
+        setDirs(dirsBody.dirs ?? [])
+        setDirsLoaded(true)
+      }
       if (dirAssignBody) {
         const dirAssigned: Record<string, string> = {}
         for (const row of dirAssignBody.threads ?? []) {
@@ -5718,12 +5971,16 @@ export function Workspace({
         forgetManifest(sessionId)
         setReceipts((prev) => prev.filter((item) => item.sessionId !== sessionId))
         setQueueItems([])
+        const freshDraftId = createThreadDraftId()
+        activeDraftIdRef.current = freshDraftId
+        setActiveDraftId(freshDraftId)
         setSessionId("")
         setMessages([])
         localStorage.removeItem(THREAD_KEY)
         pushSearch(
           {
             [PARAM_THREAD]: null,
+            [PARAM_DRAFT]: null,
             [PARAM_PREVIEW]: null,
             [PARAM_SCREEN]: null,
             [PARAM_COUNCIL]: null,
@@ -5870,72 +6127,340 @@ export function Workspace({
     })
   }, [running, subscribe, scheduleThreads, loadQueue])
 
+  const applyDraftFieldsToState = useCallback((draft: ThreadDraft | null) => {
+    const next = draft ?? defaultThreadDraftFields()
+    setNewPersonaId(next.personaId || "assistant")
+    setNewThreadDir(next.dirId)
+    setNewThreadProject(next.projectId)
+    setNewUnlimitedSteps(Boolean(next.unlimitedSteps))
+    setNewSandboxProfile(next.sandboxProfile)
+    blankPickRef.current =
+      next.modelKey || next.effort
+        ? {
+            ...(next.modelKey ? { modelKey: next.modelKey } : {}),
+            ...(next.effort ? { effort: next.effort } : {}),
+          }
+        : null
+    if (!activeSessionRef.current) {
+      modelForRef.current = ""
+      pickExplicitRef.current = {
+        model: Boolean(next.modelKey),
+        effort: Boolean(next.effort),
+      }
+      setModel(next.modelKey || serverModelKeyRef.current)
+      setEffort(next.effort || serverEffortRef.current)
+    }
+  }, [])
+
+  const patchActiveDraft = useCallback(
+    (patch: ThreadDraftPatch, opts?: { immediate?: boolean }) => {
+      if (activeSessionRef.current) return
+      let id = activeDraftIdRef.current
+      if (!isThreadDraftId(id) || draftClient.isConsumed(id)) {
+        // Previous draft ID was tombstoned (e.g. cleared to empty after syncing
+        // to the server): rotate seamlessly to a fresh ID without remounting Composer.
+        const prevId = id
+        id = createThreadDraftId()
+        const staged = joinedStore.current.get(`draft:${prevId}`)
+        if (staged?.length) {
+          joinedStore.current.set(`draft:${id}`, staged)
+          joinedStore.current.delete(`draft:${prevId}`)
+        }
+        rotatingDraftRef.current = id
+        activeDraftIdRef.current = id
+        setActiveDraftId(id)
+      }
+      if (patch.personaId !== undefined)
+        setNewPersonaId(patch.personaId || "assistant")
+      if (patch.dirId !== undefined) setNewThreadDir(patch.dirId)
+      if (patch.projectId !== undefined) setNewThreadProject(patch.projectId)
+      if (patch.unlimitedSteps !== undefined)
+        setNewUnlimitedSteps(Boolean(patch.unlimitedSteps))
+      if (patch.sandboxProfile !== undefined)
+        setNewSandboxProfile(patch.sandboxProfile)
+      if (patch.modelKey !== undefined || patch.effort !== undefined) {
+        const current = blankPickRef.current ?? {}
+        const nextModel =
+          patch.modelKey !== undefined ? patch.modelKey : (current.modelKey ?? "")
+        const nextEffort =
+          patch.effort !== undefined ? patch.effort : (current.effort ?? "")
+        blankPickRef.current =
+          nextModel || nextEffort
+            ? {
+                ...(nextModel ? { modelKey: nextModel } : {}),
+                ...(nextEffort ? { effort: nextEffort } : {}),
+              }
+            : null
+      }
+      const saved = draftClient.upsertLocal(id, patch, opts)
+      if (saved) {
+        writeLastChatTarget({ kind: "draft", id })
+        if (searchParam(paneNavRef.current.search, PARAM_DRAFT) !== id) {
+          pushSearch({ [PARAM_DRAFT]: id, [PARAM_THREAD]: null }, { replace: true })
+        }
+      } else {
+        const last = readLastChatTarget()
+        if (last?.kind === "draft" && last.id === id) {
+          writeLastChatTarget(null)
+        }
+      }
+    },
+    [draftClient, pushSearch],
+  )
+
+  useEffect(() => {
+    draftClient.setActiveDraftId(sessionId ? "" : activeDraftId)
+  }, [draftClient, sessionId, activeDraftId])
+
+  // Live WS subscription: keep sidebar drafts & active open draft in lockstep
+  // with server pushes (multi-tab, multi-device, and server-side cascades)
+  // while skipping full-Workspace re-renders on local text-only keystrokes.
+  useEffect(() => {
+    const unsubChange = draftClient.subscribe((change) => {
+      if (change.kind === "local-text") return
+      setDrafts(draftClient.list())
+      setDraftSyncError(draftClient.getLastError())
+      if (
+        (change.kind === "remote" || change.kind === "sync") &&
+        !activeSessionRef.current &&
+        activeDraftIdRef.current
+      ) {
+        const live = draftClient.get(activeDraftIdRef.current)
+        if (live) {
+          applyDraftFieldsToState(live)
+        }
+      }
+    })
+    const unsubRemoteDelete = draftClient.subscribeRemoteDelete((deletedId) => {
+      if (deletedId !== "*") {
+        consumedDraftsRef.current.add(deletedId)
+        joinedStore.current.delete(`draft:${deletedId}`)
+      }
+      const last = readLastChatTarget()
+      if (
+        last?.kind === "draft" &&
+        (deletedId === "*" || last.id === deletedId)
+      ) {
+        writeLastChatTarget(null)
+      }
+      if (
+        !activeSessionRef.current &&
+        activeDraftIdRef.current &&
+        (deletedId === "*" || deletedId === activeDraftIdRef.current)
+      ) {
+        const freshId = createThreadDraftId()
+        activeDraftIdRef.current = freshId
+        setActiveDraftId(freshId)
+        applyDraftFieldsToState(null)
+        setOptionsOpen(false)
+        pushSearch(
+          { [PARAM_DRAFT]: freshId, [PARAM_THREAD]: null },
+          { replace: true },
+        )
+      }
+    })
+    setDrafts(draftClient.list())
+    setDraftSyncError(draftClient.getLastError())
+    return () => {
+      unsubChange()
+      unsubRemoteDelete()
+    }
+  }, [draftClient, applyDraftFieldsToState, pushSearch])
+
+  // Re-hydrate blank composer options whenever the active draft id changes.
+  useEffect(() => {
+    if (sessionId) return
+    applyDraftFieldsToState(activeDraftId ? draftClient.get(activeDraftId) : null)
+  }, [sessionId, activeDraftId, draftClient, applyDraftFieldsToState])
+
+  // Reconcile stale draft references once each catalog finishes loading.
+  useEffect(() => {
+    if (sessionId || !personasLoaded) return
+    if (
+      newPersonaId &&
+      newPersonaId !== "assistant" &&
+      !personas.some((item) => item.id === newPersonaId) &&
+      !(newPersonaId in BUILTIN_PERSONA_NAMES)
+    ) {
+      patchActiveDraft({ personaId: "assistant" }, { immediate: true })
+    }
+  }, [sessionId, personasLoaded, personas, newPersonaId, patchActiveDraft])
+
+  useEffect(() => {
+    if (sessionId || !dirsLoaded) return
+    if (newThreadDir && !dirs.some((dir) => dir.id === newThreadDir)) {
+      patchActiveDraft({ dirId: "" }, { immediate: true })
+    }
+  }, [sessionId, dirsLoaded, dirs, newThreadDir, patchActiveDraft])
+
+  useEffect(() => {
+    if (sessionId || !vikingLoaded || !projectsLoaded || !newThreadProject)
+      return
+    const known = isLocalProjectRef(newThreadProject)
+      ? localProjects.some((p) => localProjectRef(p.id) === newThreadProject)
+      : vikingShared && vikingProjects.some((p) => p.slug === newThreadProject)
+    if (!known) {
+      patchActiveDraft({ projectId: "" }, { immediate: true })
+    }
+  }, [
+    sessionId,
+    vikingLoaded,
+    projectsLoaded,
+    vikingShared,
+    vikingProjects,
+    localProjects,
+    newThreadProject,
+    patchActiveDraft,
+  ])
+
+  useEffect(() => {
+    if (sessionId || !sandboxProfilesLoaded) return
+    if (
+      newSandboxProfile &&
+      !sandboxProfiles.some((entry) => entry.name === newSandboxProfile)
+    ) {
+      patchActiveDraft({ sandboxProfile: "" }, { immediate: true })
+    }
+  }, [
+    sessionId,
+    sandboxProfilesLoaded,
+    sandboxProfiles,
+    newSandboxProfile,
+    patchActiveDraft,
+  ])
+
+  // Restore a saved draft immediately on bare /chat without waiting for the
+  // desktop session list, so navigating back from Config/Home/Projects
+  // resumes the draft with zero flicker even when the desktop is sleeping.
+  const draftRestoredRef = useRef(false)
+  useEffect(() => {
+    if (draftRestoredRef.current) return
+    draftRestoredRef.current = true
+    if (!paneNav.active || sessionId || draftParam || blankChatRef.current)
+      return
+    const last = readLastChatTarget()
+    if (last?.kind === "draft" && draftClient.get(last.id)) {
+      setActiveDraftId(last.id)
+      pushSearch({ [PARAM_DRAFT]: last.id }, { replace: true })
+    }
+  }, [paneNav.active, sessionId, draftParam, blankChatRef, draftClient, pushSearch])
+
   useEffect(() => {
     if (!running || restoredRef.current || !sessionsLoadedRef.current) return
     restoredRef.current = true
-    // An explicit "Nouvelle conversation" intent wins over every automatic
-    // restore — phase changes, slow history, reconnections, refocus — until
-    // the user picks a thread or the first send creates one. Plain /chat
-    // visits restore normally once the intent is gone.
-    if (blankChatRef.current && !sessionId) return
-    // A thread named by the URL wins over the stored memory and becomes
-    // the new memory; a bare /chat restores the stored thread and writes
-    // it into the URL (replace — Back must not land on a duplicate /chat).
-    if (sessionId) {
-      if (sessions.some((item) => item.id === sessionId))
-        localStorage.setItem(THREAD_KEY, sessionId)
+    // An explicit "Nouvelle conversation" intent or an open ?draft= URL wins
+    // over automatic thread restore until the user picks a thread or sends.
+    if (
+      (blankChatRef.current || Boolean(draftParam)) &&
+      !sessionId
+    ) {
       return
     }
-    const stored = localStorage.getItem(THREAD_KEY)
-    if (stored && sessions.some((item) => item.id === stored)) {
-      setSessionId(stored)
-      setMessagesLoading(true)
-      pushSearch({ [PARAM_THREAD]: stored }, { replace: true })
+    if (sessionId) {
+      if (sessions.some((item) => item.id === sessionId))
+        writeLastChatTarget({ kind: "thread", id: sessionId })
+      return
     }
-  }, [running, sessions, sessionId, blankChatRef, pushSearch])
+    if (!paneNav.active) return
+    const last = readLastChatTarget()
+    if (last?.kind === "draft" && draftClient.get(last.id)) {
+      setActiveDraftId(last.id)
+      pushSearch({ [PARAM_DRAFT]: last.id }, { replace: true })
+      return
+    }
+    if (
+      last?.kind === "thread" &&
+      sessions.some((item) => item.id === last.id)
+    ) {
+      setSessionId(last.id)
+      setMessagesLoading(true)
+      pushSearch({ [PARAM_THREAD]: last.id, [PARAM_DRAFT]: null }, { replace: true })
+    }
+  }, [paneNav.active, running, sessions, sessionId, draftParam, blankChatRef, draftClient, pushSearch])
 
-  // History traversal (Back/Forward, shell navigation) moves ?thread=;
+  // History traversal (Back/Forward, shell navigation) moves ?thread= / ?draft=;
   // the view follows the URL. User picks push the param themselves and
   // land here already in sync, so this only fires for traversals.
   const appliedThreadParamRef = useRef(threadParam)
+  const appliedDraftParamRef = useRef(draftParam)
   useEffect(() => {
-    if (appliedThreadParamRef.current === threadParam) return
+    const threadChanged = appliedThreadParamRef.current !== threadParam
+    const draftChanged = appliedDraftParamRef.current !== draftParam
+    if (!threadChanged && !draftChanged) return
     appliedThreadParamRef.current = threadParam
-    if (threadParam === sessionId) return
-    if (threadParam && deadThreadsRef.current.has(threadParam)) {
+    appliedDraftParamRef.current = draftParam
+    if (threadParam) {
+      if (deadThreadsRef.current.has(threadParam)) {
+        const freshId = createThreadDraftId()
+        activeDraftIdRef.current = freshId
+        setSessionId("")
+        setActiveDraftId(freshId)
+        setMessages([])
+        setMessagesLoading(false)
+        pushSearch({ [PARAM_THREAD]: null, [PARAM_DRAFT]: null }, { replace: true })
+        return
+      }
+      blankChatRef.current = false
+      if (threadParam !== sessionId) {
+        setSessionId(threadParam)
+        activeDraftIdRef.current = ""
+        setActiveDraftId("")
+        setMessages([])
+        setMessagesLoading(true)
+      }
+      writeLastChatTarget({ kind: "thread", id: threadParam })
+      return
+    }
+    if (sessionId) {
       setSessionId("")
       setMessages([])
       setMessagesLoading(false)
-      pushSearch({ [PARAM_THREAD]: null }, { replace: true })
+    }
+    if (draftParam) {
+      if (
+        !isThreadDraftId(draftParam) ||
+        consumedDraftsRef.current.has(draftParam)
+      ) {
+        const freshId = createThreadDraftId()
+        activeDraftIdRef.current = freshId
+        setActiveDraftId(freshId)
+        pushSearch({ [PARAM_DRAFT]: null }, { replace: true })
+        return
+      }
+      activeDraftIdRef.current = draftParam
+      setActiveDraftId(draftParam)
+      if (draftClient.get(draftParam)) {
+        writeLastChatTarget({ kind: "draft", id: draftParam })
+      }
       return
     }
-    if (threadParam) blankChatRef.current = false
-    setSessionId(threadParam)
-    setMessages([])
-    setMessagesLoading(Boolean(threadParam))
-    if (threadParam) localStorage.setItem(THREAD_KEY, threadParam)
-  }, [threadParam, sessionId, blankChatRef, pushSearch])
+    // Popped back to bare /chat from a ?draft= or ?thread= entry: start fresh.
+    if (draftChanged || !activeDraftIdRef.current) {
+      const freshId = createThreadDraftId()
+      activeDraftIdRef.current = freshId
+      setActiveDraftId(freshId)
+    }
+  }, [threadParam, draftParam, sessionId, blankChatRef, draftClient, pushSearch])
 
   // The intent arrives while this Workspace instance stays mounted (the
   // Home detour is a tab switch, not an unmount): landing on the chat tab
   // with the intent active clears the view to a blank composer. Idempotent
-  // under StrictMode; the intent itself persists in the shell until an
-  // explicit selection or the first send clears it.
+  // under StrictMode; skip pushing a duplicate entry if ?draft= already rides
+  // the URL from makeOpenNewThread.
   useEffect(() => {
     if (tab !== "chat" || !blankChatRef.current || !sessionId) return
+    const nextDraftId = isThreadDraftId(draftParam)
+      ? draftParam
+      : createThreadDraftId()
+    activeDraftIdRef.current = nextDraftId
     setSessionId("")
+    setActiveDraftId(nextDraftId)
     setMessages([])
     setMessagesLoading(false)
-    // Shell-driven "new conversation" is a real navigation: Back returns
-    // to the thread that was open.
-    pushSearch({ [PARAM_THREAD]: null })
-  }, [
-    tab,
-    sessionId,
-    blankChatRef, // Shell-driven "new conversation" is a real navigation: Back returns
-    // to the thread that was open.
-    pushSearch,
-  ])
+    if (!draftParam) {
+      pushSearch({ [PARAM_THREAD]: null, [PARAM_DRAFT]: nextDraftId })
+    }
+  }, [tab, sessionId, draftParam, blankChatRef, pushSearch])
 
   useEffect(() => {
     // In a split, only the active (focused) pane owns the global
@@ -5978,13 +6503,16 @@ export function Workspace({
         scheduleTick()
       } else {
         setSessionId(id)
+        activeDraftIdRef.current = ""
+        setActiveDraftId("")
         setMessages([])
         setMessagesLoading(true)
         // Same last-open memory as an explicit list pick: a reload restores
         // the thread the user actually opened last, whatever the path.
-        localStorage.setItem(THREAD_KEY, id)
+        writeLastChatTarget({ kind: "thread", id })
         pushSearch({
           [PARAM_THREAD]: id,
+          [PARAM_DRAFT]: null,
           [PARAM_PREVIEW]: null,
           [PARAM_SCREEN]: null,
           [PARAM_COUNCIL]: null,
@@ -6015,13 +6543,14 @@ export function Workspace({
     draftSessionRef.current = sessionId
   }, [sessionId])
 
+  const joinedBucketKey = sessionId || `draft:${activeDraftId}`
   useEffect(() => {
-    if (joinedSessionRef.current === sessionId) return
+    if (joinedSessionRef.current === joinedBucketKey) return
     const previous = joinedSessionRef.current
-    joinedSessionRef.current = sessionId
+    joinedSessionRef.current = joinedBucketKey
     joinedStore.current.set(previous, joinedRef.current)
     if (
-      !previous &&
+      previous.startsWith("draft:") &&
       sessionId &&
       migratingFromBlankRef.current === sessionId &&
       joinedRef.current.length > 0 &&
@@ -6029,16 +6558,16 @@ export function Workspace({
     ) {
       migratingFromBlankRef.current = ""
       joinedStore.current.set(sessionId, joinedRef.current)
-      joinedStore.current.delete("")
+      joinedStore.current.delete(previous)
       return
     }
     if (migratingFromBlankRef.current === sessionId) {
       migratingFromBlankRef.current = ""
     }
-    const next = joinedStore.current.get(sessionId) ?? []
+    const next = joinedStore.current.get(joinedBucketKey) ?? []
     joinedRef.current = next
     setJoined(next)
-  }, [sessionId])
+  }, [sessionId, joinedBucketKey])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey reloads the screen
   useEffect(() => {
@@ -6425,7 +6954,10 @@ export function Workspace({
 
   function rememberJoined(next: JoinedFile[]) {
     joinedRef.current = next
-    joinedStore.current.set(draftSessionRef.current, next)
+    joinedStore.current.set(
+      draftSessionRef.current || `draft:${activeDraftIdRef.current}`,
+      next,
+    )
     setJoined(next)
   }
 
@@ -6471,6 +7003,9 @@ export function Workspace({
     // a thread switch is still loading its pick the model is omitted and
     // the server stamps the stored one.
     let promptModelKey = model
+    const sendingDraftId = !id ? activeDraftIdRef.current : ""
+    if (sendingDraftId) draftClient.pausePush(sendingDraftId)
+    let draftConsumed = false
     try {
       if (!id) {
         // A sandbox pick creates the thread through /api/threads (the
@@ -6491,6 +7026,7 @@ export function Workspace({
                 ...(newPersonaId && newPersonaId !== "assistant"
                   ? { persona: newPersonaId }
                   : {}),
+                ...(sendingDraftId ? { draftId: sendingDraftId } : {}),
               }),
             })
           : await api<{ id: string }>("/api/opencode/session", {
@@ -6498,10 +7034,18 @@ export function Workspace({
               // The blank composer's Assistant/Folder picks ride the same
               // session-create contract the old dialog used; "assistant"/no
               // folder send an empty body like before.
-              body: blankSessionBody(),
+              body: blankSessionBody(sendingDraftId),
             })
-        if (!guard.current()) return false
         id = created.id
+        // Mark the draft consumed IMMEDIATELY once the server session exists,
+        // before any optional follow-up fetch, so an early return can never
+        // call resumePush() on an already-consumed draft.
+        if (sendingDraftId) {
+          consumedDraftsRef.current.add(sendingDraftId)
+          draftClient.markConsumed(sendingDraftId)
+          draftConsumed = true
+        }
+        if (!guard.current()) return false
         // The blank model/effort pick rode the create body and is now the
         // new thread's own pick. Re-read the stored truth before the
         // first prompt: the server drops a pick it cannot honor (team
@@ -6534,24 +7078,23 @@ export function Workspace({
           }
         }
         // First accepted send: the blank intent ends exactly once, with the
-        // session the composer text migrates into. The picks are consumed.
+        // session the composer text migrates into. Only this draft is consumed.
         blankChatRef.current = false
         setNewPersonaId("assistant")
         setNewThreadDir("")
         setNewThreadProject("")
         setNewUnlimitedSteps(false)
         setNewSandboxProfile("")
-        setHasBlankDraft(false)
-        clearBlankDraft(localStorage, me.id)
         clearComposerSeed()
-        localStorage.setItem(THREAD_KEY, id)
-        // The created thread replaces the blank entry: Back leaves to the
-        // previous page, not to an empty composer that no longer exists.
-        // Commit the blank → thread transition before binding the review.
+        writeLastChatTarget({ kind: "thread", id })
+        // The created thread replaces the draft entry: Back leaves to the
+        // previous page, not to a draft that has already been sent.
+        // Commit the draft → thread transition before binding the review.
         migratingFromBlankRef.current = id
         flushSync(() => {
           setSessionId(id)
-          pushSearch({ [PARAM_THREAD]: id }, { replace: true })
+          setActiveDraftId("")
+          pushSearch({ [PARAM_THREAD]: id, [PARAM_DRAFT]: null }, { replace: true })
         })
         guard = messageReview.guard(id)
         void loadThreads()
@@ -6653,10 +7196,16 @@ export function Workspace({
       }, 800)
       return "sent"
     } catch (caught) {
+      if (sendingDraftId && !draftConsumed) {
+        draftClient.resumePush(sendingDraftId)
+      }
       if (guard.current())
         setError(caught instanceof Error ? caught.message : "send failed")
       return false
     } finally {
+      if (sendingDraftId && !draftConsumed) {
+        draftClient.resumePush(sendingDraftId)
+      }
       sendingRef.current = false
       setSending(false)
     }
@@ -6764,11 +7313,29 @@ export function Workspace({
    */
   function startBlankThread(dirId = "") {
     blankChatRef.current = true
+    if (!sessionId && activeDraftIdRef.current) {
+      draftClient.flush(activeDraftIdRef.current)
+    }
+    const existingUntouched =
+      !sessionId &&
+      Boolean(activeDraftIdRef.current) &&
+      !draftClient.get(activeDraftIdRef.current) &&
+      !dirId
+    const nextId = existingUntouched
+      ? activeDraftIdRef.current
+      : createThreadDraftId()
+    activeDraftIdRef.current = nextId
+    setActiveDraftId(nextId)
     blankPickRef.current = null
     setNewPersonaId("assistant")
     setNewThreadDir(dirId)
     setNewThreadProject("")
     setNewUnlimitedSteps(false)
+    setNewSandboxProfile("")
+    if (dirId) {
+      draftClient.upsertLocal(nextId, { dirId }, { immediate: true })
+      writeLastChatTarget({ kind: "draft", id: nextId })
+    }
     if (sessionId) {
       setSessionId("")
       setMessages([])
@@ -6778,10 +7345,11 @@ export function Workspace({
     setThreadsOpen(false)
     setDrawerOpen(false)
     onTab("chat")
-    // The blank composer is its own history entry (Back returns to the
+    // The draft composer is its own history entry (Back returns to the
     // thread that was open); panes of the previous thread do not follow.
     pushSearch({
       [PARAM_THREAD]: null,
+      [PARAM_DRAFT]: nextId,
       [PARAM_PREVIEW]: null,
       [PARAM_SCREEN]: null,
       [PARAM_COUNCIL]: null,
@@ -6790,16 +7358,71 @@ export function Workspace({
     })
   }
 
+  function openDraft(id: string) {
+    const found = draftClient.get(id)
+    if (!found) return
+    if (!sessionId && activeDraftIdRef.current && activeDraftIdRef.current !== id) {
+      draftClient.flush(activeDraftIdRef.current)
+    }
+    blankChatRef.current = true
+    activeDraftIdRef.current = id
+    setActiveDraftId(id)
+    applyDraftFieldsToState(found)
+    if (sessionId) {
+      setSessionId("")
+      setMessages([])
+      setMessagesLoading(false)
+    }
+    setError("")
+    writeLastChatTarget({ kind: "draft", id })
+    onTab("chat")
+    if (mobile) setThreadsOpen(false)
+    setDrawerOpen(false)
+    pushSearch({
+      [PARAM_THREAD]: null,
+      [PARAM_DRAFT]: id,
+      [PARAM_PREVIEW]: null,
+      [PARAM_SCREEN]: null,
+      [PARAM_COUNCIL]: null,
+      [PARAM_MEMBER]: null,
+      [PARAM_FILEVIEW]: null,
+    })
+  }
+
+  function discardDraft(id: string) {
+    consumedDraftsRef.current.add(id)
+    draftClient.deleteLocal(id)
+    joinedStore.current.delete(`draft:${id}`)
+    const last = readLastChatTarget()
+    if (last?.kind === "draft" && last.id === id) {
+      writeLastChatTarget(null)
+    }
+    if (!sessionId && activeDraftIdRef.current === id) {
+      const nextId = createThreadDraftId()
+      activeDraftIdRef.current = nextId
+      setActiveDraftId(nextId)
+      applyDraftFieldsToState(null)
+      setOptionsOpen(false)
+      pushSearch({ [PARAM_DRAFT]: nextId, [PARAM_THREAD]: null }, { replace: true })
+    }
+  }
+
   function selectThread(id: string) {
+    if (!sessionId && activeDraftIdRef.current) {
+      draftClient.flush(activeDraftIdRef.current)
+    }
     if (id !== sessionId) {
       // An explicit pick from the history ends the blank intent.
       blankChatRef.current = false
       setSessionId(id)
+      activeDraftIdRef.current = ""
+      setActiveDraftId("")
       setMessages([])
       setMessagesLoading(true)
-      localStorage.setItem(THREAD_KEY, id)
+      writeLastChatTarget({ kind: "thread", id })
       pushSearch({
         [PARAM_THREAD]: id,
+        [PARAM_DRAFT]: null,
         [PARAM_PREVIEW]: null,
         [PARAM_SCREEN]: null,
         [PARAM_COUNCIL]: null,
@@ -6858,9 +7481,9 @@ export function Workspace({
       modelForRef.current = sessionId
       settingsSaver.selectModel({ value, previous: model, sessionId })
     } else {
-      // No thread yet: the pick stays pending for the thread the first
-      // send creates — it never rewrites the desktop default.
-      blankPickRef.current = { ...blankPickRef.current, modelKey: value }
+      // No thread yet: persist on the active thread draft (never rewrites the
+      // desktop default).
+      patchActiveDraft({ modelKey: value }, { immediate: true })
     }
   }
 
@@ -6875,7 +7498,7 @@ export function Workspace({
       modelForRef.current = sessionId
       settingsSaver.selectEffort({ value, previous: effort, sessionId })
     } else {
-      blankPickRef.current = { ...blankPickRef.current, effort: value }
+      patchActiveDraft({ effort: value }, { immediate: true })
     }
   }
 
@@ -6970,10 +7593,11 @@ export function Workspace({
    * new-thread dialog used, but nothing exists server-side before an
    * explicit send.
    */
-  function blankSessionBody(): string {
+  function blankSessionBody(draftId = ""): string {
     const pending = blankPickRef.current
     const split = pending?.modelKey ? pending.modelKey.indexOf("/") : -1
     return JSON.stringify({
+      ...(draftId ? { draftId } : {}),
       ...(newPersonaId && newPersonaId !== "assistant"
         ? { personaId: newPersonaId }
         : {}),
@@ -7119,6 +7743,9 @@ export function Workspace({
       joinedStore.current.delete(target.id)
       seenThread(target.id)
       if (target.id === sessionId) {
+        const freshDraftId = createThreadDraftId()
+        activeDraftIdRef.current = freshDraftId
+        setActiveDraftId(freshDraftId)
         setSessionId("")
         setMessages([])
         setMessagesLoading(false)
@@ -7126,6 +7753,7 @@ export function Workspace({
         pushSearch(
           {
             [PARAM_THREAD]: null,
+            [PARAM_DRAFT]: null,
             [PARAM_PREVIEW]: null,
             [PARAM_SCREEN]: null,
             [PARAM_COUNCIL]: null,
@@ -7162,6 +7790,9 @@ export function Workspace({
         setReceipts((prev) => prev.filter((item) => item.sessionId !== id))
         seenThread(id)
         if (id === sessionIdRef.current) {
+          const freshDraftId = createThreadDraftId()
+          activeDraftIdRef.current = freshDraftId
+          setActiveDraftId(freshDraftId)
           setSessionId("")
           setMessages([])
           setMessagesLoading(false)
@@ -7169,6 +7800,7 @@ export function Workspace({
           pushSearch(
             {
               [PARAM_THREAD]: null,
+              [PARAM_DRAFT]: null,
               [PARAM_PREVIEW]: null,
               [PARAM_SCREEN]: null,
               [PARAM_COUNCIL]: null,
@@ -7779,42 +8411,96 @@ export function Workspace({
       !messagesError &&
       !showWelcome,
   )
-  // Keep Composer mounted across blank -> created-session migration so its
-  // bottom-margin transition and send spinner never snap mid-flight, while
-  // every subsequent return to a blank thread gets a fresh key and clean state.
-  const composerKeyRef = useRef<{ sessionId: string; key: string; seq: number }>({
-    sessionId,
-    key: sessionId || "blank:0",
-    seq: 0,
+  // Keep Composer mounted across draft -> created-session migration AND across
+  // consumed-empty draft rotation so focus and caret never jump, while
+  // switching between two distinct drafts remounts Composer cleanly.
+  const composerTarget = sessionId || `draft:${activeDraftId}`
+  const composerKeyRef = useRef<{ target: string; key: string }>({
+    target: composerTarget,
+    key: composerTarget,
   })
-  if (composerKeyRef.current.sessionId !== sessionId) {
-    const migrating =
-      composerKeyRef.current.sessionId === "" &&
+  if (composerKeyRef.current.target !== composerTarget) {
+    const migratingToSession =
+      composerKeyRef.current.target.startsWith("draft:") &&
       Boolean(sessionId) &&
       migratingFromBlankRef.current === sessionId
-    const nextSeq = sessionId
-      ? composerKeyRef.current.seq
-      : composerKeyRef.current.seq + 1
+    const rotatingConsumedDraft =
+      composerKeyRef.current.target.startsWith("draft:") &&
+      !sessionId &&
+      Boolean(activeDraftId) &&
+      rotatingDraftRef.current === activeDraftId
+    if (rotatingConsumedDraft) rotatingDraftRef.current = ""
     composerKeyRef.current = {
-      sessionId,
-      seq: nextSeq,
-      key: migrating
-        ? composerKeyRef.current.key
-        : sessionId || `blank:${nextSeq}`,
+      target: composerTarget,
+      key:
+        migratingToSession || rotatingConsumedDraft
+          ? composerKeyRef.current.key
+          : composerTarget,
     }
   }
   const composerKey = composerKeyRef.current.key
+  const activeSavedDraft = !sessionId
+    ? (drafts.find((item) => item.id === activeDraftId) ?? null)
+    : null
+  const handleDraftTextChange = useCallback(
+    (id: string, text: string) => {
+      if (activeSessionRef.current) return
+      let targetId = id
+      if (!isThreadDraftId(targetId) || draftClient.isConsumed(targetId)) {
+        if (!text.trim()) return
+        const prevId = targetId
+        targetId = createThreadDraftId()
+        const staged = joinedStore.current.get(`draft:${prevId}`)
+        if (staged?.length) {
+          joinedStore.current.set(`draft:${targetId}`, staged)
+          joinedStore.current.delete(`draft:${prevId}`)
+        }
+        rotatingDraftRef.current = targetId
+        activeDraftIdRef.current = targetId
+        setActiveDraftId(targetId)
+      }
+      const saved = draftClient.upsertLocal(targetId, { text })
+      if (saved) {
+        writeLastChatTarget({ kind: "draft", id: targetId })
+        if (searchParam(paneNavRef.current.search, PARAM_DRAFT) !== targetId) {
+          pushSearch(
+            { [PARAM_DRAFT]: targetId, [PARAM_THREAD]: null },
+            { replace: true },
+          )
+        }
+      } else {
+        const last = readLastChatTarget()
+        if (last?.kind === "draft" && last.id === targetId) {
+          writeLastChatTarget(null)
+        }
+      }
+    },
+    [draftClient, pushSearch],
+  )
+  const handleDraftTextFlush = useCallback(
+    (id: string) => {
+      draftClient.flush(id)
+    },
+    [draftClient],
+  )
+  const isDraftPendingSync = useCallback(
+    (id: string) => draftClient.isPendingSync(id),
+    [draftClient],
+  )
   const threadBar = useMemo(
     () => (
       <IdeThreadBar
         sessions={sessions}
         sessionId={sessionId}
+        drafts={drafts}
+        activeDraftId={activeDraftId}
         actionBusy={actionBusy}
         onSelect={threadActions.select}
+        onOpenDraft={threadActions.openDraft}
         onCreate={threadActions.create}
       />
     ),
-    [actionBusy, sessionId, sessions, threadActions],
+    [actionBusy, activeDraftId, drafts, sessionId, sessions, threadActions],
   )
   const chatDocked = tab === "projects" && threadDock !== null
   const panes = fitSidePanes(
@@ -7945,11 +8631,16 @@ export function Workspace({
                   ? threadTitle(activeThread)
                   : sessionId
                     ? THREAD.untitled
-                    : running
-                      ? mobile
-                        ? "Nouveau fil"
-                        : "Nouvelle conversation"
-                      : "Chat"
+                    : activeSavedDraft
+                      ? threadDraftTitle(activeSavedDraft) ||
+                        (mobile
+                          ? THREADS_UI.draftBadge
+                          : `${THREADS_UI.draftBadge} · ${THREAD.untitled}`)
+                      : running
+                        ? mobile
+                          ? "Nouveau fil"
+                          : "Nouvelle conversation"
+                        : "Chat"
                 : ""}
             </Typography>
             {mobile || (tab === "chat" && !running) ? null : running ? (
@@ -8112,6 +8803,10 @@ export function Workspace({
                   mid={(midWidth || chatNarrow) && !mobile}
                   open={threadsOpen}
                   personaLabel={personaLabel}
+                  personaName={personaName}
+                  drafts={drafts}
+                  activeDraftId={activeDraftId}
+                  isDraftPendingSync={isDraftPendingSync}
                   sandboxBySession={sandboxBySession}
                   busySince={busySince}
                   unread={unread}
@@ -8215,10 +8910,12 @@ export function Workspace({
                       ) : null}
                     </Stack>
                   ) : null}
-                  {/* A blank draft survives detours and reloads; when another
-                    thread is open, the recovery stays one visible tap away —
-                    never a hidden detour through Home. */}
-                  {sessionId && hasBlankDraft && running ? (
+                  {/* Saved drafts appear in the sidebar on wide screens; when
+                    the history panel is collapsed (mobile/overlay) or the
+                    desktop is sleeping, keep a one-tap resume bar. */}
+                  {sessionId &&
+                  drafts.length > 0 &&
+                  (mobile || threadsOverlay || !running) ? (
                     <Stack
                       direction="row"
                       spacing={1}
@@ -8231,21 +8928,25 @@ export function Workspace({
                         color="textSecondary"
                         sx={{ flex: 1, minWidth: 0 }}
                       >
-                        Un brouillon non envoyé est conservé sur cet appareil.
+                        {THREADS_UI.draftSavedBanner(
+                          personaName(drafts[0]?.personaId),
+                          drafts.length,
+                        )}
                       </Typography>
                       <Button
                         size="small"
                         variant="outlined"
-                        onClick={() => startBlankThread()}
+                        onClick={() => {
+                          if (drafts[0]) openDraft(drafts[0].id)
+                        }}
                       >
-                        Reprendre le brouillon
+                        {THREADS_UI.resumeDraft}
                       </Button>
                     </Stack>
                   ) : null}
-                  {/* The blank view's secondary picks — the same
-                    assistant/folder choice the old new-thread dialog owned.
-                    They apply when the first send creates the session. */}
-                  {!sessionId && running ? (
+                  {/* The blank view's secondary picks — available even while
+                    the desktop is sleeping (only sending requires running). */}
+                  {!sessionId ? (
                     (() => {
                       const blankDirName = newThreadDir
                         ? (dirs.find((dir) => dir.id === newThreadDir)?.name ??
@@ -8350,7 +9051,7 @@ export function Workspace({
                       )
                     })()
                   ) : null}
-                  {optionsOpen && !sessionId && running ? (
+                  {optionsOpen && !sessionId ? (
                     <AccessibleDialog
                       open
                       aria-label="Options du fil"
@@ -8372,7 +9073,10 @@ export function Workspace({
                               value={newPersonaId}
                               disabled={actionBusy}
                               onChange={(event) =>
-                                setNewPersonaId(event.currentTarget.value)
+                                patchActiveDraft(
+                                  { personaId: event.currentTarget.value },
+                                  { immediate: true },
+                                )
                               }
                             >
                               {(personas.length
@@ -8408,16 +9112,19 @@ export function Workspace({
                               }
                               onChange={(event) => {
                                 const nextDir = event.currentTarget.value
-                                setNewThreadDir(nextDir)
                                 const inheritedSlug =
                                   dirs.find((dir) => dir.id === nextDir)
                                     ?.project?.slug ?? ""
-                                if (
-                                  inheritedSlug &&
-                                  inheritedSlug === newThreadProject
-                                ) {
-                                  setNewThreadProject("")
-                                }
+                                patchActiveDraft(
+                                  {
+                                    dirId: nextDir,
+                                    ...(inheritedSlug &&
+                                    inheritedSlug === newThreadProject
+                                      ? { projectId: "" }
+                                      : {}),
+                                  },
+                                  { immediate: true },
+                                )
                               }}
                             >
                               {[
@@ -8437,7 +9144,12 @@ export function Workspace({
                             projects={vikingProjects}
                             localProjects={localProjects}
                             draftValue={newSandboxProfile ? "" : newThreadProject}
-                            onDraftChange={setNewThreadProject}
+                            onDraftChange={(nextProject) =>
+                              patchActiveDraft(
+                                { projectId: nextProject },
+                                { immediate: true },
+                              )
+                            }
                             folderDefault={
                               newSandboxProfile ? null : blankFolderProject
                             }
@@ -8460,7 +9172,10 @@ export function Workspace({
                                 actionBusy || Boolean(newSandboxProfile)
                               }
                               onChange={() =>
-                                setNewUnlimitedSteps((value) => !value)
+                                patchActiveDraft(
+                                  { unlimitedSteps: !newUnlimitedSteps },
+                                  { immediate: true },
+                                )
                               }
                               sx={chatMobile ? { flexShrink: 0 } : undefined}
                             />
@@ -8485,7 +9200,10 @@ export function Workspace({
                               value={newSandboxProfile}
                               disabled={actionBusy}
                               onChange={(event) =>
-                                setNewSandboxProfile(event.currentTarget.value)
+                                patchActiveDraft(
+                                  { sandboxProfile: event.currentTarget.value },
+                                  { immediate: true },
+                                )
                               }
                             >
                               {[
@@ -8508,6 +9226,15 @@ export function Workspace({
                         </Typography>
                       </DialogContent>
                       <DialogActions>
+                        {activeSavedDraft ? (
+                          <Button
+                            color="error"
+                            variant="text"
+                            onClick={() => discardDraft(activeSavedDraft.id)}
+                          >
+                            {THREADS_UI.discardDraft}
+                          </Button>
+                        ) : null}
                         <Button
                           variant="contained"
                           onClick={() => setOptionsOpen(false)}
@@ -8516,6 +9243,31 @@ export function Workspace({
                         </Button>
                       </DialogActions>
                     </AccessibleDialog>
+                  ) : null}
+                  {!sessionId && draftSyncError ? (
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      alignItems="center"
+                      className="ob-status-row"
+                      role="alert"
+                      sx={{ px: chatMobile ? 1 : 1.5, py: 0.5 }}
+                    >
+                      <Typography
+                        variant="caption"
+                        color="error"
+                        sx={{ flex: 1, minWidth: 0 }}
+                      >
+                        {draftSyncError}
+                      </Typography>
+                      <IconButton
+                        size="small"
+                        aria-label={STATES.close}
+                        onClick={() => draftClient.clearLastError()}
+                      >
+                        <CloseIcon width={14} height={14} />
+                      </IconButton>
+                    </Stack>
                   ) : null}
                   {stopping ? (
                     <Stack
@@ -9032,6 +9784,21 @@ export function Workspace({
                     quickAction={actionRow}
                     key={composerKey}
                     sessionId={sessionId}
+                    draftId={sessionId ? undefined : activeDraftId}
+                    initialDraftText={
+                      sessionId
+                        ? undefined
+                        : (activeDraftId
+                            ? (draftClient.get(activeDraftId)?.text ?? "")
+                            : "")
+                    }
+                    externalDraftText={
+                      sessionId
+                        ? undefined
+                        : (activeSavedDraft?.text ?? "")
+                    }
+                    onDraftTextChange={handleDraftTextChange}
+                    onDraftTextFlush={handleDraftTextFlush}
                     running={running}
                     sending={sending}
                     reviewing={messageReview.reviewing}

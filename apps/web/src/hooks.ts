@@ -191,6 +191,10 @@ type SocketLifecycle = {
   onOpen?: () => void
   onClose?: () => void
   onUiEvent?: (event: { type: string; properties: Record<string, unknown> }) => void
+  onDraftEvent?: (event: {
+    type: string
+    properties: Record<string, unknown>
+  }) => void
 }
 
 const socketSubscribers = new Set<SocketLifecycle>()
@@ -251,6 +255,20 @@ function streamDispatch(raw: string) {
     for (const sub of [...socketSubscribers]) {
       try {
         sub.onUiEvent?.({ type, properties: props })
+      } catch {}
+    }
+    return
+  }
+  if (type.startsWith("drafts.")) {
+    const props =
+      event.properties &&
+      typeof event.properties === "object" &&
+      !Array.isArray(event.properties)
+        ? (event.properties as Record<string, unknown>)
+        : {}
+    for (const sub of [...socketSubscribers]) {
+      try {
+        sub.onDraftEvent?.({ type, properties: props })
       } catch {}
     }
     return

@@ -3,13 +3,16 @@ import type { PluginTab } from "./plugin-tabs"
 import {
   CONFIG_GROUPS,
   type ConfigTab,
+  chatDraftPath,
   chatThreadPath,
   configPath,
   isConfigTab,
+  PARAM_DRAFT,
   parseRoute,
   pluginPath,
   workspacePath,
 } from "./routes"
+import { captureLayout } from "./saved-layouts"
 
 function tab(pluginId: string, tabId: string): PluginTab {
   return {
@@ -288,5 +291,16 @@ describe("parseRoute — malformed URLs never throw", () => {
       view: "plugin",
       tab: tabs[0],
     })
+  })
+
+  test("chatDraftPath builds /chat?draft=<id> and captureLayout ignores transient draft param", () => {
+    expect(chatDraftPath("d_abc12345")).toBe(`/chat?${PARAM_DRAFT}=d_abc12345`)
+    expect(chatDraftPath("")).toBe("/chat")
+    const layout = captureLayout(
+      "/chat?draft=d_abc12345&split=%2Fstock%3Agrid",
+      { ratio: 0.5, focus: 1, reversed: false },
+      { apps: new Set(["stock:grid"]), actions: [] },
+    )
+    expect(layout?.primary).toEqual({ chat: "" })
   })
 })

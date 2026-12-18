@@ -437,6 +437,35 @@ export const threadDirAssignments = sqliteTable(
   ],
 )
 
+// Server-persistent thread drafts synchronized over the /api/events WebSocket.
+// Soft-tombstones (deleted_at != null) let offline/reconnecting clients drop
+// drafts that were sent or discarded on another tab or device.
+export const threadDrafts = sqliteTable(
+  "thread_drafts",
+  {
+    userId: text("user_id").notNull(),
+    id: text("id").notNull(),
+    text: text("text").notNull().default(""),
+    personaId: text("persona_id").notNull().default("assistant"),
+    dirId: text("dir_id"),
+    projectId: text("project_id"),
+    unlimitedSteps: integer("unlimited_steps", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    sandboxProfile: text("sandbox_profile"),
+    modelKey: text("model_key"),
+    effort: text("effort"),
+    version: integer("version").notNull().default(1),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    deletedAt: integer("deleted_at"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    index("thread_drafts_user_updated").on(table.userId, table.updatedAt),
+  ],
+)
+
 // Directories (labeled groups) for the skills/MCP catalog. Organization
 // only — membership never changes what a persona allowlist enforces; the
 // picker just expands a directory into names on save.

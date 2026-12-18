@@ -3,6 +3,8 @@ import { MCP_NAME_PATTERN, SLUG_PATTERN } from "@open-bot/plugin-kit"
 import { type CatalogDirView, catalogDirView } from "./catalog-dirs"
 import { endpoint, isRunning, opencodeExec } from "./docker"
 import { names } from "./env"
+import type { EventHub } from "./events"
+import { broadcastUpdatedDraftsSince } from "./thread-drafts"
 import { pluginMcpOwners, readMcpConfig } from "./mcp"
 import {
   type PluginOrigin,
@@ -1032,6 +1034,7 @@ export function handlePersonas(
   url: URL,
   db: Db,
   user: User,
+  hub?: EventHub,
 ): Response | Promise<Response> | null {
   if (url.pathname === "/api/personas" && req.method === "GET")
     return json({ personas: listPersonas(db, user.id) })
@@ -1071,7 +1074,7 @@ export function handlePersonas(
   if (req.method === "DELETE" && db.getSetting(`pack_owner:${user.id}:${id}`))
     return json({ error: "Managed by team pack" }, 409)
   if (req.method === "PUT") return updatePersona(req, db, user, id)
-  if (req.method === "DELETE") return removePersona(db, user, id)
+  if (req.method === "DELETE") return removePersona(db, user, id, hub)
   return null
 }
 
@@ -1384,9 +1387,11 @@ async function updatePersona(req: Request, db: Db, user: User, id: string) {
   return json(personaView(saved, plugin))
 }
 
-function removePersona(db: Db, user: User, id: string) {
+function removePersona(db: Db, user: User, id: string, hub?: EventHub) {
   if (builtins.some((item) => item.id === id))
     return json({ error: "built-in personalities cannot be deleted" }, 400)
+  const before = Date.now() - 1
   if (!db.deletePersona(id, user.id)) return json({ error: "not found" }, 404)
+  broadcastUpdatedDraftsSince(db, user.id, hub, before)
   return json({ ok: true })
 }

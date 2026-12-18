@@ -92,6 +92,16 @@ export const THREADS_UI = {
   newFolder: "Nouveau dossier",
   newThread: "Nouvelle conversation",
   newThreadIn: (dir: string) => `Nouvelle conversation dans ${dir}`,
+  draftsSection: "Brouillons",
+  draftBadge: "Brouillon",
+  discardDraft: "Supprimer le brouillon",
+  discardDraftFor: (label: string) => `Supprimer le brouillon « ${label} »`,
+  resumeDraft: "Reprendre le brouillon",
+  draftSavedBanner: (persona: string, count: number) =>
+    count > 1
+      ? `${count} brouillons sauvegardés (dernier : ${persona}).`
+      : `Brouillon (${persona}) sauvegardé.`,
+  draftPendingSync: "Synchronisation en attente",
   filterLoaded: "Filtrer les conversations chargées",
   clearFilter: "Effacer le filtre de conversations",
   noThreadsYet: "Aucune conversation pour l’instant",

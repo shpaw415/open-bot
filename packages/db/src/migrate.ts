@@ -528,6 +528,30 @@ function ensureSharedVikingTables(sqlite: Database) {
   }
 }
 
+function ensureThreadDraftsTable(sqlite: Database) {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS thread_drafts (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      text TEXT NOT NULL DEFAULT '',
+      persona_id TEXT NOT NULL DEFAULT 'assistant',
+      dir_id TEXT,
+      project_id TEXT,
+      unlimited_steps INTEGER NOT NULL DEFAULT 0,
+      sandbox_profile TEXT,
+      model_key TEXT,
+      effort TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      deleted_at INTEGER,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS thread_drafts_user_updated
+      ON thread_drafts (user_id, updated_at);
+  `)
+}
+
 export function applyMigrations(sqlite: Database, migrationsFolder: string) {
   ensureLegacyColumns(sqlite)
   // Migration 0040 reads the delivery thread from legacy cron jobs.
@@ -610,4 +634,5 @@ export function applyMigrations(sqlite: Database, migrationsFolder: string) {
   ensureSandboxTables(sqlite)
   ensureTwoFactorTables(sqlite)
   ensureSharedVikingTables(sqlite)
+  ensureThreadDraftsTable(sqlite)
 }

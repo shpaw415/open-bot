@@ -1,5 +1,6 @@
 import type { Db, ThreadDir, User } from "@open-bot/db"
 import type { EventHub } from "./events"
+import { broadcastUpdatedDraftsSince } from "./thread-drafts"
 import {
   resolveBoundProjectByStoredId,
   resolveUserBoundProjectRef,
@@ -234,7 +235,9 @@ function removeThreadDir(
   id: string,
   hub: EventHub,
 ): Response {
+  const before = Date.now() - 1
   if (!db.deleteThreadDir(id, user.id)) return json({ error: "not found" }, 404)
+  broadcastUpdatedDraftsSince(db, user.id, hub, before)
   hub.emit(user.id, { type: "threads.changed" })
   return json({ ok: true })
 }

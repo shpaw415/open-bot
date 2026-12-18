@@ -15,6 +15,7 @@ import {
 } from "./env"
 import { createSseParser, type EventHub, type HubEvent } from "./events"
 import { HttpError } from "./http-error"
+import { broadcastUpdatedDraftsSince } from "./thread-drafts"
 import { type McpEntry, readMcpConfig } from "./mcp"
 import { mcpDenyRules, type PersonaView, type ScopeRule } from "./personas"
 import { isBusyStatusType, sandboxBusyTracker } from "./session-busy"
@@ -1554,6 +1555,7 @@ export async function handleSandboxProfiles(
   url: URL,
   db: Db,
   user: User,
+  hub?: EventHub,
 ): Promise<Response> {
   if (url.pathname === "/api/sandbox-profiles" && req.method === "GET") {
     const rows = db.sandboxProfiles(user.id).map((row) => ({
@@ -1648,7 +1650,9 @@ export async function handleSandboxProfiles(
       })
     }
     if (req.method === "DELETE") {
+      const before = Date.now() - 1
       db.deleteSandboxProfile(user.id, existing.id)
+      broadcastUpdatedDraftsSince(db, user.id, hub, before)
       return json({ deleted: true })
     }
   }

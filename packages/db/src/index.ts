@@ -8,6 +8,7 @@ import {
   count,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
@@ -48,6 +49,7 @@ import {
   teamKeys,
   threadDirAssignments,
   threadDirs,
+  threadDrafts,
   threadForks,
   threadModels,
   threadPersonas,
@@ -726,6 +728,57 @@ export type ThreadDirAssignment = {
   sessionId: string
   dirId: string
 }
+
+export const THREAD_DRAFTS_MAX_PER_USER = 50
+export const THREAD_DRAFT_MAX_TOMBSTONES = 200
+export const THREAD_DRAFT_TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
+
+export type ThreadDraftRow = {
+  userId: string
+  id: string
+  text: string
+  personaId: string
+  dirId: string | null
+  projectId: string | null
+  unlimitedSteps: boolean
+  sandboxProfile: string | null
+  modelKey: string | null
+  effort: string | null
+  version: number
+  createdAt: number
+  updatedAt: number
+  deletedAt: number | null
+}
+
+export type ThreadDraftTombstone = {
+  id: string
+  version: number
+  deletedAt: number
+}
+
+export type ThreadDraftUpsertInput = {
+  id: string
+  text: string
+  personaId: string
+  dirId: string | null
+  projectId: string | null
+  unlimitedSteps: boolean
+  sandboxProfile: string | null
+  modelKey: string | null
+  effort: string | null
+  baseVersion?: number | null
+  now?: number
+}
+
+export type ThreadDraftUpsertResult =
+  | { status: "ok"; draft: ThreadDraftRow }
+  | { status: "conflict"; draft: ThreadDraftRow }
+  | { status: "limit" }
+
+export type ThreadDraftDeleteResult =
+  | { status: "deleted"; tombstone: ThreadDraftTombstone }
+  | { status: "conflict"; draft: ThreadDraftRow }
+  | { status: "missing" }
 
 export type CatalogKind = "skill" | "mcp"
 
@@ -2256,19 +2309,51 @@ export function openDatabase(path: string) {
     },
     deletePersona(id: string, userId: string) {
       if (!this.personaById(id, userId)) return false
-      orm
-        .delete(threadPersonas)
-        .where(
-          and(
-            eq(threadPersonas.userId, userId),
-            eq(threadPersonas.personaId, id),
-          ),
-        )
-        .run()
-      orm
-        .delete(personas)
-        .where(and(eq(personas.id, id), eq(personas.userId, userId)))
-        .run()
+      const now = Date.now()
+      orm.transaction((tx) => {
+        tx.delete(threadPersonas)
+          .where(
+            and(
+              eq(threadPersonas.userId, userId),
+              eq(threadPersonas.personaId, id),
+            ),
+          )
+          .run()
+        tx.update(threadDrafts)
+          .set({
+            personaId: "assistant",
+            version: sql`${threadDrafts.version} + 1`,
+            updatedAt: sql`MAX(${now}, ${threadDrafts.updatedAt} + 1)`,
+          })
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              eq(threadDrafts.personaId, id),
+              isNull(threadDrafts.deletedAt),
+            ),
+          )
+          .run()
+        tx.update(threadDrafts)
+          .set({ deletedAt: threadDrafts.updatedAt })
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              isNull(threadDrafts.deletedAt),
+              sql`TRIM(${threadDrafts.text}) = ''`,
+              eq(threadDrafts.personaId, "assistant"),
+              isNull(threadDrafts.dirId),
+              isNull(threadDrafts.projectId),
+              eq(threadDrafts.unlimitedSteps, false),
+              isNull(threadDrafts.sandboxProfile),
+              isNull(threadDrafts.modelKey),
+              isNull(threadDrafts.effort),
+            ),
+          )
+          .run()
+        tx.delete(personas)
+          .where(and(eq(personas.id, id), eq(personas.userId, userId)))
+          .run()
+      })
       return true
     },
     builtinPersonaScopes(userId: string): BuiltinPersonaScope[] {
@@ -2703,6 +2788,41 @@ export function openDatabase(path: string) {
           .set({ projectId: null })
           .where(eq(threadDirs.projectId, id))
           .run()
+        const now = Date.now()
+        tx.update(threadDrafts)
+          .set({
+            projectId: null,
+            version: sql`${threadDrafts.version} + 1`,
+            updatedAt: sql`MAX(${now}, ${threadDrafts.updatedAt} + 1)`,
+          })
+          .where(
+            and(
+              existing?.slug
+                ? or(
+                    eq(threadDrafts.projectId, id),
+                    eq(threadDrafts.projectId, existing.slug),
+                  )
+                : eq(threadDrafts.projectId, id),
+              isNull(threadDrafts.deletedAt),
+            ),
+          )
+          .run()
+        tx.update(threadDrafts)
+          .set({ deletedAt: threadDrafts.updatedAt })
+          .where(
+            and(
+              isNull(threadDrafts.deletedAt),
+              sql`TRIM(${threadDrafts.text}) = ''`,
+              eq(threadDrafts.personaId, "assistant"),
+              isNull(threadDrafts.dirId),
+              isNull(threadDrafts.projectId),
+              eq(threadDrafts.unlimitedSteps, false),
+              isNull(threadDrafts.sandboxProfile),
+              isNull(threadDrafts.modelKey),
+              isNull(threadDrafts.effort),
+            ),
+          )
+          .run()
         tx.delete(vikingProjectMembers)
           .where(eq(vikingProjectMembers.projectId, id))
           .run()
@@ -2855,12 +2975,57 @@ export function openDatabase(path: string) {
         .run()
     },
     deleteSandboxProfile(userId: string, id: string) {
-      orm
-        .delete(sandboxProfiles)
-        .where(
-          and(eq(sandboxProfiles.userId, userId), eq(sandboxProfiles.id, id)),
-        )
-        .run()
+      orm.transaction((tx) => {
+        const existing = tx
+          .select({ name: sandboxProfiles.name })
+          .from(sandboxProfiles)
+          .where(
+            and(
+              eq(sandboxProfiles.userId, userId),
+              eq(sandboxProfiles.id, id),
+            ),
+          )
+          .get()
+        if (existing?.name) {
+          const now = Date.now()
+          tx.update(threadDrafts)
+            .set({
+              sandboxProfile: null,
+              version: sql`${threadDrafts.version} + 1`,
+              updatedAt: sql`MAX(${now}, ${threadDrafts.updatedAt} + 1)`,
+            })
+            .where(
+              and(
+                eq(threadDrafts.userId, userId),
+                eq(threadDrafts.sandboxProfile, existing.name),
+                isNull(threadDrafts.deletedAt),
+              ),
+            )
+            .run()
+          tx.update(threadDrafts)
+            .set({ deletedAt: threadDrafts.updatedAt })
+            .where(
+              and(
+                eq(threadDrafts.userId, userId),
+                isNull(threadDrafts.deletedAt),
+                sql`TRIM(${threadDrafts.text}) = ''`,
+                eq(threadDrafts.personaId, "assistant"),
+                isNull(threadDrafts.dirId),
+                isNull(threadDrafts.projectId),
+                eq(threadDrafts.unlimitedSteps, false),
+                isNull(threadDrafts.sandboxProfile),
+                isNull(threadDrafts.modelKey),
+                isNull(threadDrafts.effort),
+              ),
+            )
+            .run()
+        }
+        tx.delete(sandboxProfiles)
+          .where(
+            and(eq(sandboxProfiles.userId, userId), eq(sandboxProfiles.id, id)),
+          )
+          .run()
+      })
     },
     createSandboxThread(row: SandboxThreadRow) {
       orm.insert(sandboxThreads).values(row).run()
@@ -3088,20 +3253,429 @@ export function openDatabase(path: string) {
     },
     deleteThreadDir(id: string, userId: string) {
       if (!this.threadDirById(id, userId)) return false
+      const now = Date.now()
+      orm.transaction((tx) => {
+        tx.delete(threadDirAssignments)
+          .where(
+            and(
+              eq(threadDirAssignments.userId, userId),
+              eq(threadDirAssignments.dirId, id),
+            ),
+          )
+          .run()
+        tx.update(threadDrafts)
+          .set({
+            dirId: null,
+            version: sql`${threadDrafts.version} + 1`,
+            updatedAt: sql`MAX(${now}, ${threadDrafts.updatedAt} + 1)`,
+          })
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              eq(threadDrafts.dirId, id),
+              isNull(threadDrafts.deletedAt),
+            ),
+          )
+          .run()
+        tx.update(threadDrafts)
+          .set({ deletedAt: threadDrafts.updatedAt })
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              isNull(threadDrafts.deletedAt),
+              sql`TRIM(${threadDrafts.text}) = ''`,
+              eq(threadDrafts.personaId, "assistant"),
+              isNull(threadDrafts.dirId),
+              isNull(threadDrafts.projectId),
+              eq(threadDrafts.unlimitedSteps, false),
+              isNull(threadDrafts.sandboxProfile),
+              isNull(threadDrafts.modelKey),
+              isNull(threadDrafts.effort),
+            ),
+          )
+          .run()
+        tx.delete(threadDirs)
+          .where(and(eq(threadDirs.id, id), eq(threadDirs.userId, userId)))
+          .run()
+      })
+      return true
+    },
+    threadDrafts(
+      userId: string,
+      opts?: { since?: number; now?: number },
+    ): {
+      drafts: ThreadDraftRow[]
+      deleted: ThreadDraftTombstone[]
+      full: boolean
+    } {
+      const now = opts?.now ?? Date.now()
+      const cutoff = now - THREAD_DRAFT_TOMBSTONE_TTL_MS
       orm
-        .delete(threadDirAssignments)
+        .delete(threadDrafts)
         .where(
           and(
-            eq(threadDirAssignments.userId, userId),
-            eq(threadDirAssignments.dirId, id),
+            eq(threadDrafts.userId, userId),
+            isNotNull(threadDrafts.deletedAt),
+            lt(threadDrafts.deletedAt, cutoff),
           ),
         )
         .run()
-      orm
-        .delete(threadDirs)
-        .where(and(eq(threadDirs.id, id), eq(threadDirs.userId, userId)))
-        .run()
-      return true
+      const since =
+        typeof opts?.since === "number" && Number.isFinite(opts.since)
+          ? opts.since
+          : undefined
+      let needsFull = since === undefined || since < cutoff
+      if (!needsFull && since !== undefined) {
+        const tombStats = orm
+          .select({
+            n: count(),
+            oldest: sql<number | null>`MIN(${threadDrafts.deletedAt})`,
+          })
+          .from(threadDrafts)
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              isNotNull(threadDrafts.deletedAt),
+            ),
+          )
+          .get()
+        if (
+          tombStats &&
+          tombStats.n >= THREAD_DRAFT_MAX_TOMBSTONES &&
+          tombStats.oldest !== null &&
+          since < tombStats.oldest
+        ) {
+          needsFull = true
+        }
+      }
+      if (needsFull || since === undefined) {
+        const rows = orm
+          .select()
+          .from(threadDrafts)
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              isNull(threadDrafts.deletedAt),
+            ),
+          )
+          .orderBy(desc(threadDrafts.updatedAt), desc(threadDrafts.createdAt))
+          .limit(THREAD_DRAFTS_MAX_PER_USER)
+          .all()
+        return {
+          drafts: rows.map((row) => ({
+            ...row,
+            unlimitedSteps: Boolean(row.unlimitedSteps),
+          })),
+          deleted: [],
+          full: true,
+        }
+      }
+      const rows = orm
+        .select()
+        .from(threadDrafts)
+        .where(
+          and(
+            eq(threadDrafts.userId, userId),
+            gte(threadDrafts.updatedAt, since),
+          ),
+        )
+        .orderBy(desc(threadDrafts.updatedAt), desc(threadDrafts.createdAt))
+        .limit(THREAD_DRAFTS_MAX_PER_USER + THREAD_DRAFT_MAX_TOMBSTONES)
+        .all()
+      const drafts: ThreadDraftRow[] = []
+      const deleted: ThreadDraftTombstone[] = []
+      for (const row of rows) {
+        if (row.deletedAt !== null) {
+          deleted.push({
+            id: row.id,
+            version: row.version,
+            deletedAt: row.deletedAt,
+          })
+        } else {
+          drafts.push({
+            ...row,
+            unlimitedSteps: Boolean(row.unlimitedSteps),
+          })
+        }
+      }
+      return { drafts, deleted, full: false }
+    },
+    threadDraftById(
+      userId: string,
+      id: string,
+      includeDeleted = false,
+    ): ThreadDraftRow | null {
+      const row = orm
+        .select()
+        .from(threadDrafts)
+        .where(
+          includeDeleted
+            ? and(eq(threadDrafts.userId, userId), eq(threadDrafts.id, id))
+            : and(
+                eq(threadDrafts.userId, userId),
+                eq(threadDrafts.id, id),
+                isNull(threadDrafts.deletedAt),
+              ),
+        )
+        .get()
+      return row ? { ...row, unlimitedSteps: Boolean(row.unlimitedSteps) } : null
+    },
+    threadDraftUsersForProject(projectId: string, slug?: string | null): string[] {
+      const rows = orm
+        .selectDistinct({ userId: threadDrafts.userId })
+        .from(threadDrafts)
+        .where(
+          and(
+            slug
+              ? or(
+                  eq(threadDrafts.projectId, projectId),
+                  eq(threadDrafts.projectId, slug),
+                )
+              : eq(threadDrafts.projectId, projectId),
+            isNull(threadDrafts.deletedAt),
+          ),
+        )
+        .all()
+      return rows.map((row) => row.userId)
+    },
+    upsertThreadDraft(
+      userId: string,
+      input: ThreadDraftUpsertInput,
+    ): ThreadDraftUpsertResult {
+      const now = input.now ?? Date.now()
+      return orm.transaction((tx): ThreadDraftUpsertResult => {
+        const existing = tx
+          .select()
+          .from(threadDrafts)
+          .where(
+            and(eq(threadDrafts.userId, userId), eq(threadDrafts.id, input.id)),
+          )
+          .get()
+        if (existing) {
+          // A tombstoned (sent or discarded) draft ID is permanently dead and
+          // must never be resurrected by a racing or stale WS upsert.
+          if (existing.deletedAt !== null) {
+            return {
+              status: "conflict",
+              draft: {
+                ...existing,
+                unlimitedSteps: Boolean(existing.unlimitedSteps),
+              },
+            }
+          }
+          if (
+            input.baseVersion != null &&
+            existing.version !== input.baseVersion
+          ) {
+            return {
+              status: "conflict",
+              draft: {
+                ...existing,
+                unlimitedSteps: Boolean(existing.unlimitedSteps),
+              },
+            }
+          }
+          const nextVersion = existing.version + 1
+          const nextUpdated = Math.max(now, existing.updatedAt + 1)
+          tx.update(threadDrafts)
+            .set({
+              text: input.text,
+              personaId: input.personaId || "assistant",
+              dirId: input.dirId,
+              projectId: input.projectId,
+              unlimitedSteps: input.unlimitedSteps,
+              sandboxProfile: input.sandboxProfile,
+              modelKey: input.modelKey,
+              effort: input.effort,
+              version: nextVersion,
+              updatedAt: nextUpdated,
+              deletedAt: null,
+            })
+            .where(
+              and(
+                eq(threadDrafts.userId, userId),
+                eq(threadDrafts.id, input.id),
+              ),
+            )
+            .run()
+          return {
+            status: "ok",
+            draft: {
+              userId,
+              id: input.id,
+              text: input.text,
+              personaId: input.personaId || "assistant",
+              dirId: input.dirId,
+              projectId: input.projectId,
+              unlimitedSteps: input.unlimitedSteps,
+              sandboxProfile: input.sandboxProfile,
+              modelKey: input.modelKey,
+              effort: input.effort,
+              version: nextVersion,
+              createdAt: existing.createdAt,
+              updatedAt: nextUpdated,
+              deletedAt: null,
+            },
+          }
+        }
+        const activeCount =
+          tx
+            .select({ n: count() })
+            .from(threadDrafts)
+            .where(
+              and(
+                eq(threadDrafts.userId, userId),
+                isNull(threadDrafts.deletedAt),
+              ),
+            )
+            .get()?.n ?? 0
+        if (activeCount >= THREAD_DRAFTS_MAX_PER_USER) {
+          return { status: "limit" }
+        }
+        const row: ThreadDraftRow = {
+          userId,
+          id: input.id,
+          text: input.text,
+          personaId: input.personaId || "assistant",
+          dirId: input.dirId,
+          projectId: input.projectId,
+          unlimitedSteps: input.unlimitedSteps,
+          sandboxProfile: input.sandboxProfile,
+          modelKey: input.modelKey,
+          effort: input.effort,
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        }
+        tx.insert(threadDrafts).values(row).run()
+        return { status: "ok", draft: row }
+      })
+    },
+    deleteThreadDraft(
+      userId: string,
+      id: string,
+      now = Date.now(),
+      opts?: { createTombstoneIfMissing?: boolean; baseVersion?: number | null },
+    ): ThreadDraftDeleteResult {
+      return orm.transaction((tx): ThreadDraftDeleteResult => {
+        const pruneTombstones = () => {
+          const cutoff = now - THREAD_DRAFT_TOMBSTONE_TTL_MS
+          tx.delete(threadDrafts)
+            .where(
+              and(
+                eq(threadDrafts.userId, userId),
+                isNotNull(threadDrafts.deletedAt),
+                lt(threadDrafts.deletedAt, cutoff),
+              ),
+            )
+            .run()
+          const excess = tx
+            .select({ id: threadDrafts.id })
+            .from(threadDrafts)
+            .where(
+              and(
+                eq(threadDrafts.userId, userId),
+                isNotNull(threadDrafts.deletedAt),
+              ),
+            )
+            .orderBy(desc(threadDrafts.deletedAt))
+            .limit(1000)
+            .offset(THREAD_DRAFT_MAX_TOMBSTONES)
+            .all()
+          if (excess.length > 0) {
+            tx.delete(threadDrafts)
+              .where(
+                and(
+                  eq(threadDrafts.userId, userId),
+                  inArray(
+                    threadDrafts.id,
+                    excess.map((row) => row.id),
+                  ),
+                ),
+              )
+              .run()
+          }
+        }
+        const existing = tx
+          .select()
+          .from(threadDrafts)
+          .where(
+            and(eq(threadDrafts.userId, userId), eq(threadDrafts.id, id)),
+          )
+          .get()
+        if (!existing) {
+          if (!opts?.createTombstoneIfMissing) return { status: "missing" }
+          tx.insert(threadDrafts)
+            .values({
+              userId,
+              id,
+              text: "",
+              personaId: "assistant",
+              dirId: null,
+              projectId: null,
+              unlimitedSteps: false,
+              sandboxProfile: null,
+              modelKey: null,
+              effort: null,
+              version: 1,
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: now,
+            })
+            .run()
+          pruneTombstones()
+          return {
+            status: "deleted",
+            tombstone: { id, version: 1, deletedAt: now },
+          }
+        }
+        if (existing.deletedAt !== null) {
+          return {
+            status: "deleted",
+            tombstone: {
+              id: existing.id,
+              version: existing.version,
+              deletedAt: existing.deletedAt,
+            },
+          }
+        }
+        if (
+          opts?.baseVersion != null &&
+          existing.version !== opts.baseVersion
+        ) {
+          return {
+            status: "conflict",
+            draft: {
+              ...existing,
+              unlimitedSteps: Boolean(existing.unlimitedSteps),
+            },
+          }
+        }
+        const nextVersion = existing.version + 1
+        const deletedAt = Math.max(now, existing.updatedAt + 1)
+        tx.update(threadDrafts)
+          .set({
+            text: "",
+            personaId: "assistant",
+            dirId: null,
+            projectId: null,
+            unlimitedSteps: false,
+            sandboxProfile: null,
+            modelKey: null,
+            effort: null,
+            version: nextVersion,
+            updatedAt: deletedAt,
+            deletedAt,
+          })
+          .where(and(eq(threadDrafts.userId, userId), eq(threadDrafts.id, id)))
+          .run()
+        pruneTombstones()
+        return {
+          status: "deleted",
+          tombstone: { id, version: nextVersion, deletedAt },
+        }
+      })
     },
     setThreadDir(userId: string, sessionId: string, dirId: string | null) {
       if (dirId === null) {
@@ -4279,6 +4853,38 @@ export function openDatabase(path: string) {
             ),
           )
           .run()
+        const now = Date.now()
+        tx.update(threadDrafts)
+          .set({
+            projectId: null,
+            version: sql`${threadDrafts.version} + 1`,
+            updatedAt: sql`MAX(${now}, ${threadDrafts.updatedAt} + 1)`,
+          })
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              eq(threadDrafts.projectId, localRef),
+              isNull(threadDrafts.deletedAt),
+            ),
+          )
+          .run()
+        tx.update(threadDrafts)
+          .set({ deletedAt: threadDrafts.updatedAt })
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              isNull(threadDrafts.deletedAt),
+              sql`TRIM(${threadDrafts.text}) = ''`,
+              eq(threadDrafts.personaId, "assistant"),
+              isNull(threadDrafts.dirId),
+              isNull(threadDrafts.projectId),
+              eq(threadDrafts.unlimitedSteps, false),
+              isNull(threadDrafts.sandboxProfile),
+              isNull(threadDrafts.modelKey),
+              isNull(threadDrafts.effort),
+            ),
+          )
+          .run()
         tx.delete(projects)
           .where(and(eq(projects.id, id), eq(projects.userId, userId)))
           .run()
@@ -5078,6 +5684,28 @@ export function openDatabase(path: string) {
           .where(eq(threadDirAssignments.userId, userId))
           .run()
         tx.delete(threadDirs).where(eq(threadDirs.userId, userId)).run()
+        const resetAt = Date.now()
+        tx.update(threadDrafts)
+          .set({
+            text: "",
+            personaId: "assistant",
+            dirId: null,
+            projectId: null,
+            unlimitedSteps: false,
+            sandboxProfile: null,
+            modelKey: null,
+            effort: null,
+            version: sql`${threadDrafts.version} + 1`,
+            updatedAt: sql`MAX(${resetAt}, ${threadDrafts.updatedAt} + 1)`,
+            deletedAt: sql`MAX(${resetAt}, ${threadDrafts.updatedAt} + 1)`,
+          })
+          .where(
+            and(
+              eq(threadDrafts.userId, userId),
+              isNull(threadDrafts.deletedAt),
+            ),
+          )
+          .run()
         tx.delete(projects).where(eq(projects.userId, userId)).run()
         tx.delete(mediaItems).where(eq(mediaItems.userId, userId)).run()
         tx.delete(mediaAlbums).where(eq(mediaAlbums.userId, userId)).run()
@@ -5138,6 +5766,7 @@ export function openDatabase(path: string) {
           .where(eq(threadDirAssignments.userId, userId))
           .run()
         tx.delete(threadDirs).where(eq(threadDirs.userId, userId)).run()
+        tx.delete(threadDrafts).where(eq(threadDrafts.userId, userId)).run()
         tx.delete(improvements).where(eq(improvements.userId, userId)).run()
         tx.delete(userKeys).where(eq(userKeys.userId, userId)).run()
         tx.delete(installedPlugins)

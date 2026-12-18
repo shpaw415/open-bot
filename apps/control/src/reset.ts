@@ -25,6 +25,7 @@ import {
 } from "./docker"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
+import { broadcastDraftsReset } from "./thread-drafts"
 import { resolveDesktopProviders } from "./key-vault"
 import { deleteUserVault, VAULT_DIR } from "./media-vault"
 import { randomToken } from "./passwords"
@@ -111,6 +112,7 @@ export async function resetDesktop(
   db: Db,
   userId: string,
   options: { backup: boolean },
+  hub?: EventHub,
 ): Promise<string> {
   if (options.backup) {
     await createBackup({
@@ -130,6 +132,7 @@ export async function resetDesktop(
     deleteUserPluginDatabases(userId)
     secretRequests.clear(userId)
     db.resetDesktopState(userId)
+    broadcastDraftsReset(hub, userId)
     db.rotateDesktopTokens(userId, {
       llmToken: randomToken(),
       opencodePassword: randomToken(),
@@ -175,7 +178,7 @@ export function startReset(
   void runOp(
     hub,
     op,
-    () => resetDesktop(db, userId, options),
+    () => resetDesktop(db, userId, options, hub),
     notifyUserId ? [notifyUserId] : [],
   )
   return op

@@ -95,6 +95,7 @@ import {
   CONFIG_GROUPS,
   CONFIG_TAB_LABELS,
   type ConfigTab,
+  chatDraftPath,
   chatThreadPath,
   configPath,
   HELP_PATH,
@@ -126,6 +127,14 @@ import { Tours } from "./Tours"
 import { resetTeamModeCache } from "./team"
 import { NAV } from "./texts"
 import { useThemeMode } from "./theme"
+import {
+  clearThreadDraftSession,
+  createThreadDraftId,
+  startThreadDraftSync,
+  stopThreadDraftSync,
+  threadDraftClient,
+  writeLastChatTarget,
+} from "./thread-draft-sync"
 import { replyTourContext } from "./tour-context"
 import { UiControlBanner, UiControlOverlays } from "./ui-control/overlay"
 import { uiController } from "./ui-control/runtime"
@@ -399,6 +408,18 @@ export function App() {
   const { subscribe: subscribeStream } = useEventStream(
     me !== null && !me.mustChangePassword,
   )
+  // Keep server/client thread-draft sync alive across every page while signed
+  // in so live WS updates and pagehide flushes work even off /chat.
+  useEffect(() => {
+    if (!me || me.mustChangePassword) {
+      stopThreadDraftSync()
+      return
+    }
+    startThreadDraftSync(me.id)
+    return () => {
+      stopThreadDraftSync()
+    }
+  }, [me?.id, me?.mustChangePassword])
   useEffect(
     () =>
       subscribeStream((event) => {
@@ -1366,9 +1387,19 @@ function Shell({
     ) =>
     (seed?: string) => {
       blankRef.current = true
-      if (seed) setComposerSeed(seed)
+      const draftId = createThreadDraftId()
+      if (seed && me?.id) {
+        threadDraftClient(me.id).upsertLocal(
+          draftId,
+          { text: seed },
+          { immediate: true },
+        )
+        writeLastChatTarget({ kind: "draft", id: draftId })
+      } else if (seed) {
+        setComposerSeed(seed)
+      }
       if (splitOpen) setFocusPane(pane)
-      paneGo(CHAT_PATH)
+      paneGo(chatDraftPath(draftId))
     }
 
   const openReply = makeOpenReply(focusPane, navGo)
@@ -1408,9 +1439,10 @@ function Shell({
   const logout = useCallback(() => {
     blankChatRef.current = false
     blankChatRef2.current = false
+    clearThreadDraftSession(me?.id)
     clearComposerSeed()
     void api("/api/auth/logout", { method: "POST" }).then(() => setMe(null))
-  }, [setMe])
+  }, [me?.id, setMe])
 
   const activeKey = navActiveKey(focusedParsed.route)
 

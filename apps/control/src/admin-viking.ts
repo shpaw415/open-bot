@@ -13,6 +13,7 @@ import {
   withSharedVikingStopped,
 } from "./docker"
 import type { EventHub } from "./events"
+import { broadcastUpdatedDraftsSince } from "./thread-drafts"
 import { HttpError } from "./http-error"
 import { scheduleSharedProjectSync, sharedProjectPath } from "./shared-projects"
 import {
@@ -679,7 +680,15 @@ export async function handleAdminViking(
     const projectId = decodeURIComponent(projectMatch[1] ?? "")
     const existing = db.vikingProjectById(projectId)
     if (!existing) return json({ error: "project not found" }, 404)
+    const before = Date.now()
+    const affectedDraftUsers =
+      typeof db.threadDraftUsersForProject === "function"
+        ? db.threadDraftUsersForProject(existing.id, existing.slug)
+        : []
     db.deleteVikingProject(existing.id)
+    for (const draftUserId of affectedDraftUsers) {
+      broadcastUpdatedDraftsSince(db, draftUserId, hub, before)
+    }
     let upstreamDeleted = false
     if (sharedVikingActive(db)) {
       try {

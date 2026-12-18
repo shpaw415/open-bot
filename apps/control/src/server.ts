@@ -300,6 +300,13 @@ import {
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handlePacks } from "./team-packs"
 import { handleThreadDirs } from "./thread-dirs"
+import {
+  broadcastUpdatedDraftsSince,
+  consumeThreadDraft,
+  handleThreadDraftFrame,
+  handleThreadDraftsHttp,
+  sendDraftsHello,
+} from "./thread-drafts"
 import { askThread, resumeThread, withCoordinators } from "./thread-questions"
 import {
   flushThreadQueue,
@@ -930,6 +937,7 @@ async function createOpencodeSession(
   auth: HeadersInit,
   db: Db,
   user: User,
+  hub?: EventHub,
 ) {
   const userId = user.id
   const parsed = (await req.json().catch(() => ({}))) as Record<string, unknown>
@@ -1018,6 +1026,7 @@ async function createOpencodeSession(
   delete rest.personaId
   delete rest.dirId
   delete rest.projectId
+  delete rest.draftId
   delete rest.agent
   delete rest.model
   delete rest.thinkingEffort
@@ -1086,6 +1095,9 @@ async function createOpencodeSession(
     } catch {
       // return the upstream body even if the pick cannot be stored
     }
+  }
+  if (upstream.ok) {
+    consumeThreadDraft(db, userId, raw.draftId, hub)
   }
   return new Response(text, {
     status: upstream.status,
@@ -1772,6 +1784,7 @@ export function createServer(
             }
           }
           hub.attach(ws, ws.data.userId)
+          sendDraftsHello(ws, ws.data)
           const { userId } = ws.data
           updatePluginPresence(userId, ws, true, (event) => {
             void dispatchPluginLifecycle(db, userId, event)
@@ -1895,6 +1908,7 @@ export function createServer(
         if (ws.data.kind === "companion")
           return ws.data.stream?.message(message)
         if (ws.data.kind === "events") {
+          if (handleThreadDraftFrame(ws, ws.data, message, db, hub)) return
           uiControl.handleClientFrame(ws, message)
           return
         }
@@ -2184,7 +2198,9 @@ async function handleProjectManage(
         403,
       )
     }
+    const before = Date.now() - 1
     if (!db.deleteProject(id, user.id)) return json({ error: "not found" }, 404)
+    broadcastUpdatedDraftsSince(db, user.id, hub, before)
     hub.emit(user.id, { type: "projects.changed" })
     hub.emit(user.id, { type: "threads.changed" })
     return json({ ok: true })
@@ -2733,7 +2749,7 @@ async function api(
   // Sandbox profiles are capability grants: cookie-only, never the
   // agent's LLM token (which may launch with a profile, not widen one).
   if (isSandboxProfilesRequest(url.pathname))
-    return handleSandboxProfiles(req, url, db, user)
+    return handleSandboxProfiles(req, url, db, user, hub)
   if (url.pathname === "/api/sandbox-threads" && req.method === "GET")
     return listSandboxThreads(db, user)
   if (isSandboxRequest(url.pathname))
@@ -2745,14 +2761,14 @@ async function api(
     isThreadPath &&
     (req.method === "POST" || url.pathname.endsWith("/screen"))
   )
-    return handleThreads(req, url, db, user, hub)
+    return handleThreads(req, url, db, user, hub, { allowDraftConsume: true })
   if (isMedia) {
     const handled = await handleMedia(req, url, db, user, hub)
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
   if (isPersonaPath) {
-    const handled = handlePersonas(req, url, db, user)
+    const handled = handlePersonas(req, url, db, user, hub)
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
@@ -2760,6 +2776,18 @@ async function api(
     const handled = handleThreadDirs(req, url, db, user, hub)
     if (handled) return handled
     return json({ error: "not found" }, 404)
+  }
+  if (url.pathname === "/api/thread-drafts/sync") {
+    const handled = await handleThreadDraftsHttp(
+      req,
+      url,
+      db,
+      user,
+      hub,
+      rpInfoFor(req, url, db).origin,
+    )
+    if (handled) return handled
+    return json({ error: "method not allowed" }, 405)
   }
   if (isThreadQueuePath(url.pathname)) {
     const handled = await handleThreadQueue(req, url, db, user, hub)
@@ -5565,7 +5593,7 @@ async function api(
         decodeURIComponent(messageSync[1] ?? ""),
       )
     if (url.pathname === "/api/opencode/session" && req.method === "POST")
-      return createOpencodeSession(req, base, auth, db, user)
+      return createOpencodeSession(req, base, auth, db, user, hub)
     // Split: a new thread ending at the selected message (inclusive),
     // source untouched. Resolved onto opencode's fork in thread-split.ts;
     // intercepted here because the generic proxy has no /split upstream.

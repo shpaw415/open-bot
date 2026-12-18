@@ -329,6 +329,7 @@ export function pluginPath(tab: PluginTab): string {
  * app-style. Param names are single-sourced here.
  */
 export const PARAM_THREAD = "thread"
+export const PARAM_DRAFT = "draft"
 export const PARAM_ALBUM = "album"
 export const PARAM_ITEM = "item"
 export const PARAM_PROJECT = "id"
@@ -358,6 +359,13 @@ export const PARAM_PLUGIN_ACTION = "obaction"
 export function chatThreadPath(sessionId: string): string {
   return sessionId
     ? `${CHAT_PATH}?${PARAM_THREAD}=${encodeURIComponent(sessionId)}`
+    : CHAT_PATH
+}
+
+/** Conversations URL naming one open thread draft: /chat?draft=<id>. */
+export function chatDraftPath(draftId: string): string {
+  return draftId
+    ? `${CHAT_PATH}?${PARAM_DRAFT}=${encodeURIComponent(draftId)}`
     : CHAT_PATH
 }
 
