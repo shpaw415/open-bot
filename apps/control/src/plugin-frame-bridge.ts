@@ -241,6 +241,16 @@ function sanitizeParamsObj(value) {
     return null;
   }
 }
+function hasFilepathRef(node) {
+  if (typeof node === "string") return node.startsWith("filepath:");
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(hasFilepathRef);
+  var keys = Object.keys(node);
+  for (var i = 0; i < keys.length; i++) {
+    if (hasFilepathRef(node[keys[i]])) return true;
+  }
+  return false;
+}
 function parseParamsString(raw) {
   if (typeof raw !== "string" || !raw || raw.length > APP_PARAMS_MAX * 2) return null;
   try {
@@ -1434,7 +1444,11 @@ var api = {
             if (next.params !== null && !clean) {
               throw failure("invalid_request", "Expected plain JSON params up to " + APP_PARAMS_MAX + " bytes");
             }
-            ++opSeq;
+            var fastOp = ++opSeq;
+            if (clean && hasFilepathRef(clean)) {
+              await call("apps-verify-files", { params: clean });
+              if (destroyed || fastOp !== opSeq) return;
+            }
             state.params = clean;
             if (childReady) sendParamsToChild();
             else pendingChildParams = true;

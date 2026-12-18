@@ -2,6 +2,8 @@ import { expect, test } from "bun:test"
 import {
   agentFilePath,
   decodeWorkspaceFile,
+  safeDesktopFilePath,
+  verifyDesktopFilesExist,
   workspaceFileResponse,
 } from "./workspace-file"
 
@@ -115,4 +117,77 @@ test("serves downloads for archives and sandboxes every response", async () => {
       content: Buffer.from("MZ").toString("base64"),
     }),
   ).toBeNull()
+})
+
+test("safeDesktopFilePath and verifyDesktopFilesExist enforce desktop containment, symlinks, and missing-file errors", async () => {
+  expect(safeDesktopFilePath("filepath:/home/agent/workspace/board.excalidraw")).toBe(
+    "/home/agent/workspace/board.excalidraw",
+  )
+  expect(safeDesktopFilePath("/home/agent/workspace/data.parquet")).toBe(
+    "/home/agent/workspace/data.parquet",
+  )
+  expect(safeDesktopFilePath("filepath:relative/file.pdf")).toBeNull()
+  expect(safeDesktopFilePath("filepath:/etc/passwd")).toBeNull()
+  expect(safeDesktopFilePath("filepath:/home/agent/.ssh/id_rsa")).toBeNull()
+  expect(safeDesktopFilePath("filepath:/home/agent/workspace/.env")).toBeNull()
+  expect(safeDesktopFilePath("filepath:/home/agent/workspace/../.open-bot/x")).toBeNull()
+
+  // Unsafe path is rejected before ever invoking exec
+  let execCalls = 0
+  const unsafe = await verifyDesktopFilesExist(["filepath:/etc/passwd"], async () => {
+    execCalls++
+    return { code: 0, stdout: "/etc/passwd\n", stderr: "" }
+  })
+  expect(execCalls).toBe(0)
+  expect(unsafe).toEqual({
+    ok: false,
+    code: "file_not_found",
+    error: "the file does not exists",
+  })
+
+  // Missing file (exit 44) returns exact error message
+  const missing = await verifyDesktopFilesExist(
+    ["filepath:/home/agent/workspace/missing.pdf"],
+    async () => ({ code: 44, stdout: "", stderr: "" }),
+  )
+  expect(missing).toEqual({
+    ok: false,
+    code: "file_not_found",
+    error: "the file does not exists",
+  })
+
+  // Symlink resolving to forbidden path (/etc/passwd or .env) is rejected as not found
+  const symlinkEscape = await verifyDesktopFilesExist(
+    ["filepath:/home/agent/workspace/link.txt"],
+    async () => ({ code: 0, stdout: "/etc/passwd\n", stderr: "" }),
+  )
+  expect(symlinkEscape).toEqual({
+    ok: false,
+    code: "file_not_found",
+    error: "the file does not exists",
+  })
+
+  // Existing regular readable file under /home/agent/ succeeds
+  const valid = await verifyDesktopFilesExist(
+    ["filepath:/home/agent/workspace/report.pdf"],
+    async (args) => {
+      expect(args.at(-1)).toBe("/home/agent/workspace/report.pdf")
+      return { code: 0, stdout: "/home/agent/workspace/report.pdf\n", stderr: "" }
+    },
+  )
+  expect(valid).toEqual({
+    ok: true,
+    paths: ["/home/agent/workspace/report.pdf"],
+  })
+
+  // Container unreachable / unexpected error returns unavailable
+  const down = await verifyDesktopFilesExist(
+    ["filepath:/home/agent/workspace/report.pdf"],
+    async () => ({ code: 1, stdout: "", stderr: "No such container" }),
+  )
+  expect(down).toEqual({
+    ok: false,
+    code: "unavailable",
+    error: "desktop unavailable",
+  })
 })

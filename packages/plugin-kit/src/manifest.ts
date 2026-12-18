@@ -195,6 +195,92 @@ export const PLUGIN_HOOK_EVENTS = [
 export const TAB_ICON_MAX_LENGTH = 32
 export const TAB_EXTENSIONS_MAX = 32
 export const APP_PARAMS_MAX_BYTES = 4096
+export const FILEPATH_PREFIX = "filepath:"
+export const FILE_NOT_FOUND_MESSAGE = "the file does not exists"
+export const FILEPATH_REFS_MAX = 16
+export const FILEPATH_MAX_LENGTH = 1024
+
+export function isFilepathRef(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith(FILEPATH_PREFIX)
+}
+
+/**
+ * Strip the `filepath:` prefix from a string, returning the raw path if it had
+ * the prefix or `null` for plain non-filepath strings.
+ */
+export function stripFilepathPrefix(value: string): string | null {
+  return value.startsWith(FILEPATH_PREFIX)
+    ? value.slice(FILEPATH_PREFIX.length)
+    : null
+}
+
+/**
+ * Recursively collect every `filepath:<absolute-filepath>` reference from a
+ * JSON-shaped value (string, array, or plain object). Plain strings without the
+ * `filepath:` prefix are ignored. Any `filepath:` value that is not an absolute
+ * POSIX path (`/…`), exceeds `FILEPATH_MAX_LENGTH`, or pushes distinct refs
+ * past `maxRefs` sets `invalid: true`.
+ */
+export function extractFilepathRefs(
+  value: unknown,
+  maxRefs = FILEPATH_REFS_MAX,
+): { refs: string[]; invalid: boolean } {
+  const seen = new Set<string>()
+  const refs: string[] = []
+  let invalid = false
+  const ancestors = new Set<object>()
+
+  function walk(node: unknown, depth: number) {
+    if (invalid || depth > 32) {
+      if (depth > 32) invalid = true
+      return
+    }
+    if (typeof node === "string") {
+      if (!node.startsWith(FILEPATH_PREFIX)) return
+      const path = node.slice(FILEPATH_PREFIX.length)
+      if (
+        !path.startsWith("/") ||
+        path.length > FILEPATH_MAX_LENGTH ||
+        path.includes("\0") ||
+        path.includes("\n") ||
+        path.includes("\r")
+      ) {
+        invalid = true
+        return
+      }
+      if (!seen.has(path)) {
+        if (refs.length >= maxRefs) {
+          invalid = true
+          return
+        }
+        seen.add(path)
+        refs.push(path)
+      }
+      return
+    }
+    if (!node || typeof node !== "object") return
+    if (ancestors.has(node)) {
+      invalid = true
+      return
+    }
+    ancestors.add(node)
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walk(item, depth + 1)
+        if (invalid) break
+      }
+    } else {
+      for (const key of Object.keys(node)) {
+        walk((node as Record<string, unknown>)[key], depth + 1)
+        if (invalid) break
+      }
+    }
+    ancestors.delete(node)
+  }
+
+  walk(value, 0)
+  return { refs, invalid }
+}
 // App tab compatibility tokens: file extensions (".pdf", ".csv"), named formats
 // or URI schemes ("url", "url:https", "base64", "data-url", "json", "jwt"), or
 // MIME types ("application/pdf", "image/*"). Never bare "*" or "*/*".

@@ -1,6 +1,11 @@
 import Button from "@shpaw415/mui-lite/Button"
 import { type RefObject, useLayoutEffect, useRef, useState } from "react"
+import {
+  extractFilepathRefs,
+  FILE_NOT_FOUND_MESSAGE,
+} from "../../../packages/plugin-kit/src/manifest"
 import AccessibleDialog, { DialogActions, DialogContent, DialogTitle } from "./AccessibleDialog"
+import { verifyFilepathRefs } from "./plugin-apps"
 import type { PluginTab } from "./plugin-tabs"
 
 // Bound the expanded tree before stringify: structured clone permits cycles,
@@ -55,7 +60,7 @@ type Exchange = {
   candidates: Frame[]
   receiver?: Frame
   token?: string
-  finish: (code?: string, json?: string) => void
+  finish: (code?: string, json?: string, message?: string) => void
 }
 
 const frames = new Set<Frame>()
@@ -72,22 +77,28 @@ function cancelFor(frame: Frame, intent?: string) {
 
 function request(requester: Frame, id: string, intent: string, input: unknown) {
   const { account } = requester
-  const refuse = (code: string) => requester.post({ id, ok: false, error: { code, message: code } })
+  const refuse = (code: string, message = code) =>
+    requester.post({ id, ok: false, error: { code, message } })
   if (pending.has(account)) return refuse("apps_busy")
   const candidates = [...frames].filter(frame => frame !== requester && frame.account === account &&
     frame.live() && frame.handlers.has(intent))
   if (!requester.live() || !candidates.length) return refuse("apps_unavailable")
   const json = snapshot(input)
   if (json === null) return refuse("apps_invalid_json")
+  const parsedInput = JSON.parse(json)
+  const fileRefs = extractFilepathRefs(parsedInput)
+  if (fileRefs.invalid) return refuse("file_not_found", FILE_NOT_FOUND_MESSAGE)
   const expires = Date.now() + 60_000
+  const verifyAbort = new AbortController()
   const call: Exchange = {
     requester, intent, candidates,
-    finish(code, result) {
+    finish(code, result, message) {
       if (pending.get(account) !== call) return
       pending.delete(account)
+      verifyAbort.abort()
       clearTimeout(timer)
       requester.review(null)
-      if (code || result === undefined) return refuse(code ?? "apps_cancelled")
+      if (code || result === undefined) return refuse(code ?? "apps_cancelled", message ?? code ?? "apps_cancelled")
       if (Date.now() >= expires) return refuse("apps_timeout")
       if (!requester.live() || !call.receiver?.live()) return refuse("apps_cancelled")
       requester.post({ id, ok: true, value: JSON.parse(result) })
@@ -95,22 +106,42 @@ function request(requester: Frame, id: string, intent: string, input: unknown) {
   }
   const timer = setTimeout(() => call.finish("apps_timeout"), 60_000)
   pending.set(account, call)
-  requester.review({
-    intent, from: requester.label, json, returning: false,
-    cancel: () => call.finish("apps_cancelled"),
-    actions: candidates.map(receiver => ({
-      label: receiver.label,
-      approve() {
-        if (pending.get(account) !== call || call.receiver) return
-        if (Date.now() >= expires) return call.finish("apps_timeout")
-        if (!requester.live() || !receiver.live() || !receiver.handlers.has(intent))
-          return call.finish("apps_cancelled")
-        call.receiver = receiver
-        call.token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
-        requester.review(null)
-        receiver.post({ type: "ob-intent", token: call.token, intent, input: JSON.parse(json) })
-      },
-    })),
+
+  const openConsent = (activeCandidates: Frame[]) => {
+    call.candidates = activeCandidates
+    requester.review({
+      intent, from: requester.label, json, returning: false,
+      cancel: () => call.finish("apps_cancelled"),
+      actions: activeCandidates.map(receiver => ({
+        label: receiver.label,
+        approve() {
+          if (pending.get(account) !== call || call.receiver) return
+          if (Date.now() >= expires) return call.finish("apps_timeout")
+          if (!requester.live() || !receiver.live() || !receiver.handlers.has(intent))
+            return call.finish("apps_cancelled")
+          call.receiver = receiver
+          call.token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
+          requester.review(null)
+          receiver.post({ type: "ob-intent", token: call.token, intent, input: JSON.parse(json) })
+        },
+      })),
+    })
+  }
+
+  if (!fileRefs.refs.length) {
+    openConsent(candidates)
+    return
+  }
+
+  void verifyFilepathRefs(fileRefs.refs, verifyAbort.signal).then((res) => {
+    if (pending.get(account) !== call || verifyAbort.signal.aborted) return
+    if (!res.ok) return call.finish(res.code, undefined, res.message)
+    if (Date.now() >= expires) return call.finish("apps_timeout")
+    const liveCandidates = [...frames].filter(
+      frame => frame !== requester && frame.account === account && frame.live() && frame.handlers.has(intent),
+    )
+    if (!requester.live() || !liveCandidates.length) return call.finish("apps_unavailable")
+    openConsent(liveCandidates)
   })
 }
 

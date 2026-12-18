@@ -121,6 +121,9 @@ describe("plugin-creator seed skill", () => {
     expect(handoff).toContain("already_open")
     expect(handoff).toContain("openbot.context.embedded")
     expect(handoff).toContain("dashboard.tabs[].extensions")
+    expect(handoff).toContain("filepath:")
+    expect(handoff).toContain("the file does not exists")
+    expect(handoff).toContain("file_not_found")
     // narrow schema reads instead of whole-file dumps
     expect(index).toContain("jq '.properties.dashboard'")
   })

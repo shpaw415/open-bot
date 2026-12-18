@@ -8,18 +8,23 @@ Read this when your plugin either:
 
 ## How the flows work
 
+> **File path convention (`filepath:<absolute-filepath>`):** Whenever an intent or app handoff carries a desktop file path (in `apps.request` `input`, `apps.open` / `apps.embed` / `apps.render` `params`, `handle.update`, or `extension`/`format`), prefix it with **`filepath:`** — e.g. `filepath:/home/agent/workspace/report.pdf`. This distinguishes a real file reference from a plain string: before forwarding anything to the destination plugin, the API verifies on the desktop that the file exists (and is a readable, non-sensitive regular file under `/home/agent/`). If it does not exist, the call is rejected immediately with `code: "file_not_found"` and message `"the file does not exists"`.
+
 ```text
 Caller plugin (e.g. File Manager, Link Inbox, Data Inspector)
   │
   ├─ 1. Discover compatible apps
-  │     const apps = await openbot.apps.list({ extension: "/home/agent/workspace/report.pdf" })
+  │     const fileRef = `filepath:${filePath}` // e.g. "filepath:/home/agent/workspace/report.pdf"
+  │     const apps = await openbot.apps.list({ extension: fileRef })
   │     // or { format: "https://example.com" } | { format: "base64" } | { format: "image/*" }
   │     // User's preferred app is sorted first (preferred: true).
   │
   ├─ 2a. Open in split screen (or "Open with…" chooser)
-  │     await openbot.apps.open({ extension: filePath, params: { file: filePath } })
+  │     await openbot.apps.open({ extension: fileRef, params: { file: fileRef } })
+  │       ├─ API verifies file exists on desktop (missing → rejects "the file does not exists")
   │       └─ Only extension/format given → host opens native "Open with…" dialog
-  │     await openbot.apps.open({ app: "pdf-viewer:viewer", path: "/view", params: { file: filePath } })
+  │     await openbot.apps.open({ app: "pdf-viewer:viewer", path: "/view", params: { file: fileRef } })
+  │       ├─ API verifies file exists on desktop (missing → rejects "the file does not exists")
   │       ├─ Target NOT open on that route → opens split pane (status: "opened")
   │       │    └─ Target boots with openbot.context.params (and ?obparams= on initial GET)
   │       └─ Target ALREADY open & ready in split screen on same route
@@ -27,7 +32,8 @@ Caller plugin (e.g. File Manager, Link Inbox, Data Inspector)
   │            └─ Caller gets { status: "already_open", ... }
   │
   ├─ 2b. Embed inline in an <iframe> (with automatic split-screen reuse)
-  │     const handle = await openbot.apps.render(containerEl, { app: "pdf-viewer:viewer", params: { file } })
+  │     const handle = await openbot.apps.render(containerEl, { app: "pdf-viewer:viewer", params: { file: fileRef } })
+  │       ├─ API verifies file exists on desktop (missing → rejects "the file does not exists")
   │       ├─ Target ALREADY open in split screen (and forceEmbed !== true)
   │       │    └─ Host delivers params LIVE to split pane, skips creating iframe
   │       │    └─ Caller gets { status: "already_open", iframe: null, ... } → hide inline preview!
@@ -35,8 +41,15 @@ Caller plugin (e.g. File Manager, Link Inbox, Data Inspector)
   │            └─ Host mints single-use /api/pages/_embed/<ticket> (Sec-Fetch-Dest: iframe)
   │            └─ Mounts opaque-origin sandboxed iframe (status: "embedded")
   │            └─ Target boots with openbot.context.embedded === true & openbot.context.params
-  │            └─ Later: await handle.update({ params: { file: nextFile } }) pushes live without reload
+  │            └─ Later: await handle.update({ params: { file: `filepath:${nextFile}` } })
+  │                 └─ Re-verifies file exists, then pushes live without reload
   │            └─ Cleanup: handle.destroy()
+  │
+  ├─ 2c. Cross-plugin intent with a file (apps.request / apps.handle)
+  │     await openbot.apps.request({ intent: "pdf.extract", input: { file: fileRef } })
+  │       ├─ API verifies every `filepath:<abs-path>` in `input` exists on desktop
+  │       ├─ Missing → rejects immediately: { code: "file_not_found", message: "the file does not exists" }
+  │       └─ Exists → user confirms consent → forwards `ob-intent` to destination plugin
   │
   └─ 3. Same-plugin tab navigation with arguments
         await openbot.window.open("detail", { path: "/item", params: { id: "42" } })
@@ -100,7 +113,11 @@ async function renderParams(params: AppLaunchParams | null) {
   }
 
   // Always validate incoming params as untrusted data from another plugin.
-  const file = typeof params.file === "string" ? params.file : null
+  // Strip the `filepath:` prefix (verified by the host before delivery).
+  const rawFile = typeof params.file === "string" ? params.file : null
+  const file = rawFile
+    ? (rawFile.startsWith("filepath:") ? rawFile.slice("filepath:".length) : rawFile)
+    : null
   const url = typeof params.url === "string" ? params.url : null
   const ref = typeof params.ref === "string" ? params.ref : null
 
@@ -224,8 +241,12 @@ async function init() {
 async function previewFile(filePath: string) {
   if (!ob?.supports("apps.list") || !ob.supports("apps.render")) return
 
+  // Tag desktop files with `filepath:<absolute-filepath>` so the API verifies
+  // existence before forwarding (mitigating plain strings vs real file paths).
+  const fileRef = `filepath:${filePath}`
+
   // 1. Find compatible apps (preferred app is sorted first).
-  const apps: AppDescriptor[] = await ob.apps.list({ extension: filePath })
+  const apps: AppDescriptor[] = await ob.apps.list({ extension: fileRef })
   const best = apps[0]
   if (!best) {
     activeEmbed?.destroy()
@@ -237,8 +258,9 @@ async function previewFile(filePath: string) {
 
   try {
     // 2. If the same app is already embedded inline, push new params live without reloading.
+    //    `handle.update` also verifies `filepath:` existence before notifying the iframe.
     if (activeEmbed && activeEmbed.app === best.app && activeEmbed.status === "embedded") {
-      await activeEmbed.update({ params: { file: filePath } })
+      await activeEmbed.update({ params: { file: fileRef } })
       return
     }
 
@@ -246,7 +268,7 @@ async function previewFile(filePath: string) {
     activeEmbed?.destroy()
     activeEmbed = await ob.apps.render(previewBox, {
       app: best.app,
-      params: { file: filePath },
+      params: { file: fileRef },
       // Pass forceEmbed: true ONLY if you must render a duplicate inline iframe
       // even when the app is already open in split screen.
     })
@@ -261,7 +283,9 @@ async function previewFile(filePath: string) {
       previewNote.textContent = `Previewing with ${best.pluginName} · ${best.title}`
     }
   } catch (err) {
-    if (isOpenBotError(err) && err.code === "rate_limited") {
+    if (isOpenBotError(err) && err.code === "file_not_found") {
+      previewNote.textContent = err.message // "the file does not exists"
+    } else if (isOpenBotError(err) && err.code === "rate_limited") {
       previewNote.textContent = "Too many preview switches — wait a moment and retry."
     } else {
       previewNote.textContent = "Inline preview unavailable."
@@ -272,10 +296,11 @@ async function previewFile(filePath: string) {
 /** Flow B: OS-style "Open with…" native chooser dialog. */
 async function openWithChooser(filePath: string) {
   if (!ob?.supports("apps.open")) return
+  const fileRef = `filepath:${filePath}`
   try {
     const res = await ob.apps.open({
-      extension: filePath, // omitting app/pluginId/tab opens the host chooser
-      params: { file: filePath },
+      extension: fileRef, // omitting app/pluginId/tab opens the host chooser
+      params: { file: fileRef },
       target: "split",
       width: 0.5,
     })
@@ -287,19 +312,37 @@ async function openWithChooser(filePath: string) {
   } catch (err) {
     if (!isOpenBotError(err)) return
     if (err.code === "cancelled") return // user dismissed chooser
-    if (err.code === "apps_unavailable") previewNote.textContent = "No app handles this file type."
+    if (err.code === "file_not_found") previewNote.textContent = err.message // "the file does not exists"
+    else if (err.code === "apps_unavailable") previewNote.textContent = "No app handles this file type."
     else if (err.code === "apps_busy") previewNote.textContent = "Close the current app chooser first."
     else if (err.code === "pane_refused") previewNote.textContent = "Could not open split pane."
   }
 }
 
-/** Flow C: Open a specific known app or another tab of your own plugin. */
+/** Flow C: Cross-plugin intent (`apps.request`) carrying a verified desktop file. */
+async function extractPdfText(filePath: string) {
+  if (!ob?.supports("apps.request")) return null
+  try {
+    // Host checks `/home/agent/workspace/...` exists before prompting or forwarding.
+    return await ob.apps.request<{ pages: number; text: string }>({
+      intent: "pdf.extract",
+      input: { file: `filepath:${filePath}` },
+    })
+  } catch (err) {
+    if (isOpenBotError(err) && err.code === "file_not_found") {
+      previewNote.textContent = err.message // "the file does not exists"
+    }
+    return null
+  }
+}
+
+/** Flow D: Open a specific known app or another tab of your own plugin. */
 async function openSpecific(filePath: string) {
   if (!ob?.supports("apps.open")) return
   await ob.apps.open({
     app: "pdf-viewer:viewer",
     path: "/view",
-    params: { file: filePath, page: 1 },
+    params: { file: `filepath:${filePath}`, page: 1 },
     target: "split", // or "current" to replace this pane
   })
 }
@@ -325,6 +368,7 @@ void init()
 
 | Content type | Query passed to `apps.list` / `open` / `embed` | Matches `tabs[].extensions` declaring |
 | --- | --- | --- |
+| Verified file | `"filepath:/home/agent/workspace/q4.pdf"` | `".pdf"`, `"application/pdf"`, `"pdf"` (and verified on desktop before forwarding!) |
 | File path / ext | `"/home/agent/workspace/q4.PDF"` or `".pdf"` | `".pdf"`, `"application/pdf"`, `"pdf"` |
 | Image file | `".png"` | `".png"`, `"image/png"`, `"image/*"` (never `".jpg"` or `".svg"`) |
 | Wildcard MIME | `"image/*"` or `"text/*"` | `"image/*"`, `"image/png"`, `".png"`, `".jpg"`, `"svg"` / `"markdown"`, `"csv"` |
@@ -343,10 +387,10 @@ await ob.apps.open({
   params: { url: "https://example.com/spec" },
 })
 
-// Embed a base64/JWT inspector for a short token or workspace file reference
+// Embed a base64/JWT inspector for a short token or verified workspace file reference
 const handle = await ob.apps.render(slotEl, {
   format: "data:image/png;base64,",
-  params: { file: "/home/agent/workspace/diagram.b64", encoding: "base64" },
+  params: { file: "filepath:/home/agent/workspace/diagram.b64", encoding: "base64" },
 })
 ```
 

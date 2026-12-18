@@ -7,7 +7,14 @@ import {
   useRef,
   useState,
 } from "react"
-import { APP_EXTENSION_PATTERN } from "../../../packages/plugin-kit/src/manifest"
+import {
+  APP_EXTENSION_PATTERN,
+  extractFilepathRefs,
+  FILE_NOT_FOUND_MESSAGE,
+  FILEPATH_PREFIX,
+  isFilepathRef,
+  stripFilepathPrefix,
+} from "../../../packages/plugin-kit/src/manifest"
 import { EXTENSION_PATTERN } from "../../../packages/plugin-kit/src/shell"
 import AccessibleDialog, {
   DialogActions,
@@ -170,20 +177,71 @@ function addMimeAliases(
   }
 }
 
+export async function verifyFilepathRefs(
+  refs: readonly string[],
+  signal?: AbortSignal,
+): Promise<
+  | { ok: true }
+  | { ok: false; code: "file_not_found" | "unavailable"; message: string }
+> {
+  try {
+    const res = await api<{ ok?: boolean; exists?: boolean }>(
+      "/api/workspace/files/exists",
+      {
+        method: "POST",
+        signal,
+        body: JSON.stringify({ paths: refs }),
+      },
+    )
+    if (res?.exists === true) return { ok: true }
+    return {
+      ok: false,
+      code: "file_not_found",
+      message: FILE_NOT_FOUND_MESSAGE,
+    }
+  } catch (err) {
+    if (
+      err instanceof ApiHttpError &&
+      (err.status === 404 || err.body?.code === "file_not_found")
+    ) {
+      return {
+        ok: false,
+        code: "file_not_found",
+        message: FILE_NOT_FOUND_MESSAGE,
+      }
+    }
+    return {
+      ok: false,
+      code: "unavailable",
+      message: "Could not verify file",
+    }
+  }
+}
+
 /**
- * Parse a file extension, file path, URL/URI, data URI, MIME type, or format
- * token (e.g. ".pdf", "/a/doc.PDF", "https://example.com", "url:mailto",
- * "base64", "data:image/png;base64,...", "image/*", "jwt") into a match query.
+ * Parse a file extension, file path (optionally `filepath:<abs-path>`), URL/URI,
+ * data URI, MIME type, or format token (e.g. ".pdf", "filepath:/a/doc.PDF",
+ * "https://example.com", "url:mailto", "base64", "data:image/png;base64,...",
+ * "image/*", "jwt") into a match query.
  */
 export function parseExtensionQuery(raw: string): ExtensionQuery | null {
-  const trimmed = raw.trim()
+  let trimmed = raw.trim()
   if (!trimmed || trimmed.length > 2048) return null
   const tokens = new Set<string>()
   const mimePrefixes = new Set<string>()
   const schemePrefixes = new Set<string>()
 
+  // 0. Explicit filepath:<absolute-filepath> intent prefix -> parse as file path
+  let explicitFilepath = false
+  if (trimmed.startsWith(FILEPATH_PREFIX)) {
+    const target = trimmed.slice(FILEPATH_PREFIX.length)
+    if (!target.startsWith("/")) return null
+    trimmed = target
+    explicitFilepath = true
+  }
+
   // 1. data: URI (e.g. "data:image/png;base64,iVBOR...")
-  const dataMatch = trimmed.match(DATA_URI_RE)
+  const dataMatch = !explicitFilepath ? trimmed.match(DATA_URI_RE) : null
   if (dataMatch) {
     tokens.add("data-url")
     const mime = dataMatch[1]?.toLowerCase() ?? ""
@@ -207,7 +265,7 @@ export function parseExtensionQuery(raw: string): ExtensionQuery | null {
   const lower = trimmed.toLowerCase()
 
   // 2. Hierarchical URL (e.g. "https://example.com/page", "ws://...", "file:///...")
-  const hierMatch = trimmed.match(HIER_URI_RE)
+  const hierMatch = !explicitFilepath ? trimmed.match(HIER_URI_RE) : null
   if (hierMatch) {
     const scheme = hierMatch[1]!.toLowerCase()
     tokens.add("url")
@@ -222,7 +280,7 @@ export function parseExtensionQuery(raw: string): ExtensionQuery | null {
   }
 
   // 3. Known opaque URI schemes (e.g. "mailto:root", "about:blank", "magnet:?xt=...")
-  const opaqueMatch = trimmed.match(OPAQUE_URI_RE)
+  const opaqueMatch = !explicitFilepath ? trimmed.match(OPAQUE_URI_RE) : null
   if (opaqueMatch) {
     const scheme = opaqueMatch[1]!.toLowerCase()
     if (OPAQUE_URI_SCHEMES.has(scheme)) {
@@ -241,7 +299,7 @@ export function parseExtensionQuery(raw: string): ExtensionQuery | null {
   // 4. Explicit prefixed format token like "url:https" or "base64:image".
   //    Colon-containing filenames like "report:final.pdf" or "C:foo.csv" fall
   //    through to file-extension parsing unless the prefix is a format prefix.
-  if (lower.includes(":") && FORMAT_TOKEN_RE.test(lower)) {
+  if (!explicitFilepath && lower.includes(":") && FORMAT_TOKEN_RE.test(lower)) {
     const colon = lower.indexOf(":")
     const prefix = lower.slice(0, colon)
     const sub = lower.slice(colon + 1)
@@ -259,7 +317,7 @@ export function parseExtensionQuery(raw: string): ExtensionQuery | null {
   }
 
   // 5. MIME type ("image/png", "image/*", "application/pdf")
-  if (MIME_RE.test(lower)) {
+  if (!explicitFilepath && MIME_RE.test(lower)) {
     addMimeAliases(lower, tokens, mimePrefixes)
     return {
       label: lower,
@@ -812,7 +870,8 @@ export function usePluginAppBridge(
       if (
         data.type !== "apps-list" &&
         data.type !== "apps-open" &&
-        data.type !== "apps-embed"
+        data.type !== "apps-embed" &&
+        data.type !== "apps-verify-files"
       ) {
         return
       }
@@ -872,6 +931,29 @@ export function usePluginAppBridge(
         return postReply(source, id, { ok: true, value: items })
       }
 
+      if (data.type === "apps-verify-files") {
+        const checkedParams =
+          data.params !== undefined && data.params !== null
+            ? validateLaunchParams(data.params)
+            : null
+        if (data.params !== undefined && data.params !== null && !checkedParams) {
+          return deny("invalid_request", "Invalid params")
+        }
+        const checkedRefs = extractFilepathRefs(checkedParams)
+        if (checkedRefs.invalid) {
+          return deny("file_not_found", FILE_NOT_FOUND_MESSAGE)
+        }
+        if (!checkedRefs.refs.length) {
+          return postReply(source, id, { ok: true, value: true })
+        }
+        void verifyFilepathRefs(checkedRefs.refs, controller.signal).then((res) => {
+          if (controller.signal.aborted) return
+          if (!res.ok) return deny(res.code, res.message)
+          postReply(source, id, { ok: true, value: true })
+        })
+        return
+      }
+
       const app = typeof data.app === "string" ? data.app.trim() : undefined
       const pluginId =
         typeof data.pluginId === "string" ? data.pluginId.trim() : undefined
@@ -900,7 +982,170 @@ export function usePluginAppBridge(
         }
       }
 
+      // Any `filepath:<absolute-filepath>` reference in extension/format or
+      // params must exist as a readable file on the user's desktop before
+      // forwarding the launch or embed to the destination plugin.
+      const fileRefs = extractFilepathRefs([
+        isFilepathRef(extension) ? extension : null,
+        params,
+      ])
+      if (fileRefs.invalid) {
+        return deny("file_not_found", FILE_NOT_FOUND_MESSAGE)
+      }
+
+      const continueAfterFileCheck = (run: () => void) => {
+        if (!fileRefs.refs.length) {
+          run()
+          return
+        }
+        void verifyFilepathRefs(fileRefs.refs, controller.signal).then((res) => {
+          if (controller.signal.aborted) return
+          if (!res.ok) return deny(res.code, res.message)
+          run()
+        })
+      }
+
       if (data.type === "apps-open") {
+        const executeOpen = () => {
+          const {
+            tab: curTab,
+            identity: curIdentity,
+            store: curStore,
+            host: curHost,
+            active: curActive,
+            passive: curPassive,
+            visible: curVisible,
+          } = latest.current
+          if (curPassive || !curIdentity || !curTab.installId || !curTab.pluginId) {
+            return deny("unavailable", "App bridge unavailable")
+          }
+          if (
+            !curActive ||
+            !curVisible ||
+            document.hidden ||
+            frameRef.current?.closest("[hidden]")
+          ) {
+            return deny("unavailable", "Window inactive")
+          }
+          if (
+            !app &&
+            !pluginId &&
+            !targetTab &&
+            extension &&
+            (currentChooser.current || activeChooserOwner !== null)
+          ) {
+            return deny("apps_busy", "Another app selection is already open")
+          }
+          if (overlayDepth()) {
+            return deny("unavailable", "Window inactive")
+          }
+          if (!curHost) return deny("unavailable", "Window host unavailable")
+          const curPlugins =
+            curStore && curStore.identityKey === curIdentity ? curStore.plugins : []
+          const curFileDefaults =
+            curStore && curStore.identityKey === curIdentity
+              ? curStore.fileDefaults
+              : undefined
+
+          // OS-style "Open with..." chooser when only an extension/file/format is provided.
+          if (!app && !pluginId && !targetTab && extension) {
+            if (currentChooser.current || activeChooserOwner !== null) {
+              return deny("apps_busy", "Another app selection is already open")
+            }
+            const parsedExt = parseExtensionQuery(extension)
+            const candidates = parsedExt
+              ? buildAppCatalog(curPlugins, curFileDefaults, { extension })
+              : []
+            if (!parsedExt || !candidates.length) {
+              return deny(
+                "apps_unavailable",
+                `No compatible app for ${parsedExt?.label ?? extension}`,
+              )
+            }
+            const item: OpenChooser = {
+              id,
+              extension: parsedExt.label,
+              candidates,
+              path,
+              params,
+              target: targetMode,
+              width,
+              from: curTab.pluginName || curTab.pluginId,
+              fromPluginId: curTab.pluginId,
+              expires: Date.now() + 120_000,
+              source,
+            }
+            activeChooserOwner = chooserOwner.current
+            currentChooser.current = item
+            setChooser(item)
+            return
+          }
+
+          const catalog = buildAppCatalog(curPlugins, curFileDefaults, {
+            ...(!app && !pluginId && !targetTab && extension ? { extension } : {}),
+          })
+          const resolved = resolveAppTarget(catalog, curTab.pluginId, {
+            app,
+            pluginId,
+            tab: targetTab,
+            extension,
+          })
+          if (!resolved) {
+            return deny("apps_unavailable", "Target app is not installed or enabled")
+          }
+          const effectivePath = path ?? resolved.path
+          // If the target app is already open in split screen, deliver live
+          // via apps.onOpen without reloading or refreshing its iframe.
+          if (targetMode === "split") {
+            const existing = findOpenSplitFrame(
+              selfFrameRef.current,
+              curIdentity,
+              resolved.app,
+              effectivePath,
+            )
+            if (
+              existing?.deliver({
+                from: curTab.pluginId,
+                tabId: resolved.tabId,
+                path: effectivePath,
+                params,
+              })
+            ) {
+              return postReply(source, id, {
+                ok: true,
+                value: {
+                  status: "already_open",
+                  app: resolved.app,
+                  pluginId: resolved.pluginId,
+                  tabId: resolved.tabId,
+                  title: resolved.title,
+                  path: effectivePath,
+                  params,
+                },
+              })
+            }
+          }
+          const ok = openEntry(resolved, {
+            path,
+            params,
+            target: targetMode,
+            width,
+          })
+          if (!ok) return deny("pane_refused", "Could not open target app")
+          return postReply(source, id, {
+            ok: true,
+            value: {
+              status: "opened",
+              app: resolved.app,
+              pluginId: resolved.pluginId,
+              tabId: resolved.tabId,
+              title: resolved.title,
+              path: effectivePath,
+              params,
+            },
+          })
+        }
+
         if (
           !isActive ||
           !isVisible ||
@@ -940,104 +1185,8 @@ export function usePluginAppBridge(
           }
           width = parsedWidth
         }
-
-        // OS-style "Open with..." chooser when only an extension/file/format is provided.
-        if (!app && !pluginId && !targetTab && extension) {
-          if (currentChooser.current || activeChooserOwner !== null) {
-            return deny("apps_busy", "Another app selection is already open")
-          }
-          const parsedExt = parseExtensionQuery(extension)
-          const candidates = parsedExt
-            ? buildAppCatalog(plugins, fileDefaults, { extension })
-            : []
-          if (!parsedExt || !candidates.length) {
-            return deny(
-              "apps_unavailable",
-              `No compatible app for ${parsedExt?.label ?? extension}`,
-            )
-          }
-          const item: OpenChooser = {
-            id,
-            extension: parsedExt.label,
-            candidates,
-            path,
-            params,
-            target: targetMode,
-            width,
-            from: liveTab.pluginName || liveTab.pluginId,
-            fromPluginId: liveTab.pluginId,
-            expires: Date.now() + 120_000,
-            source,
-          }
-          activeChooserOwner = chooserOwner.current
-          currentChooser.current = item
-          setChooser(item)
-          return
-        }
-
-        const catalog = buildAppCatalog(plugins, fileDefaults, {
-          ...(!app && !pluginId && !targetTab && extension ? { extension } : {}),
-        })
-        const resolved = resolveAppTarget(catalog, liveTab.pluginId, {
-          app,
-          pluginId,
-          tab: targetTab,
-          extension,
-        })
-        if (!resolved) {
-          return deny("apps_unavailable", "Target app is not installed or enabled")
-        }
-        const effectivePath = path ?? resolved.path
-        // If the target app is already open in split screen, deliver live
-        // via apps.onOpen without reloading or refreshing its iframe.
-        if (targetMode === "split") {
-          const existing = findOpenSplitFrame(
-            selfFrameRef.current,
-            liveIdentity,
-            resolved.app,
-            effectivePath,
-          )
-          if (
-            existing?.deliver({
-              from: liveTab.pluginId,
-              tabId: resolved.tabId,
-              path: effectivePath,
-              params,
-            })
-          ) {
-            return postReply(source, id, {
-              ok: true,
-              value: {
-                status: "already_open",
-                app: resolved.app,
-                pluginId: resolved.pluginId,
-                tabId: resolved.tabId,
-                title: resolved.title,
-                path: effectivePath,
-                params,
-              },
-            })
-          }
-        }
-        const ok = openEntry(resolved, {
-          path,
-          params,
-          target: targetMode,
-          width,
-        })
-        if (!ok) return deny("pane_refused", "Could not open target app")
-        return postReply(source, id, {
-          ok: true,
-          value: {
-            status: "opened",
-            app: resolved.app,
-            pluginId: resolved.pluginId,
-            tabId: resolved.tabId,
-            title: resolved.title,
-            path: effectivePath,
-            params,
-          },
-        })
+        continueAfterFileCheck(executeOpen)
+        return
       }
 
       // apps-embed
@@ -1053,106 +1202,135 @@ export function usePluginAppBridge(
         return deny("invalid_request", "Invalid forceEmbed flag")
       }
       const forceEmbed = data.forceEmbed === true
-      const catalog = buildAppCatalog(plugins, fileDefaults, {
-        ...(!app && !pluginId && !targetTab && extension ? { extension } : {}),
-      })
-      const resolved = resolveAppTarget(catalog, liveTab.pluginId, {
-        app,
-        pluginId,
-        tab: targetTab,
-        extension,
-      })
-      if (!resolved) {
-        return deny("apps_unavailable", "Target app is not installed or enabled")
-      }
-      const effectivePath = path ?? resolved.path
-      // Unless forceEmbed is set, if the app is already open in the split
-      // screen deliver the params live without minting or rendering a duplicate iframe.
-      if (!forceEmbed) {
-        const existing = findOpenSplitFrame(
-          selfFrameRef.current,
-          liveIdentity,
-          resolved.app,
-          effectivePath,
-        )
+      const executeEmbed = () => {
+        const {
+          tab: curTab,
+          identity: curIdentity,
+          store: curStore,
+          passive: curPassive,
+          visible: curVisible,
+          themeMode: curTheme,
+        } = latest.current
         if (
-          existing?.deliver({
-            from: liveTab.pluginId,
-            tabId: resolved.tabId,
-            path: effectivePath,
-            params,
-          })
+          curPassive ||
+          !curIdentity ||
+          !curTab.installId ||
+          !curTab.pluginId ||
+          !curVisible ||
+          document.hidden ||
+          frameRef.current?.closest("[hidden]") ||
+          overlayDepth()
         ) {
-          return postReply(source, id, {
-            ok: true,
-            value: {
-              status: "already_open",
-              url: null,
-              sandbox: EMBED_SANDBOX,
-              referrerPolicy: "no-referrer" as const,
-              app: resolved.app,
-              pluginId: resolved.pluginId,
-              tabId: resolved.tabId,
-              title: resolved.title,
-              path: effectivePath,
-              params,
-              expiresAt: null,
-            },
-          })
+          return deny("unavailable", "Window inactive")
         }
-      }
-      void api<{ embedUrl: string; expiresAt: number; isolated?: boolean }>(
-        "/api/pages/frame",
-        {
-          method: "POST",
-          signal: controller.signal,
-          body: JSON.stringify({
-            pluginId: resolved.pluginId,
-            path: effectivePath,
-            embed: true,
-            fromPluginId: liveTab.pluginId,
-            tabId: resolved.tabId,
-            ...(params ? { params } : {}),
-            ...(liveTheme ? { theme: liveTheme } : {}),
-          }),
-        },
-      )
-        .then((body) => {
-          if (controller.signal.aborted) return
-          if (!body?.embedUrl || typeof body.embedUrl !== "string") {
-            return deny("unavailable", "Could not mint embedded frame")
-          }
-          const absoluteUrl = new URL(
-            body.embedUrl,
-            window.location.origin,
-          ).toString()
-          postReply(source, id, {
-            ok: true,
-            value: {
-              status: "embedded",
-              url: absoluteUrl,
-              sandbox: EMBED_SANDBOX,
-              referrerPolicy: "no-referrer" as const,
-              app: resolved.app,
-              pluginId: resolved.pluginId,
+        const curPlugins =
+          curStore && curStore.identityKey === curIdentity ? curStore.plugins : []
+        const curFileDefaults =
+          curStore && curStore.identityKey === curIdentity
+            ? curStore.fileDefaults
+            : undefined
+        const catalog = buildAppCatalog(curPlugins, curFileDefaults, {
+          ...(!app && !pluginId && !targetTab && extension ? { extension } : {}),
+        })
+        const resolved = resolveAppTarget(catalog, curTab.pluginId, {
+          app,
+          pluginId,
+          tab: targetTab,
+          extension,
+        })
+        if (!resolved) {
+          return deny("apps_unavailable", "Target app is not installed or enabled")
+        }
+        const effectivePath = path ?? resolved.path
+        // Unless forceEmbed is set, if the app is already open in the split
+        // screen deliver the params live without minting or rendering a duplicate iframe.
+        if (!forceEmbed) {
+          const existing = findOpenSplitFrame(
+            selfFrameRef.current,
+            curIdentity,
+            resolved.app,
+            effectivePath,
+          )
+          if (
+            existing?.deliver({
+              from: curTab.pluginId,
               tabId: resolved.tabId,
-              title: resolved.title,
               path: effectivePath,
               params,
-              expiresAt: body.expiresAt,
-            },
-          })
-        })
-        .catch((err) => {
-          if (controller.signal.aborted) return
-          if (
-            err instanceof ApiHttpError &&
-            (err.status === 429 || err.body?.code === "rate_limited")
+            })
           ) {
-            return deny("rate_limited", err.message)
+            return postReply(source, id, {
+              ok: true,
+              value: {
+                status: "already_open",
+                url: null,
+                sandbox: EMBED_SANDBOX,
+                referrerPolicy: "no-referrer" as const,
+                app: resolved.app,
+                pluginId: resolved.pluginId,
+                tabId: resolved.tabId,
+                title: resolved.title,
+                path: effectivePath,
+                params,
+                expiresAt: null,
+              },
+            })
           }
-          deny("unavailable", "Could not prepare embedded app")
-        })
+        }
+        void api<{ embedUrl: string; expiresAt: number; isolated?: boolean }>(
+          "/api/pages/frame",
+          {
+            method: "POST",
+            signal: controller.signal,
+            body: JSON.stringify({
+              pluginId: resolved.pluginId,
+              path: effectivePath,
+              embed: true,
+              fromPluginId: curTab.pluginId,
+              tabId: resolved.tabId,
+              ...(params ? { params } : {}),
+              ...(curTheme ? { theme: curTheme } : {}),
+            }),
+          },
+        )
+          .then((body) => {
+            if (controller.signal.aborted) return
+            if (!body?.embedUrl || typeof body.embedUrl !== "string") {
+              return deny("unavailable", "Could not mint embedded frame")
+            }
+            const absoluteUrl = new URL(
+              body.embedUrl,
+              window.location.origin,
+            ).toString()
+            postReply(source, id, {
+              ok: true,
+              value: {
+                status: "embedded",
+                url: absoluteUrl,
+                sandbox: EMBED_SANDBOX,
+                referrerPolicy: "no-referrer" as const,
+                app: resolved.app,
+                pluginId: resolved.pluginId,
+                tabId: resolved.tabId,
+                title: resolved.title,
+                path: effectivePath,
+                params,
+                expiresAt: body.expiresAt,
+              },
+            })
+          })
+          .catch((err) => {
+            if (controller.signal.aborted) return
+            if (
+              err instanceof ApiHttpError &&
+              (err.status === 429 || err.body?.code === "rate_limited")
+            ) {
+              return deny("rate_limited", err.message)
+            }
+            deny("unavailable", "Could not prepare embedded app")
+          })
+      }
+      continueAfterFileCheck(executeEmbed)
     }
 
     window.addEventListener("message", receive)
@@ -1169,7 +1347,7 @@ export function usePluginAppBridge(
   const title = fr
     ? `Ouvrir avec… (${chooser.extension})`
     : `Open with… (${chooser.extension})`
-  const rawFileLabel =
+  const rawFileLabelRaw =
     typeof chooser.params?.file === "string"
       ? chooser.params.file
       : typeof chooser.params?.path === "string"
@@ -1177,6 +1355,9 @@ export function usePluginAppBridge(
         : typeof chooser.params?.url === "string"
           ? chooser.params.url
           : null
+  const rawFileLabel = rawFileLabelRaw
+    ? (stripFilepathPrefix(rawFileLabelRaw) ?? rawFileLabelRaw)
+    : null
   const fileLabel =
     rawFileLabel && rawFileLabel.length > 200
       ? `${rawFileLabel.slice(0, 197)}…`

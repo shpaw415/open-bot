@@ -40,6 +40,7 @@ export type OpenBotErrorCode =
   | "apps_busy"
   | "apps_cancelled" // apps.request intent cancelled by user
   | "apps_timeout" // apps.request intent timed out
+  | "file_not_found" // filepath:<abs-path> intent does not exist on desktop
   | `plugin_db_${string}`
   | (string & {}) // Keep completions while allowing newer host codes.
 
@@ -102,6 +103,15 @@ export type VaultRequestReceipt = {
   savedAt: number
   configSync?: string
 }
+
+/**
+ * Explicit desktop file reference passed inside cross-plugin `apps.request`
+ * inputs, `apps.open` / `apps.embed` / `apps.render` `params`, or `extension`
+ * queries so the API distinguishes real file paths from plain strings and
+ * verifies the file exists before forwarding (otherwise rejecting with
+ * `code: "file_not_found"`, message `"the file does not exists"`).
+ */
+export type FilepathRef = `filepath:/${string}`
 
 export type AppLaunchParams = Record<string, JsonValue>
 
@@ -439,6 +449,12 @@ export interface OpenBot {
   apps: {
     /** Replaces the prior handler for this intent. Only the current subscription can unregister it. */
     handle(intent: string, handler: (input: JsonValue) => JsonValue | Promise<JsonValue>): Unsubscribe
+    /**
+     * Send a cross-plugin intent to a live handler. Any string prefixed with
+     * `filepath:<absolute-filepath>` is verified on the desktop before
+     * forwarding (otherwise rejects with `code: "file_not_found"`, message
+     * `"the file does not exists"`).
+     */
     request<T extends JsonValue = JsonValue>(request: { intent: string; input: JsonValue }): Promise<T>
     /** List enabled installed apps, optionally filtered by file extension or pluginId. */
     list(filter?: AppListFilter): Promise<AppDescriptor[]>

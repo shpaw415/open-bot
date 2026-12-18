@@ -560,6 +560,22 @@ function host(cfg: {
           .filter((item) => (!filterPlugin || item.pluginId === filterPlugin) && !filterExt)
         return { ok: true as const, value: items }
       }
+      case "apps-verify-files": {
+        const checkFilepaths = (node: unknown): boolean => {
+          if (typeof node === "string") {
+            if (!node.startsWith("filepath:")) return true
+            const raw = node.slice("filepath:".length)
+            return raw.startsWith("/") && !raw.includes("..") && !raw.includes("\0")
+          }
+          if (!node || typeof node !== "object") return true
+          if (Array.isArray(node)) return node.every(checkFilepaths)
+          return Object.values(node as Record<string, unknown>).every(checkFilepaths)
+        }
+        if (!checkFilepaths(message.params)) {
+          return fail("file_not_found", "the file does not exists")
+        }
+        return { ok: true as const, value: true }
+      }
       case "apps-open": {
         let path = currentPath
         if (message.path !== undefined && message.path !== null) {

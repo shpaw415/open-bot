@@ -109,14 +109,16 @@ body {
 ### Files and resources
 - **`dashboard.tabs[].extensions`** (app tabs, 1–32 distinct lowercase tokens): advertises what this app can manage for other plugins — file extensions (`".pdf"`, `".md"`), URLs/schemes (`"url"`, `"url:https"`, `"url:mailto"`), encodings/formats (`"base64"`, `"base64:image"`, `"data-url"`, `"json"`, `"jwt"`, `"hex"`, …), or MIME types (`"image/*"`, `"application/pdf"`). Existing `dashboard.fileHandlers` targeting an app tab also contribute. Other plugins discover handlers with `openbot.apps.list({ extension })` (or `{ format }`, matching file paths, URLs, `data:...;base64,...`, MIME types, and formats automatically), launch them with `openbot.apps.open({ app, path?, params?, target?, width? })` (or pass only `extension`/`format` + `params` for a host "Open with…" chooser), or render them inline in a sandboxed iframe via `openbot.apps.embed(...)` / `openbot.apps.render(el, { app, params })`. When the target app is already open in split screen (and `forceEmbed` is not set), the host delivers `params` live without reloading it and returns `status: "already_open"` (with `url: null` / `iframe: null`) so callers skip rendering a duplicate iframe. Receiving apps read initial arguments from `openbot.context.params` (seeded from `?obparams=`), subscribe to zero-refresh handoffs with `openbot.apps.onOpen(listener)` (plus `openbot.onContext`), and detect embedded mode via `openbot.context.embedded === true`.
   ```ts
-  // Caller (e.g. file manager "Open with…" / inline preview):
-  const apps = await openbot.apps.list({ extension: filePath })
-  const view = await openbot.apps.render(previewEl, { app: apps[0].app, params: { file: filePath } })
+  // Caller (use `filepath:<absolute-filepath>` so the API verifies the file exists before forwarding):
+  const fileRef = `filepath:${filePath}`
+  const apps = await openbot.apps.list({ extension: fileRef })
+  const view = await openbot.apps.render(previewEl, { app: apps[0].app, params: { file: fileRef } })
   if (view.status === "already_open") hideInlinePreview() // delivered live to split pane without refresh
 
   // Receiver (viewer/editor app declaring dashboard.tabs[].extensions):
-  if (openbot.context.params?.file) loadFile(String(openbot.context.params.file))
-  openbot.apps.onOpen((ev) => { if (ev.params?.file) loadFile(String(ev.params.file)) })
+  const pathOf = (v: unknown) => typeof v === "string" ? (v.startsWith("filepath:") ? v.slice(9) : v) : ""
+  if (openbot.context.params?.file) loadFile(pathOf(openbot.context.params.file))
+  openbot.apps.onOpen((ev) => { if (ev.params?.file) loadFile(pathOf(ev.params.file)) })
   ```
   See **`apps-handoff.md`** for full caller/receiver plugin examples, multi-format matching (files, URLs, `base64`/`data-url`, MIME types), split-screen `already_open` flow, error handling, and testing.
 - **`dashboard.fileHandlers`** (up to 16): `{"command":"inventory","extensions":[".csv"],"mode":"open"}` (own thread-independent command; 1–16 distinct lowercase `.ext` entries; `open` for previews, `send` for imports). Register `openbot.onInput` on startup for `kind: "resource"` copies (name, mime, bytes `ArrayBuffer`, source, opaque uri; 60 s expiry); validate before rendering and make changes explicit.

@@ -423,7 +423,9 @@ describe("plugin app catalog and extension matching", () => {
       buildAppCatalog(exactMediaPlugins, undefined, { extension: ".mp3" }).map((a) => a.app),
     ).toEqual([])
 
-    // Opaque URIs and colon-containing filenames parse accurately
+    // Opaque URIs, filepath:<abs-path>, and colon-containing filenames parse accurately
+    expect(normalizeExtension("filepath:/home/agent/workspace/report.pdf")).toBe(".pdf")
+    expect(normalizeExtension("filepath:relative.pdf")).toBeNull()
     expect(normalizeExtension("mailto:root")).toBe("url:mailto")
     expect(normalizeExtension("about:blank")).toBe("url:about")
     expect(normalizeExtension("report:final.pdf")).toBe(".pdf")
@@ -1410,6 +1412,219 @@ describe("usePluginAppBridge host RPCs", () => {
       expect(posted.find((m) => m.id === "open-race")).toMatchObject({
         ok: false,
         error: { code: "apps_unavailable" },
+      })
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+      globalThis.fetch = realFetch
+      globalThis.WebSocket = realWebSocket
+    }
+  })
+
+  test("verifies filepath:<absolute-filepath> existence before forwarding apps-open, apps-embed, and apps-verify-files", async () => {
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root: Root = createRoot(container)
+    const posted: Record<string, unknown>[] = []
+    const openedSplit: string[] = []
+    const verifiedBatches: string[][] = []
+    const realFetch = globalThis.fetch
+    const realWebSocket = globalThis.WebSocket
+
+    class FakeSocket {
+      close() {}
+    }
+    globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost")
+      if (url.pathname === "/api/plugins/installed") {
+        return new Response(
+          JSON.stringify({ plugins: samplePlugins, fileDefaults: [], policy: "manual", configured: true }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (url.pathname === "/api/workspace/files/exists") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { paths?: string[] }
+        const paths = body.paths ?? []
+        verifiedBatches.push(paths)
+        if (paths.every((p) => p === "/home/agent/workspace/exists.pdf")) {
+          return new Response(JSON.stringify({ ok: true, exists: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        return new Response(
+          JSON.stringify({ ok: false, exists: false, code: "file_not_found", error: "the file does not exists" }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (url.pathname === "/api/pages/frame") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { embed?: boolean }
+        if (body.embed) {
+          return new Response(
+            JSON.stringify({
+              embedUrl: "/api/pages/_embed/ticket-fp1234567890123456789012345678901234567890",
+              expiresAt: Date.now() + 60_000,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            frameUrl: "/api/pages/_frame/tok1234567890123456789012345678901234567890123/",
+            isolated: false,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      return new Response("{}", { status: 200 })
+    }) as typeof fetch
+
+    const fakeWin = {
+      postMessage(data: Record<string, unknown>) {
+        posted.push(data)
+      },
+    } as unknown as Window
+    const paneNav: PaneNav = {
+      pathname: "/files:explorer",
+      search: "",
+      active: true,
+      pushSearch: () => true,
+      backOr: () => {},
+    }
+    const winHost: WindowHost = {
+      windowId: 1,
+      focus() {},
+      publish() {},
+      open: () => true,
+      openSplit: (url) => {
+        openedSplit.push(url)
+        return true
+      },
+    }
+    const callerTab: PluginTab = {
+      key: "files:explorer",
+      pluginId: "files",
+      installId: "inst-files",
+      pluginName: "File Manager",
+      tabId: "explorer",
+      title: "Files",
+      kind: "app",
+      path: "/",
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <HandoffProvider fr={false}>
+            <PluginsProvider active identity="u1">
+              <PaneNavContext.Provider value={paneNav}>
+                <WindowContext.Provider value={winHost}>
+                  <AppTab tab={callerTab} identity="u1" />
+                </WindowContext.Provider>
+              </PaneNavContext.Provider>
+            </PluginsProvider>
+          </HandoffProvider>,
+        )
+      })
+      await act(async () => {
+        await Bun.sleep(20)
+      })
+      const iframe = container.querySelector("iframe")!
+      Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin })
+
+      const send = async (data: Record<string, unknown>) => {
+        await act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: { source: "open-bot-frame", ...data },
+              source: fakeWin,
+            }),
+          )
+        })
+        await act(async () => {
+          await Bun.sleep(15)
+        })
+      }
+
+      // 1. Malformed relative filepath: rejected immediately without server fetch
+      await send({
+        type: "apps-open",
+        id: "fp-rel",
+        app: "pdf-viewer:viewer",
+        params: { file: "filepath:relative.pdf" },
+      })
+      expect(verifiedBatches).toHaveLength(0)
+      expect(openedSplit).toHaveLength(0)
+      expect(posted.find((m) => m.id === "fp-rel")).toMatchObject({
+        ok: false,
+        error: { code: "file_not_found", message: "the file does not exists" },
+      })
+
+      // 2. Non-existent desktop file returns exact error and never opens target
+      await send({
+        type: "apps-open",
+        id: "fp-missing",
+        app: "pdf-viewer:viewer",
+        params: { file: "filepath:/home/agent/workspace/missing.pdf" },
+      })
+      expect(verifiedBatches).toEqual([["/home/agent/workspace/missing.pdf"]])
+      expect(openedSplit).toHaveLength(0)
+      expect(posted.find((m) => m.id === "fp-missing")).toMatchObject({
+        ok: false,
+        error: { code: "file_not_found", message: "the file does not exists" },
+      })
+
+      // 3. Existing desktop file passes verification and forwards to target app
+      await send({
+        type: "apps-open",
+        id: "fp-ok",
+        app: "pdf-viewer:viewer",
+        params: { file: "filepath:/home/agent/workspace/exists.pdf" },
+      })
+      expect(openedSplit).toHaveLength(1)
+      expect(posted.find((m) => m.id === "fp-ok")).toMatchObject({
+        ok: true,
+        value: {
+          status: "opened",
+          params: { file: "filepath:/home/agent/workspace/exists.pdf" },
+        },
+      })
+
+      // 4. Plain non-filepath string skips file existence check completely
+      const batchesBeforePlain = verifiedBatches.length
+      await send({
+        type: "apps-open",
+        id: "plain-str",
+        app: "pdf-viewer:viewer",
+        params: { label: "just a simple string" },
+      })
+      expect(verifiedBatches.length).toBe(batchesBeforePlain)
+      expect(posted.find((m) => m.id === "plain-str")).toMatchObject({
+        ok: true,
+        value: { status: "opened" },
+      })
+
+      // 5. apps-embed and apps-verify-files reject missing files too
+      await send({
+        type: "apps-embed",
+        id: "embed-missing",
+        app: "pdf-viewer:viewer",
+        params: { file: "filepath:/home/agent/workspace/missing.pdf" },
+      })
+      expect(posted.find((m) => m.id === "embed-missing")).toMatchObject({
+        ok: false,
+        error: { code: "file_not_found", message: "the file does not exists" },
+      })
+
+      await send({
+        type: "apps-verify-files",
+        id: "verify-ok",
+        params: { file: "filepath:/home/agent/workspace/exists.pdf" },
+      })
+      expect(posted.find((m) => m.id === "verify-ok")).toMatchObject({
+        ok: true,
+        value: true,
       })
     } finally {
       await act(async () => root.unmount())

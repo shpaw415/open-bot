@@ -2009,6 +2009,37 @@ describe("thread context headers", () => {
       type: "ob-params",
       params: { file: "/still-live.pdf" },
     })
+
+    // Live handle.update with filepath:<abs> verifies via apps-verify-files before posting to child
+    const childPostsBefore = childPosted.length
+    const missingUpdate = handle.update({
+      params: { file: "filepath:/home/agent/workspace/missing.pdf" },
+    })
+    const verifyMsg1 = host.posted.at(-1)!
+    expect(verifyMsg1.type).toBe("apps-verify-files")
+    host.answer({
+      source: "open-bot-shell",
+      id: verifyMsg1.id,
+      ok: false,
+      error: { code: "file_not_found", message: "the file does not exists" },
+    })
+    await expect(missingUpdate).rejects.toMatchObject({
+      code: "file_not_found",
+      message: "the file does not exists",
+    })
+    expect(childPosted.length).toBe(childPostsBefore)
+
+    const okUpdate = handle.update({
+      params: { file: "filepath:/home/agent/workspace/real.pdf" },
+    })
+    const verifyMsg2 = host.posted.at(-1)!
+    expect(verifyMsg2.type).toBe("apps-verify-files")
+    replyById(String(verifyMsg2.id), true)
+    await okUpdate
+    expect(childPosted.at(-1)).toMatchObject({
+      type: "ob-params",
+      params: { file: "filepath:/home/agent/workspace/real.pdf" },
+    })
     handle.destroy()
   })
 })

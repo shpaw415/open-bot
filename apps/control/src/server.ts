@@ -497,7 +497,12 @@ import {
   watchdogProviderPublic,
   watchdogSharedFieldsPresent,
 } from "./watchdog"
-import { agentFilePath, workspaceFileResponse } from "./workspace-file"
+import {
+  agentFilePath,
+  safeDesktopFilePath,
+  verifyDesktopFilesExist,
+  workspaceFileResponse,
+} from "./workspace-file"
 import { workspaceImagePath, workspaceImageResponse } from "./workspace-image"
 import {
   workspaceModel3dPath,
@@ -5696,6 +5701,40 @@ async function api(
     )
     if (!file) return json({ error: "not found" }, 404)
     return file
+  }
+  if (url.pathname === "/api/workspace/files/exists" && req.method === "POST") {
+    const body = (await readJson(req)) as { paths?: unknown }
+    if (!Array.isArray(body.paths) || body.paths.length === 0) {
+      return json({ error: "paths required", code: "invalid_request" }, 400)
+    }
+    // Reject invalid/unsafe paths before waking or touching the desktop.
+    if (
+      body.paths.length > 16 ||
+      body.paths.some(
+        (item) => typeof item !== "string" || !safeDesktopFilePath(item),
+      )
+    ) {
+      return json(
+        {
+          ok: false,
+          exists: false,
+          error: "the file does not exists",
+          code: "file_not_found",
+        },
+        404,
+      )
+    }
+    await ensure(user, db)
+    const check = await verifyDesktopFilesExist(body.paths, (args) =>
+      opencodeExec(user.id, args, 10_000),
+    )
+    if (!check.ok) {
+      return json(
+        { ok: false, exists: false, error: check.error, code: check.code },
+        check.code === "file_not_found" ? 404 : 503,
+      )
+    }
+    return json({ ok: true, exists: true })
   }
   if (url.pathname === "/api/workspace/snapshots" && req.method === "GET") {
     const sessionId = url.searchParams.get("sessionId") ?? ""

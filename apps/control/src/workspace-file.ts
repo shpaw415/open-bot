@@ -1,3 +1,9 @@
+import {
+  FILE_NOT_FOUND_MESSAGE,
+  FILEPATH_MAX_LENGTH,
+  FILEPATH_PREFIX,
+  FILEPATH_REFS_MAX,
+} from "@open-bot/plugin-kit"
 import { decodeWorkspaceImage } from "./workspace-image"
 import { decodeWorkspaceModel3d } from "./workspace-model3d"
 import { decodeWorkspaceVideo } from "./workspace-video"
@@ -143,6 +149,44 @@ function declaredKind(
   return null
 }
 
+/**
+ * Validate an absolute desktop file path under `/home/agent/` without
+ * restricting to browser-previewable extensions (so plugins can hand off any
+ * file type like `.excalidraw`, `.parquet`, `.pdf`, etc. while still blocking
+ * traversal, `.ssh`, `.open-bot`, `.openviking`, `.config/open-bot`, and
+ * credential-shaped filenames).
+ */
+export function safeDesktopFilePath(raw: string): string | null {
+  let path = raw.trim()
+  if (path.startsWith(FILEPATH_PREFIX)) {
+    path = path.slice(FILEPATH_PREFIX.length)
+  }
+  if (
+    !path ||
+    path.length > FILEPATH_MAX_LENGTH ||
+    path.includes("\0") ||
+    path.includes("\\") ||
+    path.includes("?") ||
+    path.includes("#") ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control chars is intentional
+    /[\u0000-\u001f\u007f]/.test(path)
+  ) {
+    return null
+  }
+  if (!path.startsWith(HOME)) return null
+  const rest = path.slice(HOME.length)
+  if (!rest) return null
+  const segments = rest.split("/")
+  if (segments.some((seg) => seg === "" || seg === "." || seg === ".."))
+    return null
+  if (segments.includes(".ssh") || segments.includes(".open-bot")) return null
+  if (segments.includes(".openviking")) return null
+  if (segments[0] === ".config" && segments[1] === "open-bot") return null
+  const base = segments[segments.length - 1] ?? ""
+  if (!base || sensitiveBase(base)) return null
+  return path
+}
+
 export function agentFilePath(raw: string): string | null {
   let path = raw.trim()
   if (!path || path.includes("\0") || path.includes("\\")) return null
@@ -163,19 +207,72 @@ export function agentFilePath(raw: string): string | null {
       return null
     }
   }
-  if (!path.startsWith(HOME)) return null
-  const rest = path.slice(HOME.length)
-  if (!rest) return null
-  const segments = rest.split("/")
-  if (segments.some((seg) => seg === "" || seg === "." || seg === ".."))
-    return null
-  if (segments.includes(".ssh") || segments.includes(".open-bot")) return null
-  if (segments.includes(".openviking")) return null
-  if (segments[0] === ".config" && segments[1] === "open-bot") return null
-  const base = segments[segments.length - 1] ?? ""
-  if (!base || sensitiveBase(base)) return null
-  if (!declaredKind(path)) return null
-  return path
+  const safe = safeDesktopFilePath(path)
+  if (!safe || !declaredKind(safe)) return null
+  return safe
+}
+
+export type DesktopFileExec = (
+  args: string[],
+) => Promise<{ code: number; stdout: string; stderr: string }>
+
+export type VerifyDesktopFilesResult =
+  | { ok: true; paths: string[] }
+  | { ok: false; code: "file_not_found" | "unavailable"; error: string }
+
+const CHECK_FILES_SCRIPT =
+  'for p in "$@"; do r=$(realpath -e -- "$p" 2>/dev/null || readlink -f -- "$p" 2>/dev/null) || exit 44; [ -f "$r" ] && [ -r "$r" ] || exit 44; printf \'%s\\n\' "$r"; done'
+
+/**
+ * Verify that every supplied `filepath:<abs>` / `<abs>` desktop file path is a
+ * safe non-sensitive path under `/home/agent/` AND exists as a readable regular
+ * file inside the user's desktop container (checking canonical realpaths so
+ * symlinks cannot escape into forbidden directories or secret files).
+ */
+export async function verifyDesktopFilesExist(
+  rawPaths: readonly unknown[],
+  exec: DesktopFileExec,
+): Promise<VerifyDesktopFilesResult> {
+  if (!rawPaths.length || rawPaths.length > FILEPATH_REFS_MAX) {
+    return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+  }
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const item of rawPaths) {
+    if (typeof item !== "string") {
+      return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+    }
+    const safe = safeDesktopFilePath(item)
+    if (!safe) {
+      return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+    }
+    if (!seen.has(safe)) {
+      seen.add(safe)
+      normalized.push(safe)
+    }
+  }
+  let res: { code: number; stdout: string; stderr: string }
+  try {
+    res = await exec(["sh", "-c", CHECK_FILES_SCRIPT, "_", ...normalized])
+  } catch {
+    return { ok: false, code: "unavailable", error: "desktop unavailable" }
+  }
+  if (res.code === 44) {
+    return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+  }
+  if (res.code !== 0) {
+    return { ok: false, code: "unavailable", error: "desktop unavailable" }
+  }
+  const resolved = res.stdout.replace(/\r?\n$/, "").split("\n")
+  if (resolved.length !== normalized.length) {
+    return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+  }
+  for (const real of resolved) {
+    if (!safeDesktopFilePath(real)) {
+      return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+    }
+  }
+  return { ok: true, paths: resolved }
 }
 
 function binaryPayload(payload: unknown): Uint8Array | null {
