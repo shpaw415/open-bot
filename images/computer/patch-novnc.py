@@ -77,8 +77,24 @@ SEND_NEW = """        for (let i = newLen - inputs; i < newLen; i++) {
         }
 """
 
+CONNECT_FOCUS_OLD = """        // Do this last because it can only be used on rendered elements
+        UI.rfb.focus();"""
+
+CONNECT_FOCUS_NEW = """        // Do this last because it can only be used on rendered elements
+        if (!UI.getSetting('view_only')) {
+            UI.rfb.focus();
+        }"""
+
+RFB_FOCUS_OLD = """    focus() {
+        this._canvas.focus();
+    }"""
+
+RFB_FOCUS_NEW = """    focus() {
+        this._canvas.focus({ preventScroll: true });
+    }"""
+
 HTML_OLD = '<script type="module" crossorigin="anonymous" src="app/ui.js"></script>'
-HTML_NEW = '<script type="module" crossorigin="anonymous" src="app/ui.js?v=android-keys"></script>'
+HTML_NEW = '<script type="module" crossorigin="anonymous" src="app/ui.js?v=android-keys-focus"></script>'
 
 
 def replace_once(text, old, new, label):
@@ -94,7 +110,12 @@ def patch_ui(text):
     text = replace_once(text, KEY_EVENT_OLD, KEY_EVENT_NEW, "keyEvent")
     text = replace_once(text, KEY_INPUT_OLD, KEY_INPUT_NEW, "keyInput")
     text = replace_once(text, SEND_OLD, SEND_NEW, "send loop")
+    text = replace_once(text, CONNECT_FOCUS_OLD, CONNECT_FOCUS_NEW, "connectFinished focus")
     return text
+
+
+def patch_rfb(text):
+    return replace_once(text, RFB_FOCUS_OLD, RFB_FOCUS_NEW, "rfb focus")
 
 
 def patch_html(text):
@@ -106,8 +127,10 @@ def main(argv):
         raise SystemExit("usage: patch-novnc.py /usr/share/novnc")
     root = pathlib.Path(argv[1])
     ui = root / "app" / "ui.js"
+    rfb = root / "core" / "rfb.js"
     html = root / "vnc.html"
     ui.write_text(patch_ui(ui.read_text()) + '\nwindow.UI = UI;\n')
+    rfb.write_text(patch_rfb(rfb.read_text()))
     html.write_text(patch_html(html.read_text()))
 
 

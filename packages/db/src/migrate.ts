@@ -552,6 +552,19 @@ function ensureThreadDraftsTable(sqlite: Database) {
   `)
 }
 
+function ensureThreadScreenOutcomesTable(sqlite: Database) {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS thread_screen_outcomes (
+      user_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      stamp TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, session_id)
+    );
+  `)
+}
+
 export function applyMigrations(sqlite: Database, migrationsFolder: string) {
   ensureLegacyColumns(sqlite)
   // Migration 0040 reads the delivery thread from legacy cron jobs.
@@ -635,4 +648,5 @@ export function applyMigrations(sqlite: Database, migrationsFolder: string) {
   ensureTwoFactorTables(sqlite)
   ensureSharedVikingTables(sqlite)
   ensureThreadDraftsTable(sqlite)
+  ensureThreadScreenOutcomesTable(sqlite)
 }

@@ -1164,6 +1164,7 @@ export async function cleanupDeletedThread(
   clearDeferredPosts(db, userId, sessionId)
   markGuardActiveThreadDeleted(db, userId, sessionId)
   deleteSessionMedia(db, userId, sessionId)
+  db.clearThreadScreenOutcome?.(userId, sessionId)
   await stopThreadScreen(db, userId, sessionId)
 }
 

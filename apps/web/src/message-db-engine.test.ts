@@ -132,4 +132,33 @@ describe("persistent conversation SQL + sync protocol", () => {
       expect((await db.manifest("s", false)).digest).toBe(missing.digest)
     } finally { sql.close() }
   })
+
+  test("persists screen outcomes across full syncs, warm unchanged syncs, and removes with the thread", async () => {
+    const { sql, db } = engine()
+    try {
+      await db.init()
+      // Writing an outcome before messages sync must not create an empty conversation page.
+      await db.setScreenOutcome("s", { stamp: "id:m1", kind: "later" })
+      expect(await db.page("s")).toBeNull()
+      expect(await db.screenOutcome("s")).toEqual({ stamp: "id:m1", kind: "later" })
+
+      const messages = transcript(3)
+      const first = await syncMessages(structuredClone(messages), await db.manifest("s", true), { stamp: "id:m1", kind: "done" })
+      await db.apply("s", first)
+      expect(await db.screenOutcome("s")).toEqual({ stamp: "id:m1", kind: "done" })
+
+      // Warm unchanged sync updates screenOutcome even when messages did not change.
+      const warm = await syncMessages(structuredClone(messages), await db.manifest("s", false), null)
+      expect(warm.unchanged).toBe(true)
+      await db.apply("s", warm)
+      expect(await db.screenOutcome("s")).toBeNull()
+
+      const warmSet = await syncMessages(structuredClone(messages), await db.manifest("s", false), { stamp: "id:m2", kind: "later" })
+      await db.apply("s", warmSet)
+      expect(await db.screenOutcome("s")).toEqual({ stamp: "id:m2", kind: "later" })
+
+      await db.remove("s")
+      expect(await db.screenOutcome("s")).toBeNull()
+    } finally { sql.close() }
+  })
 })

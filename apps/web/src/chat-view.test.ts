@@ -9,10 +9,20 @@ import {
   chatLinkUrl,
   embedWorkspaceImages,
   findAgentFilePaths,
+  handoffStamp,
+  isHandoffResolvedByTranscript,
+  lastHandoffStamp,
+  legacyHandoffStamp,
+  matchesHandoffStamp,
   mediaKey,
   modelActivity,
   pinMediaUrls,
   previewFrameSrc,
+  readScreenOutcome,
+  removeScreenOutcome,
+  resolveScreenOutcome,
+  SCREEN_DONE_PROMPT,
+  saveScreenOutcome,
   showLivePreview,
   speakableText,
   splitCouncil,
@@ -897,4 +907,160 @@ test("findAgentFilePaths locates bare paths in prose", () => {
   )
   expect(findAgentFilePaths("no paths here")).toEqual([])
   expect(findAgentFilePaths("escape /home/agent/../etc/passwd")).toEqual([])
+})
+
+function memoryStorage() {
+  const map = new Map<string, string>()
+  return {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value)
+    },
+    removeItem: (key: string) => {
+      map.delete(key)
+    },
+    dump: () => Object.fromEntries(map.entries()),
+  }
+}
+
+test("handoffStamp uses the stable handoff message id across burst merges and pagination", () => {
+  const handoffMsg: ChatMessage = {
+    info: { id: "msg_handoff", role: "assistant", time: { created: 2000 } },
+    parts: [
+      {
+        type: "text",
+        text: "Sign in on the screen.\n\n![screen](open-bot://screen)",
+      },
+    ],
+  }
+  const earlierMsg: ChatMessage = {
+    info: { id: "msg_earlier", role: "assistant", time: { created: 1000 } },
+    parts: [{ type: "text", text: "Checking the account first." }],
+  }
+  const followUpMsg: ChatMessage = {
+    info: { id: "msg_after", role: "assistant", time: { created: 3000 } },
+    parts: [{ type: "text", text: "Take your time." }],
+  }
+
+  const standalone = transcriptBubbles([handoffMsg], [])
+  const mergedWithEarlier = transcriptBubbles([earlierMsg, handoffMsg], [])
+  const mergedWithBoth = transcriptBubbles(
+    [earlierMsg, handoffMsg, followUpMsg],
+    [],
+  )
+
+  expect(lastHandoffStamp(standalone)).toBe("id:msg_handoff")
+  expect(lastHandoffStamp(mergedWithEarlier)).toBe("id:msg_handoff")
+  expect(lastHandoffStamp(mergedWithBoth)).toBe("id:msg_handoff")
+
+  // Legacy `${sentAt}:${text.slice(0, 80)}` stamps saved before this change still match.
+  const bubble = standalone[0]!.message
+  expect(matchesHandoffStamp("id:msg_handoff", bubble)).toBe(true)
+  expect(matchesHandoffStamp(legacyHandoffStamp(bubble), bubble)).toBe(true)
+  expect(matchesHandoffStamp("id:other", bubble)).toBe(false)
+})
+
+test("resolveScreenOutcome marks handoffs done once the user replies, but ignores automatic council wakes", () => {
+  const handoffMsg: ChatMessage = {
+    info: { id: "msg_h", role: "assistant", time: { created: 1000 } },
+    parts: [
+      { type: "text", text: "Log in please.\n\n![screen](open-bot://screen)" },
+    ],
+  }
+  const councilWake: ChatMessage = {
+    info: { id: "msg_wake", role: "user", time: { created: 2000 } },
+    parts: [
+      {
+        type: "text",
+        text: '[council: auth-review] Member ses_1 went idle without a completion receipt — its last turn finished. Emitted at 2026-12-18T05:59:20.203Z. The council is still working, so this is not the completion wake. Do not start a replacement writer.',
+      },
+    ],
+  }
+  const doneReply: ChatMessage = {
+    info: { id: "msg_done", role: "user", time: { created: 3000 } },
+    parts: [{ type: "text", text: SCREEN_DONE_PROMPT }],
+  }
+  const plainReply: ChatMessage = {
+    info: { id: "msg_user", role: "user", time: { created: 3000 } },
+    parts: [{ type: "text", text: "C'est bon, continue." }],
+  }
+
+  // Automatic wake alone does not resolve the handoff.
+  const withWake = transcriptBubbles([handoffMsg, councilWake], [])
+  expect(isHandoffResolvedByTranscript(withWake, 0)).toBe(false)
+  expect(
+    resolveScreenOutcome({
+      bubbles: withWake,
+      index: 0,
+      lastHandoff: 0,
+      stored: null,
+    }),
+  ).toBe("none")
+  expect(
+    resolveScreenOutcome({
+      bubbles: withWake,
+      index: 0,
+      lastHandoff: 0,
+      stored: { stamp: "id:msg_h", kind: "later" },
+    }),
+  ).toBe("later")
+
+  // SCREEN_DONE_PROMPT resolves to "done" even with no stored outcome (reload / new tab).
+  const withDone = transcriptBubbles([handoffMsg, doneReply], [])
+  expect(isHandoffResolvedByTranscript(withDone, 0)).toBe(true)
+  expect(
+    resolveScreenOutcome({
+      bubbles: withDone,
+      index: 0,
+      lastHandoff: 0,
+      stored: null,
+    }),
+  ).toBe("done")
+
+  // Any normal user reply also resolves a stale "later" outcome to "done".
+  const withReply = transcriptBubbles([handoffMsg, plainReply], [])
+  expect(
+    resolveScreenOutcome({
+      bubbles: withReply,
+      index: 0,
+      lastHandoff: 0,
+      stored: { stamp: handoffStamp(withReply[0]!.message), kind: "later" },
+    }),
+  ).toBe("done")
+})
+
+test("screen outcomes persist in localStorage and migrate legacy sessionStorage keys", () => {
+  const local = memoryStorage()
+  const session = memoryStorage()
+
+  saveScreenOutcome("ses_1", { stamp: "id:msg_1", kind: "later" }, local, session)
+  expect(readScreenOutcome("ses_1", local, memoryStorage())).toEqual({
+    stamp: "id:msg_1",
+    kind: "later",
+  })
+
+  // Migrate an existing sessionStorage outcome into localStorage.
+  const local2 = memoryStorage()
+  const session2 = memoryStorage()
+  session2.setItem("ob-screen-outcome:ses_2", "done|1000:hello")
+  expect(readScreenOutcome("ses_2", local2, session2)).toEqual({
+    stamp: "1000:hello",
+    kind: "done",
+  })
+  expect(local2.getItem("ob-screen-outcome:ses_2")).toBe("done|1000:hello")
+  expect(session2.getItem("ob-screen-outcome:ses_2")).toBeNull()
+
+  // Migrate a legacy ob-screen-dismiss key as "done".
+  const local3 = memoryStorage()
+  const session3 = memoryStorage()
+  session3.setItem("ob-screen-dismiss:ses_3", "1000:legacy")
+  expect(readScreenOutcome("ses_3", local3, session3)).toEqual({
+    stamp: "1000:legacy",
+    kind: "done",
+  })
+  expect(local3.getItem("ob-screen-outcome:ses_3")).toBe("done|1000:legacy")
+
+  // removeScreenOutcome clears both stores.
+  removeScreenOutcome("ses_1", local, session)
+  expect(readScreenOutcome("ses_1", local, session)).toBeNull()
 })

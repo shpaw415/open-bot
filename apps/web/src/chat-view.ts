@@ -1,3 +1,5 @@
+import { parseCouncilReceipt } from "./council-receipt"
+
 const WORKSPACE = "/home/agent/workspace/"
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i
 const VIDEO_EXT = /\.(mp4|webm)$/i
@@ -124,6 +126,9 @@ export type VisibleMessage = ChatMessage & {
   text: string
   images: string[]
   handoff: boolean
+  /** Stable raw opencode message id that carried `open-bot://screen` (survives
+   *  burst merging, pagination shifts, and media URL pinning). */
+  handoffMessageId: string
   preview: boolean
   previewPath: string
   council: string
@@ -207,16 +212,52 @@ export function screenCardState(input: {
 export const SCREEN_DONE_PROMPT =
   "Done on the screen. You have the desktop again."
 
-export function handoffStamp(message: {
+export type ScreenOutcomeKind = "done" | "later"
+
+export type ScreenOutcomeRecord = {
+  stamp: string
+  kind: ScreenOutcomeKind
+}
+
+export function legacyHandoffStamp(message: {
   text: string
   sentAt: number | null
 }): string {
   return `${message.sentAt ?? 0}:${message.text.slice(0, 80)}`
 }
 
+export function handoffStamp(message: {
+  text: string
+  sentAt: number | null
+  handoffMessageId?: string
+}): string {
+  if (message.handoffMessageId) return `id:${message.handoffMessageId}`
+  return legacyHandoffStamp(message)
+}
+
+export function matchesHandoffStamp(
+  storedStamp: string,
+  message: {
+    text: string
+    sentAt: number | null
+    handoffMessageId?: string
+  },
+): boolean {
+  if (!storedStamp) return false
+  return (
+    storedStamp === handoffStamp(message) ||
+    storedStamp === legacyHandoffStamp(message)
+  )
+}
+
 export function lastHandoffStamp(
   bubbles: {
-    message: { handoff: boolean; text: string; sentAt: number | null }
+    message: {
+      handoff: boolean
+      text: string
+      sentAt: number | null
+      handoffMessageId?: string
+    }
   }[],
 ): string {
   for (let i = bubbles.length - 1; i >= 0; i--) {
@@ -224,6 +265,140 @@ export function lastHandoffStamp(
     if (bubble?.message.handoff) return handoffStamp(bubble.message)
   }
   return ""
+}
+
+/**
+ * True when the user has already replied in the transcript after the handoff
+ * bubble (either via `SCREEN_DONE_PROMPT` or any normal follow-up message).
+ * Automatic council/teammate push wakes arrive with `role: "user"` too, so
+ * they are excluded and do not close an active handoff.
+ */
+export function isHandoffResolvedByTranscript(
+  bubbles: {
+    message: Pick<ChatMessage, "info"> & { text: string }
+  }[],
+  handoffIndex: number,
+): boolean {
+  if (handoffIndex < 0) return false
+  for (let i = handoffIndex + 1; i < bubbles.length; i++) {
+    const msg = bubbles[i]?.message
+    if (!msg || msg.info?.role !== "user") continue
+    if (parseCouncilReceipt(msg.text)) continue
+    return true
+  }
+  return false
+}
+
+export function resolveScreenOutcome(input: {
+  bubbles: {
+    message: Pick<ChatMessage, "info"> & {
+      handoff: boolean
+      text: string
+      sentAt: number | null
+      handoffMessageId?: string
+    }
+  }[]
+  index: number
+  lastHandoff: number
+  stored: ScreenOutcomeRecord | null
+}): "none" | ScreenOutcomeKind {
+  if (input.index < 0 || input.index !== input.lastHandoff) return "none"
+  const bubble = input.bubbles[input.index]?.message
+  if (!bubble?.handoff) return "none"
+  if (isHandoffResolvedByTranscript(input.bubbles, input.index)) return "done"
+  if (input.stored && matchesHandoffStamp(input.stored.stamp, bubble)) {
+    return input.stored.kind
+  }
+  return "none"
+}
+
+const SCREEN_OUTCOME_PREFIX = "ob-screen-outcome:"
+const SCREEN_DISMISS_PREFIX = "ob-screen-dismiss:"
+
+function parseStoredOutcome(raw: string | null): ScreenOutcomeRecord | null {
+  if (!raw) return null
+  const split = raw.indexOf("|")
+  if (split <= 0) return null
+  const kind = raw.slice(0, split)
+  if (kind !== "done" && kind !== "later") return null
+  const stamp = raw.slice(split + 1)
+  return stamp ? { stamp, kind } : null
+}
+
+function defaultStorage(kind: "local" | "session"): Storage | null {
+  try {
+    if (typeof window === "undefined") return null
+    return kind === "local" ? window.localStorage : window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+export function readScreenOutcome(
+  sessionId: string,
+  local: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null = defaultStorage("local"),
+  session: Pick<Storage, "getItem" | "removeItem"> | null = defaultStorage("session"),
+): ScreenOutcomeRecord | null {
+  if (!sessionId) return null
+  const key = `${SCREEN_OUTCOME_PREFIX}${sessionId}`
+  const legacyKey = `${SCREEN_DISMISS_PREFIX}${sessionId}`
+  try {
+    const fromLocal = parseStoredOutcome(local?.getItem(key) ?? null)
+    if (fromLocal) return fromLocal
+    const fromSession = parseStoredOutcome(session?.getItem(key) ?? null)
+    if (fromSession) {
+      local?.setItem(key, `${fromSession.kind}|${fromSession.stamp}`)
+      session?.removeItem(key)
+      return fromSession
+    }
+    const legacy = local?.getItem(legacyKey) ?? session?.getItem(legacyKey) ?? null
+    if (legacy) {
+      local?.setItem(key, `done|${legacy}`)
+      local?.removeItem(legacyKey)
+      session?.removeItem(legacyKey)
+      return { stamp: legacy, kind: "done" }
+    }
+  } catch {
+    // Storage unavailable (private mode / quota)
+  }
+  return null
+}
+
+export function saveScreenOutcome(
+  sessionId: string,
+  outcome: ScreenOutcomeRecord,
+  local: Pick<Storage, "setItem" | "removeItem"> | null = defaultStorage("local"),
+  session: Pick<Storage, "removeItem"> | null = defaultStorage("session"),
+): void {
+  if (!sessionId || !outcome.stamp) return
+  const key = `${SCREEN_OUTCOME_PREFIX}${sessionId}`
+  const legacyKey = `${SCREEN_DISMISS_PREFIX}${sessionId}`
+  try {
+    local?.setItem(key, `${outcome.kind}|${outcome.stamp}`)
+    local?.removeItem(legacyKey)
+    session?.removeItem(key)
+    session?.removeItem(legacyKey)
+  } catch {
+    // Storage unavailable
+  }
+}
+
+export function removeScreenOutcome(
+  sessionId: string,
+  local: Pick<Storage, "removeItem"> | null = defaultStorage("local"),
+  session: Pick<Storage, "removeItem"> | null = defaultStorage("session"),
+): void {
+  if (!sessionId) return
+  const key = `${SCREEN_OUTCOME_PREFIX}${sessionId}`
+  const legacyKey = `${SCREEN_DISMISS_PREFIX}${sessionId}`
+  try {
+    local?.removeItem(key)
+    local?.removeItem(legacyKey)
+    session?.removeItem(key)
+    session?.removeItem(legacyKey)
+  } catch {
+    // Storage unavailable
+  }
 }
 
 export function previewPath(raw: string): string {
@@ -806,6 +981,7 @@ export function visibleMessages(
       text: council.text,
       images,
       handoff: parsed.handoff,
+      handoffMessageId: parsed.handoff ? messageId : "",
       preview: preview.preview,
       previewPath: preview.path,
       council: council.council,
@@ -1140,6 +1316,9 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
       }
       prev.images = [...prev.images, ...message.images]
       prev.handoff = prev.handoff || message.handoff
+      if (message.handoff && message.handoffMessageId) {
+        prev.handoffMessageId = message.handoffMessageId
+      }
       prev.preview = prev.preview || message.preview
       prev.council = prev.council || message.council
       prev.councils = [...new Set([...prev.councils, ...message.councils])]

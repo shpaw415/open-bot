@@ -3745,6 +3745,75 @@ async function api(
     await setScreenHold(user.id, root, false, db, hub)
     return json({ sessionId: root, held: false })
   }
+  if (url.pathname === "/api/desktop/screen/outcome" && req.method === "GET") {
+    const sid = (url.searchParams.get("sessionId") ?? "").trim()
+    if (!sid || sid.length > 256 || /\0/.test(sid)) {
+      return json({ error: "invalid sessionId" }, 400)
+    }
+    const row = db.threadScreenOutcome(user.id, sid)
+    return json({
+      sessionId: sid,
+      outcome: row ? { stamp: row.stamp, kind: row.kind } : null,
+    })
+  }
+  if (url.pathname === "/api/desktop/screen/outcome" && req.method === "PUT") {
+    const csrfError = csrfErrorForCookieMutation(
+      req,
+      url,
+      rpInfoFor(req, url, db).origin,
+    )
+    if (csrfError) return json({ error: csrfError }, 403)
+    const body = await readJson(req)
+    const sid = typeof body.sessionId === "string" ? body.sessionId.trim() : ""
+    const stamp = typeof body.stamp === "string" ? body.stamp : ""
+    const kind = body.kind
+    if (
+      !sid ||
+      sid.length > 256 ||
+      /\0/.test(sid) ||
+      !stamp ||
+      stamp.length > 512 ||
+      /\0/.test(stamp) ||
+      (kind !== "done" && kind !== "later")
+    ) {
+      return json({ error: "invalid screen outcome" }, 400)
+    }
+    db.setThreadScreenOutcome({
+      userId: user.id,
+      sessionId: sid,
+      stamp,
+      kind,
+      updatedAt: Date.now(),
+    })
+    const outcome = { stamp, kind } as const
+    hub.emit(user.id, {
+      type: "screen.outcome",
+      properties: { sessionID: sid, outcome },
+    })
+    return json({ sessionId: sid, outcome })
+  }
+  if (
+    url.pathname === "/api/desktop/screen/outcome" &&
+    req.method === "DELETE"
+  ) {
+    const csrfError = csrfErrorForCookieMutation(
+      req,
+      url,
+      rpInfoFor(req, url, db).origin,
+    )
+    if (csrfError) return json({ error: csrfError }, 403)
+    const body = await readJson(req)
+    const sid = typeof body.sessionId === "string" ? body.sessionId.trim() : ""
+    if (!sid || sid.length > 256 || /\0/.test(sid)) {
+      return json({ error: "invalid sessionId" }, 400)
+    }
+    db.clearThreadScreenOutcome(user.id, sid)
+    hub.emit(user.id, {
+      type: "screen.outcome",
+      properties: { sessionID: sid, outcome: null },
+    })
+    return json({ sessionId: sid, outcome: null })
+  }
   if (url.pathname === "/api/desktop/apps" && req.method === "GET") {
     await ensure(user, db)
     const apps = await desktopAppCatalog(user.id)
@@ -5836,8 +5905,16 @@ async function api(
             410,
           )
         const sbxAuth = basic(daemon.password)
-        if (req.method === "POST" && suffix === "/message/sync")
-          return serveMessageSync(req, daemon.base, sbxAuth, sbxId)
+        if (req.method === "POST" && suffix === "/message/sync") {
+          const saved = db.threadScreenOutcome(user.id, sbxId)
+          return serveMessageSync(
+            req,
+            daemon.base,
+            sbxAuth,
+            sbxId,
+            saved ? { stamp: saved.stamp, kind: saved.kind } : null,
+          )
+        }
         if (
           req.method === "POST" &&
           (suffix === "/prompt_async" || suffix === "/message")
@@ -5910,13 +5987,17 @@ async function api(
     const messageSync = url.pathname.match(
       /^\/api\/opencode\/session\/([^/]+)\/message\/sync$/,
     )
-    if (messageSync && req.method === "POST")
+    if (messageSync && req.method === "POST") {
+      const syncId = decodeURIComponent(messageSync[1] ?? "")
+      const saved = db.threadScreenOutcome(user.id, syncId)
       return serveMessageSync(
         req,
         base,
         auth,
-        decodeURIComponent(messageSync[1] ?? ""),
+        syncId,
+        saved ? { stamp: saved.stamp, kind: saved.kind } : null,
       )
+    }
     if (url.pathname === "/api/opencode/session" && req.method === "POST")
       return createOpencodeSession(req, base, auth, db, user, hub)
     // Split: a new thread ending at the selected message (inclusive),

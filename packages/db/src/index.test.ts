@@ -2232,3 +2232,70 @@ describe("thread drafts", () => {
     expect(db.threadDrafts("u1").drafts).toHaveLength(0)
   })
 })
+
+describe("thread screen outcomes", () => {
+  test("persists, updates, clears, and cascades on reset/user deletion", () => {
+    const db = openDatabase(":memory:")
+    db.createUser({
+      id: "u1",
+      email: "u1@example.test",
+      passwordHash: "h",
+      role: "user",
+      createdAt: 1,
+      mustChangePassword: false,
+      disabled: false,
+    })
+    expect(db.threadScreenOutcome("u1", "ses_1")).toBeNull()
+    db.setThreadScreenOutcome({
+      userId: "u1",
+      sessionId: "ses_1",
+      stamp: "id:msg_1",
+      kind: "later",
+      updatedAt: 100,
+    })
+    expect(db.threadScreenOutcome("u1", "ses_1")).toEqual({
+      userId: "u1",
+      sessionId: "ses_1",
+      stamp: "id:msg_1",
+      kind: "later",
+      updatedAt: 100,
+    })
+    db.setThreadScreenOutcome({
+      userId: "u1",
+      sessionId: "ses_1",
+      stamp: "id:msg_1",
+      kind: "done",
+      updatedAt: 200,
+    })
+    expect(db.threadScreenOutcome("u1", "ses_1")).toEqual({
+      userId: "u1",
+      sessionId: "ses_1",
+      stamp: "id:msg_1",
+      kind: "done",
+      updatedAt: 200,
+    })
+    expect(db.threadScreenOutcome("u2", "ses_1")).toBeNull()
+    db.clearThreadScreenOutcome("u1", "ses_1")
+    expect(db.threadScreenOutcome("u1", "ses_1")).toBeNull()
+
+    db.setThreadScreenOutcome({
+      userId: "u1",
+      sessionId: "ses_2",
+      stamp: "id:msg_2",
+      kind: "later",
+      updatedAt: 300,
+    })
+    db.resetDesktopState("u1")
+    expect(db.threadScreenOutcome("u1", "ses_2")).toBeNull()
+
+    db.setThreadScreenOutcome({
+      userId: "u1",
+      sessionId: "ses_3",
+      stamp: "id:msg_3",
+      kind: "done",
+      updatedAt: 400,
+    })
+    db.deleteUser("u1")
+    expect(db.threadScreenOutcome("u1", "ses_3")).toBeNull()
+  })
+})

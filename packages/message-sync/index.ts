@@ -8,6 +8,13 @@ export type SyncRequest = {
   limit?: number
 }
 
+export type ScreenOutcomeKind = "done" | "later"
+
+export type ScreenOutcomeSync = {
+  stamp: string
+  kind: ScreenOutcomeKind
+}
+
 export type SyncReply = {
   digest: string
   unchanged?: boolean
@@ -17,6 +24,7 @@ export type SyncReply = {
   remaining?: string[]
   updates?: { id: string; version: string; message: unknown }[]
   pending?: boolean
+  screenOutcome?: ScreenOutcomeSync | null
 }
 
 function canonical(value: unknown): unknown {

@@ -52,4 +52,17 @@ describe("message sync HTTP contract", () => {
     expect(reply.updates?.map((row) => row.id)).toEqual(["m1"])
     expect(reply.order).toBeUndefined()
   })
+
+  test("carries persisted screenOutcome on both full and unchanged warm syncs", async () => {
+    const m1 = { info: { id: "m1", role: "assistant" }, parts: [{ type: "text", text: "open-bot://screen" }] }
+    const outcome = { stamp: "id:m1", kind: "later" as const }
+    const full = await syncMessages([m1], { known: [] }, outcome)
+    expect(full.screenOutcome).toEqual(outcome)
+    const warm = await syncMessages([m1], { digest: full.digest }, outcome)
+    expect(warm.unchanged).toBe(true)
+    expect(warm.screenOutcome).toEqual(outcome)
+    const cleared = await syncMessages([m1], { digest: full.digest }, null)
+    expect(cleared.unchanged).toBe(true)
+    expect(cleared.screenOutcome).toBeNull()
+  })
 })

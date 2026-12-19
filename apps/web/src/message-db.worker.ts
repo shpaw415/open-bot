@@ -1,7 +1,11 @@
 import SQLiteESMFactory from "wa-sqlite/dist/wa-sqlite-async.mjs"
 import * as SQLite from "wa-sqlite"
 import { IDBBatchAtomicVFS } from "wa-sqlite/src/examples/IDBBatchAtomicVFS.js"
-import { contentVersion, type SyncReply } from "../../../packages/message-sync"
+import {
+  contentVersion,
+  type ScreenOutcomeSync,
+  type SyncReply,
+} from "../../../packages/message-sync"
 import type { StreamEvent } from "./chat-view"
 import { MessageDatabase } from "./message-db-engine"
 
@@ -74,6 +78,15 @@ self.onmessage = ({ data }) => {
           break
         case "remove":
           await database.remove(args[0])
+          break
+        case "screenOutcome":
+          value = await database.screenOutcome(args[0])
+          break
+        case "setScreenOutcome":
+          await database.setScreenOutcome(
+            args[0],
+            (args[1] ?? null) as ScreenOutcomeSync | null,
+          )
           break
         default:
           throw new Error("unknown message database operation")

@@ -1,6 +1,10 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import type { SyncReply, SyncRequest } from "../../../packages/message-sync"
+import type {
+  ScreenOutcomeSync,
+  SyncReply,
+  SyncRequest,
+} from "../../../packages/message-sync"
 import { syncMessages } from "../../control/src/messages-sync"
 import type { ChatMessage } from "./chat-view"
 import { ConversationStore } from "./conversation-store"
@@ -22,6 +26,8 @@ function harness(count: number) {
   const replies: SyncReply[] = []
   let fetchHook: (() => Promise<void>) | undefined
   let fail = false
+  let serverOutcome: ScreenOutcomeSync | null | undefined = undefined
+  const outcomeCalls: { method: string; url: string; body?: unknown }[] = []
   const makeStore = () => new ConversationStore("user-a", {
     worker: () => {
       const db = new MessageDatabase({ async query(query, args = []) { return sql.query(query).values(...args) } })
@@ -41,17 +47,35 @@ function harness(count: number) {
       }
       return worker as unknown as Worker
     },
-    fetch: (async (_input: unknown, init: RequestInit) => {
+    fetch: (async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      if (url.startsWith("/api/desktop/screen/outcome")) {
+        if (fail) return Response.json({ error: "network offline" }, { status: 502 })
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        outcomeCalls.push({ method, url, body })
+        if (method === "PUT") {
+          serverOutcome = { stamp: body.stamp, kind: body.kind }
+          return Response.json({ sessionId: body.sessionId, outcome: serverOutcome })
+        }
+        if (method === "DELETE") {
+          serverOutcome = null
+          return Response.json({ sessionId: body.sessionId, outcome: null })
+        }
+        return Response.json({ sessionId: "s", outcome: serverOutcome ?? null })
+      }
       if (fail) return Response.json({ error: "network offline" }, { status: 502 })
-      const request = JSON.parse(String(init.body)) as SyncRequest
+      const request = JSON.parse(String(init?.body)) as SyncRequest
       requests.push(request)
-      const reply = await syncMessages(structuredClone(messages), request)
+      const reply = await syncMessages(structuredClone(messages), request, serverOutcome)
       await fetchHook?.()
       replies.push(reply)
       return Response.json(reply)
     }) as typeof fetch,
   })
-  return { sql, makeStore, requests, replies, get messages() { return messages }, set messages(value) { messages = value },
+  return { sql, makeStore, requests, replies, outcomeCalls,
+    get messages() { return messages }, set messages(value) { messages = value },
+    get serverOutcome() { return serverOutcome }, set serverOutcome(value) { serverOutcome = value },
     set hook(value: (() => Promise<void>) | undefined) { fetchHook = value }, set fail(value: boolean) { fail = value } }
 }
 
@@ -189,5 +213,54 @@ test("refresh still paints when streaming deltas arrive continuously during read
       painted += 1
     })
     expect(painted).toBeGreaterThan(0)
+  } finally { store.dispose(); h.sql.close() }
+})
+
+test("screen outcomes sync via SQLite + server, deliver before first message paint, and resist stale in-flight syncs", async () => {
+  const h = harness(3)
+  h.serverOutcome = { stamp: "id:m1", kind: "later" }
+  let store = h.makeStore()
+  try {
+    // On a cold browser, message/sync delivers screenOutcome before messages paint.
+    const order: string[] = []
+    const unsub = store.subscribeOutcome("s", (next) => {
+      order.push(`outcome:${next ? `${next.kind}:${next.stamp}` : "null"}`)
+    })
+    await store.refresh("s", 100, () => {
+      order.push("paint")
+    })
+    unsub()
+    expect(order).toEqual(["outcome:later:id:m1", "paint"])
+    expect(store.peekOutcome("s")).toEqual({ stamp: "id:m1", kind: "later" })
+
+    // Reloading reads the persisted outcome from local SQLite without hitting GET.
+    store.dispose()
+    store = h.makeStore()
+    const beforeCalls = h.outcomeCalls.length
+    expect(await store.loadOutcome("s")).toEqual({ stamp: "id:m1", kind: "later" })
+    expect(h.outcomeCalls.length).toBe(beforeCalls)
+
+    // A local dismissal during an in-flight sync is not rolled back by the stale sync reply.
+    const entered = gate()
+    const release = gate()
+    h.hook = async () => { entered.resolve(); await release.promise }
+    const syncing = store.refresh("s", 100, () => {})
+    await entered.promise
+    await store.setOutcome("s", { stamp: "id:m1", kind: "done" })
+    expect(h.serverOutcome).toEqual({ stamp: "id:m1", kind: "done" })
+    h.hook = undefined
+    release.resolve()
+    await syncing
+    expect(store.peekOutcome("s")).toEqual({ stamp: "id:m1", kind: "done" })
+
+    // Live WebSocket screen.outcome updates subscribers and local SQLite immediately.
+    const seen: (ScreenOutcomeSync | null)[] = []
+    store.subscribeOutcome("s", (next) => seen.push(next))
+    store.event({
+      type: "screen.outcome",
+      properties: { sessionID: "s", outcome: null },
+    })
+    expect(seen).toEqual([null])
+    expect(store.peekOutcome("s")).toBeNull()
   } finally { store.dispose(); h.sql.close() }
 })

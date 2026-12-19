@@ -36,6 +36,13 @@ type VncRfb = {
 }
 
 export type VncWindow = Window & {
+  HTMLElement?: {
+    prototype: {
+      focus: (options?: FocusOptions) => void
+    }
+  }
+  __obVncOrigFocus?: (this: HTMLElement, options?: FocusOptions) => void
+  __obVncInteractive?: boolean
   UI?: {
     forceSetting?: (name: string, value: boolean) => void
     updateViewOnly?: () => void
@@ -43,7 +50,40 @@ export type VncWindow = Window & {
   }
 }
 
+/**
+ * noVNC calls `UI.rfb.focus()` -> `canvas.focus()` (without `preventScroll`)
+ * when WebSocket connect finishes, even in `view_only=1` mode. Inside a
+ * scrollable chat log, that yanks the viewport up to an off-screen iframe.
+ * Block programmatic focus inside view-only frames, and default `preventScroll`
+ * to `true` inside interactive frames so reconnects never scroll the parent.
+ */
+export function guardVncFocus(win: VncWindow | null, interactive: boolean) {
+  if (!win) return
+  try {
+    win.__obVncInteractive = interactive
+    const proto = win.HTMLElement?.prototype
+    if (!proto || typeof proto.focus !== "function") return
+    if (!win.__obVncOrigFocus) {
+      const orig = proto.focus
+      win.__obVncOrigFocus = orig
+      proto.focus = function guardedVncFocus(
+        this: HTMLElement,
+        options?: FocusOptions,
+      ) {
+        if (!win.__obVncInteractive) return
+        return orig.call(this, {
+          ...options,
+          preventScroll: options?.preventScroll ?? true,
+        })
+      }
+    }
+  } catch {
+    // frame not ready, or cross-origin
+  }
+}
+
 function lockVnc(win: VncWindow | null, interactive: boolean) {
+  guardVncFocus(win, interactive)
   try {
     win?.UI?.forceSetting?.("view_only", !interactive)
     win?.UI?.updateViewOnly?.()
@@ -99,6 +139,7 @@ export function VncFrame({
       ref={frameRef}
       title={title}
       className={className}
+      tabIndex={interactive ? undefined : -1}
       src={vncFrameSrc(path, interactive, fit)}
       onLoad={(event) => {
         const frame = event.currentTarget

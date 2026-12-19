@@ -29,12 +29,28 @@ const ui = `import * as WebUtil from "./webutil.js";
             UI.rfb.sendKey(keysyms.lookup(newValue.charCodeAt(i)));
         }
     },
+
+    connectFinished(e) {
+        UI.updateVisualState('connected');
+
+        // Do this last because it can only be used on rendered elements
+        UI.rfb.focus();
+    },
 `
 
-test("patches the noVNC keyboard baseline", async () => {
+const rfb = `export default class RFB {
+    focus() {
+        this._canvas.focus();
+    }
+}
+`
+
+test("patches the noVNC keyboard and focus baseline", async () => {
   const root = mkdtempSync(join(tmpdir(), "ob-novnc-"))
   mkdirSync(join(root, "app"))
+  mkdirSync(join(root, "core"))
   writeFileSync(join(root, "app", "ui.js"), ui)
+  writeFileSync(join(root, "core", "rfb.js"), rfb)
   writeFileSync(
     join(root, "vnc.html"),
     '<script type="module" crossorigin="anonymous" src="app/ui.js"></script>\n',
@@ -54,6 +70,9 @@ test("patches the noVNC keyboard baseline", async () => {
   expect(patched).toContain("ignoreAndroidUnderscore")
   expect(patched).toContain("androidActions")
   expect(patched).toContain("PAD_CODE")
+  expect(patched).toContain("if (!UI.getSetting('view_only')) {")
+  const patchedRfb = readFileSync(join(root, "core", "rfb.js"), "utf8")
+  expect(patchedRfb).toContain("this._canvas.focus({ preventScroll: true });")
   const html = readFileSync(join(root, "vnc.html"), "utf8")
-  expect(html).toContain("app/ui.js?v=android-keys")
+  expect(html).toContain("app/ui.js?v=android-keys-focus")
 })

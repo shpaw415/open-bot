@@ -1,4 +1,8 @@
-import type { SyncReply, SyncRequest } from "../../../packages/message-sync"
+import type {
+  ScreenOutcomeSync,
+  SyncReply,
+  SyncRequest,
+} from "../../../packages/message-sync"
 import type { ChatMessage, StreamEvent } from "./chat-view"
 import type { CachedMessages } from "./message-cache"
 import {
@@ -37,6 +41,12 @@ export class ConversationStore {
   private eventFlush = Promise.resolve()
   private deleted = new Set<string>()
   private revisions = new Map<string, number>()
+  private outcomes = new Map<string, ScreenOutcomeSync | null>()
+  private outcomeRevisions = new Map<string, number>()
+  private outcomeListeners = new Map<
+    string,
+    Set<(outcome: ScreenOutcomeSync | null) => void>
+  >()
 
   constructor(
     readonly identity: string,
@@ -49,6 +59,131 @@ export class ConversationStore {
 
   peek(session: string) {
     return this.cache.get(session)
+  }
+
+  peekOutcome(session: string): ScreenOutcomeSync | null | undefined {
+    return this.outcomes.get(session)
+  }
+
+  subscribeOutcome(
+    session: string,
+    listener: (outcome: ScreenOutcomeSync | null) => void,
+  ): () => void {
+    let set = this.outcomeListeners.get(session)
+    if (!set) {
+      set = new Set()
+      this.outcomeListeners.set(session, set)
+    }
+    set.add(listener)
+    return () => {
+      const current = this.outcomeListeners.get(session)
+      current?.delete(listener)
+      if (current && current.size === 0) this.outcomeListeners.delete(session)
+    }
+  }
+
+  private emitOutcome(session: string, outcome: ScreenOutcomeSync | null) {
+    this.outcomes.set(session, outcome)
+    const set = this.outcomeListeners.get(session)
+    if (!set) return
+    for (const listener of [...set]) listener(outcome)
+  }
+
+  async loadOutcome(session: string): Promise<ScreenOutcomeSync | null> {
+    if (!session || this.deleted.has(session)) return null
+    const epoch = this.epoch
+    const startRev = this.outcomeRevisions.get(session) ?? 0
+    let fromDb: ScreenOutcomeSync | null = null
+    try {
+      await this.open()
+      if (epoch !== this.epoch || this.deleted.has(session)) return null
+      fromDb = await this.call<ScreenOutcomeSync | null>("screenOutcome", session)
+    } catch {
+      fromDb = null
+    }
+    if (
+      epoch !== this.epoch ||
+      this.deleted.has(session) ||
+      (this.outcomeRevisions.get(session) ?? 0) !== startRev
+    ) {
+      return this.outcomes.get(session) ?? null
+    }
+    if (fromDb) {
+      this.emitOutcome(session, fromDb)
+      return fromDb
+    }
+    // Cold browser or unavailable SQLite worker: ask the server directly so
+    // sleeping desktops and fallback sessions still restore persisted state.
+    try {
+      const response = await this.fetch(
+        `/api/desktop/screen/outcome?sessionId=${encodeURIComponent(session)}`,
+        { signal: AbortSignal.timeout(15_000) },
+      )
+      if (
+        !response.ok ||
+        epoch !== this.epoch ||
+        this.deleted.has(session) ||
+        (this.outcomeRevisions.get(session) ?? 0) !== startRev
+      ) {
+        return this.outcomes.get(session) ?? null
+      }
+      const body = (await response.json()) as {
+        outcome?: ScreenOutcomeSync | null
+      }
+      const next =
+        body?.outcome &&
+        typeof body.outcome.stamp === "string" &&
+        body.outcome.stamp &&
+        (body.outcome.kind === "done" || body.outcome.kind === "later")
+          ? { stamp: body.outcome.stamp, kind: body.outcome.kind }
+          : null
+      if (next) {
+        await this.open()
+          .then(() => this.call("setScreenOutcome", session, next))
+          .catch(() => {})
+      }
+      if (
+        epoch === this.epoch &&
+        !this.deleted.has(session) &&
+        (this.outcomeRevisions.get(session) ?? 0) === startRev
+      ) {
+        this.emitOutcome(session, next)
+      }
+      return next
+    } catch {
+      return this.outcomes.get(session) ?? null
+    }
+  }
+
+  async setOutcome(
+    session: string,
+    outcome: ScreenOutcomeSync | null,
+  ): Promise<void> {
+    if (!session || this.deleted.has(session)) return
+    const epoch = this.epoch
+    this.outcomeRevisions.set(
+      session,
+      (this.outcomeRevisions.get(session) ?? 0) + 1,
+    )
+    this.emitOutcome(session, outcome)
+    const persistLocal = this.open()
+      .then(() => {
+        if (epoch === this.epoch && !this.deleted.has(session)) {
+          return this.call("setScreenOutcome", session, outcome)
+        }
+      })
+      .catch(() => {})
+    const persistRemote = this.fetch("/api/desktop/screen/outcome", {
+      method: outcome ? "PUT" : "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(
+        outcome
+          ? { sessionId: session, stamp: outcome.stamp, kind: outcome.kind }
+          : { sessionId: session },
+      ),
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => {})
+    await Promise.all([persistLocal, persistRemote])
   }
 
   paint(
@@ -141,6 +276,8 @@ export class ConversationStore {
     this.stopWorker()
     this.ready = null
     this.cache.clear()
+    this.outcomes.clear()
+    this.outcomeRevisions.clear()
   }
 
   async read(
@@ -242,6 +379,7 @@ export class ConversationStore {
       if (epoch !== this.epoch || this.deleted.has(session)) return
       state.replay = []
       await this.flushEvents()
+      const outcomeRev = this.outcomeRevisions.get(session) ?? 0
       const wanted = remaining.splice(0, 1000)
       let request: SyncRequest = wanted.length
         ? { want: wanted, orderDigest, limit: 1000 }
@@ -277,7 +415,24 @@ export class ConversationStore {
       }
       if (reply.orderDigest) orderDigest = reply.orderDigest
       remaining.push(...(reply.remaining ?? []))
-      await this.call("apply", session, reply)
+      const outcomeFresh =
+        reply.screenOutcome !== undefined &&
+        (this.outcomeRevisions.get(session) ?? 0) === outcomeRev
+      await this.call(
+        "apply",
+        session,
+        outcomeFresh ? reply : { ...reply, screenOutcome: undefined },
+      )
+      // Notify outcome subscribers before painting messages so a cold browser
+      // or new device never flashes a dismissed VNC card on first paint.
+      if (
+        outcomeFresh &&
+        epoch === this.epoch &&
+        !this.deleted.has(session) &&
+        (this.outcomeRevisions.get(session) ?? 0) === outcomeRev
+      ) {
+        this.emitOutcome(session, reply.screenOutcome ?? null)
+      }
       // Replaying absolute info/part updates is idempotent. A response
       // started before a live event must never roll the streamed text back.
       if (state.replay.length) await this.call("events", session, state.replay)
@@ -338,6 +493,7 @@ export class ConversationStore {
       sessionID?: string
       info?: { id?: string; sessionID?: string }
       part?: { sessionID?: string }
+      outcome?: { stamp?: unknown; kind?: unknown } | null
     } | undefined
     const session = props?.sessionID ?? props?.info?.sessionID ??
       props?.part?.sessionID ??
@@ -345,6 +501,30 @@ export class ConversationStore {
     if (typeof session !== "string" || !session) return
     if (event.type === "session.deleted") {
       void this.remove(session)
+      return
+    }
+    if (event.type === "screen.outcome" && !this.deleted.has(session)) {
+      const raw = props?.outcome
+      const next: ScreenOutcomeSync | null =
+        raw &&
+        typeof raw.stamp === "string" &&
+        raw.stamp &&
+        (raw.kind === "done" || raw.kind === "later")
+          ? { stamp: raw.stamp, kind: raw.kind }
+          : null
+      const epoch = this.epoch
+      this.outcomeRevisions.set(
+        session,
+        (this.outcomeRevisions.get(session) ?? 0) + 1,
+      )
+      this.emitOutcome(session, next)
+      void this.open()
+        .then(() => {
+          if (epoch === this.epoch && !this.deleted.has(session)) {
+            return this.call("setScreenOutcome", session, next)
+          }
+        })
+        .catch(() => {})
       return
     }
     if (!event.type?.startsWith("message.") || this.deleted.has(session)) return
@@ -380,6 +560,8 @@ export class ConversationStore {
   async remove(session: string) {
     this.deleted.add(session)
     this.cache.delete(session)
+    this.outcomes.delete(session)
+    this.outcomeRevisions.delete(session)
     this.eventQueue.delete(session)
     this.syncing.get(session)?.abort.abort()
     try {

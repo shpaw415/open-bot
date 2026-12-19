@@ -1,4 +1,9 @@
-import { contentVersion, type SyncReply, type SyncRequest } from "../../../packages/message-sync"
+import {
+  contentVersion,
+  type ScreenOutcomeSync,
+  type SyncReply,
+  type SyncRequest,
+} from "../../../packages/message-sync"
 import { applyMessageDelta, type ChatMessage, type StreamEvent } from "./chat-view"
 import { EMPTY_PAGE_META, type MessagePage, MESSAGE_PAGE_SIZE } from "./message-page"
 
@@ -18,6 +23,44 @@ export class MessageDatabase {
       is_user INTEGER NOT NULL, version TEXT, payload TEXT,
       PRIMARY KEY(session, id))`)
     await this.sql.query("CREATE INDEX IF NOT EXISTS message_order ON messages(session, position)")
+    await this.sql.query(`CREATE TABLE IF NOT EXISTS screen_outcomes (
+      session TEXT PRIMARY KEY, stamp TEXT NOT NULL, kind TEXT NOT NULL)`)
+  }
+
+  private async writeScreenOutcomeRow(
+    session: string,
+    outcome: ScreenOutcomeSync | null,
+  ) {
+    if (!outcome) {
+      await this.sql.query("DELETE FROM screen_outcomes WHERE session=?", [session])
+      return
+    }
+    await this.sql.query(
+      `INSERT INTO screen_outcomes(session,stamp,kind) VALUES(?,?,?)
+       ON CONFLICT(session) DO UPDATE SET stamp=excluded.stamp,kind=excluded.kind`,
+      [session, outcome.stamp, outcome.kind],
+    )
+  }
+
+  async screenOutcome(session: string): Promise<ScreenOutcomeSync | null> {
+    const rows = await this.sql.query(
+      "SELECT stamp,kind FROM screen_outcomes WHERE session=?",
+      [session],
+    )
+    const row = rows[0]
+    if (!row) return null
+    const kind = row[1] === "done" ? "done" : row[1] === "later" ? "later" : null
+    const stamp = typeof row[0] === "string" ? row[0] : ""
+    return kind && stamp ? { stamp, kind } : null
+  }
+
+  async setScreenOutcome(
+    session: string,
+    outcome: ScreenOutcomeSync | null,
+  ): Promise<void> {
+    await this.transaction(async () => {
+      await this.writeScreenOutcomeRow(session, outcome)
+    })
   }
 
   private async transaction<T>(work: () => Promise<T>): Promise<T> {
@@ -44,7 +87,13 @@ export class MessageDatabase {
   }
 
   async apply(session: string, reply: SyncReply) {
-    if (reply.needsManifest || reply.unchanged) return
+    if (reply.needsManifest) return
+    if (reply.unchanged) {
+      if (reply.screenOutcome !== undefined) {
+        await this.setScreenOutcome(session, reply.screenOutcome)
+      }
+      return
+    }
     await this.transaction(async () => {
       await this.sql.query("INSERT OR IGNORE INTO conversations(session) VALUES(?)", [session])
       if (reply.order) {
@@ -62,6 +111,9 @@ export class MessageDatabase {
       }
       for (const row of reply.updates ?? []) {
         await this.sql.query("UPDATE messages SET version=?,payload=? WHERE session=? AND id=?", [row.version, JSON.stringify(row.message), session, row.id])
+      }
+      if (reply.screenOutcome !== undefined) {
+        await this.writeScreenOutcomeRow(session, reply.screenOutcome)
       }
       // Certify only bytes actually committed locally. In particular, a
       // missing-message batch cannot certify an edit that happened elsewhere
@@ -138,6 +190,7 @@ export class MessageDatabase {
     await this.transaction(async () => {
       await this.sql.query("DELETE FROM messages WHERE session=?", [session])
       await this.sql.query("DELETE FROM conversations WHERE session=?", [session])
+      await this.sql.query("DELETE FROM screen_outcomes WHERE session=?", [session])
     })
   }
 }

@@ -1,5 +1,6 @@
 import {
   contentVersion,
+  type ScreenOutcomeSync,
   type SyncReply,
   type SyncRequest,
 } from "../../../packages/message-sync"
@@ -45,6 +46,7 @@ export function parseSyncRequest(body: unknown): SyncRequest {
 export async function syncMessages(
   messages: unknown[],
   request: SyncRequest,
+  screenOutcome?: ScreenOutcomeSync | null,
 ): Promise<SyncReply> {
   trimDashboardMessages(messages)
   const rows: { id: string; user: boolean; version: string; message: unknown }[] = []
@@ -62,7 +64,9 @@ export async function syncMessages(
   }
   const order: [string, boolean][] = rows.map((row) => [row.id, row.user])
   const digest = await contentVersion(rows.map((row) => [row.id, row.version]))
-  if (request.digest === digest) return { digest, unchanged: true }
+  const outcomeField =
+    screenOutcome !== undefined ? { screenOutcome } : {}
+  if (request.digest === digest) return { digest, unchanged: true, ...outcomeField }
   // Warm, unchanged syncs use one digest in each direction, not N hashes.
   if (!request.known && !request.want?.length) return { digest, needsManifest: true }
   const known = new Map(request.known)
@@ -99,6 +103,7 @@ export async function syncMessages(
     } : {}),
     updates,
     pending: updates.length < changed.length,
+    ...outcomeField,
   }
 }
 
@@ -108,6 +113,7 @@ export async function serveMessageSync(
   base: string,
   headers: HeadersInit,
   sessionId: string,
+  screenOutcome?: ScreenOutcomeSync | null,
 ): Promise<Response> {
   const json = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { "cache-control": "no-store" } })
@@ -151,7 +157,7 @@ export async function serveMessageSync(
     const messages: unknown = await upstream.json()
     if (!Array.isArray(messages))
       return json({ error: "invalid message list" }, 502)
-    return json(await syncMessages(messages, request))
+    return json(await syncMessages(messages, request, screenOutcome))
   } catch {
     return json({ error: "message sync failed" }, 502)
   }

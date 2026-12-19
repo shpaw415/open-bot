@@ -9,7 +9,13 @@ import { act, StrictMode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { ScreenCardState } from "./chat-view"
-import { ScreenCard, type ScreenCardProps, ScreenStage } from "./ScreenView"
+import {
+  guardVncFocus,
+  ScreenCard,
+  type ScreenCardProps,
+  ScreenStage,
+  type VncWindow,
+} from "./ScreenView"
 
 /**
  * The handoff card + stage are the user's hands on the agent's desktop:
@@ -53,6 +59,7 @@ describe("ScreenCard — guided handoff states", () => {
     expect(html).toContain("Faites l’action")
     expect(html).toContain("Rendez la main")
     expect(html).toContain("view_only=1")
+    expect(html).toContain('tabindex="-1"')
     expect(html).toContain("Prendre le contrôle")
     expect(html).toContain("Pas maintenant")
     expect(html).not.toContain("Ctrl+Alt+Suppr")
@@ -168,5 +175,35 @@ describe("ScreenStage — dock and fit", () => {
     } finally {
       await view.unmount()
     }
+  })
+})
+
+describe("guardVncFocus — prevent noVNC from scrolling the chat log", () => {
+  test("blocks focus inside view-only frames and enforces preventScroll when interactive", () => {
+    const calls: Array<FocusOptions | undefined> = []
+    class FakeEl {
+      focus(options?: FocusOptions) {
+        calls.push(options)
+      }
+    }
+    const fakeWin = {
+      HTMLElement: FakeEl,
+    } as unknown as VncWindow
+    const canvas = new FakeEl()
+
+    guardVncFocus(fakeWin, false)
+    canvas.focus()
+    expect(calls).toHaveLength(0)
+
+    // Switching the same window to interactive does not double-wrap focus
+    // and defaults preventScroll to true so reconnects never scroll the chat.
+    guardVncFocus(fakeWin, true)
+    guardVncFocus(fakeWin, true)
+    canvas.focus()
+    expect(calls).toEqual([{ preventScroll: true }])
+
+    // Explicit options are preserved.
+    canvas.focus({ preventScroll: false })
+    expect(calls).toEqual([{ preventScroll: true }, { preventScroll: false }])
   })
 })

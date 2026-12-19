@@ -275,6 +275,18 @@ export const threadScreens = sqliteTable(
   (table) => [primaryKey({ columns: [table.userId, table.sessionId] })],
 )
 
+export const threadScreenOutcomes = sqliteTable(
+  "thread_screen_outcomes",
+  {
+    userId: text("user_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    stamp: text("stamp").notNull(),
+    kind: text("kind", { enum: ["done", "later"] }).notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.sessionId] })],
+)
+
 export const threadTitles = sqliteTable(
   "thread_titles",
   {

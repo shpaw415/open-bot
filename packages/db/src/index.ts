@@ -55,6 +55,7 @@ import {
   threadPersonas,
   threadQueue,
   threadRelayGrants,
+  threadScreenOutcomes,
   threadScreens,
   threadTitles,
   threadVikingProjects,
@@ -608,6 +609,16 @@ export type ThreadScreen = {
   display: number
   rfbPort: number
   lastActiveAt: number
+}
+
+export type ThreadScreenOutcomeKind = "done" | "later"
+
+export type ThreadScreenOutcome = {
+  userId: string
+  sessionId: string
+  stamp: string
+  kind: ThreadScreenOutcomeKind
+  updatedAt: number
 }
 
 export type ThreadTitleAuthor = "ob" | "user"
@@ -1264,6 +1275,7 @@ export function openDatabase(path: string) {
       cronNotices,
       personas,
       threadPersonas,
+      threadScreenOutcomes,
       threadScreens,
       improvements,
       projects,
@@ -2507,6 +2519,51 @@ export function openDatabase(path: string) {
           and(
             eq(threadScreens.userId, userId),
             eq(threadScreens.sessionId, sessionId),
+          ),
+        )
+        .run()
+    },
+    setThreadScreenOutcome(row: ThreadScreenOutcome) {
+      orm
+        .insert(threadScreenOutcomes)
+        .values(row)
+        .onConflictDoUpdate({
+          target: [threadScreenOutcomes.userId, threadScreenOutcomes.sessionId],
+          set: {
+            stamp: row.stamp,
+            kind: row.kind,
+            updatedAt: row.updatedAt,
+          },
+        })
+        .run()
+    },
+    threadScreenOutcome(userId: string, sessionId: string): ThreadScreenOutcome | null {
+      const row = orm
+        .select()
+        .from(threadScreenOutcomes)
+        .where(
+          and(
+            eq(threadScreenOutcomes.userId, userId),
+            eq(threadScreenOutcomes.sessionId, sessionId),
+          ),
+        )
+        .get()
+      if (!row) return null
+      return {
+        userId: row.userId,
+        sessionId: row.sessionId,
+        stamp: row.stamp,
+        kind: row.kind === "done" ? "done" : "later",
+        updatedAt: row.updatedAt,
+      }
+    },
+    clearThreadScreenOutcome(userId: string, sessionId: string) {
+      orm
+        .delete(threadScreenOutcomes)
+        .where(
+          and(
+            eq(threadScreenOutcomes.userId, userId),
+            eq(threadScreenOutcomes.sessionId, sessionId),
           ),
         )
         .run()
@@ -5683,6 +5740,9 @@ export function openDatabase(path: string) {
           .run()
         tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
+        tx.delete(threadScreenOutcomes)
+          .where(eq(threadScreenOutcomes.userId, userId))
+          .run()
         tx.delete(threadScreens).where(eq(threadScreens.userId, userId)).run()
         tx.delete(threadTitles).where(eq(threadTitles.userId, userId)).run()
         tx.delete(threadDirAssignments)
@@ -5765,6 +5825,9 @@ export function openDatabase(path: string) {
           .run()
         tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
+        tx.delete(threadScreenOutcomes)
+          .where(eq(threadScreenOutcomes.userId, userId))
+          .run()
         tx.delete(threadScreens).where(eq(threadScreens.userId, userId)).run()
         tx.delete(threadTitles).where(eq(threadTitles.userId, userId)).run()
         tx.delete(threadDirAssignments)

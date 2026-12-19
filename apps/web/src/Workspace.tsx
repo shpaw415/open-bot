@@ -98,7 +98,6 @@ import {
   chatLinkUrl,
   createStreamingTranscript,
   eventTouchesSession,
-  handoffStamp,
   isPendingTurn,
   lastHandoffStamp,
   type MediaMap,
@@ -106,7 +105,13 @@ import {
   nearBottom,
   type PluginCardBlock,
   previewFrameSrc,
+  readScreenOutcome,
+  removeScreenOutcome,
+  resolveScreenOutcome,
   SCREEN_DONE_PROMPT,
+  saveScreenOutcome,
+  type ScreenOutcomeKind,
+  type ScreenOutcomeRecord,
   type SendReceipt,
   type SendStatus,
   STALE_TURN_MS,
@@ -823,7 +828,7 @@ type BubbleViewProps = {
   speechLoading: string | null
   lastHandoff: number
   held: boolean
-  screenOutcome: { stamp: string; kind: "done" | "later" } | null
+  lastHandoffOutcome: "none" | ScreenOutcomeKind
   screenLive: boolean
   screenPath: string
   screenError: string
@@ -873,7 +878,7 @@ const MessageBubble = memo(function MessageBubble({
   speechLoading,
   lastHandoff,
   held,
-  screenOutcome,
+  lastHandoffOutcome,
   screenLive,
   screenPath,
   screenError,
@@ -912,14 +917,10 @@ const MessageBubble = memo(function MessageBubble({
   const role = message.info?.role ?? "message"
   const visit = role==='assistant' && message.text.trim().match(/\[\[ob-tour:([a-z0-9.-]+)(?:\/([a-z0-9-]+))?(?::(highlight|continue))?\]\]$/)
   const mine = role === "user"
-  const stamp = handoffStamp(message)
   const cardState = screenCardState({
     isLast: index === lastHandoff,
     held,
-    outcome:
-      screenOutcome && screenOutcome.stamp === stamp
-        ? screenOutcome.kind
-        : "none",
+    outcome: index === lastHandoff ? lastHandoffOutcome : "none",
     running,
     screenLive,
     screenError,
@@ -3994,10 +3995,32 @@ export function Workspace({
   const [screenError, setScreenError] = useState("")
   const [held, setHeld] = useState(false)
   const [holdOrigin, setHoldOrigin] = useState<"desktop" | "chat">("chat")
-  const [screenOutcome, setScreenOutcome] = useState<{
-    stamp: string
-    kind: "done" | "later"
-  } | null>(null)
+  const [screenOutcome, setScreenOutcome] = useState<ScreenOutcomeRecord | null>(
+    () => {
+      if (!sessionId) return null
+      const synced = conversations.peekOutcome(sessionId)
+      return synced !== undefined ? synced : readScreenOutcome(sessionId)
+    },
+  )
+  useLayoutEffect(() => {
+    if (!sessionId) {
+      setScreenOutcome(null)
+      return
+    }
+    const synced = conversations.peekOutcome(sessionId)
+    setScreenOutcome(
+      synced !== undefined ? synced : readScreenOutcome(sessionId),
+    )
+    return conversations.subscribeOutcome(sessionId, (next) => {
+      setScreenOutcome(next)
+      if (next) saveScreenOutcome(sessionId, next)
+      else removeScreenOutcome(sessionId)
+    })
+  }, [sessionId, conversations])
+  useEffect(() => {
+    if (!sessionId) return
+    void conversations.loadOutcome(sessionId)
+  }, [sessionId, conversations])
   const [previewMode, setPreviewMode] = useState<"closed" | "pane" | "overlay">(
     () =>
       searchParam(locationSearch, PARAM_PREVIEW) === "1"
@@ -5188,10 +5211,18 @@ export function Workspace({
         )
       : ""
   const screenLive = screen?.sessionId === sessionId
+  const lastHandoffOutcome = useMemo(
+    () =>
+      resolveScreenOutcome({
+        bubbles: shown,
+        index: lastHandoff,
+        lastHandoff,
+        stored: screenOutcome,
+      }),
+    [shown, lastHandoff, screenOutcome],
+  )
   // The agent still waits on a postponed share of this thread.
-  const screenWaiting =
-    screenOutcome?.kind === "later" &&
-    screenOutcome.stamp === lastHandoffStamp(shown)
+  const screenWaiting = lastHandoffOutcome === "later"
   const screenTitle =
     sessions.find((item) => item.id === sessionId)?.title || THREAD.untitled
   const screenApps = sessionId ? (
@@ -6025,6 +6056,7 @@ export function Workspace({
       if (type === "session.deleted" && eventTouchesSession(event, sessionId)) {
         deadThreadsRef.current.add(sessionId)
         writeDraft(localStorage, sessionId, "")
+        removeScreenOutcome(sessionId)
         void conversations.remove(sessionId)
         forgetManifest(sessionId)
         setReceipts((prev) => prev.filter((item) => item.sessionId !== sessionId))
@@ -6158,6 +6190,7 @@ export function Workspace({
               : ""
         if (id) {
           writeDraft(localStorage, id, "")
+          removeScreenOutcome(id)
           statusEventAtRef.current.set(id, Date.now())
           setSessionStatus((prev) => removeSessionStatus(prev, id))
         }
@@ -6663,7 +6696,8 @@ export function Workspace({
     }
   }, [tab, running, sessionId, desktopKey])
 
-  const needsScreen = shown.some((entry) => entry.message.handoff)
+  const needsScreen =
+    held || (lastHandoff >= 0 && lastHandoffOutcome === "none")
   // Panes themselves now follow the URL (thread picks strip their
   // params; traversals restore them) — only per-thread fetched data
   // resets when the thread changes.
@@ -6865,21 +6899,6 @@ export function Workspace({
 
   useEffect(() => {
     setHeld(false)
-    if (!sessionId) {
-      setScreenOutcome(null)
-    } else {
-      const stored = sessionStorage.getItem(`ob-screen-outcome:${sessionId}`)
-      const split = stored ? stored.indexOf("|") : -1
-      const kind = split > 0 ? stored?.slice(0, split) : ""
-      if (stored && (kind === "done" || kind === "later")) {
-        setScreenOutcome({ stamp: stored.slice(split + 1), kind })
-      } else {
-        // Legacy one-way dismiss key: it covered both Done and Close,
-        // and Done was the common path.
-        const legacy = sessionStorage.getItem(`ob-screen-dismiss:${sessionId}`)
-        setScreenOutcome(legacy ? { stamp: legacy, kind: "done" } : null)
-      }
-    }
     if (!running || !sessionId) return
     let cancelled = false
     void (async () => {
@@ -6927,19 +6946,36 @@ export function Workspace({
       setHeld(false)
       if (holdSession === sessionId) {
         const stamp = lastHandoffStamp(shown)
-        if (stamp) {
-          sessionStorage.setItem(
-            `ob-screen-outcome:${sessionId}`,
-            `later|${stamp}`,
-          )
-          setScreenOutcome({ stamp, kind: "later" })
+        const storedOutcome =
+          conversations.peekOutcome(sessionId) ?? readScreenOutcome(sessionId)
+        const currentOutcome = resolveScreenOutcome({
+          bubbles: shown,
+          index: lastHandoff,
+          lastHandoff,
+          stored: storedOutcome,
+        })
+        if (stamp && currentOutcome !== "done") {
+          const next = { stamp, kind: "later" as const }
+          saveScreenOutcome(sessionId, next)
+          setScreenOutcome(next)
+          void conversations.setOutcome(sessionId, next)
         }
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [tab, held, holdOrigin, sessionId, screen, shown, controlBusy])
+  }, [
+    tab,
+    held,
+    holdOrigin,
+    sessionId,
+    screen,
+    shown,
+    lastHandoff,
+    controlBusy,
+    conversations,
+  ])
 
   // An older-page prepend grows the log upward: shift the scroll by the
   // added height before paint so the reader stays on the same bubble.
@@ -7799,6 +7835,7 @@ export function Workspace({
       deadThreadsRef.current.add(target.id)
       setDeleteTarget(null)
       writeDraft(localStorage, target.id, "")
+      removeScreenOutcome(target.id)
       void conversations.remove(target.id)
       joinedStore.current.delete(target.id)
       seenThread(target.id)
@@ -7845,6 +7882,7 @@ export function Workspace({
         await api(`/api/opencode/session/${id}`, { method: "DELETE" })
         deadThreadsRef.current.add(id)
         writeDraft(localStorage, id, "")
+        removeScreenOutcome(id)
         void conversations.remove(id)
         joinedStore.current.delete(id)
         setReceipts((prev) => prev.filter((item) => item.sessionId !== id))
@@ -8083,14 +8121,15 @@ export function Workspace({
   function writeScreenOutcome(
     id: string,
     stamp: string,
-    kind: "done" | "later",
+    kind: ScreenOutcomeKind,
   ) {
-    sessionStorage.setItem(`ob-screen-outcome:${id}`, `${kind}|${stamp}`)
-    sessionStorage.removeItem(`ob-screen-dismiss:${id}`)
-    setScreenOutcome({ stamp, kind })
+    const next = { stamp, kind }
+    saveScreenOutcome(id, next)
+    setScreenOutcome(next)
+    void conversations.setOutcome(id, next)
   }
 
-  function stampScreenOutcome(kind: "done" | "later") {
+  function stampScreenOutcome(kind: ScreenOutcomeKind) {
     if (!sessionId) return
     const stamp = lastHandoffStamp(shown)
     if (!stamp) return
@@ -8099,8 +8138,8 @@ export function Workspace({
 
   function clearScreenOutcome() {
     if (sessionId) {
-      sessionStorage.removeItem(`ob-screen-outcome:${sessionId}`)
-      sessionStorage.removeItem(`ob-screen-dismiss:${sessionId}`)
+      removeScreenOutcome(sessionId)
+      void conversations.setOutcome(sessionId, null)
     }
     setScreenOutcome(null)
   }
@@ -8120,7 +8159,9 @@ export function Workspace({
       setScreen(next)
       setHoldOrigin(tab === "desktop" ? "desktop" : "chat")
       setHeld(true)
-      clearScreenOutcome()
+      if (tab !== "desktop" && screenOutcome?.kind === "later") {
+        clearScreenOutcome()
+      }
       await api(`/api/opencode/session/${sessionId}/abort`, {
         method: "POST",
       }).catch(() => {})
@@ -8136,6 +8177,7 @@ export function Workspace({
   async function releaseControl(notify = true) {
     if (!sessionId || controlBusy) return
     const stamp = lastHandoffStamp(shown)
+    const alreadyDone = lastHandoffOutcome === "done"
     setControlBusy(true)
     setError("")
     try {
@@ -8144,7 +8186,7 @@ export function Workspace({
         body: JSON.stringify({ sessionId }),
       })
       setHeld(false)
-      if (stamp) {
+      if (stamp && (notify || !alreadyDone)) {
         writeScreenOutcome(sessionId, stamp, notify ? "done" : "later")
       }
       if (notify) {
@@ -9587,7 +9629,7 @@ export function Workspace({
                                   speechLoading={speechLoadingKey}
                                   lastHandoff={lastHandoff}
                                   held={held}
-                                  screenOutcome={screenOutcome}
+                                  lastHandoffOutcome={lastHandoffOutcome}
                                   screenLive={screenLive}
                                   screenPath={screen?.path ?? ""}
                                   screenError={screenError}
