@@ -11,7 +11,7 @@ import { resolveQuota } from "./team"
 import { managedChat } from "./managed-ai"
 import { inferenceChat } from "./plugin-providers"
 import { pluginEmbedding } from "./plugin-embedding"
-import { pluginMedia } from "./plugin-media"
+import { pluginMedia, meshTasks } from "./plugin-media"
 import { readUsage, type TokenUsage, teeUsage } from "./usage"
 
 /** Sandbox broker token → the live sandbox row, or null. A sandbox token
@@ -104,6 +104,7 @@ export async function handleLlm(
   if (req.method !== "POST")
     return Response.json({ error: "not found" }, { status: 404 })
   if (!sandbox) {
+    if (url.pathname === "/llm/v1/meshy") return meshTasks(req, db, account)
     const media = /^\/llm\/v1\/plugin-media\/([^/]+)$/.exec(url.pathname)?.[1]
     if (media === "image" || media === "video" || media === "model3d")
       return pluginMedia(req, db, account, media)

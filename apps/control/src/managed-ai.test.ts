@@ -31,7 +31,7 @@ test("claim uses JSON and keeps the issued credential private through a catalog 
       return Response.json({key})
     }) as typeof fetch
     const response = await send("PUT", "claim")
-    expect(await response.json()).toEqual({team:false, editable:true, connected:true, unavailable:true, origin:"https://ai.m2-tech.cloud"})
+    expect(await response.json()).toEqual({team:false, editable:true, connected:true, suite:false, unavailable:true, origin:"https://ai.m2-tech.cloud"})
     expect(managedKey(db,user.id)).toBe(key)
   } finally {
     globalThis.fetch = original
@@ -52,7 +52,7 @@ test("managed provider is opt-in and team mode isolates the member's personal cr
   settings.set("managed_ai_team", "shared-fixture")
   const req = new Request("https://test/api/managed-ai")
   const status = await managedSettings(req, db, user)
-  expect(await status.json()).toEqual({ team: true, connected: true, editable: false, origin: "https://ai.m2-tech.cloud" })
+  expect(await status.json()).toEqual({ team: true, connected: true, suite: false, editable: false, origin: "https://ai.m2-tech.cloud" })
   const remove = () => new Request(req, { method: "DELETE", body: JSON.stringify({ team: true }) })
   expect((await managedSettings(remove(), db, user)).status).toBe(403)
   expect(managedKey(db, user.id)).toBe("shared-fixture")

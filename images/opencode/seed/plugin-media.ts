@@ -7,7 +7,7 @@ const formats = {
 }
 
 // Match controlBase's Docker service or local bridge, never an arbitrary provider URL.
-function controlOrigin(base: string) {
+export function controlOrigin(base: string) {
   const url = new URL(base)
   if (url.origin !== base || url.protocol !== "http:") return false
   if (url.hostname === "127.0.0.1") return true

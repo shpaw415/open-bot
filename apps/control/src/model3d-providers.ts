@@ -18,8 +18,8 @@ export const model3dProviders: readonly Model3dProviderSpec[] = [
     label: "Meshy AI",
     vaultSlug: "meshy",
     fields: [apiKeyField("API key", "Meshy API key")],
-    models: modelOptions(["meshy-5", "meshy-4", "latest"]),
-    defaultModel: "meshy-5",
+    models: modelOptions(["meshy-7.5", "latest", "meshy-7.1", "meshy-t3-preview", "meshy-t2.5", "meshy-t2", "meshy-6-lite", "meshy-6"]),
+    defaultModel: "meshy-7.5",
     allowCustomModel: true,
   },
   {

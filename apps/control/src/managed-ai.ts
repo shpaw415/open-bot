@@ -76,6 +76,7 @@ async function capabilities(key: string) {
   return {
     plan: data.plan,
     credits: data.credits,
+    meshy: Array.isArray(data.meshy) ? data.meshy.filter(v => typeof v === "string") : [],
     features: Object.keys(data).filter(k => data[k] === true),
     chat: data.chat.filter(m => /^[a-z0-9][a-z0-9.-]{0,99}$/.test(m.id)).map((m) => ({ id: m.id, model: m.model })),
   }
@@ -124,11 +125,11 @@ export function managedCatalog(ids: string[]) {
   }
 }
 
-export function managedRequest(key: string, uid: string, path: string, body: unknown, signal: AbortSignal) {
+export function managedRequest(key: string, uid: string, path: string, body: unknown, signal: AbortSignal, requestId: string = crypto.randomUUID()) {
   return fetch(managedOrigin() + "/v1/" + path, {
     method: "POST", redirect: "error", signal,
     headers: { authorization: "Bearer " + key, "content-type": "application/json",
-      "x-open-bot-member": uid, "idempotency-key": crypto.randomUUID() },
+      "x-open-bot-member": uid, "idempotency-key": requestId },
     body: JSON.stringify(body),
   })
 }

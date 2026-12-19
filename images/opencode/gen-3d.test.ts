@@ -180,3 +180,87 @@ test("the tripo bridge requires credentials and the tripo provider", async () =>
   expect(noArgs.code).toBe(1)
   expect(noArgs.stderr).toContain("usage: gen-3d tripo")
 })
+
+test("Meshy CLI quotes without billing, creates once, and resumes owned assets", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gen-3d-mesh-"))
+  const id = crypto.randomUUID()
+  const input = join(home, "test.png")
+  writeFileSync(input, "image")
+  const calls: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      if (new URL(req.url).pathname !== "/llm/v1/meshy" || req.headers.get("authorization") !== "Bearer desktop")
+        return new Response(null, { status: 401 })
+      const body = await req.json()
+      calls.push(body.action)
+      if (body.action === "get") return Response.json({ id, status: "SUCCEEDED",
+        output: { model_urls: { glb: "https://example.com/private?secret=1" } } })
+      if (body.input.image_url !== "data:image/png;base64,aW1hZ2U=") return new Response(null, { status: 400 })
+      if (body.action === "quote") return Response.json({ maxCredits: 150 })
+      if (body.maxCredits !== 150 || req.headers.get("idempotency-key") !== "stable-id")
+        return new Response(null, { status: 409 })
+      return Response.json({ id, status: "PENDING" })
+    },
+  })
+  const exec = async (...args: string[]) => {
+    const proc = Bun.spawn(["bun", script, "meshy", ...args], {
+      env: { ...process.env, HOME: home, OPEN_BOT_CONTROL_URL: server.url.origin,
+        OPEN_BOT_LLM_TOKEN: "desktop", OPEN_BOT_LLM_URL: server.url.origin + "/llm/v1" },
+      stdout: "pipe", stderr: "pipe",
+    })
+    return { out: await new Response(proc.stdout).text(), err: await new Response(proc.stderr).text(), code: await proc.exited }
+  }
+  try {
+    const args = ["image-to-3d", "--input", JSON.stringify({ image_url: "@" + input })]
+    expect((await exec("--help")).out).toContain("retexture")
+    expect((await exec("delete", id)).code).toBe(1)
+    expect((await exec("../balance")).code).toBe(1)
+    expect((await exec(...args)).out).toContain("150")
+    expect((await exec(...args, "--max-credits", "150", "--request-id", "stable-id")).out).toContain(id)
+    const status = await exec("resume", id)
+    expect(status.out).toContain("SUCCEEDED")
+    expect(status.out).not.toContain("secret")
+    expect((await exec("download", id, "-o", join(home, "mesh.glb"))).err).toContain("Unexpected asset host")
+    expect(calls).toEqual(["quote", "create", "get", "get"])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("direct Meshy uses only the personal key and downloads a self-contained GLB without credentials", async () => {
+  const original = globalThis.fetch
+  const home = mkdtempSync(join(tmpdir(), "gen-3d-mesh-local-"))
+  const outfile = join(home, "owl.glb")
+  const id = crypto.randomUUID()
+  const asset = "https://assets.meshy.ai/mesh.glb"
+  const bytes = Buffer.alloc(48, 32)
+  bytes.write("glTF")
+  bytes.writeUInt32LE(2, 4)
+  bytes.writeUInt32LE(48, 8)
+  bytes.writeUInt32LE(28, 12)
+  bytes.write('JSON{"asset":{"version":"2.0"}}', 16)
+  const calls: string[] = []
+  globalThis.fetch = (async (url, init) => {
+    const auth = new Headers(init?.headers).get("authorization")
+    calls.push(String(url))
+    if (String(url) === asset) {
+      expect(auth).toBeNull()
+      return new Response(bytes)
+    }
+    expect(auth).toBe("Bearer native")
+    if (init?.method === "POST") {
+      expect(JSON.parse(String(init.body)).texture_model).toBe("meshy-7")
+      return Response.json({ id, status: "PENDING" })
+    }
+    return Response.json({ id, status: "SUCCEEDED", output: { model_urls: { glb: asset } } })
+  }) as typeof fetch
+  try {
+    const { meshCommand } = await import("./seed/meshy")
+    await meshCommand(["text-to-3d", "--direct", "--input", '{"prompt":"owl"}', "-o", outfile], "native")
+    expect(calls).toEqual(["https://api.meshy.ai/openapi/v2/text-to-3d", "https://api.meshy.ai/openapi/v2/tasks/" + id, asset])
+    expect(readFileSync(outfile)).toEqual(bytes)
+  } finally {
+    globalThis.fetch = original
+  }
+})
