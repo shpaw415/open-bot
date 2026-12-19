@@ -105,7 +105,6 @@ function GuidedPair({ fr, team, complete }: { fr: boolean; team: boolean; comple
     <Button variant="outlined" disabled={phase === "opening"} onClick={() => start("setup-subscription")}>{fr ? "Abonnement · crédits mensuels" : "Subscription · monthly credits"} ↗</Button>
     <Button variant="outlined" disabled={phase === "opening"} onClick={() => start("setup-payg")}>{fr ? "À la carte · crédits sans expiration" : "Pay as you go · credits never expire"} ↗</Button>
     <Button disabled={phase === "opening"} onClick={() => start("existing")}>{fr ? "J’ai déjà des crédits" : "I already have credits"} ↗</Button>
-    <small>{fr ? "Paiements de test uniquement. Accès au clavardage limité." : "Test payments only. Chat access is restricted."}</small>
   </>
 }
 
@@ -138,7 +137,7 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
   }
   useEffect(() => { void update("GET") }, [])
   return <Paper variant="outlined" sx={{ display: "grid", gap: 1.5, p: 2 }}>
-    <strong>Open-bot AI · M2TechSolutions · {fr ? "Préproduction" : "Staging"}</strong>
+    <strong>Open-bot AI · M2TechSolutions</strong>
     {state && onAuto && state.editable && !state.connected ? <GuidedPair fr={fr} team={state.team} complete={status => {
       setState(status)
       if (status.chat?.length && Number(status.credits) > 0) onAuto()
@@ -161,7 +160,7 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
             <span>{fr ? "Vérifie le code dans le portail, autorise, puis reviens ici dans les cinq minutes." : "Match the code in the portal, authorize, then return here within five minutes."}</span>
             <Button disabled={busy} onClick={() => update("PUT","claim")}>{fr ? "Terminer la connexion" : "Finish connecting"}</Button>
             <Button disabled={busy} onClick={() => update("POST","pair")}>{fr ? "Nouveau code" : "New code"}</Button></> :
-            <Button disabled={busy} onClick={() => update("POST","pair")}>{fr ? "Connexion avec OpenAuthster" : "Connect with OpenAuthster"}</Button>}
+            <Button disabled={busy} onClick={() => update("POST","pair")}>{fr ? "Connexion avec Open-bot AI" : "Connect with Open-bot AI"}</Button>}
           {!pair && <details><summary>{fr ? "Utiliser une clé API" : "Use an API key"}</summary>
           <TextField type="password" label={fr ? "Clé API Open-bot AI" : "Open-bot AI API key"} value={key} onChange={e => setKey((e.target as HTMLInputElement).value)} />
           <div><Button variant="contained" disabled={busy || !key.trim()} onClick={() => update("PUT")}>{fr ? "Connecter" : "Connect"}</Button></div>
