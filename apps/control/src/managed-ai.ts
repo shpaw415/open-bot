@@ -82,6 +82,58 @@ async function capabilities(key: string) {
   }
 }
 
+// Chat provider choice stored on the Open-bot AI account (portal → Providers).
+export const managedProviders = ["all", "workers-ai", "openai", "openrouter"] as const
+export type ManagedProvider = (typeof managedProviders)[number]
+export type ManagedProviderInfo = { id: Exclude<ManagedProvider, "all">; plus: boolean; available: boolean; models: string[] }
+const validProvider = (v: unknown): v is ManagedProvider => managedProviders.includes(v as ManagedProvider)
+const modelId = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9][a-z0-9.-]{0,99}$/.test(v)
+
+function providerPayload(data: unknown): { provider?: ManagedProvider; providers?: ManagedProviderInfo[] } {
+  if (!data || typeof data !== "object") return {}
+  const { provider, providers } = data as Record<string, unknown>
+  if (!validProvider(provider) || !Array.isArray(providers)) return {}
+  return {
+    provider,
+    providers: providers.slice(0, 8).flatMap((p): ManagedProviderInfo[] => {
+      const { id, plus, available, models } = (p ?? {}) as Record<string, unknown>
+      if (!validProvider(id) || id === "all" || typeof plus !== "boolean" || typeof available !== "boolean" || !Array.isArray(models)) return []
+      return [{ id, plus, available, models: models.filter(modelId).slice(0, 100) }]
+    }),
+  }
+}
+
+// Older portals have no /v1/provider: the picker just stays hidden.
+async function providerState(key: string) {
+  try {
+    const response = await fetch(`${managedOrigin()}/v1/provider`, {
+      headers: { authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(5000),
+    })
+    return response.ok ? providerPayload(await response.json()) : {}
+  } catch {
+    return {}
+  }
+}
+
+// Dashboard view: catalog first; provider details only when the account answered.
+async function accountStatus(key: string) {
+  const data = await capabilities(key).catch(() => null)
+  if (!data) return { unavailable: true }
+  return { ...data, ...(await providerState(key)) }
+}
+
+async function chooseProvider(key: string, provider: ManagedProvider) {
+  const response = await fetch(`${managedOrigin()}/v1/provider`, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: JSON.stringify({ provider }),
+  }).catch(() => null)
+  if (response?.ok) return null
+  if (response?.status === 403) return Response.json({ error: "plus_required" }, { status: 403 })
+  if (response?.status === 400) return Response.json({ error: "invalid_provider" }, { status: 400 })
+  return Response.json({ error: "connection_failed" }, { status: 502 })
+}
+
 export async function managedVoiceOffer(db: Db, id: string): Promise<ManagedVoiceResult> {
   const key = managedKey(db, id)
   if (!key) return { ok: false, reason: "not_connected" }
@@ -146,10 +198,7 @@ export async function managedSettings(
   const state = { suite: !!suiteKey(db,user.id), team, editable, origin, connected: !!key }
   if (req.method === "GET") {
     if (!key || !editable) return Response.json(state)
-    return Response.json({
-      ...state,
-      ...(await capabilities(key).catch(() => ({ unavailable: true }))),
-    })
+    return Response.json({ ...state, ...(await accountStatus(key)) })
   }
   if (!editable) return Response.json({ error: "team_locked" }, { status: 403 })
   const body = (await req.json().catch(() => null)) as {
@@ -158,15 +207,23 @@ export async function managedSettings(
     suite?: unknown
     action?: unknown
     code?: unknown
+    provider?: unknown
   } | null
   if (body?.team !== team)
     return Response.json({ error: "mode_changed" }, { status: 409 })
   if (req.method === "PUT" && key && body.action === "refresh") {
-    return Response.json({ ...state, ...(await capabilities(key).catch(() => ({ unavailable: true }))) })
+    return Response.json({ ...state, ...(await accountStatus(key)) })
+  }
+  if (req.method === "PUT" && key && body.action === "provider") {
+    if (!validProvider(body.provider)) return Response.json({ error: "invalid_provider" }, { status: 400 })
+    const refused = await chooseProvider(key, body.provider)
+    if (refused) return refused
+    // A successful PUT makes server.ts re-sync the OpenCode catalog with the new model list.
+    return Response.json({ ...state, ...(await accountStatus(key)) })
   }
   if (req.method === "PUT" && key && body.action === "services" && typeof body.suite === "boolean") {
     db.setSetting(slot + ":suite", body.suite ? "1" : "")
-    return Response.json({ ...state, suite: body.suite, ...(await capabilities(key).catch(() => ({ unavailable: true }))) })
+    return Response.json({ ...state, suite: body.suite, ...(await accountStatus(key)) })
   }
   const pairId = `${slot}:${user.id}`
   if (req.method === "POST" && body.action === "pair" && !key) {
@@ -208,7 +265,7 @@ export async function managedSettings(
     state.suite = body.suite === true
     db.setSetting(slot + ":suite", state.suite ? "1" : "")
     pairs.delete(pairId)
-    const data = await capabilities(issued).catch(() => ({ unavailable: true }))
+    const data = await accountStatus(issued)
     if (setting(db, user.id) !== slot || db.getSetting(slot) !== issued)
       return Response.json({ error: "settings_changed" }, { status: 409 })
     return Response.json({ ...state, ...data, connected: true })
@@ -237,7 +294,7 @@ export async function managedSettings(
   state.suite = body.suite === true
   db.setSetting(slot + ":suite", state.suite ? "1" : "")
   pairs.delete(pairId)
-  return Response.json({ ...state, ...data, connected: true })
+  return Response.json({ ...state, ...data, ...(await providerState(body.key)), connected: true })
 }
 
 export async function managedModels(db: Db, id: string) {

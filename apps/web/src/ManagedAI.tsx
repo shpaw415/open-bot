@@ -16,6 +16,37 @@ type Status = {
   plan?: string
   chat?: { id: string }[]
   unavailable?: boolean
+  provider?: Provider
+  providers?: { id: Exclude<Provider, "all">; plus: boolean; available: boolean; models: string[] }[]
+}
+
+type Provider = "all" | "workers-ai" | "openai" | "openrouter"
+
+function ProviderPicker({ fr, state, busy, choose }: { fr: boolean; state: Status; busy: boolean; choose: (provider: Provider) => void }) {
+  const providers = state.providers ?? []
+  const names: Record<Provider, string> = {
+    all: fr ? "Tous les fournisseurs" : "All providers",
+    "workers-ai": "Cloudflare Workers AI",
+    openai: "OpenAI",
+    openrouter: "OpenRouter",
+  }
+  const current = providers.find(p => p.id === state.provider)
+  return <fieldset disabled={busy} style={{ display: "grid", gap: 6, border: 0, padding: 0, margin: 0 }}>
+    <legend style={{ fontWeight: 600, marginBottom: 4 }}>{fr ? "Fournisseur de modèles" : "Model provider"}</legend>
+    {(["all", ...providers.map(p => p.id)] as Provider[]).map(id => {
+      const info = providers.find(p => p.id === id)
+      const locked = !!info && !info.available && id !== state.provider
+      const count = info ? info.models.length : state.chat?.length ?? 0
+      return <label key={id} style={{ display: "flex", gap: 8, alignItems: "center", opacity: locked ? 0.6 : 1 }}>
+        <input type="radio" name="managed-provider" value={id} checked={state.provider === id} disabled={locked}
+          onChange={() => choose(id)} />
+        <span>{names[id]} · {count} {fr ? (count === 1 ? "modèle" : "modèles") : (count === 1 ? "model" : "models")}
+          {info?.plus && !info.available ? ` · ${fr ? "Plus requis" : "Plus required"}` : ""}</span>
+      </label>
+    })}
+    <small>{current && !current.available ? (fr ? "Ce fournisseur nécessite un forfait Plus. Choisissez-en un autre ou passez au forfait Plus." : "This provider needs a Plus plan. Pick another one or upgrade to Plus.") :
+      (fr ? "Limite les modèles proposés dans le clavardage. Auto utilise toujours les modèles standards Workers AI." : "Limits the models offered in chat. Auto always uses standard Workers AI models.")}</small>
+  </fieldset>
 }
 
 type Plan = "setup-payg" | "setup-subscription" | "existing"
@@ -118,16 +149,22 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pair, setPair] = useState<{url:string;code:string}>()
-  async function update(method: string,action?:string) {
+  const [refusal, setRefusal] = useState("")
+  async function update(method: string,action?:string,extra?:Record<string, unknown>) {
     setBusy(true)
     setFailed(false)
+    setRefusal("")
     try {
       const response = await fetch("/api/managed-ai", {
         method,
         headers: { "content-type": "application/json" },
-        body: method === "GET" ? undefined : JSON.stringify({ action, suite: action === "services" ? !state?.suite : suite, team: state?.team, key: method === "PUT" && !action ? key.trim() : undefined }),
+        body: method === "GET" ? undefined : JSON.stringify({ action, suite: action === "services" ? !state?.suite : suite, team: state?.team, key: method === "PUT" && !action ? key.trim() : undefined, ...extra }),
       })
-      if (!response.ok) throw Error()
+      if (!response.ok) {
+        const { error } = await response.json().catch(() => ({ error: "" }))
+        if (error === "plus_required") return setRefusal(fr ? "Ce fournisseur nécessite un forfait Plus actif." : "This provider requires an active Plus plan.")
+        throw Error()
+      }
       if(action==="pair")return setPair(await response.json())
       setPair(undefined)
       setState(await response.json())
@@ -182,7 +219,10 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
             <Button variant="contained" disabled={busy} onClick={onAuto}>{fr ? "Utiliser Open-bot AI · Auto" : "Use Open-bot AI · Auto"}</Button> :
             <span role="status">{!state.chat?.length ? (fr ? "Aucun modèle disponible pour ce compte." : "No chat models available for this account.") : (fr ? "Solde insuffisant. Ajoute des crédits, puis actualise." : "Add credits, then refresh your balance.")}</span>)}
           <div><Button disabled={busy} onClick={() => update("PUT","refresh")}>{fr ? "Actualiser" : "Refresh"}</Button>
-          <Button disabled={busy} onClick={() => update("DELETE")}>{fr ? "Déconnecter" : "Disconnect"}</Button></div></> : <>
+          <Button disabled={busy} onClick={() => update("DELETE")}>{fr ? "Déconnecter" : "Disconnect"}</Button></div>
+          {!state.unavailable && !!state.providers?.length && state.provider && <ProviderPicker fr={fr} state={state} busy={busy}
+            choose={provider => update("PUT", "provider", { provider })} />}
+          {refusal && <span role="alert">{refusal}</span>}</> : <>
           {pair ? <><a href={pair.url} target="_blank" rel="noreferrer">{fr ? "Autoriser cette installation" : "Authorize this installation"} · {pair.code}</a>
             <span>{fr ? "Vérifie le code dans le portail, autorise, puis reviens ici dans les cinq minutes." : "Match the code in the portal, authorize, then return here within five minutes."}</span>
             <Button disabled={busy} onClick={() => update("PUT","claim")}>{fr ? "Terminer la connexion" : "Finish connecting"}</Button>

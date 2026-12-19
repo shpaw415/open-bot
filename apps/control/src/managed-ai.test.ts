@@ -61,3 +61,78 @@ test("managed provider is opt-in and team mode isolates the member's personal cr
   settings.delete("team_config")
   expect(managedKey(db, user.id)).toBe("personal-fixture")
 })
+
+test("dashboard reads and switches the Open-bot AI chat provider with the stored key", async () => {
+  const key = `obai_${"p".repeat(43)}`
+  const settings = new Map<string, string>([["managed_ai:owner", key]])
+  const db = {
+    getSetting: (k: string) => settings.get(k) ?? null,
+    setSetting: (k: string, v: string) => settings.set(k, v),
+  } as unknown as Db
+  const user = { id: "owner", role: "admin" }
+  const send = (method: string, body?: unknown) => managedSettings(new Request("https://test/api/managed-ai", {
+    method, body: body === undefined ? undefined : JSON.stringify(body),
+  }), db, user)
+  let plan = "basic", provider = "all"
+  const posts: unknown[] = []
+  const providers = () => [
+    { id: "workers-ai", plus: false, available: true, models: ["inkling", "mistral"] },
+    { id: "openai", plus: true, available: plan === "plus", models: ["gpt-5", "BAD ID"] },
+    { id: "bogus", plus: false, available: true, models: [] },
+  ]
+  const original = globalThis.fetch
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init)
+      expect(req.headers.get("authorization")).toBe(`Bearer ${key}`)
+      if (req.url.endsWith("/v1/capabilities"))
+        return Response.json({ plan, credits: 5, chat: provider === "openai" ? [{ id: "gpt-5", model: "gpt-5" }] : [{ id: "inkling", model: "x" }] })
+      expect(req.url).toBe("https://ai.m2-tech.cloud/v1/provider")
+      if (req.method === "POST") {
+        const body = await req.json()
+        posts.push(body)
+        if (body.provider === "openai" && plan !== "plus") return Response.json({ code: "plus_required" }, { status: 403 })
+        provider = body.provider
+      }
+      return Response.json({ provider, providers: providers(), chat: [] })
+    }) as typeof fetch
+
+    const initial = await (await send("GET")).json()
+    expect(initial.provider).toBe("all")
+    expect(initial.providers).toEqual([
+      { id: "workers-ai", plus: false, available: true, models: ["inkling", "mistral"] },
+      { id: "openai", plus: true, available: false, models: ["gpt-5"] },
+    ])
+
+    expect((await send("PUT", { team: false, action: "provider", provider: "anthropic" })).status).toBe(400)
+    const denied = await send("PUT", { team: false, action: "provider", provider: "openai" })
+    expect(denied.status).toBe(403)
+    expect(await denied.json()).toEqual({ error: "plus_required" })
+
+    plan = "plus"
+    const switched = await send("PUT", { team: false, action: "provider", provider: "openai" })
+    expect(switched.status).toBe(200)
+    expect(await switched.json()).toMatchObject({ connected: true, provider: "openai", chat: [{ id: "gpt-5" }] })
+    expect(posts).toEqual([{ provider: "openai" }, { provider: "openai" }])
+    expect(await managedModels(db, user.id)).toEqual(["obai-auto", "obai-gpt-5"])
+
+    // A portal without /v1/provider keeps the dashboard working and hides the picker.
+    globalThis.fetch = (async (input: RequestInfo | URL) =>
+      String(input).endsWith("/v1/capabilities") ? Response.json({ plan, credits: 5, chat: [] }) : new Response(null, { status: 404 })) as typeof fetch
+    const legacy = await (await send("GET")).json()
+    expect(legacy.provider).toBeUndefined()
+    expect(legacy.connected).toBe(true)
+    expect((await send("PUT", { team: false, action: "provider", provider: "all" })).status).toBe(502)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("team members cannot switch the shared provider", async () => {
+  const settings = new Map<string, string>([["team_config", JSON.stringify({ mode: "team" })], ["managed_ai_team", "shared"]])
+  const db = { getSetting: (k: string) => settings.get(k) ?? null, setSetting: () => {} } as unknown as Db
+  const response = await managedSettings(new Request("https://test/api/managed-ai", {
+    method: "PUT", body: JSON.stringify({ team: true, action: "provider", provider: "all" }),
+  }), db, { id: "member", role: "user" })
+  expect(response.status).toBe(403)
+})
