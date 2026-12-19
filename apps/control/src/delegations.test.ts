@@ -1,32 +1,20 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import type { Db, ThreadQueueItem } from "@open-bot/db"
 
-let phase = "running"
+import * as docker from "./docker"
 
-mock.module("./docker", () => ({
-  // bun applies mock.module process-wide, so a sibling test file that imports
-  // docker through another module (councils → desktopDeathInfo) resolves this
-  // registration when both files share one run — keep the shape a superset.
-  desktopDeathInfo: async () => null,
-  desktopExec: () => {
-    throw new Error("not mocked")
-  },
-  desktopPhase: async () => phase,
-  endpoint: async () => "http://opencode:4096",
-  isRunning: () => false,
-  opencodeExec: () => {
-    throw new Error("not mocked")
-  },
-  opencodeScript: () => {
-    throw new Error("not mocked")
-  },
-  restartOpencode: async () => {
-    throw new Error("not mocked")
-  },
-  startDesktop: async () => {
-    throw new Error("not mocked")
-  },
-}))
+let phase: "running" | "sleeping" = "running"
+
+// A process-wide Docker replacement also changes the imports of unrelated
+// council tests. Scope just the three desktop probes to each test.
+function mockDesktop() {
+  return [
+    spyOn(docker, "desktopDeathInfo").mockResolvedValue(null),
+    spyOn(docker, "desktopPhase").mockImplementation(async () => phase),
+    spyOn(docker, "endpoint").mockResolvedValue("http://opencode:4096"),
+  ]
+}
+let desktopSpies: ReturnType<typeof mockDesktop>
 
 const {
   DEFERRED_POST_MARGIN_MS,
@@ -214,6 +202,7 @@ let sessions: { id?: unknown; title?: unknown }[]
 let messages: Record<string, unknown[]>
 
 beforeEach(() => {
+  desktopSpies = mockDesktop()
   installFetch()
   statusMap = {}
   prompts = []
@@ -222,6 +211,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const spy of desktopSpies) spy.mockRestore()
   globalThis.fetch = originalFetch
   phase = "running"
 })
@@ -625,6 +615,9 @@ describe("dispatchDelegationWakes", () => {
     expect(store.queue.map((item) => item.sessionId)).toEqual(["author"])
     expect(store.watches[0].wokenAt).toBeNull()
 
+    expect(store.queue[0]?.text).toContain("preliminary inspection")
+    expect(store.queue[0]?.text).toContain("one targeted --resume")
+    expect(store.queue[0]?.text).toContain("ob-plugin validate DIR")
     store.watches.pop() // closing the review removes its reviewer watch
     await idle("author")
     for (const type of [
