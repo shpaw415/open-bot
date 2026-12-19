@@ -4,8 +4,11 @@ import {
   createdAfter,
   epochMillis,
   identityOf,
+  runningContainerOf,
   sameImage,
   sha256,
+  sidecarVerdict,
+  unchangedSinceStart,
   upToDate,
 } from "./image-identity"
 
@@ -111,5 +114,74 @@ describe("image identity", () => {
     expect(sha256("")).toBe(
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     )
+  })
+
+  test("a sidecar is absent only on docker's own no-such-container", () => {
+    expect(sidecarVerdict({ code: 0, stdout: "true\n" })).toBe("running")
+    // The static CLI in the control image and the host CLI spell it differently.
+    expect(
+      sidecarVerdict({
+        code: 1,
+        stdout: "",
+        stderr: "Error: No such object: ob-vk-x\n",
+      }),
+    ).toBe("absent")
+    expect(
+      sidecarVerdict({
+        code: 1,
+        stdout: "",
+        stderr: "error: no such container: ob-vk-x\n",
+      }),
+    ).toBe("absent")
+    expect(sidecarVerdict({ code: 0, stdout: "false\n" })).toBe("unknown")
+    expect(sidecarVerdict({ code: 1, stdout: "", stderr: "" })).toBe("unknown")
+    expect(
+      sidecarVerdict({
+        code: 1,
+        stdout: "",
+        stderr: "Cannot connect to the Docker daemon\n",
+      }),
+    ).toBe("unknown")
+    // A timeout gives no exit code at all.
+    expect(sidecarVerdict({ code: 1, stdout: "" })).toBe("unknown")
+  })
+
+  test("a running container is read from its inspect record", () => {
+    const identity = (ref: string) => ({ id: ref, layers: ["l1"], config: {} })
+    const record = {
+      State: { Running: true },
+      Image: "sha256:abc",
+      Created: "2026-12-19T02:05:50.123456789Z",
+    }
+    expect(runningContainerOf(record, identity)).toEqual({
+      image: { id: "sha256:abc", layers: ["l1"], config: {} },
+      created: "2026-12-19T02:05:50.123456789Z",
+    })
+    expect(
+      runningContainerOf({ ...record, State: { Running: false } }, identity),
+    ).toBeNull()
+    expect(runningContainerOf({ ...record, Image: 7 }, identity)).toBeNull()
+    expect(runningContainerOf({ ...record, Created: "" }, identity)).toBeNull()
+    expect(runningContainerOf(null, identity)).toBeNull()
+    expect(
+      runningContainerOf({ ...record, Image: "sha256:gone" }, () => null),
+    ).toEqual({ image: null, created: record.Created })
+  })
+
+  test("unchanged since start needs every time, and is false after one write", () => {
+    const start = Date.parse("2026-12-19T02:00:00Z")
+    expect(
+      unchangedSinceStart({ modified: [start - 1, start], startedAt: start }),
+    ).toBe(true)
+    expect(
+      unchangedSinceStart({ modified: [start + 1], startedAt: start }),
+    ).toBe(false)
+    expect(
+      unchangedSinceStart({ modified: [null], startedAt: start }),
+    ).toBeNull()
+    expect(
+      unchangedSinceStart({ modified: [start], startedAt: null }),
+    ).toBeNull()
+    expect(unchangedSinceStart({ modified: [], startedAt: start })).toBe(true)
   })
 })

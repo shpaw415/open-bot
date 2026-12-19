@@ -3,9 +3,11 @@ import { spawn } from "node:child_process"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import {
+  epochMillis,
   imageIdentity,
   sameImage,
   sha256,
+  unchangedSinceStart,
 } from "../apps/control/src/image-identity.ts"
 import {
   dashboardUrl,
@@ -136,7 +138,12 @@ export function parseComposeImages(stdout: string | null): string | null {
   return lines.length === 1 ? lines[0] : null
 }
 
-export type MountedFile = { source: string; target: string }
+export type MountedFile = {
+  source: string
+  target: string
+  // The host file's last write, in epoch milliseconds.
+  modified: number | null
+}
 
 // The regular files the service bind-mounts (from `docker compose config
 // --format json`), by their host path and their path in the container.
@@ -163,7 +170,9 @@ export function bindMountedFiles(
       if (type !== "bind" || typeof source !== "string") continue
       if (typeof target !== "string") continue
       try {
-        if (statSync(source).isFile()) files.push({ source, target })
+        const stat = statSync(source)
+        if (stat.isFile())
+          files.push({ source, target, modified: stat.mtimeMs })
       } catch {
         // Not there on the host: a recreate is what would create it.
       }
@@ -201,7 +210,11 @@ export function deriveControlState(input: {
   if (input.container === null) return state
   try {
     const record = JSON.parse(input.container) as {
-      State?: { Running?: unknown; Health?: { Status?: unknown } }
+      State?: {
+        Running?: unknown
+        Health?: { Status?: unknown }
+        StartedAt?: unknown
+      }
       Image?: unknown
       Config?: { Labels?: Record<string, string | undefined> }
     }
@@ -219,14 +232,30 @@ export function deriveControlState(input: {
     if (input.hashes !== null)
       state.configHash = parseComposeHash(input.hashes, SERVICE)
     if (input.mounted !== null) {
-      state.configCurrent =
-        input.digests.length === input.mounted.length &&
-        input.digests.every(
-          (pair) =>
-            pair.running !== null &&
-            pair.host !== null &&
-            pair.running === pair.host,
-        )
+      // Equal digests cover a file replaced on the host (the mount keeps the
+      // old inode). A file written in place shows the same bytes in the
+      // container while the process still holds what it imported at boot, so
+      // each must also be untouched since the container started.
+      const startedAt =
+        typeof record.State?.StartedAt === "string"
+          ? epochMillis(record.State.StartedAt)
+          : null
+      const pairs = input.digests
+      if (pairs.length !== input.mounted.length) state.configCurrent = false
+      else if (
+        pairs.some((pair) => pair.running === null || pair.host === null)
+      )
+        state.configCurrent = null
+      else if (pairs.some((pair) => pair.running !== pair.host))
+        state.configCurrent = false
+      else
+        state.configCurrent =
+          input.mounted.length === 0
+            ? true
+            : unchangedSinceStart({
+                modified: input.mounted.map((file) => file.modified),
+                startedAt,
+              })
     }
   } catch {
     // Unreadable is unknown, and unknown recreates.

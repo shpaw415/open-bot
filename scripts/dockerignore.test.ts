@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 const patterns = readFileSync(join(import.meta.dir, "../.dockerignore"), "utf8")
@@ -60,11 +60,17 @@ describe(".dockerignore", () => {
   test("no tracked file is left out of the build context", () => {
     // git reads the same pattern shapes. Anything it lists here is a file the
     // repository ships that no image can copy any more.
+    const root = join(import.meta.dir, "..")
     const listed = Bun.spawnSync(
       ["git", "ls-files", "-ci", "--exclude-from=.dockerignore"],
-      { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" },
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
     )
-    if (listed.exitCode !== 0) return
+    // Outside a checkout there is nothing to cross-check; inside one the
+    // command must answer, or the test would pass without checking.
+    if (listed.exitCode !== 0) {
+      expect(existsSync(join(root, ".git"))).toBe(false)
+      return
+    }
     expect(listed.stdout.toString().trim()).toBe("")
   })
 })

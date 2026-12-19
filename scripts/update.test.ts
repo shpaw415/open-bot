@@ -171,7 +171,10 @@ describe("bind-mounted files and digests", () => {
     })
     const mounted = bindMountedFiles(config)
     listener.close()
-    expect(mounted).toEqual([{ source: file, target: "/app/config/ai.ts" }])
+    expect(mounted?.map(({ source, target }) => ({ source, target }))).toEqual([
+      { source: file, target: "/app/config/ai.ts" },
+    ])
+    expect(mounted?.[0]?.modified).toBeGreaterThan(0)
   })
 
   test("the docker socket mount is never a file to read", () => {
@@ -207,9 +210,14 @@ describe("bind-mounted files and digests", () => {
 
 describe("control state from docker's answers", () => {
   const digest = "a".repeat(64)
-  const container = (state: object, extra: object = {}) =>
+  const started = "2026-12-19T02:00:00.500Z"
+  const container = (
+    state: object,
+    extra: object = {},
+    startedAt: string | null = started,
+  ) =>
     JSON.stringify({
-      State: state,
+      State: startedAt === null ? state : { StartedAt: startedAt, ...state },
       Image: "sha256:running",
       Config: { Labels: { "com.docker.compose.config-hash": "abc123" } },
       ...extra,
@@ -219,7 +227,13 @@ describe("control state from docker's answers", () => {
     container: container({ Running: true }),
     images: "deploy-open-bot\n",
     hashes: "open-bot abc123\n",
-    mounted: [{ source: "/host/config/ai.ts", target: "/app/config/ai.ts" }],
+    mounted: [
+      {
+        source: "/host/config/ai.ts",
+        target: "/app/config/ai.ts",
+        modified: 5,
+      },
+    ],
     digests: [{ running: digest, host: digest }],
     identity,
   }
@@ -281,7 +295,7 @@ describe("control state from docker's answers", () => {
         ...answers,
         digests: [{ running: null, host: digest }],
       }).configCurrent,
-    ).toBe(false)
+    ).toBeNull()
     expect(
       deriveControlState({
         ...answers,
@@ -298,6 +312,48 @@ describe("control state from docker's answers", () => {
     expect(
       deriveControlState({ ...answers, mounted: null, digests: [] })
         .configCurrent,
+    ).toBeNull()
+  })
+
+  test("a file written in place since the container started recreates", () => {
+    // Same bytes in the container and on the host (the mount is the same
+    // inode), but the running process imported the file before that write.
+    const edited = container({
+      Running: true,
+      StartedAt: "2026-12-19T02:00:00.500Z",
+    })
+    const mounted = [
+      {
+        source: "/host/config/ai.ts",
+        target: "/app/config/ai.ts",
+        modified: Date.parse("2026-12-19T02:00:00Z"),
+      },
+    ]
+    expect(
+      deriveControlState({ ...answers, container: edited, mounted })
+        .configCurrent,
+    ).toBe(true)
+    expect(
+      deriveControlState({
+        ...answers,
+        container: edited,
+        mounted: [
+          { ...mounted[0], modified: Date.parse("2026-12-19T02:00:01Z") },
+        ],
+      }).configCurrent,
+    ).toBe(false)
+    // Without a start time the question has no answer.
+    const noStart = container({ Running: true }, {}, null)
+    expect(
+      deriveControlState({ ...answers, container: noStart, mounted })
+        .configCurrent,
+    ).toBeNull()
+    expect(
+      deriveControlState({
+        ...answers,
+        container: edited,
+        mounted: [{ ...mounted[0], modified: null }],
+      }).configCurrent,
     ).toBeNull()
   })
 

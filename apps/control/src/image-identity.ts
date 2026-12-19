@@ -21,20 +21,6 @@ export type SameImage = boolean | null
 
 export const INSPECT_TIMEOUT_MS = 20_000
 
-function dockerJson(args: string[]): unknown {
-  const result = Bun.spawnSync(["docker", ...args], {
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: INSPECT_TIMEOUT_MS,
-  })
-  if (result.exitCode !== 0) return null
-  try {
-    return JSON.parse(result.stdout.toString())
-  } catch {
-    return null
-  }
-}
-
 export function identityOf(image: unknown): ImageIdentity | null {
   if (!image || typeof image !== "object") return null
   const record = image as {
@@ -67,10 +53,12 @@ export type RunningContainer = {
   created: string
 }
 
-// A running container's image and creation time. null when the container is
-// missing, not running, or cannot be read.
-export function runningContainer(container: string): RunningContainer | null {
-  const record = dockerJson(["inspect", "--format", "{{json .}}", container])
+// A running container from its `docker inspect` record. null when it is not
+// running or the record cannot be read.
+export function runningContainerOf(
+  record: unknown,
+  identity: (ref: string) => ImageIdentity | null,
+): RunningContainer | null {
   if (!record || typeof record !== "object") return null
   const state = (record as { State?: { Running?: unknown } }).State
   const image = (record as { Image?: unknown }).Image
@@ -78,36 +66,52 @@ export function runningContainer(container: string): RunningContainer | null {
   if (state?.Running !== true) return null
   if (typeof image !== "string" || !image) return null
   if (typeof created !== "string" || !created) return null
-  return { image: imageIdentity(image), created }
+  return { image: identity(image), created }
 }
 
-// Whether a sidecar container is there at all. "absent" is docker's own
-// "no such container"; anything else that is not a definite running state is
+// A running container's image and creation time. null when the container is
+// missing, not running, or cannot be read.
+export function runningContainer(container: string): RunningContainer | null {
+  return runningContainerOf(
+    dockerJson(["inspect", "--format", "{{json .}}", container]),
+    imageIdentity,
+  )
+}
+
+// Whether a sidecar container is there at all, from a `docker inspect -f
+// '{{.State.Running}}'` answer. "absent" is docker's own "no such container"
+// (the static CLI in the control image and the host CLI spell it
+// differently); anything else that is not a definite running state is
 // "unknown", which callers read as "not provably up to date".
+export function sidecarVerdict(result: {
+  code: number
+  stdout: string
+  stderr?: string
+}): "running" | "absent" | "unknown" {
+  if (result.code === 0 && result.stdout.trim() === "true") return "running"
+  if (/no such (object|container)/i.test(result.stderr ?? "")) return "absent"
+  return "unknown"
+}
+
 export function sidecarState(
   container: string,
 ): "running" | "absent" | "unknown" {
-  const result = Bun.spawnSync(
-    ["docker", "inspect", "--format", "{{.State.Running}}", container],
-    { stdout: "pipe", stderr: "pipe", timeout: INSPECT_TIMEOUT_MS },
+  return sidecarVerdict(
+    dockerText(["inspect", "--format", "{{.State.Running}}", container]),
   )
-  if (result.exitCode === 0 && result.stdout.toString().trim() === "true")
-    return "running"
-  if (/no such (object|container)/i.test(result.stderr.toString()))
-    return "absent"
-  return "unknown"
 }
 
 // When a container last started, in epoch milliseconds. null when it is
 // missing or unreadable.
 export function containerStartedAt(container: string): number | null {
-  const result = Bun.spawnSync(
-    ["docker", "inspect", "--format", "{{.State.StartedAt}}", container],
-    { stdout: "pipe", stderr: "pipe", timeout: INSPECT_TIMEOUT_MS },
-  )
-  if (result.exitCode !== 0) return null
-  const at = epochMillis(result.stdout.toString().trim())
-  return at === null ? null : at
+  const result = dockerText([
+    "inspect",
+    "--format",
+    "{{.State.StartedAt}}",
+    container,
+  ])
+  if (result.code !== 0) return null
+  return epochMillis(result.stdout.trim())
 }
 
 // Docker's RFC 3339 timestamps carry nanoseconds; Date only needs the
@@ -161,6 +165,46 @@ export function createdAfter(created: string, since: number | null) {
   return at === null ? null : at > since
 }
 
+// Whether every bind-mounted file was last written before the container
+// started. For a file edited in place the container shows the host's bytes
+// (a single-file bind mount is the same inode), so equal digests cannot tell
+// an edit made since boot: the process still holds what it imported then.
+// null when a time is unknown.
+export function unchangedSinceStart(parts: {
+  modified: Array<number | null>
+  startedAt: number | null
+}): boolean | null {
+  const startedAt = parts.startedAt
+  if (startedAt === null) return null
+  if (parts.modified.some((at) => at === null)) return null
+  return parts.modified.every((at) => at !== null && at <= startedAt)
+}
+
 export function sha256(content: Uint8Array | string): string {
   return createHash("sha256").update(content).digest("hex")
+}
+
+type DockerText = { code: number; stdout: string; stderr: string }
+
+function dockerText(args: string[]): DockerText {
+  const result = Bun.spawnSync(["docker", ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: INSPECT_TIMEOUT_MS,
+  })
+  return {
+    code: result.exitCode ?? 1,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  }
+}
+
+function dockerJson(args: string[]): unknown {
+  const result = dockerText(args)
+  if (result.code !== 0) return null
+  try {
+    return JSON.parse(result.stdout)
+  } catch {
+    return null
+  }
 }
