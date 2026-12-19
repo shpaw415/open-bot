@@ -11,6 +11,7 @@ type Status = {
   connected: boolean
   suite?: boolean
   features?: string[]
+  meshy?: string[]
   credits?: number
   plan?: string
   chat?: { id: string }[]
@@ -150,8 +151,14 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
       <small>{fr ? "Les autres fournisseurs configurés gardent la priorité. Ces services utilisent des crédits et peuvent envoyer des enregistrements, des images, des captures d’écran, des extraits d’activité et de la mémoire aux fournisseurs d’IA. Redémarrez le bureau après un changement." :
         "Your configured providers take priority. These services spend credits and can send recordings, images, screenshots, activity excerpts and memory to AI providers. Restart the desktop after changes."}</small>
       {state.connected && state.suite && state.features?.includes("model3d") && <small>{fr ?
-        "Crédits par création · retouche 5, masque 6,25, vidéo 18,75, 3D 100." :
-        "Credits per result · edit 5, inpaint 6.25, video 18.75, 3D 100."}</small>}
+        "Crédits par création · retouche 5, masque 6,25, vidéo 18,75, 3D (GLB) 100." :
+        "Credits per result · edit 5, inpaint 6.25, video 18.75, 3D (GLB) 100."}</small>}
+      {state.connected && state.suite && !!state.meshy?.length && <details>
+        <summary>Meshy AI · {state.meshy.length} {fr ? "opérations" : "operations"}</summary>
+        <small>{fr ? "Utilisez gen-3d meshy pour envoyer des images, modèles et vidéos à Meshy. Le tarif dépend de la tâche. Vérifiez le devis avec --quote." :
+          "Use gen-3d meshy to send images, models and video to Meshy. Pricing varies by task. Check the maximum with --quote."}</small>
+        <ul>{state.meshy.map(op => <li key={op}><code>{op}</code></li>)}</ul>
+      </details>}
       {state.connected && state.suite && state.features && <span>{fr ? "Services disponibles" : "Available services"} · {[
         ["stt","Transcription","Transcription"],["tts","Speech","Synthèse vocale"],["realtime","Live voice","Voix en direct"],
         ["embeddings","Memory","Mémoire"],["system1","Navigation","Navigation"],["watchdog","Watchdog","Surveillance"],

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { meshCommand } from "./seed/meshy"
 import { generatePluginMedia } from "./seed/plugin-media"
 
 const home = process.env.HOME ?? "/home/agent"
@@ -150,8 +151,8 @@ async function submitProvider(
 ): Promise<Submitted> {
   const headers = { authorization: `Bearer ${auth.token}` }
   if (provider === "meshy") {
-    const body: Record<string, unknown> = { mode: "preview", prompt }
-    if (model && model !== "latest") body.ai_model = model
+    const body: Record<string, unknown> = { should_texture: false, target_formats: ["glb"], prompt }
+    if (model && model !== "latest") body.ai_model = ["meshy-5", "meshy-4"].includes(model) ? "meshy-7.5" : model
     const start = await postJson(
       "https://api.meshy.ai/openapi/v2/text-to-3d",
       headers,
@@ -216,12 +217,12 @@ async function pollProvider(
   const headers = { authorization: `Bearer ${auth.token}` }
   if (job.provider === "meshy") {
     const current = await getJson(
-      `https://api.meshy.ai/openapi/v2/text-to-3d/${job.id}`,
+      `https://api.meshy.ai/openapi/v2/tasks/${encodeURIComponent(job.id)}`,
       headers,
     )
     const status = String(current?.status ?? "")
     const done = ["SUCCEEDED", "FAILED", "CANCELED", "EXPIRED"].includes(status)
-    const url = current?.model_urls?.glb
+    const url = current?.output?.model_urls?.glb ?? current?.model_urls?.glb
     return { done, status, url: typeof url === "string" ? url : undefined }
   }
   if (job.provider === "tripo") {
@@ -292,7 +293,7 @@ const RESUME_DEFAULT_DEADLINE = 10 * 60_000
 async function runJob(job: Job, auth: Auth | null, wait: boolean) {
   const deadline =
     Date.now() + (RESUME_DEADLINES[job.provider] ?? RESUME_DEFAULT_DEADLINE)
-  let current = {
+  let current: Awaited<ReturnType<typeof pollProvider>> = {
     done: false,
     status: job.status === "running" ? "running" : job.status,
     url: job.resultUrl,
@@ -431,6 +432,11 @@ async function main() {
       if (list[i] === "-o" || list[i] === "--output") out = list[++i] ?? ""
     }
   }
+  if (command === "meshy") {
+    const marker = await readJson<Marker>(`${configDir}/model3d.json`)
+    const auth = marker?.provider === "meshy" ? await readJson<Auth>(`${configDir}/model3d-auth.json`) : null
+    return meshCommand(rest, auth?.token).catch(err => fail(err.message))
+  }
   if (command === "status") {
     const auth = await readJson<Auth>(`${configDir}/model3d-auth.json`)
     const id = rest[0]
@@ -464,7 +470,7 @@ async function main() {
   // paid generation (a bare `--help` was previously submitted as the text).
   if (args.includes("-h") || args.includes("--help") || command === "help") {
     console.log(
-      'usage: gen-3d "prompt" [-o out.glb] | gen-3d status [ID] | gen-3d download ID [-o out.glb] | gen-3d resume ID [-o out.glb] | gen-3d tripo <args>',
+      'usage: gen-3d "prompt" [-o out.glb] | gen-3d status [ID] | gen-3d download ID [-o out.glb] | gen-3d resume ID [-o out.glb] | gen-3d meshy --help | gen-3d tripo <args>',
     )
     process.exit(0)
   }
@@ -480,7 +486,7 @@ async function main() {
   }
   if (prompt.trim() === "") {
     fail(
-      'usage: gen-3d "prompt" [-o out.glb] | gen-3d status [ID] | gen-3d download ID [-o out.glb] | gen-3d resume ID [-o out.glb] | gen-3d tripo <args>',
+      'usage: gen-3d "prompt" [-o out.glb] | gen-3d status [ID] | gen-3d download ID [-o out.glb] | gen-3d resume ID [-o out.glb] | gen-3d meshy --help | gen-3d tripo <args>',
     )
   }
   const plugin = await generatePluginMedia("model3d", prompt)

@@ -37,7 +37,7 @@ write_key_auth() {
 
 case "$provider" in
   meshy)
-    model="${model:-meshy-5}"
+    model="${model:-meshy-7.5}"
     clear_all
     mkdir -p "$marker_dir"
     write_key_auth

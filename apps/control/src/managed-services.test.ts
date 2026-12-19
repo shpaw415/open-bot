@@ -105,3 +105,21 @@ test("managed media and voice honor saved providers and send only selected input
   expect((await image({image:"source"})).status).toBe(409)
   expect(calls).toHaveLength(4)
 })
+
+test("Meshy broker requires suite opt-in and scopes calls to the current desktop", async () => {
+  const { id, db, settings, calls } = fixture()
+  const { handleLlm } = await import("./llm")
+  const url = new URL("http://open-bot:8787/llm/v1/meshy")
+  const send = (token: string, requestId = "stable-1") => handleLlm(new Request(url, {
+    method: "POST", headers: { authorization: "Bearer " + token, "idempotency-key": requestId },
+    body: JSON.stringify({ action: "list" }),
+  }), url, {} as never, db)
+  expect((await send("invalid")).status).toBe(401)
+  expect((await send("token")).status).toBe(409)
+  await settings({ action: "services", suite: true })
+  expect((await send("token", "bad key")).status).toBe(400)
+  expect((await send("token")).status).toBe(200)
+  expect(calls.at(-1)).toEqual({ url: "https://ai.m2-tech.cloud/v1/models3d/tasks", member: id, body: { action: "list" } })
+  db.setSetting("managed_ai:" + id, "")
+  expect((await send("token")).status).toBe(409)
+})
