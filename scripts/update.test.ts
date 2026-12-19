@@ -218,6 +218,7 @@ describe("control state from docker's answers", () => {
   ) =>
     JSON.stringify({
       State: startedAt === null ? state : { StartedAt: startedAt, ...state },
+      Created: "2026-12-19T02:00:00Z",
       Image: "sha256:running",
       Config: { Labels: { "com.docker.compose.config-hash": "abc123" } },
       ...extra,
@@ -269,6 +270,43 @@ describe("control state from docker's answers", () => {
     expect(
       deriveControlState({ ...answers, images: "a\nb\n" }).sameImage,
     ).toBeNull()
+  })
+
+  test("a dropped image record is no obstacle: the container carries its manifest", () => {
+    // A rebuild moved the tag and the daemon dropped the record the running
+    // container was created from. Its own descriptor still names the content.
+    const built = {
+      id: "sha256:new-index",
+      manifest: "sha256:m1",
+      layers: [],
+      config: null,
+    }
+    const running = container(
+      { Running: true },
+      {
+        Image: "sha256:old-index",
+        ImageManifestDescriptor: {
+          MediaType: "application/vnd.oci.image.manifest.v1+json",
+          Digest: "sha256:m1",
+        },
+      },
+    )
+    const onlyTheBuilt = (ref: string) =>
+      ref === "deploy-open-bot" ? built : null
+    expect(
+      deriveControlState({
+        ...answers,
+        container: running,
+        identity: onlyTheBuilt,
+      }).sameImage,
+    ).toBe(true)
+    expect(
+      deriveControlState({
+        ...answers,
+        container: running,
+        identity: () => ({ ...built, manifest: "sha256:m2" }),
+      }).sameImage,
+    ).toBe(false)
   })
 
   test("health is required, and its absence means no healthcheck", () => {

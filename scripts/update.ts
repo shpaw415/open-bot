@@ -5,6 +5,7 @@ import { join } from "node:path"
 import {
   epochMillis,
   imageIdentity,
+  runningContainerOf,
   sameImage,
   sha256,
   unchangedSinceStart,
@@ -223,12 +224,11 @@ export function deriveControlState(input: {
     state.healthy = health === undefined || health === "healthy"
     state.containerHash = record.Config?.Labels?.[CONFIG_HASH_LABEL] ?? null
     const ref = parseComposeImages(input.images)
-    if (ref && typeof record.Image === "string") {
-      state.sameImage = sameImage(
-        input.identity(ref),
-        input.identity(record.Image),
-      )
-    }
+    // The running image is read off the container itself: a rebuild has
+    // usually dropped the record its ID names by now.
+    const running = runningContainerOf(record, input.identity)
+    if (ref && running)
+      state.sameImage = sameImage(input.identity(ref), running.image)
     if (input.hashes !== null)
       state.configHash = parseComposeHash(input.hashes, SERVICE)
     if (input.mounted !== null) {

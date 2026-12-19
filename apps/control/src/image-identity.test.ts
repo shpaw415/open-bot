@@ -12,14 +12,45 @@ import {
   upToDate,
 } from "./image-identity"
 
-const image = (id: string, layers: string[], env: string[] = ["A=1"]) => ({
+const OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+const OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+
+const image = (
+  id: string,
+  layers: string[],
+  env: string[] = ["A=1"],
+  manifest: string | null = null,
+) => ({
   id,
+  manifest,
   layers,
   config: { Env: env, Cmd: ["bun", "x"] },
 })
+const byManifest = (manifest: string) =>
+  image(`sha256:${manifest}`, [], ["A=1"], `sha256:${manifest}`)
 
 describe("image identity", () => {
-  test("the same ID is the same image", () => {
+  test("the same platform manifest is the same image, whatever else moved", () => {
+    expect(sameImage(byManifest("m1"), byManifest("m1"))).toBe(true)
+    // A rebuilt image with a new ID and a record the daemon already dropped.
+    expect(
+      sameImage(byManifest("m1"), {
+        id: "sha256:old",
+        manifest: "sha256:m1",
+        layers: [],
+        config: null,
+      }),
+    ).toBe(true)
+  })
+
+  test("a different platform manifest is a different image", () => {
+    expect(sameImage(byManifest("m1"), byManifest("m2"))).toBe(false)
+    expect(
+      sameImage(byManifest("m1"), { ...byManifest("m2"), layers: ["l1"] }),
+    ).toBe(false)
+  })
+
+  test("without platform manifests, the same ID is the same image", () => {
     expect(sameImage(image("a", ["l1"]), image("a", ["l1"]))).toBe(true)
   })
 
@@ -42,10 +73,57 @@ describe("image identity", () => {
     )
   })
 
+  test("one side without a manifest falls back to layers and configuration", () => {
+    const built = image("a", ["l1"], ["A=1"], "sha256:m1")
+    expect(sameImage(built, image("b", ["l1"], ["A=2"]))).toBe(false)
+    expect(sameImage(built, image("b", ["l1"]))).toBe(true)
+    expect(sameImage(built, { ...image("b", []), config: null })).toBeNull()
+  })
+
   test("an unreadable side is unknown, never a guess", () => {
     expect(sameImage(null, image("a", []))).toBeNull()
     expect(sameImage(image("a", []), null)).toBeNull()
     expect(sameImage(null, null)).toBeNull()
+  })
+
+  test("identityOf reads the platform manifest and nothing masquerading as one", () => {
+    const base = {
+      Id: "sha256:abc",
+      RootFS: { Layers: ["sha256:1", "sha256:2"] },
+      Config: { Env: ["A=1"] },
+    }
+    expect(
+      identityOf({
+        ...base,
+        Descriptor: { mediaType: OCI_MANIFEST, digest: "sha256:abc" },
+      }),
+    ).toEqual({
+      id: "sha256:abc",
+      manifest: "sha256:abc",
+      layers: ["sha256:1", "sha256:2"],
+      config: { Env: ["A=1"] },
+    })
+    // Without --platform the descriptor is the index, which changes on every
+    // rebuild: not an identity.
+    expect(
+      identityOf({
+        ...base,
+        Descriptor: { mediaType: OCI_INDEX, digest: "sha256:idx" },
+      })?.manifest,
+    ).toBeNull()
+    expect(identityOf({ ...base })?.manifest).toBeNull()
+    expect(
+      identityOf({
+        ...base,
+        Descriptor: { MediaType: OCI_MANIFEST, Digest: "sha256:go" },
+      })?.manifest,
+    ).toBe("sha256:go")
+    expect(
+      identityOf({
+        ...base,
+        Descriptor: { mediaType: OCI_MANIFEST, digest: "not-a-digest" },
+      })?.manifest,
+    ).toBeNull()
   })
 
   test("identityOf accepts only a complete inspect record", () => {
@@ -54,18 +132,12 @@ describe("image identity", () => {
       RootFS: { Layers: ["sha256:1", "sha256:2"] },
       Config: { Env: ["A=1"] },
     }
-    expect(identityOf(record)).toEqual({
-      id: "sha256:abc",
-      layers: ["sha256:1", "sha256:2"],
-      config: { Env: ["A=1"] },
-    })
     expect(identityOf(null)).toBeNull()
     expect(identityOf({ ...record, Id: "" })).toBeNull()
     expect(identityOf({ ...record, RootFS: {} })).toBeNull()
     expect(
       identityOf({ ...record, RootFS: { Layers: ["sha256:1", 7] } }),
     ).toBeNull()
-    expect(identityOf({ ...record, Config: null })).toBeNull()
   })
 
   test("allSame keeps something running only when every verdict is provably true", () => {
@@ -146,26 +218,59 @@ describe("image identity", () => {
     expect(sidecarVerdict({ code: 1, stdout: "" })).toBe("unknown")
   })
 
-  test("a running container is read from its inspect record", () => {
-    const identity = (ref: string) => ({ id: ref, layers: ["l1"], config: {} })
+  test("a running container carries its image's identity itself", () => {
     const record = {
       State: { Running: true },
-      Image: "sha256:abc",
+      Image: "sha256:old",
       Created: "2026-12-19T02:05:50.123456789Z",
+      ImageManifestDescriptor: {
+        MediaType: OCI_MANIFEST,
+        Digest: "sha256:m1",
+        Size: 6178,
+      },
     }
-    expect(runningContainerOf(record, identity)).toEqual({
-      image: { id: "sha256:abc", layers: ["l1"], config: {} },
+    const gone = () => null
+    // The image record is gone; the manifest digest still names the content.
+    expect(runningContainerOf(record, gone)).toEqual({
       created: "2026-12-19T02:05:50.123456789Z",
+      image: {
+        id: "sha256:old",
+        manifest: "sha256:m1",
+        layers: [],
+        config: null,
+      },
     })
     expect(
-      runningContainerOf({ ...record, State: { Running: false } }, identity),
-    ).toBeNull()
-    expect(runningContainerOf({ ...record, Image: 7 }, identity)).toBeNull()
-    expect(runningContainerOf({ ...record, Created: "" }, identity)).toBeNull()
-    expect(runningContainerOf(null, identity)).toBeNull()
+      sameImage(
+        byManifest("m1"),
+        runningContainerOf(record, gone)?.image ?? null,
+      ),
+    ).toBe(true)
+    // While the record is readable it fills in the fallback fields.
     expect(
-      runningContainerOf({ ...record, Image: "sha256:gone" }, () => null),
-    ).toEqual({ image: null, created: record.Created })
+      runningContainerOf(record, (ref) => image(ref, ["l1"]))?.image,
+    ).toEqual({
+      id: "sha256:old",
+      manifest: "sha256:m1",
+      layers: ["l1"],
+      config: { Env: ["A=1"], Cmd: ["bun", "x"] },
+    })
+    // A descriptor that is an index is no identity; the record's is used.
+    expect(
+      runningContainerOf(
+        {
+          ...record,
+          ImageManifestDescriptor: { MediaType: OCI_INDEX, Digest: "sha256:i" },
+        },
+        (ref) => image(ref, ["l1"], ["A=1"], "sha256:m2"),
+      )?.image.manifest,
+    ).toBe("sha256:m2")
+    expect(
+      runningContainerOf({ ...record, State: { Running: false } }, gone),
+    ).toBeNull()
+    expect(runningContainerOf({ ...record, Image: 7 }, gone)).toBeNull()
+    expect(runningContainerOf({ ...record, Created: "" }, gone)).toBeNull()
+    expect(runningContainerOf(null, gone)).toBeNull()
   })
 
   test("unchanged since start needs every time, and is false after one write", () => {
