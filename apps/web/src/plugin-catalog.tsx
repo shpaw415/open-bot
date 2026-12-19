@@ -721,6 +721,7 @@ export function PluginTabs({
             }}
             type="button"
             role="tab"
+            data-ob-nav-tab={`plugins:${key}`}
             aria-selected={selected}
             tabIndex={selected ? 0 : -1}
             className="ob-plugins-tab"

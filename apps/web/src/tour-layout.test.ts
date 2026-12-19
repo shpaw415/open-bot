@@ -152,3 +152,18 @@ test("easeTourSlide and lerpBox interpolate endpoints and smooth ease-out curve"
     ),
   ).toEqual({ x: 60, y: 120, width: 150, height: 60 })
 })
+
+test("leftInset prevents desktop/tablet cards from covering the visible sidebar", () => {
+  // At 1024px with a 264px sidebar and a mid-right target (x=540..900),
+  // roomRight is too narrow and roomLeft ignoring the sidebar would place the card over x=156 (covering the sidebar!).
+  // With leftInset=264, roomLeft is insufficient, so the card must stay >= 264 + 16 = 280.
+  const layout = computeTourLayout({
+    ...base,
+    viewportWidth: 1024,
+    viewportHeight: 860,
+    leftInset: 264,
+    target: { x: 540, y: 140, width: 360, height: 48 },
+  })
+  expect(layout.placement).not.toBe("left")
+  expect(layout.x).toBeGreaterThanOrEqual(280)
+})

@@ -8772,6 +8772,7 @@ export function Workspace({
             {mobile && tab === "chat" ? null : (
               <IconButton
                 size="small"
+                data-ob-nav-tab={tab !== "desktop" ? "desktop" : undefined}
                 aria-label={tab === "desktop" ? "Back to chat" : "Desktop"}
                 color={tab === "desktop" ? "primary" : undefined}
                 onClick={() => goTab(tab === "desktop" ? "chat" : "desktop")}

@@ -290,6 +290,7 @@ function NavLink({
   if (rail)
     return (
       <a
+        data-ob-nav={entry.view}
         data-ob-tour={entry.view === "help" ? "nav.help" : undefined}
         className={`ob-nav-item${active ? " ob-nav-active" : ""}`}
         href={entry.path}
@@ -306,6 +307,7 @@ function NavLink({
     )
   return (
     <a
+      data-ob-nav={entry.view}
       data-ob-tour={entry.view === "help" ? "nav.help" : undefined}
       className={`ob-nav-item${active ? " ob-nav-active" : ""}`}
       href={entry.path}
@@ -336,6 +338,7 @@ function ConfigCategories({
     >
       <a
         href="/config"
+        data-ob-nav-sub="overview"
         className={`ob-side-link${!active ? " ob-nav-active" : ""}`}
         aria-current={!active ? "page" : undefined}
         onClick={(event) => {
@@ -356,6 +359,7 @@ function ConfigCategories({
             return (
               <a
                 key={tab}
+                data-ob-nav-sub={tab}
                 className={`ob-side-link${isActive ? " ob-nav-active" : ""}`}
                 href={href}
                 aria-current={isActive ? "page" : undefined}
@@ -1596,6 +1600,7 @@ function Shell({
             <Tip title="Settings sections" placement="right">
               <IconButton
                 size="small"
+                data-ob-nav-sub-trigger="true"
                 aria-label="Open Settings sections"
                 aria-haspopup="dialog"
                 onClick={() => setNavOpen(true)}
@@ -1933,6 +1938,7 @@ function Shell({
           path={path}
           go={goExact}
           plugins={pluginsState.plugins}
+          tabs={tabs}
         />
         <UiControlOverlays language={me.language === "fr" ? "fr" : "en"} />
         <Companion

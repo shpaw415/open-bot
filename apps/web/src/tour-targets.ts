@@ -484,8 +484,19 @@ export function watchTargets(
     )
   measure()
   const timer = setInterval(measure, 120)
+  let observer: MutationObserver | undefined
+  if (!within && typeof MutationObserver !== "undefined") {
+    const host = document.querySelector(".ob-split-row")
+    if (host) {
+      observer = new MutationObserver(() => {
+        if (!nodes.length) measure()
+      })
+      observer.observe(host, { childList: true, subtree: true })
+    }
+  }
   return () => {
     clearInterval(timer)
+    observer?.disconnect()
     ctl.abort()
     stop()
     for (const el of opened) el.open = false

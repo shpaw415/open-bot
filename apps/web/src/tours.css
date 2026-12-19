@@ -235,6 +235,117 @@ html[data-theme="light"] .tour-card {
   line-height: 1.35;
 }
 
+.tour-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  margin: 2px 0 8px;
+  padding: 5px 9px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ob-border) 85%, transparent);
+  background: var(--ob-elevated);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--ob-text-2);
+}
+
+.tour-location-switched {
+  border-color: color-mix(in srgb, var(--ob-accent) 42%, var(--ob-border));
+  border-left: 3px solid var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 12%, var(--ob-elevated));
+  color: var(--ob-text);
+}
+
+.tour-location-quiet {
+  padding: 2px 0;
+  margin: 0 0 6px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+}
+
+.tour-location-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ob-muted);
+  white-space: nowrap;
+}
+
+.tour-location-switched .tour-location-badge {
+  color: var(--ob-accent);
+}
+
+.tour-location-badge svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tour-location-nav {
+  min-width: 0;
+}
+
+.tour-panel .tour-copy ol.tour-location-trail {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.tour-panel .tour-copy li.tour-location-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.tour-location-sep {
+  color: var(--ob-muted);
+  font-weight: 600;
+}
+
+.tour-location-leaf {
+  color: var(--ob-text);
+  font-weight: 650;
+}
+
+.tour-location-gloss {
+  color: var(--ob-muted);
+  font-weight: 450;
+}
+
+.tour-itinerary-page {
+  color: var(--ob-muted);
+  font-size: 12.5px;
+}
+
+.tour-options button {
+  display: grid;
+  gap: 2px;
+}
+
+.tour-option-page {
+  color: var(--ob-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
 .tour-panel .tour-copy h3 {
   font-size: 18px;
   font-weight: 700;
@@ -813,6 +924,128 @@ body:has(.tour-card[data-weekly]) input[data-ob-tour="job.cron"]:focus-visible {
   filter: drop-shadow(0 1px 1px #0005);
 }
 
+.tour-nav-ring {
+  --nav-ring-rest: 0.55;
+  stroke: color-mix(in srgb, var(--ob-accent) 72%, var(--ob-text));
+  stroke-width: 1.75;
+  stroke-opacity: var(--nav-ring-rest);
+  stroke-dasharray: 5 3;
+}
+
+.tour-nav-ring-switched {
+  --nav-ring-rest: 0.88;
+  stroke: var(--ob-accent);
+  stroke-width: 2;
+  stroke-opacity: var(--nav-ring-rest);
+  stroke-dasharray: none;
+}
+
+.tour-nav-ring[data-demo="true"] {
+  --nav-ring-rest: 0.65;
+  stroke-opacity: var(--nav-ring-rest);
+  stroke-dasharray: 5 3;
+}
+
+.tour-nav-callout {
+  position: absolute;
+  transform: translateY(-50%);
+  pointer-events: none;
+  z-index: 1;
+  display: grid;
+  gap: 1px;
+  max-width: 230px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  border: 1px solid color-mix(in srgb, var(--ob-accent) 45%, var(--ob-border));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+.tour-nav-callout-parent {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ob-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tour-nav-callout-leaf {
+  font-weight: 650;
+  color: var(--ob-text);
+  overflow-wrap: anywhere;
+}
+
+.tour-nav-callout::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  background: inherit;
+  border-left: 1px solid color-mix(in srgb, var(--ob-accent) 45%, var(--ob-border));
+  border-bottom: 1px solid color-mix(in srgb, var(--ob-accent) 45%, var(--ob-border));
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.tour-nav-callout[data-shifted="true"]::before {
+  display: none;
+}
+
+.ob-tour .tour-drawer-peek {
+  left: auto;
+  right: 12px;
+  bottom: 12px;
+  transform: none;
+  padding: 5px 12px 5px 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tour-mobile-nav-pill {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  max-width: calc(100vw - 16px);
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--ob-surface);
+  color: var(--ob-text-2);
+  border: 1px solid color-mix(in srgb, var(--ob-accent) 45%, var(--ob-border));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tour-mobile-nav-pill strong {
+  color: var(--ob-text);
+  font-weight: 650;
+}
+
+.tour-mobile-nav-pill::before {
+  content: "";
+  position: absolute;
+  left: 15px;
+  top: -5px;
+  width: 8px;
+  height: 8px;
+  background: inherit;
+  border-left: 1px solid color-mix(in srgb, var(--ob-accent) 45%, var(--ob-border));
+  border-top: 1px solid color-mix(in srgb, var(--ob-accent) 45%, var(--ob-border));
+  transform: rotate(45deg);
+}
+
+html[data-theme="light"] :is(.tour-nav-callout, .tour-mobile-nav-pill) {
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+}
+
 /* Responsive overrides (ordered cleanly after base and variant rules) */
 @media (min-width: 401px) {
   .tour-card button:is(.tour-sound, .tour-pause) svg {
@@ -881,6 +1114,19 @@ body:has(.tour-card[data-weekly]) input[data-ob-tour="job.cron"]:focus-visible {
   .tour-card .tour-copy {
     font-size: 15px;
     line-height: 1.38;
+  }
+  .tour-location {
+    margin: 0 0 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .tour-location:not(.tour-location-switched) {
+    padding: 2px 6px;
+    margin: 0 0 4px;
+    font-size: 11.5px;
+  }
+  .tour-location.tour-location-quiet {
+    padding: 0;
   }
 }
 
@@ -1060,6 +1306,18 @@ body:has(.tour-card[data-weekly]) input[data-ob-tour="job.cron"]:focus-visible {
   .tour-pulse {
     animation: tour-pulse 1.6s ease-in-out infinite alternate;
   }
+  .tour-nav-ring-switched {
+    animation: tour-nav-beacon 0.75s ease-out 1;
+  }
+  .tour-location-switched {
+    animation: tour-location-pop 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .tour-nav-callout-switched {
+    animation: tour-callout-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .tour-mobile-nav-pill {
+    animation: tour-mobile-pill-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
   .tour-cursor {
     animation: tour-point 0.9s ease-out both;
   }
@@ -1135,6 +1393,50 @@ body:has(.tour-card[data-weekly]) input[data-ob-tour="job.cron"]:focus-visible {
     to {
       opacity: 0.4;
       stroke-width: 6;
+    }
+  }
+  @keyframes tour-nav-beacon {
+    0% {
+      stroke-width: 2;
+      stroke-opacity: 0.4;
+    }
+    45% {
+      stroke-width: 4;
+      stroke-opacity: 1;
+    }
+    100% {
+      stroke-width: 2;
+      stroke-opacity: var(--nav-ring-rest, 0.88);
+    }
+  }
+  @keyframes tour-mobile-pill-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes tour-location-pop {
+    from {
+      opacity: 0.6;
+      transform: translateY(-2px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes tour-callout-in {
+    from {
+      opacity: 0;
+      transform: translate(-6px, -50%);
+    }
+    to {
+      opacity: 1;
+      transform: translate(0, -50%);
     }
   }
   @keyframes tour-point {

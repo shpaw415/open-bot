@@ -1418,6 +1418,7 @@ export function AppHeader({
           {mobile ? (
             <IconButton
               size="medium"
+              data-ob-nav-trigger="true"
               aria-label="Ouvrir la navigation"
               aria-haspopup="dialog"
               onClick={onToggleNav}

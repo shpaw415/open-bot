@@ -1054,3 +1054,416 @@ test("plugin tour keeps CSS selector fallback when Voice Companion is live and i
     globals.IS_REACT_ACT_ENVIRONMENT = previous
   }
 })
+
+test("switching pages shows the navigation trail, flags page switches, and illuminates sidebar + rail + mobile nav landmarks", async () => {
+  const { act } = await import("react")
+  const { createRoot } = await import("react-dom/client")
+  const { Player } = await import("./TourPlayer")
+  const globals = globalThis as typeof globalThis & {
+    IS_REACT_ACT_ENVIRONMENT?: boolean
+  }
+  const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const prevUrl = location.pathname + location.search
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true })
+  Object.defineProperty(window, "innerHeight", { value: 860, configurable: true })
+
+  const mockRect = (
+    el: HTMLElement,
+    rect: { x: number; y: number; width: number; height: number },
+  ) => {
+    const domRect = {
+      ...rect,
+      top: rect.y,
+      left: rect.x,
+      right: rect.x + rect.width,
+      bottom: rect.y + rect.height,
+      toJSON() {},
+    } as DOMRect
+    el.getBoundingClientRect = () => domRect
+    el.getClientRects = () => [domRect] as unknown as DOMRectList
+  }
+
+  const header = document.createElement("header")
+  header.className = "ob-header"
+  const menuBtn = document.createElement("button")
+  menuBtn.dataset.obNavTrigger = "true"
+  mockRect(menuBtn, { x: 8, y: 8, width: 40, height: 40 })
+  header.append(menuBtn)
+
+  const sidebar = document.createElement("aside")
+  sidebar.className = "ob-sidebar"
+  mockRect(sidebar, { x: 0, y: 64, width: 264, height: 796 })
+
+  const navHome = document.createElement("a")
+  navHome.dataset.obNav = "home"
+  mockRect(navHome, { x: 10, y: 74, width: 244, height: 38 })
+
+  const navChat = document.createElement("a")
+  navChat.dataset.obNav = "workspace:chat"
+  mockRect(navChat, { x: 10, y: 116, width: 244, height: 38 })
+
+  const navConfig = document.createElement("a")
+  navConfig.dataset.obNav = "config"
+  mockRect(navConfig, { x: 10, y: 310, width: 244, height: 38 })
+
+  const sideContext = document.createElement("div")
+  sideContext.className = "ob-side-context"
+  mockRect(sideContext, { x: 10, y: 380, width: 244, height: 300 })
+
+  const subSkills = document.createElement("a")
+  subSkills.dataset.obNavSub = "skills"
+  mockRect(subSkills, { x: 16, y: 430, width: 230, height: 30 })
+  let subScrolled = false
+  subSkills.scrollIntoView = () => {
+    subScrolled = true
+  }
+  sideContext.append(subSkills)
+  sidebar.append(navHome, navChat, navConfig, sideContext)
+
+  const makeTarget = (name: string) => {
+    const el = document.createElement("div")
+    el.dataset.obTour = name
+    mockRect(el, { x: 340, y: 180, width: 220, height: 44 })
+    return el
+  }
+  const tHome = makeTarget("home.prompt")
+  const tChat = makeTarget("chat.write")
+  const tSkills = makeTarget("skill.new")
+
+  const host = document.createElement("div")
+  host.className = "ob-tour"
+  document.body.append(header, sidebar, tHome, tChat, tSkills, host)
+  history.replaceState(null, "", "/")
+  const root = createRoot(host)
+
+  const tour = {
+    id: "openbot.test-nav",
+    group: "start",
+    version: 1,
+    title: { en: "Navigation tour", fr: "Visite de navigation" },
+    steps: [
+      { id: "s1", page: "/", target: "home.prompt", title: "Start", description: "On home." },
+      { id: "s2", page: "/chat", target: "chat.write", title: "Chat", description: "On chat." },
+      { id: "s3", page: "/config/skills", target: "skill.new", title: "Skills", description: "On skills." },
+    ],
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        <Player
+          tour={tour}
+          steps={tour.steps}
+          origin="/"
+          mode="guide"
+          fr={false}
+          go={(dest) => history.replaceState(null, "", dest)}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+      await Bun.sleep(40)
+    })
+
+    // Step 1: same page as origin -> location shows Accueil (Home) without switched flag, sidebar Home illuminated.
+    const loc1 = host.querySelector<HTMLElement>(".tour-location")!
+    expect(loc1).not.toBeNull()
+    expect(loc1.dataset.pageSwitched).toBeUndefined()
+    expect(loc1.querySelector("ol.tour-location-trail")).not.toBeNull()
+    expect(loc1.textContent).toContain("Accueil")
+    expect(loc1.textContent).toContain("Home")
+    expect(host.querySelectorAll(".tour-cut-nav").length).toBe(1)
+    expect(host.querySelectorAll(".tour-nav-ring").length).toBe(1)
+    expect(host.querySelector(".tour-nav-ring-switched")).toBeNull()
+
+    // Advance to Step 2 (/chat): switched page banner + arrival nav ring on Conversations.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("footer .primary")?.click()
+      await Bun.sleep(160)
+    })
+    const loc2 = host.querySelector<HTMLElement>(".tour-location")!
+    expect(loc2.dataset.pageSwitched).toBe("true")
+    expect(loc2.textContent).toContain("Switched page")
+    expect(loc2.textContent).toContain("Conversations")
+    expect(host.querySelectorAll(".tour-nav-ring-switched").length).toBe(1)
+
+    // Advance to Step 3 (/config/skills): shows real shell labels + English gloss and illuminates BOTH Settings and Skills.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("footer .primary")?.click()
+      await Bun.sleep(180)
+    })
+    const loc3 = host.querySelector<HTMLElement>(".tour-location")!
+    expect(loc3.dataset.pageSwitched).toBe("true")
+    expect(loc3.textContent).toContain("Paramètres")
+    expect(loc3.textContent).toContain("Settings")
+    expect(loc3.textContent).toContain("Assistant")
+    expect(loc3.textContent).toContain("Compétences")
+    expect(loc3.textContent).toContain("Skills")
+    expect(subScrolled).toBe(true)
+    expect(host.querySelectorAll(".tour-cut-nav").length).toBe(2)
+    expect(host.querySelectorAll(".tour-nav-ring-switched").length).toBe(2)
+
+    // Collapsed rail shows the two-line callout with non-truncating destination leaf beside the highlighted icon.
+    sidebar.classList.add("ob-rail")
+    mockRect(sidebar, { x: 0, y: 64, width: 64, height: 796 })
+    mockRect(navConfig, { x: 8, y: 310, width: 48, height: 38 })
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"))
+      await Bun.sleep(180)
+    })
+    const callout = host.querySelector<HTMLElement>(".tour-nav-callout")
+    expect(callout).not.toBeNull()
+    expect(callout?.querySelector(".tour-nav-callout-parent")?.textContent).toBe(
+      "Paramètres › Assistant",
+    )
+    expect(callout?.querySelector(".tour-nav-callout-leaf")?.textContent).toBe(
+      "Compétences (Skills)",
+    )
+
+    // "All steps" table of contents shows each step's UI-accurate page trail for multi-page tours.
+    const allStepsBtn = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(".tour-links button"),
+    ).find((b) => b.textContent === "All steps")!
+    await act(async () => {
+      allStepsBtn.click()
+    })
+    const pageLabels = Array.from(host.querySelectorAll(".tour-option-page")).map(
+      (el) => el.textContent,
+    )
+    expect(pageLabels).toEqual([
+      "Accueil (Home)",
+      "Conversations",
+      "Paramètres (Settings) › Assistant › Compétences (Skills)",
+    ])
+    await act(async () => {
+      allStepsBtn.click()
+    })
+
+    // Mobile viewport hides sidebar, omits Settings group heading for compactness, prefixes Menu ›, illuminates header menu button, and shows nested top orientation pill.
+    sidebar.getClientRects = () => [] as unknown as DOMRectList
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true })
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"))
+      await Bun.sleep(180)
+    })
+    const mobileLoc = host.querySelector<HTMLElement>(".tour-location")!
+    expect(mobileLoc.textContent).toContain("Menu")
+    expect(mobileLoc.textContent).toContain("Paramètres")
+    expect(mobileLoc.textContent).not.toContain("Assistant")
+    expect(mobileLoc.textContent).toContain("Compétences")
+    expect(host.querySelectorAll(".tour-cut-nav").length).toBe(1)
+    const mobilePill = host.querySelector<HTMLElement>(".tour-mobile-nav-pill")
+    expect(mobilePill).not.toBeNull()
+    expect(mobilePill?.textContent).toContain("Menu › Paramètres › ")
+    expect(mobilePill?.textContent).toContain("Compétences (Skills)")
+
+    // Opening the mobile navigation Drawer compacts the bottom sheet to a slim peek button,
+    // clears --tour-room, ignores Escape so the Drawer can close without aborting the tour,
+    // and suppresses the background scrim so all drawer links stay unobstructed.
+    const drawer = document.createElement("div")
+    drawer.setAttribute("aria-label", "Navigation")
+    mockRect(drawer, { x: 0, y: 0, width: 300, height: 860 })
+    const dConfig = document.createElement("a")
+    dConfig.dataset.obNav = "config"
+    mockRect(dConfig, { x: 12, y: 200, width: 270, height: 38 })
+    const dSkills = document.createElement("a")
+    dSkills.dataset.obNavSub = "skills"
+    mockRect(dSkills, { x: 18, y: 420, width: 260, height: 30 })
+    drawer.append(dConfig, dSkills)
+    document.body.append(drawer)
+    try {
+      await act(async () => {
+        await Bun.sleep(180)
+      })
+      expect(host.querySelector(".tour-drawer-peek")).not.toBeNull()
+      expect(host.querySelector(".tour-card")).toBeNull()
+      expect(host.querySelector("rect[mask='url(#tour-cut)']")).toBeNull()
+      expect(host.querySelectorAll(".tour-nav-ring").length).toBe(2)
+      expect(document.documentElement.style.getPropertyValue("--tour-room")).toBe("")
+
+      // Pressing Escape while the Drawer is open must NOT end the tour.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+        await Bun.sleep(20)
+      })
+      expect(host.querySelector(".tour-drawer-peek")).not.toBeNull()
+    } finally {
+      drawer.remove()
+    }
+  } finally {
+    await act(async () => root.unmount())
+    header.remove()
+    sidebar.remove()
+    tHome.remove()
+    tChat.remove()
+    tSkills.remove()
+    host.remove()
+    history.replaceState(null, "", prevUrl)
+    Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true })
+    Object.defineProperty(window, "innerHeight", { value: prevHeight, configurable: true })
+    globals.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+})
+
+test("highlight mode suppresses navigation noise, while manual off-page steps illuminate the destination sidebar item", async () => {
+  const { act } = await import("react")
+  const { createRoot } = await import("react-dom/client")
+  const { Player } = await import("./TourPlayer")
+  const globals = globalThis as typeof globalThis & {
+    IS_REACT_ACT_ENVIRONMENT?: boolean
+  }
+  const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const prevUrl = location.pathname + location.search
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true })
+  Object.defineProperty(window, "innerHeight", { value: 860, configurable: true })
+
+  const mockRect = (
+    el: HTMLElement,
+    rect: { x: number; y: number; width: number; height: number },
+  ) => {
+    const domRect = {
+      ...rect,
+      top: rect.y,
+      left: rect.x,
+      right: rect.x + rect.width,
+      bottom: rect.y + rect.height,
+      toJSON() {},
+    } as DOMRect
+    el.getBoundingClientRect = () => domRect
+    el.getClientRects = () => [domRect] as unknown as DOMRectList
+  }
+
+  const sidebar = document.createElement("aside")
+  sidebar.className = "ob-sidebar"
+  mockRect(sidebar, { x: 0, y: 64, width: 264, height: 796 })
+  const navAuto = document.createElement("a")
+  navAuto.dataset.obNav = "automations"
+  mockRect(navAuto, { x: 10, y: 196, width: 244, height: 38 })
+  sidebar.append(navAuto)
+  const target = document.createElement("div")
+  target.dataset.obTour = "job.new"
+  mockRect(target, { x: 340, y: 160, width: 160, height: 40 })
+  const host = document.createElement("div")
+  host.className = "ob-tour"
+  document.body.append(sidebar, target, host)
+  history.replaceState(null, "", "/automations")
+
+  const tour = {
+    id: "openbot.auto-test",
+    group: "work",
+    version: 1,
+    title: "Automations",
+    steps: [
+      { id: "s1", page: "/automations", target: "job.new", title: "New", description: "Create a task." },
+    ],
+  }
+
+  try {
+    // 1. Highlight ("What is this?") hides location chrome and nav rings.
+    const r1 = createRoot(host)
+    await act(async () => {
+      r1.render(
+        <Player
+          tour={tour}
+          steps={tour.steps}
+          mode="explore"
+          highlight
+          fr={false}
+          go={() => {}}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+      await Bun.sleep(60)
+    })
+    expect(host.querySelector(".tour-location")).toBeNull()
+    expect(host.querySelector(".tour-nav-ring")).toBeNull()
+    await act(async () => r1.unmount())
+
+    // 2. Manual navigation step while user is STILL on "/" actively illuminates Automations in the sidebar.
+    target.remove()
+    history.replaceState(null, "", "/")
+    const manualTour = {
+      ...tour,
+      steps: [
+        { id: "s1", page: "/automations", target: "job.new", navigate: "manual" as const, title: "New", description: "Open automations." },
+      ],
+    }
+    const r2 = createRoot(host)
+    await act(async () => {
+      r2.render(
+        <Player
+          tour={manualTour}
+          steps={manualTour.steps}
+          origin="/"
+          mode="guide"
+          fr={false}
+          go={() => {}}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+      await Bun.sleep(60)
+    })
+    expect(host.querySelectorAll(".tour-nav-ring").length).toBe(1)
+    expect(host.querySelector("rect[mask='url(#tour-cut)']")).toBeNull()
+    await act(async () => r2.unmount())
+
+    // 3. Mobile Explore mode also yields to .tour-drawer-peek when the user opens the Navigation Drawer.
+    sidebar.getClientRects = () => [] as unknown as DOMRectList
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true })
+    history.replaceState(null, "", "/automations")
+    let ended = false
+    const r3 = createRoot(host)
+    const exploreDrawer = document.createElement("div")
+    exploreDrawer.setAttribute("aria-label", "Navigation")
+    mockRect(exploreDrawer, { x: 0, y: 0, width: 300, height: 860 })
+    document.body.append(exploreDrawer)
+    try {
+      await act(async () => {
+        r3.render(
+          <Player
+            tour={tour}
+            steps={tour.steps}
+            mode="explore"
+            fr={false}
+            go={() => {}}
+            save={() => {}}
+            browse={() => {}}
+            end={() => {
+              ended = true
+            }}
+          />,
+        )
+        await Bun.sleep(60)
+      })
+      expect(host.querySelector(".tour-drawer-peek")).not.toBeNull()
+      expect(host.querySelector(".tour-card")).toBeNull()
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+        await Bun.sleep(20)
+      })
+      expect(ended).toBe(false)
+      await act(async () => r3.unmount())
+    } finally {
+      exploreDrawer.remove()
+    }
+  } finally {
+    sidebar.remove()
+    target.remove()
+    host.remove()
+    history.replaceState(null, "", prevUrl)
+    Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true })
+    Object.defineProperty(window, "innerHeight", { value: prevHeight, configurable: true })
+    globals.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+})

@@ -14,6 +14,8 @@ export type TourLayoutInput = {
   viewportWidth: number
   viewportHeight: number
   viewportOffsetTop: number
+  /** Left safe inset (e.g. visible sidebar width) so desktop cards never cover navigation. */
+  leftInset?: number
   target?: Box
   cardWidth: number
   cardHeight: number
@@ -97,10 +99,12 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
   const h = Math.max(240, input.viewportHeight)
   const offsetTop = Math.max(0, input.viewportOffsetTop)
   const wide = w >= TOUR_WIDE_BREAKPOINT
+  const leftInset = wide ? Math.max(0, Math.round(input.leftInset ?? 0)) : 0
+  const minX = DESKTOP_MARGIN + leftInset
   const cw = wide
     ? Math.min(
         input.cardWidth > 0 ? input.cardWidth : TOUR_DESKTOP_CARD_WIDTH,
-        Math.max(260, w - DESKTOP_MARGIN * 2),
+        Math.max(260, w - minX - DESKTOP_MARGIN),
       )
     : Math.max(240, w - 16)
   const measuredH =
@@ -120,7 +124,7 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
 
   const maxYFor = (height: number) =>
     Math.max(DESKTOP_MARGIN, h - height - DESKTOP_MARGIN)
-  const maxX = Math.max(DESKTOP_MARGIN, w - cw - DESKTOP_MARGIN)
+  const maxX = Math.max(minX, w - cw - DESKTOP_MARGIN)
 
   if (input.showcase) {
     const maxHeight = Math.max(240, h - 24)
@@ -167,7 +171,7 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
   if (!hasVisibleTarget || !clipped) {
     const effectiveH = Math.min(measuredH, baseMaxH)
     return {
-      x: clamp(Math.round(w - cw - FLOATING_INSET), DESKTOP_MARGIN, maxX),
+      x: clamp(Math.round(w - cw - FLOATING_INSET), minX, maxX),
       y: clamp(
         Math.round(h - effectiveH - FLOATING_INSET),
         DESKTOP_MARGIN,
@@ -179,7 +183,7 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
   }
 
   const roomRight = w - clipped.x2 - TARGET_GAP - DESKTOP_MARGIN
-  const roomLeft = clipped.x1 - TARGET_GAP - DESKTOP_MARGIN
+  const roomLeft = clipped.x1 - TARGET_GAP - minX
   const roomBelow = h - clipped.y2 - TARGET_GAP - DESKTOP_MARGIN
   const roomAbove = clipped.y1 - TARGET_GAP - DESKTOP_MARGIN
   const centerX = clipped.x1 + clipped.width / 2
@@ -189,20 +193,12 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
     const effectiveH = Math.min(measuredH, baseMaxH)
     const x =
       roomRight >= cw
-        ? clamp(Math.round(clipped.x2 + TARGET_GAP), DESKTOP_MARGIN, maxX)
+        ? clamp(Math.round(clipped.x2 + TARGET_GAP), minX, maxX)
         : roomLeft >= cw
-          ? clamp(
-              Math.round(clipped.x1 - TARGET_GAP - cw),
-              DESKTOP_MARGIN,
-              maxX,
-            )
+          ? clamp(Math.round(clipped.x1 - TARGET_GAP - cw), minX, maxX)
           : roomBelow < minSlotH && roomAbove < minSlotH
-            ? clamp(
-                Math.round(clipped.x2 - cw - FLOATING_INSET),
-                DESKTOP_MARGIN,
-                maxX,
-              )
-            : clamp(Math.round(centerX - cw / 2), DESKTOP_MARGIN, maxX)
+            ? clamp(Math.round(clipped.x2 - cw - FLOATING_INSET), minX, maxX)
+            : clamp(Math.round(centerX - cw / 2), minX, maxX)
     const y = clamp(
       Math.round(centerY - effectiveH / 2),
       DESKTOP_MARGIN,
@@ -214,7 +210,7 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
   if (roomRight >= cw) {
     const effectiveH = Math.min(measuredH, baseMaxH)
     return {
-      x: clamp(Math.round(clipped.x2 + TARGET_GAP), DESKTOP_MARGIN, maxX),
+      x: clamp(Math.round(clipped.x2 + TARGET_GAP), minX, maxX),
       y: clamp(
         Math.round(centerY - effectiveH / 2),
         DESKTOP_MARGIN,
@@ -228,7 +224,7 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
   if (roomLeft >= cw) {
     const effectiveH = Math.min(measuredH, baseMaxH)
     return {
-      x: clamp(Math.round(clipped.x1 - TARGET_GAP - cw), DESKTOP_MARGIN, maxX),
+      x: clamp(Math.round(clipped.x1 - TARGET_GAP - cw), minX, maxX),
       y: clamp(
         Math.round(centerY - effectiveH / 2),
         DESKTOP_MARGIN,
@@ -248,7 +244,7 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
     )
     const effectiveH = Math.min(measuredH, maxHeight)
     return {
-      x: clamp(Math.round(centerX - cw / 2), DESKTOP_MARGIN, maxX),
+      x: clamp(Math.round(centerX - cw / 2), minX, maxX),
       y: clamp(
         Math.round(clipped.y2 + TARGET_GAP),
         DESKTOP_MARGIN,
@@ -266,7 +262,7 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
     )
     const effectiveH = Math.min(measuredH, maxHeight)
     return {
-      x: clamp(Math.round(centerX - cw / 2), DESKTOP_MARGIN, maxX),
+      x: clamp(Math.round(centerX - cw / 2), minX, maxX),
       y: clamp(
         Math.round(clipped.y1 - TARGET_GAP - effectiveH),
         DESKTOP_MARGIN,
@@ -283,8 +279,8 @@ export function computeTourLayout(input: TourLayoutInput): TourLayout {
   return {
     x: clamp(
       Math.round(clipped.x2 - cw - FLOATING_INSET),
-      DESKTOP_MARGIN,
-      Math.max(DESKTOP_MARGIN, w - cw - FLOATING_INSET),
+      minX,
+      Math.max(minX, w - cw - FLOATING_INSET),
     ),
     y: clamp(
       Math.round(h - effectiveH - FLOATING_INSET),

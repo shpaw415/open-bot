@@ -6,8 +6,10 @@ import {type Catalog,keyOf,local,type Progress,type Step,type Text, type Tour} f
 import {api,type Me} from './api'
 import {bindTourTools,type TourControls} from './companion-tours'
 import {useOverlayA11y} from './dialog-a11y'
+import type {PluginTab} from './plugin-tabs'
 import {normalizeSearchText} from './search'
 import {Player} from './TourPlayer'
+import {resolveTourLocation,tourPageKey} from './tour-location'
 import {takeSetupChoice} from './tour-setup'
 import {frames,matchesTourPage,resumeIndex, visitPath} from './tour-targets'
 import {tourText} from './tour-text'
@@ -23,9 +25,9 @@ type Offer={tour:Tour;step?:string;thread?:string;highlight?:boolean;automatic?:
 type Run=Offer&{mode:Mode;origin:string;steps:Step[];instance:number;companion:boolean}
 const groups:Record<string,Text>={start:{en:'Getting started',fr:'Premiers pas'},agents:'Agents',work:{en:'Workflows',fr:'Flux de travail'},creative:{en:'Creative tools',fr:'Création'},plugins:{en:'Plugins',fr:'Extensions'},stack:{en:'Plugin stacks',fr:'Packs d’extensions'},advanced:{en:'Advanced',fr:'Avancé'},admin:'Administration',new:{en:'What’s new',fr:'Nouveautés'},org:'Organisation',personal:{en:'My tours',fr:'Mes visites'}}
 export const post=<T=unknown>(body:object,signal?:AbortSignal)=>api<T>('/api/tours',{method:'POST',body:JSON.stringify(body),signal})
-export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>void;plugins:unknown}){
+export function Tours({me,path,go,plugins,tabs}:{me:Me;path:string;go:(url:string)=>void;plugins:unknown;tabs?:PluginTab[]}){
   const assistant=me.setup?.assistant
-  const fr=(assistant?.lang??me.language)!=='en',admin=me.role==='admin',t=(en:string,frText:string)=>fr?frText:en,L=(s:Text)=>local(s,fr)
+  const fr=(assistant?.lang??me.language)!=='en',uiFr=me.language==='fr',admin=me.role==='admin',t=(en:string,frText:string)=>fr?frText:en,L=(s:Text)=>local(s,fr)
   const [data,set]=useState<Catalog>(),[offer,invite]=useState<Offer>(),[run,play]=useState<Run>(),[library,open]=useState(false),[inspect,pick]=useState(false),[query,search]=useState(''),[error,fail]=useState(''),[filter,show]=useState('all')
   const [stats,report]=useState<Record<string,{rate:number;exits:Record<string,number>}|null>>()
   const writes=useRef(Promise.resolve()),serial=useRef(0),busy=useRef(false),focus=useRef<HTMLElement|null>(null)
@@ -277,6 +279,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const count=(n:number)=>`${n} ${t('step','étape')}${n>1?'s':''}`
   const overview=(steps:Step[])=>`${count(steps.length)} · ≈ ${Math.ceil(steps.reduce((sum,s)=>sum+(s.ms??Math.max(7500,L(s.description).length*85)),0)/60000)} min ${t('demo','de démo')}`
   const offered=offer&&data?route(offer.tour,data):[]
+  const offeredMultiPage=new Set(offered.map(s=>tourPageKey(s.page))).size>1
   const guidedOnly=(offer?.tour.group==='personal'||offer?.tour.group==='stack')&&offered.some(step=>{
     const control=dashboardMap.get(step.target??'')
     return step.page.includes(':')||control?.requires?.length&&!control.open||control&&control.risk!=='none'
@@ -296,13 +299,17 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const inspectButton=<button onClick={()=>{open(false);pick(true)}}>{t('What is this?','À quoi ça sert ?')}</button>
   return createPortal(<div className="ob-tour" lang={fr?'fr':'en'}>
     {error&&<button className="tour-error" role="alert" onClick={()=>fail('')}>{error} ×</button>}
-    {run&&data?<Player key={run.instance} {...run} pluginControls={data.pluginControls} controls={player} live={live} assistant={assistant} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{serial.current++;play(undefined);open(true)}}/>:
+    {run&&data?<Player key={run.instance} {...run} tabs={tabs} uiFr={uiFr} pluginControls={data.pluginControls} controls={player} live={live} assistant={assistant} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{serial.current++;play(undefined);open(true)}}/>:
     inspect?<button className="tour-pick" onClick={close}>{t('Pick an outlined control','Choisissez une commande encadrée')} ×</button>:
     (library||offer)&&<div className="tour-shade"><section ref={dialog} role="dialog" aria-modal="true" aria-label={title} className={`tour-panel${q&&!offer?' tour-searching':''}`}>
       <header><b><svg aria-hidden="true" viewBox="0 0 24 24"><path d={modeIcons.explore}/></svg>{title}</b><button onClick={close} aria-label={t('Close','Fermer')}>×</button></header>
       {offer&&data?<><h2>{L(offer.tour.title)}</h2>
       {startAt&&<strong>{t('Start at step','Commencer à l’étape')} {offered.indexOf(startAt)+1} · {L(startAt.title)}</strong>}
-      <details className="tour-itinerary"><summary>{overview(offered)}</summary><ol>{offered.map(s=><li key={s.id}>{L(s.title)}</li>)}</ol></details>
+      <details className="tour-itinerary"><summary>{overview(offered)}</summary><ol>{offered.map(s=>{
+        const stepOwner=offer.tour.plugin??((offer.tour.group==='personal'||offer.tour.group==='stack')?/^\/([a-z0-9-]+):/.exec(s.page)?.[1]:undefined)
+        const pageName=offeredMultiPage?resolveTourLocation(s.page,fr,{tabs,appOwner:stepOwner,uiFr}).pageLabel:''
+        return <li key={s.id}>{L(s.title)}{pageName&&<small className="tour-itinerary-page"> · {pageName}</small>}</li>
+      })}</ol></details>
       {offer.thread&&<p>{t('Your chat will receive a message when you finish or leave.','Votre conversation recevra un message à la fin ou à l’arrêt de la visite.')}</p>}
       <div className="tour-choices">{(Object.keys(modes) as Mode[]).filter(mode=>guidedOnly?mode==='guide':offer.tour.id!=='openbot.floating-voice'||mode!=='explore').map(mode=><button key={mode} autoFocus={guidedOnly||mode==='show'} className={guidedOnly||mode==='show'?'primary':''} onClick={()=>start(offer,mode)}>
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d={modeIcons[mode]}/></svg>

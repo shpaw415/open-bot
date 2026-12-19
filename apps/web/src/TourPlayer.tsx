@@ -6,16 +6,18 @@ import {keyOf,local,type PluginControlMeta, type Progress,type Step,type Tour} f
 import AgentOrb from './AgentOrb'
 import {api} from './api'
 import type {TourControls} from './companion-tours'
+import type {PluginTab} from './plugin-tabs'
 import {AmbientBed} from './setup-ambient'
 import {buildSplitUrl} from './split'
 import {TourVoice} from './TourVoice'
-import {computeTourLayout,easeTourSlide,lerpBox,TOUR_DEFAULT_CARD_HEIGHT,TOUR_DESKTOP_CARD_WIDTH,TOUR_WIDE_BREAKPOINT} from './tour-layout'
+import {computeTourLayout,easeTourSlide,lerpBox,TOUR_DEFAULT_CARD_HEIGHT,TOUR_DESKTOP_CARD_WIDTH,TOUR_WIDE_BREAKPOINT,type TourLayout} from './tour-layout'
+import {findNavLandmarks,formatGloss,formatTrail,formatTrailSegment,type NavLandmarks,resolveTourLocation,scrollNavSubIntoView,tourPageKey,type TourTrailSegment} from './tour-location'
 import {automationGroup,type Box, cycleFocus,matchesTourPage,prerequisiteIndex,resumeIndex,watchTargets} from './tour-targets'
 import {tourText} from './tour-text'
 
-type Props={tour:Tour;steps:Step[];step?:string;mode:Progress['mode'];fr:boolean;highlight?:boolean;pluginControls?:Record<string,PluginControlMeta>;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
+type Props={tour:Tour;steps:Step[];step?:string;origin?:string;tabs?:PluginTab[];uiFr?:boolean;mode:Progress['mode'];fr:boolean;highlight?:boolean;pluginControls?:Record<string,PluginControlMeta>;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
 type CompanionProps={controls?:{current:TourControls|null};live?:boolean;companion?:boolean}
-export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,browse,save,guide='Laya',assistant,controls,live,companion}:Props & CompanionProps & {guide?:string;assistant?:GuideChoice}){
+export function Player({tour,steps,step,origin,tabs,uiFr,mode,fr,highlight,pluginControls,go,end,browse,save,guide='Laya',assistant,controls,live,companion}:Props & CompanionProps & {guide?:string;assistant?:GuideChoice}){
   const showcase=tour.id==='openbot.floating-voice'&&!highlight
   const scene=useRef<HTMLDivElement>(null)
   const t=(en:string,f:string)=>fr?f:en
@@ -27,8 +29,15 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
   const [filled,confirmInput]=useState(false),[compact,collapse]=useState(false)
   const [tipOpen,showTip]=useState(false)
   const [boxes,draw]=useState<Box[]>([]),[paused,pause]=useState(false),[retry,reload]=useState(0),[missing,miss]=useState(false)
+  const [navLandmarks,setNavLandmarks]=useState<NavLandmarks>({boxes:[],rail:false,mobileTrigger:false,drawerOpen:false})
+  const [sidebarInset,setSidebarInset]=useState(0)
+  const [previousPageKey,setPreviousPageKey]=useState(()=>tourPageKey(origin??`${location.pathname}${location.search}`))
+  const scrolledNavKey=useRef(''),scrolledElRef=useRef<HTMLElement|null>(null)
   const [anchorBox,setAnchorBox]=useState<Box|undefined>(undefined)
   const [holdingAnchor,setHoldingAnchor]=useState(false)
+  const [parkedLayout,setParkedLayout]=useState<TourLayout|undefined>(undefined)
+  const parkTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+  const lastLayoutRef=useRef<TourLayout|undefined>(undefined)
   const [cardSize,setCardSize]=useState({width:TOUR_DESKTOP_CARD_WIDTH,height:TOUR_DEFAULT_CARD_HEIGHT})
   const [copyOverflow,setCopyOverflow]=useState(false)
   const [direction,setDirection]=useState<'next'|'back'|'jump'>('next')
@@ -54,12 +63,17 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
   const example=demo&&tour.id.startsWith('openbot.')?current.example:undefined
   const reviewing=builtin?practiced.size>0&&current.id!=='result':current.page==='/automations?job=new'&&practiced.has(automationGroup(steps,index))
   const control=!appOwner&&current.target?dashboardMap.get(current.target):undefined
+  const wideNow=size[0]>=TOUR_WIDE_BREAKPOINT
+  const currentLocation=resolveTourLocation(current.page,fr,{tabs,appOwner,mobile:!wideNow,uiFr})
+  const exploring=mode==='explore'&&!highlight&&!showcase
+  const showNavOrientation=!showcase&&!highlight&&!exploring
+  const pageSwitched=!showcase&&!highlight&&!(exploring&&following.current)&&currentLocation.pageKey!==previousPageKey
+  const multiPage=new Set(steps.map(a=>tourPageKey(a.page))).size>1
   const mock=personal&&(demo||reviewing)&&!!control?.requires?.length&&!control.open
   const form=mock||builtin&&(example||reviewing)&&current.page==='/automations?job=new'
   const s=form?{...current,page:current.page.split('?')[0],target:`preview.${current.id}`,targets:undefined}:current
   const manualReview=seenTarget&&!boxes.length&&mode==='guide'&&s.advance==='next'
   const ready=showcase||boxes.length>0||manualReview,wait=mode==='guide'&&!reviewing&&['click','input','event'].includes(s.advance??'')
-  const exploring=mode==='explore'&&!highlight&&!showcase
   const preview=demo||reviewing||showcase
   const weekly=wait&&tour.id==='openbot.automation'&&current.target==='job.when'
   const title=builtin&&preview&&current.target==='job.create'?t('A weekly task in action','La tâche en action'):local(s.title,fr)
@@ -128,10 +142,24 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     if(n>=steps.length){finish(true);return}
     if(kind==='restart'){visited.current=[];setPracticed(new Set())}
     else if(kind!=='back'&&kind!=='skip'&&n!==index)visited.current.push(index)
+    const switchingPage=n!==index&&tourPageKey(steps[n].page)!==tourPageKey(steps[index].page)
+    if(n!==index)setPreviousPageKey(tourPageKey(steps[index].page))
     setDirection(kind==='back'||n<index?'back':n>index?'next':'jump')
     initialSettled.current=true
     setReadyToSlide(true)
-    setHoldingAnchor(true)
+    if(switchingPage){
+      setHoldingAnchor(false)
+      setAnchorBox(undefined)
+      clearTimeout(parkTimer.current)
+      if(lastLayoutRef.current){
+        setParkedLayout(lastLayoutRef.current)
+        parkTimer.current=setTimeout(()=>setParkedLayout(undefined),280)
+      }
+    }else{
+      clearTimeout(parkTimer.current)
+      setParkedLayout(undefined)
+      setHoldingAnchor(true)
+    }
     ignoreScrollUntil.current=Date.now()+420
     following.current=kind==='follow'
     recover.current=kind==='back'||Math.abs(n-index)>1||n===index
@@ -159,10 +187,13 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     })
     return ()=>{cancelAnimationFrame(frame1);cancelAnimationFrame(frame2)}
   },[initialReady])
-  useEffect(()=>()=>{clearTimeout(snapTimer.current)},[])
+  useEffect(()=>()=>{clearTimeout(snapTimer.current);clearTimeout(parkTimer.current)},[])
   useEffect(()=>{
     const vv=window.visualViewport
-    const syncViewport=()=>resize([innerWidth,vv?.height??innerHeight,vv?.offsetTop??0])
+    const syncViewport=()=>resize(prev=>{
+      const nextW=innerWidth,nextH=vv?.height??innerHeight,nextO=vv?.offsetTop??0
+      return prev[0]===nextW&&prev[1]===nextH&&prev[2]===nextO?prev:[nextW,nextH,nextO]
+    })
     const onResize=()=>{
       snapBriefly()
       syncViewport()
@@ -201,10 +232,11 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
   const typing=!wide&&editing&&h<510&&!expanded&&!paused&&mode==='guide'
   const tip=exploring&&!wide&&!tipOpen&&!expanded&&!paused
   const activeTarget=boxes[0]??(missing||showcase||s.navigate==='manual'?undefined:anchorBox)
-  const layout=computeTourLayout({
+  const computedLayout=computeTourLayout({
     viewportWidth:w,
     viewportHeight:h,
     viewportOffsetTop:offset,
+    leftInset:sidebarInset,
     target:activeTarget,
     cardWidth:cardSize.width,
     cardHeight:cardSize.height,
@@ -212,6 +244,9 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     showcase,
     exploring,
   })
+  const useParked=!!parkedLayout&&!boxes.length&&!missing&&s.navigate!=='manual'&&!expanded&&!showcase&&wide
+  const layout=useParked?parkedLayout:computedLayout
+  lastLayoutRef.current=layout
   const slideEnabled=readyToSlide&&!snapping
   useLayoutEffect(()=>{
     const panel=card.current
@@ -230,12 +265,13 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     if(copyRef.current)observer.observe(copyRef.current)
     return ()=>observer.disconnect()
   },[away,compact,s.id,retry,more,asking,paused,tip,typing,filled,missing,ready,wide,w,h])
+  const userOpenedDrawer=navLandmarks.drawerOpen&&s.open!=='navigation'&&!showcase&&!paused&&!away&&!compact
   useLayoutEffect(()=>{
-    if(!card.current||wide||away||compact||exploring||more||asking)return
+    if(!card.current||wide||away||compact||exploring||more||asking||userOpenedDrawer)return
     const root=document.documentElement
     root.style.setProperty('--tour-room',`${Math.max(140,layout.y-offset-10)}px`)
     return ()=>{root.style.removeProperty('--tour-room')}
-  },[wide,h,offset,away,compact,more,asking,exploring,layout.y])
+  },[wide,h,offset,away,compact,more,asking,exploring,userOpenedDrawer,layout.y])
   useEffect(()=>{
     if(showcase){
       const field=scene.current?.querySelector('textarea')
@@ -271,6 +307,8 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       if(nextBoxes.length){
         setSeenTarget(true);recover.current=false;miss(false)
         if(holdingAnchorRef.current)ignoreScrollUntil.current=Date.now()+420
+        clearTimeout(parkTimer.current)
+        setParkedLayout(undefined)
         setHoldingAnchor(false)
         setAnchorBox(nextBoxes[0])
       }
@@ -284,6 +322,8 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         const opener=prerequisiteIndex(steps,index,pluginControlsRef.current)
         if(opener<index){move(opener,'skip');recover.current=false;return}
       }
+      clearTimeout(parkTimer.current)
+      setParkedLayout(undefined)
       setHoldingAnchor(false)
       setAnchorBox(undefined)
       miss(true)
@@ -306,7 +346,8 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     })
     schedule(voice?Math.max(delay*3,35000):delay)
     if(voice){
-      const line=tourText(`${title}. ${description}`)
+      const spokenPage=pageSwitched?(fr?`Page ${currentLocation.pageLabel}. `:`Now in ${currentLocation.pageLabel}. `):''
+      const line=tourText(`${spokenPage}${title}. ${description}`)
       const lang=fr?'fr':'en'
       void audio.say(line,'laya',lang,()=>{if(!disposed)void audio.say(line,'browser',lang,()=>schedule(delay))})
     }
@@ -314,7 +355,9 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
   },[s.id,paused,retry,voice,live,ready,missing,fr,away,more,compact])
   useEffect(()=>{
     function key(e:KeyboardEvent){
-      if(e.isComposing||document.querySelector('dialog[open]'))return
+      const openDrawer=document.querySelector<HTMLElement>('[aria-label="Navigation"]:not([aria-hidden="true"])')
+      const drawerVisible=!!openDrawer&&openDrawer.getClientRects().length>0&&openDrawer.getBoundingClientRect().width>40
+      if(e.isComposing||document.querySelector('dialog[open]')||userOpenedDrawer||drawerVisible)return
       if(e.key==='Tab'&&card.current&&(showcase||demo||asking||more)){cycleFocus(e,scene.current?[scene.current,card.current]:[card.current]);return}
       if(e.key==='Escape'){
         e.stopImmediatePropagation()
@@ -339,8 +382,148 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     }
   },[showcase,s.navigate,boxes.length])
   useEffect(()=>setRecall(false),[editing,h,s.id])
-  const spotlightTarget=showcase||paused?[]:boxes.length>0?boxes:holdingAnchor&&!missing&&anchorBox?[anchorBox]:[]
+  useEffect(()=>{
+    const measureSafeInset=(drawerRight?:number)=>{
+      const sidebar=document.querySelector<HTMLElement>('aside.ob-sidebar')
+      const sidebarRight=sidebar&&sidebar.getClientRects().length?Math.max(0,Math.round(sidebar.getBoundingClientRect().right)):0
+      const nextInset=Math.max(sidebarRight,drawerRight??0)
+      setSidebarInset(prev=>prev===nextInset?prev:nextInset)
+    }
+    measureSafeInset()
+    if(showcase||paused||away||compact){
+      setNavLandmarks(prev=>prev.boxes.length||prev.rail||prev.mobileTrigger||prev.drawerOpen?{boxes:[],rail:false,mobileTrigger:false,drawerOpen:false}:prev)
+      const onResize=()=>measureSafeInset()
+      window.addEventListener('resize',onResize)
+      return ()=>{window.removeEventListener('resize',onResize)}
+    }
+    let lastKey=''
+    let clearTimer:ReturnType<typeof setTimeout>|undefined
+    let subWaitTimer:ReturnType<typeof setTimeout>|undefined
+    let pendingSubSince=0
+    const stepKey=`${s.id}:${retry}`
+    const serialize=(n:NavLandmarks)=>`${n.rail?1:0}:${n.mobileTrigger?1:0}:${n.drawerOpen?1:0}:${n.drawerRight??0}:${n.railAnchor?`${n.railAnchor.x.toFixed(1)},${n.railAnchor.y.toFixed(1)}`:''}:${n.mobileAnchor?`${n.mobileAnchor.x.toFixed(1)},${n.mobileAnchor.y.toFixed(1)}`:''}:${n.boxes.map(b=>`${b.x.toFixed(1)},${b.y.toFixed(1)},${b.width.toFixed(1)},${b.height.toFixed(1)}`).join('|')}`
+    const syncNav=()=>{
+      if(!showNavOrientation){
+        // Even in explore/highlight modes, still track an open Navigation Drawer so
+        // mobile sheets yield cleanly and desktop cards stay clear of the Drawer.
+        const drawer=document.querySelector<HTMLElement>('[aria-label="Navigation"]:not([aria-hidden="true"])')
+        const dr=drawer&&drawer.getClientRects().length?drawer.getBoundingClientRect():null
+        const drawerOpen=!!dr&&dr.width>40&&dr.right>0&&dr.left<(window.innerWidth||dr.right)
+        const drawerRight=drawerOpen&&dr?Math.round(Math.min(window.innerWidth||dr.right,dr.right)):undefined
+        measureSafeInset(drawerRight??0)
+        const next:NavLandmarks={boxes:[],rail:false,mobileTrigger:false,drawerOpen,drawerRight}
+        const nextKey=serialize(next)
+        if(nextKey!==lastKey){
+          lastKey=nextKey
+          setNavLandmarks(prev=>serialize(prev)===nextKey?prev:next)
+        }
+        return
+      }
+      const onPage=matchesTourPage(s)
+      if(!onPage&&s.navigate!=='manual'){
+        measureSafeInset()
+        // Preserve previous nav boxes during the brief in-flight auto-navigation
+        // so the sidebar highlight smoothly glides instead of blinking dark.
+        clearTimer??=setTimeout(()=>{
+          if(!matchesTourPage(s)){
+            lastKey=''
+            setNavLandmarks({boxes:[],rail:false,mobileTrigger:false,drawerOpen:false})
+          }
+        },600)
+        return
+      }
+      if(clearTimer){clearTimeout(clearTimer);clearTimer=undefined}
+      let found=findNavLandmarks(currentLocation,onPage?boxes:[],{includeInPageTabs:onPage})
+      measureSafeInset(found.drawerOpen?found.drawerRight:0)
+      if(found.scrollTarget&&(scrolledNavKey.current!==stepKey||scrolledElRef.current!==found.scrollTarget)){
+        scrolledNavKey.current=stepKey
+        scrolledElRef.current=found.scrollTarget
+        scrollNavSubIntoView(found.scrollTarget)
+        found=findNavLandmarks(currentLocation,onPage?boxes:[],{includeInPageTabs:onPage})
+      }
+      // On expanded-sidebar /config/* steps, coalesce briefly (<=90ms) while
+      // ConfigCategories mounts so primary + sub-link commit in the same frame.
+      const awaitingSub=onPage&&Boolean(currentLocation.subNav)&&!found.rail&&!found.mobileTrigger&&!found.drawerOpen&&found.boxes.length===1&&!found.scrollTarget
+      if(awaitingSub){
+        if(!pendingSubSince)pendingSubSince=Date.now()
+        if(Date.now()-pendingSubSince<90){
+          subWaitTimer??=setTimeout(()=>{subWaitTimer=undefined;syncNav()},95)
+          return
+        }
+      }else{
+        pendingSubSince=0
+        if(subWaitTimer){clearTimeout(subWaitTimer);subWaitTimer=undefined}
+      }
+      const next:NavLandmarks={boxes:found.boxes,railAnchor:found.railAnchor,mobileAnchor:found.mobileAnchor,rail:found.rail,mobileTrigger:found.mobileTrigger,drawerOpen:found.drawerOpen,drawerRight:found.drawerRight}
+      const nextKey=serialize(next)
+      if(nextKey!==lastKey){
+        lastKey=nextKey
+        setNavLandmarks(prev=>serialize(prev)===nextKey?prev:next)
+      }
+    }
+    syncNav()
+    const timer=setInterval(syncNav,160)
+    const observer=typeof MutationObserver!=='undefined'?new MutationObserver(syncNav):undefined
+    const sidebarEl=document.querySelector('aside.ob-sidebar')
+    const splitEl=document.querySelector('.ob-split-row')??document.getElementById('ob-main')
+    if(observer&&sidebarEl)observer.observe(sidebarEl,{childList:true,subtree:true,attributes:true,attributeFilter:['class','aria-current']})
+    if(observer&&splitEl)observer.observe(splitEl,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-current','aria-selected']})
+    if(observer)observer.observe(document.body,{childList:true})
+    window.addEventListener('resize',syncNav)
+    window.addEventListener('scroll',syncNav,{capture:true,passive:true})
+    return ()=>{
+      clearInterval(timer)
+      if(clearTimer)clearTimeout(clearTimer)
+      if(subWaitTimer)clearTimeout(subWaitTimer)
+      observer?.disconnect()
+      window.removeEventListener('resize',syncNav)
+      window.removeEventListener('scroll',syncNav,{capture:true})
+    }
+  },[s.id,s.navigate,retry,paused,away,compact,showcase,showNavOrientation,currentLocation.pageKey,currentLocation.primaryNav,currentLocation.subNav,currentLocation.tabNav,boxes])
+  const spotlightTarget=showcase||paused||userOpenedDrawer?[]:boxes.length>0?boxes:holdingAnchor&&!missing&&anchorBox?[anchorBox]:[]
   const spotlightBoxes=useSpotlightBoxes(spotlightTarget,slideEnabled)
+  const navTarget=!showNavOrientation||paused?[]:navLandmarks.boxes
+  const navSpotlightBoxes=useSpotlightBoxes(navTarget,slideEnabled)
+  const effectiveTrail=wide?currentLocation.trail:currentLocation.trail.filter(seg=>!seg.groupHeading)
+  const displayTrail:TourTrailSegment[]=!wide&&currentLocation.primaryNav?[{ui:t('Menu','Menu')},...effectiveTrail]:effectiveTrail
+  const cardRect:Box={x:layout.x,y:layout.y,width:cardSize.width,height:cardSize.height}
+  const compactTargets=boxes.filter(r=>r.width<320&&r.height<180)
+  const overlapsRect=(a:Box,b:Box)=>a.x<b.x+b.width&&a.x+a.width>b.x&&a.y<b.y+b.height&&a.y+a.height>b.y
+  const railAnchor=navLandmarks.rail&&!userOpenedDrawer&&showNavOrientation&&!paused&&!away&&!compact?navLandmarks.railAnchor:undefined
+  const railCalloutPos=(()=>{
+    if(!railAnchor)return null
+    const left=Math.round(railAnchor.x+railAnchor.width+10)
+    const calloutW=Math.min(230,Math.max(120,w-left-12))
+    const calloutH=76
+    const anchorCenterY=Math.round(railAnchor.y+railAnchor.height/2)
+    const candidates=[
+      anchorCenterY,
+      Math.round(railAnchor.y-calloutH/2-8),
+      Math.round(railAnchor.y+railAnchor.height+calloutH/2+8),
+    ].map(y=>Math.max(calloutH/2+10,Math.min(h-calloutH/2-10,y)))
+    const blockers=[cardRect,...compactTargets]
+    for(const top of candidates){
+      const rect:Box={x:left,y:top-calloutH/2,width:calloutW,height:calloutH}
+      if(!blockers.some(b=>overlapsRect(rect,b))){
+        return {left,top,shifted:Math.abs(top-anchorCenterY)>16}
+      }
+    }
+    return null
+  })()
+  const mobilePillPos=(()=>{
+    const anchor=!wide&&pageSwitched&&!userOpenedDrawer&&showNavOrientation&&!paused&&!away&&!compact?navLandmarks.mobileAnchor:undefined
+    if(!anchor)return null
+    const left=Math.max(8,Math.round(anchor.x))
+    const top=Math.round(anchor.y+anchor.height+8)
+    const pillRect:Box={x:left,y:top,width:Math.min(w-16,260),height:34}
+    if(overlapsRect(pillRect,cardRect)||boxes.some(b=>overlapsRect(pillRect,b)))return null
+    return {left,top}
+  })()
+  const showLocationBar=!showcase&&!highlight&&(!exploring||multiPage)
+  const locationQuiet=!pageSwitched&&!multiPage
+  const railParentTrail=currentLocation.trail.length>1?currentLocation.trail.slice(0,-1).map(seg=>seg.ui).join(' › '):''
+  const railLeafSegment=currentLocation.trail[currentLocation.trail.length-1]
+  const mobilePillPrefix=currentLocation.trail.length>1?`${t('Menu','Menu')} › ${currentLocation.trail[0].ui} › `:`${t('Menu','Menu')} › `
   if(away)return <div className="tour-pick"><button onClick={()=>move(index)}>{t('Return to lesson','Retour à la leçon')}</button><button aria-label={t('End tour','Terminer la visite')} onClick={()=>finish(false)}>×</button></div>
   const soundLabel=voice?t('Mute','Couper le son'):t('Listen','Écouter')
   const style={transform:`translate3d(${layout.x}px, ${layout.y}px, 0)`,maxHeight:layout.maxHeight}
@@ -361,10 +544,13 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         </div>
       })}
     </div>}
-    {!showcase&&!paused&&spotlightBoxes.length>0&&<svg className="tour-art" aria-hidden="true">
-      <defs><mask id="tour-cut"><rect width="100%" height="100%" fill="white"/>{spotlightBoxes.map((r,i)=><rect className="tour-cut-box" key={i} x={r.x-6} y={r.y-6} width={r.width+12} height={r.height+12} rx="14" fill="black"/>)}</mask></defs>
-      {!exploring&&<rect width="100%" height="100%" mask="url(#tour-cut)" fill={s.highlight==='spotlight'||s.restrict?'#03071299':'#03071238'}/>}
-      {boxes.length>0&&<g key={`${s.id}:${retry}`}>
+    {!showcase&&!paused&&(spotlightBoxes.length>0||navSpotlightBoxes.length>0)&&<svg className="tour-art" aria-hidden="true">
+      <defs><mask id="tour-cut"><rect width="100%" height="100%" fill="white"/>{spotlightBoxes.map((r,i)=><rect className="tour-cut-box" key={i} x={r.x-6} y={r.y-6} width={r.width+12} height={r.height+12} rx="14" fill="black"/>)}{navSpotlightBoxes.map((r,i)=><rect className="tour-cut-nav" key={`nav-${i}`} x={r.x-4} y={r.y-4} width={r.width+8} height={r.height+8} rx="10" fill="black"/>)}</mask></defs>
+      {!exploring&&spotlightBoxes.length>0&&<rect width="100%" height="100%" mask="url(#tour-cut)" fill={s.highlight==='spotlight'||s.restrict?'#03071299':'#03071238'}/>}
+      {navSpotlightBoxes.length>0&&<g key={`nav:${currentLocation.pageKey}:${retry}`} className="tour-nav-group">
+        {navSpotlightBoxes.map((r,i)=><rect key={i} className={`tour-nav-ring${pageSwitched?' tour-nav-ring-switched':''}`} data-switched={pageSwitched?'true':undefined} data-demo={demo?'true':undefined} x={r.x-2} y={r.y-2} width={r.width+4} height={r.height+4} rx="10" fill="none"/>)}
+      </g>}
+      {!userOpenedDrawer&&boxes.length>0&&<g key={`${s.id}:${retry}`}>
       {boxes.map(({x,y,width:a,height:d},i)=>{
         const u=x+a/2,v=y+d/2,dir=u>w/2?-1:1,dy=v>h/2?-1:1,px=u+dir*Math.min(80,a/3),py=v+dy*(d/2+10)
         return <g key={i} stroke="currentColor" strokeWidth={3} fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -375,6 +561,14 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       })}
       </g>}
     </svg>}
+    {railCalloutPos&&railLeafSegment&&<div className={`tour-nav-callout${pageSwitched?' tour-nav-callout-switched':''}`} data-shifted={railCalloutPos.shifted?'true':undefined} aria-hidden="true" style={{left:railCalloutPos.left,top:railCalloutPos.top}}>
+      {railParentTrail&&<span className="tour-nav-callout-parent">{railParentTrail}</span>}
+      <strong className="tour-nav-callout-leaf">{railLeafSegment.ui}{railLeafSegment.gloss&&<span className="tour-location-gloss">{formatGloss(railLeafSegment.ui,railLeafSegment.gloss)}</span>}</strong>
+    </div>}
+    {mobilePillPos&&railLeafSegment&&<div className="tour-mobile-nav-pill" aria-hidden="true" style={{left:mobilePillPos.left,top:mobilePillPos.top}}>
+      <span>{mobilePillPrefix}</span><strong>{formatTrailSegment(railLeafSegment)}</strong>
+    </div>}
+    {!wide&&userOpenedDrawer?<button className="tour-pick tour-orb tour-drawer-peek" onClick={()=>window.dispatchEvent(new CustomEvent('ob-tour-nav',{detail:false}))}><AgentOrb state="idle" size={28}/><span>{t('Back to tour','Retour à la visite')}</span></button>:
     <section ref={card} tabIndex={-1} role="dialog" aria-modal={demo||undefined} aria-label={title} data-weekly={weekly&&ready&&!paused||undefined} data-placement={layout.placement} data-sliding={slideEnabled?'true':undefined} data-dir={direction} className={`tour-panel tour-card${exploring?' tour-explore':''}${typing?' tour-typing-bar':''}`} style={style}>
       <header><span className="tour-avatar"><AgentOrb state={talking?'working':asking?'thinking':'idle'} size={32}/></span><small>{paused?t('Paused','En pause'):preview?t('Demo','Démo'):highlight?t('Help','Aide'):exploring?t('Explore','Exploration'):t('Guide','Guide')}{!highlight&&!exploring&&` · ${index+1}/${steps.length}`}</small>
         {(!wide||exploring)&&!preview&&!expanded&&!highlight&&<button className="tour-icon" aria-label={t('Minimize','Réduire')} onClick={()=>exploring&&!wide&&tipOpen?showTip(false):collapse(true)}>
@@ -391,6 +585,23 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       <div ref={copyRef} className="tour-copy" tabIndex={copyOverflow?0:undefined}><div aria-live="polite" aria-atomic="true">{!more&&<div key={`${s.id}:${retry}`} className="tour-step-body" data-dir={direction}>
         {!exploring&&!highlight&&<span className="tour-sr">{fr?`Étape ${index+1} sur ${steps.length}`:`Step ${index+1} of ${steps.length}`}</span>}
         {(wide||appOwner)&&!exploring&&<small className="tour-eyebrow">{appOwner&&`${appOwner} · `}{local(tour.title,fr)}</small>}
+        {showLocationBar&&<div className={`tour-location${pageSwitched?' tour-location-switched':''}${locationQuiet?' tour-location-quiet':''}`} data-page-switched={pageSwitched?'true':undefined}>
+          <span className="tour-location-badge">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d={pageSwitched?'M5 12h14m-6-6 6 6-6 6':'M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10Zm0-8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z'}/></svg>
+            <span>{pageSwitched?t('Switched page','Nouvelle page'):t('Page','Page')}</span>
+            <span className="tour-sr">: </span>
+          </span>
+          <nav className="tour-location-nav" aria-label={t('Navigation path','Chemin d’accès')}>
+            <ol className="tour-location-trail">
+              {displayTrail.map((part,i)=><li key={`${part.ui}-${i}`} className="tour-location-segment">
+                {i>0&&<><span className="tour-sr">, </span><span className="tour-location-sep" aria-hidden="true">›</span></>}
+                <span className={i===displayTrail.length-1?'tour-location-leaf':undefined}>
+                  <span lang={part.uiLang}>{part.ui}</span>{part.gloss&&<span className="tour-location-gloss">{formatGloss(part.ui,part.gloss)}</span>}
+                </span>
+              </li>)}
+            </ol>
+          </nav>
+        </div>}
         <h3>{title}</h3>
         {example&&!form&&ready&&<div className="tour-example" data-paused={paused||more}>
           <small>{t('Example','Exemple')} · {local(example.label,fr)}</small>
@@ -410,7 +621,11 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         {s.code&&<pre>{s.code} <button onClick={()=>void navigator.clipboard.writeText(s.code!)}>{t('Copy','Copier')}</button></pre>}
       </div>}</div>
       {!more&&asking&&<Questions fr={fr} step={s.id} tour={tour} live={live}/>}
-      {more&&<nav className="tour-options" aria-label={local(tour.title,fr)}><h3>{local(tour.title,fr)}</h3><button onClick={()=>move(0,'restart')}>{t('Start over','Recommencer')}</button>{steps.map((a,i)=><button key={a.id} autoFocus={index===i} aria-current={index===i?'step':undefined} onClick={()=>move(i)}>{i+1}. {local(a.title,fr)}</button>)}</nav>}
+      {more&&<nav className="tour-options" aria-label={local(tour.title,fr)}><h3>{local(tour.title,fr)}</h3><button onClick={()=>move(0,'restart')}>{t('Start over','Recommencer')}</button>{steps.map((a,i)=>{
+        const stepOwner=tour.plugin??(crossPlugin?/^\/([a-z0-9-]+):/.exec(a.page)?.[1]:undefined)
+        const stepTrail=multiPage?formatTrail(resolveTourLocation(a.page,fr,{tabs,appOwner:stepOwner,mobile:!wide,uiFr}).trail):''
+        return <button key={a.id} autoFocus={index===i} aria-current={index===i?'step':undefined} onClick={()=>move(i)}><span>{i+1}. {local(a.title,fr)}</span>{stepTrail&&<small className="tour-option-page">{stepTrail}</small>}</button>
+      })}</nav>}
       </div>
       {!paused&&<footer className="tour-links">
         {!showcase&&!tour.id.startsWith('target.')&&<button onClick={()=>{options(false);pause(true);ask(true)}}>{t(`Ask ${guide}`,`Demander à ${guide}`)}</button>}
@@ -430,7 +645,7 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         </>}
       </footer>}
       </>}
-    </section>
+    </section>}
   </>
 }
 
@@ -479,13 +694,13 @@ function useSpotlightBoxes(target:Box[],animate:boolean){
     const reduced=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if(!target.length){
       currentRef.current=[]
-      setRendered([])
+      setRendered(prev=>prev.length?[]:prev)
       return
     }
     const from=currentRef.current
     if(!from.length||!animate||reduced||boxesEqual(from,target)){
       currentRef.current=target
-      setRendered(target)
+      setRendered(prev=>boxesEqual(prev,target)?prev:target)
       return
     }
     const start=performance.now()

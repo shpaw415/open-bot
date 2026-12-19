@@ -381,6 +381,7 @@ export function Admin({ meId }: { meId: string }) {
             <button
               key={entry.value}
               type="button"
+              data-ob-nav-tab={`admin:${entry.value}`}
               aria-current={tab === entry.value ? "page" : undefined}
               onClick={() => selectTab(entry.value)}
             >
