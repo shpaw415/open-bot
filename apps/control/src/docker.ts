@@ -397,14 +397,23 @@ async function waitHttp(
   throw new Error(`${name} did not become ready (${last})`)
 }
 
+// Providers may be resolved before Docker creates the network. Bind the
+// local development gateway only when writing the container configuration.
+function managedEndpoint(endpoint: string | undefined, network: string) {
+  const early = "http://127.0.0.1:8787"
+  return endpoint?.startsWith(early + "/llm/managed/")
+    ? controlBase(network) + endpoint.slice(early.length) : endpoint
+}
+
 function vikingServerConfig(
   rootKey: string,
   viking: VikingProvider,
   vlm: ResolvedVikingVlm,
   authMode?: "api_key" | "trusted",
-  broker?: { base: string; token: string },
+  broker?: { base: string; token: string; network: string },
 ) {
   const embed = resolveVikingEmbedding(viking, broker)
+  const network = broker?.network ?? teamVikingNames().network
   return {
     server: {
       host: "0.0.0.0",
@@ -422,7 +431,7 @@ function vikingServerConfig(
         provider: embed.provider,
         model: embed.model,
         api_key: embed.apiKey,
-        ...(embed.apiBase ? { api_base: embed.apiBase } : {}),
+        ...(embed.apiBase ? { api_base: managedEndpoint(embed.apiBase, network) } : {}),
         dimension: embed.dimension,
         input: "text",
       },
@@ -439,7 +448,7 @@ function vikingServerConfig(
             provider: vlm.backend,
             model: vlm.model,
             api_key: vlm.apiKey,
-            ...(vlm.apiBase ? { api_base: vlm.apiBase } : {}),
+            ...(vlm.apiBase ? { api_base: managedEndpoint(vlm.apiBase, network) } : {}),
             temperature: 0,
             max_retries: 2,
           },
@@ -452,6 +461,7 @@ export function vikingConfig(
   vlm: ResolvedVikingVlm,
 ) {
   return vikingServerConfig(desktop.vikingKey, viking, vlm, undefined, {
+    network: names(desktop.userId).network,
     base: llmBase(names(desktop.userId).network),
     token: desktop.llmToken,
   })
@@ -2763,7 +2773,7 @@ export async function syncSystem1(
     value
       ? {
           provider: value.provider,
-          endpoint: value.endpoint,
+          endpoint: managedEndpoint(value.endpoint, n.network),
           model: value.model,
           apiKey: value.apiKey,
           gatewayToken: value.gatewayToken,
@@ -4440,7 +4450,8 @@ export const inferenceMergeScript = `
   const incoming = JSON.parse(fs.readFileSync(0, 'utf8'))
   const cfg = JSON.parse(fs.readFileSync(path, 'utf8'))
   const plugin = /^obp-[a-z0-9-]+-[a-f0-9]{24}$/
-  const owned = Object.entries(cfg.provider ?? {}).filter(([id]) => plugin.test(id))
+  const owned = Object.entries(cfg.provider ?? {}).filter(([id]) =>
+    plugin.test(id) || (id === 'open-bot-ai' && Object.hasOwn(incoming, id)))
   let changed = JSON.stringify(Object.fromEntries(owned)) !== JSON.stringify(incoming)
     for (const field of ['model', 'small_model']) {
       const ref = cfg[field]

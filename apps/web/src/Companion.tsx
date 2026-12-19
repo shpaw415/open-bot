@@ -391,8 +391,8 @@ function Consent({ view, t, close, retry, launcher, save }: {
                   <option key={n} value={n}>{Math.floor(n / 60) || ""}{n >= 60 && " min "}{n % 60 ? `${n % 60} s` : ""}</option>)}
               </select>
             </label>
-            <div role="status">{a.billing === "subscription" ? <strong>{t("Included in your subscription", "Inclus dans votre abonnement")}</strong> : <>
-              {a.creditsPerMinute} {t("credits/min", "crédits/min")} · <strong>{Math.ceil(seconds / 60) * a.creditsPerMinute} {t("credits max", "crédits max.")}</strong>
+            <div role="status">{a.billing === "subscription" && !a.creditsPerMinute ? <strong>{t("Included in your subscription", "Inclus dans votre abonnement")}</strong> : <>
+              {a.billing === "subscription" ? t("Subscription", "Abonnement") : t("Prepaid", "Prépayé")} · {a.creditsPerMinute} {t("credits/min", "crédits/min")} · <strong>{Math.ceil(seconds * a.creditsPerMinute / 60)} {t("credits max", "crédits max.")}</strong>
             </>}</div>
           </div>
           <p>{t("Starting turns on your microphone. xAI processes your voice and any context you allow.", "Le démarrage active votre micro. xAI traite votre voix et le contexte que vous autorisez.")}</p>

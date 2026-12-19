@@ -23,7 +23,7 @@ afterAll(async () => {
 const availability = {
   available: true,
   billing: "subscription" as const,
-  creditsPerMinute: 0,
+  creditsPerMinute: 10,
   maxDurationSeconds: 300,
   personality: "Laya",
   voice: "Ara",
@@ -121,7 +121,7 @@ test("voice agent delegates tour_create, batch-polls via agent_list, notifies on
 
   const h = createHarness()
   try {
-    expect(h.realtimeOpts.url).toBe("wss://dashboard.test/api/companion/ws?maxDurationSeconds=180&tools=1&thread=1")
+    expect(h.realtimeOpts.url).toBe("wss://dashboard.test/api/companion/ws?billing=subscription&rate=10&maxDurationSeconds=180&tools=1&thread=1")
     const navTool = (h.realtimeOpts.tools as { name: string; description: string }[]).find(t => t.name === "dashboard_navigate")!
     expect(navTool.description).toContain("/config/chat")
     expect(navTool.description).not.toContain("/config/account")
@@ -208,7 +208,7 @@ test("read-only thread works without tools; plugin calls disable all tools/threa
   // 1. Read-only thread without general tools: thread_context/summary work, agent_ask/thread_message blocked.
   const readOnly = createHarness({ tools: false, threadId: "ses_selected" })
   try {
-    expect(readOnly.realtimeOpts.url).toBe("wss://dashboard.test/api/companion/ws?maxDurationSeconds=180&thread=1")
+    expect(readOnly.realtimeOpts.url).toBe("wss://dashboard.test/api/companion/ws?billing=subscription&rate=10&maxDurationSeconds=180&thread=1")
     expect((readOnly.realtimeOpts.tools as { name: string }[]).map(t => t.name)).toEqual(["thread_context", "thread_summary"])
     await readOnly.realtimeOpts.call("thread_context", { threadId: "ses_other" })
     expect(sentBodies).toEqual([{ name: "thread_context", args: {}, threadId: "ses_selected" }])
@@ -221,7 +221,7 @@ test("read-only thread works without tools; plugin calls disable all tools/threa
   // 2. Plugin call NEVER enables tools or thread access even if passed.
   const pluginCall = createHarness({ pluginId: "notes", tools: true, threadId: "ses_selected" })
   try {
-    expect(pluginCall.realtimeOpts.url).toBe("wss://dashboard.test/api/companion/ws?maxDurationSeconds=180&pluginId=notes")
+    expect(pluginCall.realtimeOpts.url).toBe("wss://dashboard.test/api/companion/ws?billing=subscription&rate=10&maxDurationSeconds=180&pluginId=notes")
     expect(pluginCall.realtimeOpts.tools).toEqual([])
     expect(await pluginCall.realtimeOpts.call("thread_context", {})).toEqual({ ok: false, error: "thread_not_shared" })
     expect(await pluginCall.realtimeOpts.call("memory_recall", { query: "secret" })).toEqual({ ok: false, error: "tools_disabled" })

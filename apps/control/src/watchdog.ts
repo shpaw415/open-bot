@@ -1,3 +1,6 @@
+import { serviceAccess } from "./managed-services"
+import { controlBase } from "./docker"
+import { names } from "./env"
 import { randomBytes } from "node:crypto"
 import type {
   Db,
@@ -113,6 +116,12 @@ export function resolveWatchdogConfig(
         baseUrl: overlay.baseUrl ?? "",
       }
     : raw
+  const managed = !merged.provider && serviceAccess(db, userId, "watchdog")
+  if (managed) return {
+    value: { ...merged, provider: "custom", model: "inkling", apiKey: managed.token,
+      baseUrl: controlBase(names(userId).network) + managed.path },
+    keySource: "setup",
+  }
   const vault = effectiveUserKey(
     db,
     userId,

@@ -1,3 +1,8 @@
+import { companionChoice } from "./companion"
+import { guideName, guideVoices } from "../../../packages/ai/src/guide-names"
+import { suiteKey } from "./managed-ai"
+import { managedService } from "./managed-services"
+import { resolveVoiceConfig } from "./voice-providers"
 import type { Db } from "@open-bot/db"
 import { selectedService } from "./plugin-providers"
 import { languageCode, ttsMaxChars, type VoiceKind } from "./voice-catalog"
@@ -5,7 +10,16 @@ import { languageCode, ttsMaxChars, type VoiceKind } from "./voice-catalog"
 // Only an absent selection permits use of the built-in provider.
 export function voiceService(db: Db, uid: string, kind: VoiceKind) {
   try {
-    return selectedService(db, uid, kind)
+    const plugin = selectedService(db, uid, kind)
+    if (plugin) return plugin
+    if (!suiteKey(db, uid)) return null
+    const { value } = resolveVoiceConfig(db, uid)
+    if (value[kind === "stt" ? "sttProvider" : "ttsProvider"]) return null
+    const user = db.userById(uid)
+    if (!user || user.disabled) return null
+    const choice = companionChoice(db, user)
+    return managedService(db, uid, kind, languageCode(value.language) || choice.lang,
+      guideVoices[guideName(choice.guide, choice.variant)])
   } catch {
     return "stale" as const
   }

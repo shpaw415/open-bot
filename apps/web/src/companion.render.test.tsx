@@ -68,7 +68,7 @@ test("plugin calls isolate tools and threads, keep timer outside button, and onl
     threadId: "other", tools: true, share: true, autoStart: true })
   expect(document.querySelector("dialog[open]")?.textContent).toContain("notes")
   expect(document.body.textContent).toContain("xAI")
-  expect(document.body.textContent).toContain("6 credits max")
+  expect(document.body.textContent).toContain("5 credits max")
   expect(document.querySelector("dialog iframe")).toBeNull()
   // Plugin call ONLY shows the transcript-sharing checkbox — never thread read or tools.
   expect(checkboxes().map(box => box.checked)).toEqual([false])
@@ -212,7 +212,7 @@ test("shortcut is account-local and never remembers consent; account change stop
   const reject = mock(), resolve = mock()
   respond({ ...offer, billing: "subscription" })
   await open({ reject })
-  expect(document.body.textContent).toContain("Included in your subscription")
+  expect(document.body.textContent).toContain("Subscription · 3 credits/min")
   await act(() => {
     const select = document.querySelector<HTMLSelectElement>(".cp-launch-choice select")!
     select.value = "left"

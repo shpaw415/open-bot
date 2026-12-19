@@ -9,6 +9,8 @@ type Status = {
   editable: boolean
   origin: string
   connected: boolean
+  suite?: boolean
+  features?: string[]
   credits?: number
   plan?: string
   chat?: { id: string }[]
@@ -17,7 +19,7 @@ type Status = {
 
 type Plan = "setup-payg" | "setup-subscription" | "existing"
 
-function GuidedPair({ fr, team, complete }: { fr: boolean; team: boolean; complete: (status: Status) => void }) {
+function GuidedPair({ fr, suite, team, complete }: { suite: boolean; fr: boolean; team: boolean; complete: (status: Status) => void }) {
   const [link, setLink] = useState<{ url: string; code: string; expires: number }>()
   const [phase, setPhase] = useState<"choose" | "opening" | "waiting" | "retry" | "expired">("choose")
   const finish = useRef(complete)
@@ -59,7 +61,7 @@ function GuidedPair({ fr, team, complete }: { fr: boolean; team: boolean; comple
       try {
         const response = await fetch("/api/managed-ai", {
           method: "PUT", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "claim", team, code: link.code }), signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({ action: "claim", team, suite, code: link.code }), signal: AbortSignal.timeout(15000),
         })
         const result = await response.json()
         if (stopped) return
@@ -87,7 +89,7 @@ function GuidedPair({ fr, team, complete }: { fr: boolean; team: boolean; comple
       window.clearTimeout(timer)
       window.removeEventListener("focus", check)
     }
-  }, [link, team])
+  }, [link, team, suite])
   if (link) return <>
     <CueLine cue="pair" />
     <strong>{link.code}</strong>
@@ -109,6 +111,7 @@ function GuidedPair({ fr, team, complete }: { fr: boolean; team: boolean; comple
 }
 
 export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: () => void; onAuto?: () => void }) {
+  const [suite, setSuite] = useState(!!onAuto)
   const [state, setState] = useState<Status>()
   const [key, setKey] = useState("")
   const [failed, setFailed] = useState(false)
@@ -121,7 +124,7 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
       const response = await fetch("/api/managed-ai", {
         method,
         headers: { "content-type": "application/json" },
-        body: method === "GET" ? undefined : JSON.stringify({ action,team: state?.team, key: method === "PUT" && !action ? key.trim() : undefined }),
+        body: method === "GET" ? undefined : JSON.stringify({ action, suite: action === "services" ? !state?.suite : suite, team: state?.team, key: method === "PUT" && !action ? key.trim() : undefined }),
       })
       if (!response.ok) throw Error()
       if(action==="pair")return setPair(await response.json())
@@ -138,7 +141,24 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
   useEffect(() => { void update("GET") }, [])
   return <Paper variant="outlined" sx={{ display: "grid", gap: 1.5, p: 2 }}>
     <strong>Open-bot AI · M2TechSolutions</strong>
-    {state && onAuto && state.editable && !state.connected ? <GuidedPair fr={fr} team={state.team} complete={status => {
+    {state?.editable && <>
+      {!state.connected && <label><input type="checkbox" checked={suite} onChange={e => setSuite(e.target.checked)} />
+        {fr ? "Utiliser tous les services disponibles" : "Use all available services"}</label>}
+      {state.connected && <Button disabled={busy} onClick={() => update("PUT", "services")}>
+        {state.suite ? (fr ? "Désactiver les services supplémentaires" : "Disable additional services") :
+          (fr ? "Activer tous les services" : "Enable all services")}</Button>}
+      <small>{fr ? "Les autres fournisseurs configurés gardent la priorité. Ces services utilisent des crédits et peuvent envoyer des enregistrements, des images, des captures d’écran, des extraits d’activité et de la mémoire aux fournisseurs d’IA. Redémarrez le bureau après un changement." :
+        "Your configured providers take priority. These services spend credits and can send recordings, images, screenshots, activity excerpts and memory to AI providers. Restart the desktop after changes."}</small>
+      {state.connected && state.suite && state.features?.includes("model3d") && <small>{fr ?
+        "Crédits par création · retouche 5, masque 6,25, vidéo 18,75, 3D 100." :
+        "Credits per result · edit 5, inpaint 6.25, video 18.75, 3D 100."}</small>}
+      {state.connected && state.suite && state.features && <span>{fr ? "Services disponibles" : "Available services"} · {[
+        ["stt","Transcription","Transcription"],["tts","Speech","Synthèse vocale"],["realtime","Live voice","Voix en direct"],
+        ["embeddings","Memory","Mémoire"],["system1","Navigation","Navigation"],["watchdog","Watchdog","Surveillance"],
+        ["image","Images","Images"],["imageEdit","Image editing","Retouche"],["video","Video","Vidéo"],["model3d","3D","3D"],
+      ].filter(([key]) => state.features?.includes(key)).map(row => row[fr ? 2 : 1]).join(", ")}</span>}
+    </>}
+    {state && onAuto && state.editable && !state.connected ? <GuidedPair suite={suite} fr={fr} team={state.team} complete={status => {
       setState(status)
       if (status.chat?.length && Number(status.credits) > 0) onAuto()
     }} /> : state && <>
@@ -154,7 +174,7 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
           {onAuto && !state.unavailable && (state.chat?.length && Number(state.credits)>0 ?
             <Button variant="contained" disabled={busy} onClick={onAuto}>{fr ? "Utiliser Open-bot AI · Auto" : "Use Open-bot AI · Auto"}</Button> :
             <span role="status">{!state.chat?.length ? (fr ? "Aucun modèle disponible pour ce compte." : "No chat models available for this account.") : (fr ? "Solde insuffisant. Ajoute des crédits, puis actualise." : "Add credits, then refresh your balance.")}</span>)}
-          <div>{onAuto && !state.unavailable && <Button disabled={busy} onClick={() => update("GET")}>{fr ? "Actualiser" : "Refresh"}</Button>}
+          <div><Button disabled={busy} onClick={() => update("PUT","refresh")}>{fr ? "Actualiser" : "Refresh"}</Button>
           <Button disabled={busy} onClick={() => update("DELETE")}>{fr ? "Déconnecter" : "Disconnect"}</Button></div></> : <>
           {pair ? <><a href={pair.url} target="_blank" rel="noreferrer">{fr ? "Autoriser cette installation" : "Authorize this installation"} · {pair.code}</a>
             <span>{fr ? "Vérifie le code dans le portail, autorise, puis reviens ici dans les cinq minutes." : "Match the code in the portal, authorize, then return here within five minutes."}</span>

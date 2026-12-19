@@ -1,3 +1,6 @@
+import { serviceAccess } from "./managed-services"
+import { controlBase } from "./docker"
+import { names, teamVikingNames } from "./env"
 import {
   cloudflareAccountIdFromBaseURL,
   type Db,
@@ -433,6 +436,28 @@ const SYSTEM1_FIELDS = [
   "slug",
 ] as const
 
+function managedNavigation(db: Db, uid: string): Resolved<System1Provider> | null {
+  const access = serviceAccess(db, uid, "navigation")
+  if (!access) return null
+  return { keySource: "setup", value: {
+    provider: "cloudflare-clef", model: "clef", apiKey: access.token,
+    endpoint: controlBase(names(uid).network) + access.path + "/systemone",
+    gatewayToken: "", accountId: "", gatewayId: "", slug: "",
+  }}
+}
+
+function managedMemory(db: Db, uid: string): Resolved<VikingProvider> | null {
+  const access = serviceAccess(db, uid, "memory")
+  if (!access) return null
+  const network = uid === "__team__" ? teamVikingNames().network : names(uid).network
+  const value: VikingProvider = {
+    baseURL: controlBase(network) + access.path, apiKey: access.token,
+    embedProvider: "custom-openai-compatible", embedAccountId: "",
+    embedModel: "bge-m3", embedDimension: 1024, vlmModel: "mistral", vlmSource: "custom", vlmProvider: "",
+  }
+  return { keySource: "setup", value: uid === "__team__" ? value : personalVikingEmbedding(db, uid, value) }
+}
+
 export function resolveSystem1(
   db: Db,
   userId: string,
@@ -440,7 +465,7 @@ export function resolveSystem1(
   const config = getTeamConfig(db)
   if (config.mode === "team") {
     const overlay = config.providers.system1
-    if (!overlay) return null
+    if (!overlay) return managedNavigation(db, userId)
     const base = overlayValue(
       overlay as Record<string, string | null>,
       SYSTEM1_FIELDS,
@@ -453,7 +478,7 @@ export function resolveSystem1(
     }
   }
   const raw = db.getSystem1(userId)
-  if (!raw) return null
+  if (!raw) return managedNavigation(db, userId)
   const vault = effectiveUserKey(db, userId, system1VaultSlug(raw.provider))
   const hasOwn = Boolean(raw.apiKey)
   return {
@@ -503,7 +528,7 @@ export function resolveVikingProvider(
       !overlay ||
       !(overlay.embedProvider || overlay.embedModel || overlay.baseURL)
     ) {
-      return null
+      return managedMemory(db, userId)
     }
     const baseURL = overlay.baseURL ?? ""
     const embedModel = overlay.embedModel ?? ""
@@ -543,7 +568,7 @@ export function resolveVikingProvider(
     }
   }
   const raw = db.getVikingProvider(userId)
-  if (!raw) return null
+  if (!raw) return managedMemory(db, userId)
   const entry = embedCatalogById(raw.embedProvider)
   const slug = vikingEmbedVaultSlug(raw.embedProvider)
   const vault = slug ? effectiveUserKey(db, userId, slug) : null

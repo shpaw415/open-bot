@@ -1,3 +1,4 @@
+import { serviceBroker } from "./managed-services"
 import { createHash } from "node:crypto"
 import { type AiConfig, AiError, resolvePublicModel } from "@open-bot/ai"
 import type { Db, UsageKind } from "@open-bot/db"
@@ -33,6 +34,7 @@ export async function handleLlm(
   db: Db,
   brokerOptions?: OpenAiBrokerOptions,
 ) {
+  if (url.pathname.startsWith("/llm/managed/")) return serviceBroker(req, db, url)
   const plugin = /^\/llm\/v1\/plugins\/(obp-[a-z0-9-]+)\/(chat\/completions|messages|responses)$/.exec(url.pathname)
   const apiKey = plugin?.[2] === "messages" ? req.headers.get("x-api-key") : null
   const token = apiKey ?? (req.headers.get("authorization") ?? "").replace(

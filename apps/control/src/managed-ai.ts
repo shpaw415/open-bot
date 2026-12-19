@@ -32,15 +32,7 @@ type CapabilitiesPayload = {
   plan: string
   credits: number
   chat: { id: string; model: string }[]
-  voice?:
-    | boolean
-    | {
-        available?: boolean
-        billing?: unknown
-        creditsPerMinute?: unknown
-        maxDurationSeconds?: unknown
-        url?: unknown
-      }
+  [feature: string]: unknown
 }
 
 export function managedKey(db: Db, id: string) {
@@ -84,92 +76,61 @@ async function capabilities(key: string) {
   return {
     plan: data.plan,
     credits: data.credits,
-    chat: data.chat.map((m) => ({ id: m.id, model: m.model })),
+    features: Object.keys(data).filter(k => data[k] === true),
+    chat: data.chat.filter(m => /^[a-z0-9][a-z0-9.-]{0,99}$/.test(m.id)).map((m) => ({ id: m.id, model: m.model })),
   }
 }
 
-function allowedRealtimeUrl(
-  candidate: unknown,
-  baseOrigin: string,
-): string | null {
-  const base = new URL(baseOrigin)
-  const local = ["127.0.0.1", "localhost"].includes(base.hostname)
-  const defaultUrl = `${base.protocol === "http:" ? "ws:" : "wss:"}//${base.host}/v1/realtime`
-  if (candidate === undefined || candidate === null || candidate === "")
-    return defaultUrl
-  if (typeof candidate !== "string") return null
-  try {
-    const parsed = new URL(candidate)
-    if (parsed.protocol !== "wss:" && !(local && parsed.protocol === "ws:"))
-      return null
-    if (parsed.host !== base.host) return null
-    return parsed.toString()
-  } catch {
-    return null
-  }
-}
-
-export async function managedVoiceOffer(
-  db: Db,
-  id: string,
-): Promise<ManagedVoiceResult> {
+export async function managedVoiceOffer(db: Db, id: string): Promise<ManagedVoiceResult> {
   const key = managedKey(db, id)
   if (!key) return { ok: false, reason: "not_connected" }
   const base = managedOrigin()
-  const data = await fetchCapabilities(key).catch(() => null)
-  if (!data) return { ok: false, reason: "gateway_unreachable" }
-  const overrideUrl = process.env.OPEN_BOT_COMPANION_REALTIME_URL?.trim()
-  const voice = data.voice
-  if (voice === false) return { ok: false, reason: "voice_unavailable" }
-  if (!voice && !overrideUrl) return { ok: false, reason: "voice_unavailable" }
-  if (voice && typeof voice === "object" && voice.available !== true)
-    return { ok: false, reason: "voice_unavailable" }
-  const voiceObj = voice && typeof voice === "object" ? voice : null
-  const plan = typeof data.plan === "string" ? data.plan.trim() : ""
-  const billing: "subscription" | "payg" =
-    voiceObj?.billing === "subscription" || voiceObj?.billing === "payg"
-      ? voiceObj.billing
-      : /^(?:payg|pay[_-]?as[_-]?you[_-]?go|credits?|free)$/i.test(plan) ||
-          !plan
-        ? "payg"
-        : "subscription"
-  const rawRate = voiceObj?.creditsPerMinute
-  const creditsPerMinute =
-    typeof rawRate === "number" && Number.isFinite(rawRate) && rawRate >= 0
-      ? rawRate
-      : billing === "subscription"
-        ? 0
-        : 5
-  const rawCap = voiceObj?.maxDurationSeconds
-  const cap =
-    typeof rawCap === "number" && Number.isSafeInteger(rawCap) && rawCap > 0
-      ? Math.min(900, rawCap)
-      : 600
-  let maxDurationSeconds = cap
-  if (billing === "payg" && creditsPerMinute > 0) {
-    const affordable = Math.floor(data.credits / creditsPerMinute) * 60
-    maxDurationSeconds = Math.min(cap, affordable)
-  } else if (billing === "payg" && data.credits <= 0) {
-    return { ok: false, reason: "insufficient_credits" }
+  try {
+    const response = await fetch(base + "/v1/realtime/availability", {
+      headers: { authorization: "Bearer " + key }, redirect: "error", signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) throw Error()
+    const { available, billing, creditsPerMinute, maxDurationSeconds } = await response.json()
+    if (available !== true || !["payg","subscription"].includes(billing) ||
+        !Number.isFinite(creditsPerMinute) || creditsPerMinute <= 0 ||
+        !Number.isSafeInteger(maxDurationSeconds) || maxDurationSeconds < 1 || maxDurationSeconds > 120)
+      return { ok: false, reason: "voice_unavailable" }
+    const url = new URL(process.env.OPEN_BOT_COMPANION_REALTIME_URL || base.replace(/^http/, "ws") + "/v1/realtime")
+    if (url.protocol !== "wss:" && !(url.protocol === "ws:" && ["localhost","127.0.0.1"].includes(url.hostname)))
+      return { ok: false, reason: "voice_unavailable" }
+    return { ok: true, offer: { key, billing, creditsPerMinute, maxDurationSeconds, gatewayUrl: url.href } }
+  } catch {
+    return { ok: false, reason: "gateway_unreachable" }
   }
-  if (!Number.isSafeInteger(maxDurationSeconds) || maxDurationSeconds < 60)
-    return { ok: false, reason: "insufficient_credits" }
-  const gatewayUrl = overrideUrl
-    ? (() => {
-        try {
-          const parsed = new URL(overrideUrl)
-          return parsed.protocol === "wss:" ||
-            (parsed.protocol === "ws:" &&
-              ["127.0.0.1", "localhost"].includes(parsed.hostname))
-            ? parsed.toString()
-            : null
-        } catch {
-          return null
-        }
-      })()
-    : allowedRealtimeUrl(voiceObj?.url, base)
-  if (!gatewayUrl) return { ok: false, reason: "voice_unavailable" }
-  return { ok: true, offer: { key, billing, creditsPerMinute, maxDurationSeconds, gatewayUrl } }
+}
+
+export function suiteKey(db: Db, id: string) {
+  return db.getSetting(setting(db,id) + ":suite") === "1" ? managedKey(db,id) : null
+}
+
+export function managedCatalog(ids: string[]) {
+  return {
+    name: "Open-bot AI", npm: "@ai-sdk/openai-compatible",
+    options: { baseURL: "{env:OPEN_BOT_LLM_URL}", apiKey: "{env:OPEN_BOT_LLM_TOKEN}" },
+    models: Object.fromEntries(ids.map(model => {
+      const id = model.slice(5)
+      const vision = id === "auto" || id === "mistral" || /^(gpt|gemini|claude)-/.test(id)
+      return [model, {
+        name: id === "auto" ? "Auto" : id, tool_call: true, attachment: vision,
+        modalities: { input: vision ? ["text","image"] : ["text"], output: ["text"] },
+        limit: { context: 128000, output: 16384 },
+      }]
+    })),
+  }
+}
+
+export function managedRequest(key: string, uid: string, path: string, body: unknown, signal: AbortSignal) {
+  return fetch(managedOrigin() + "/v1/" + path, {
+    method: "POST", redirect: "error", signal,
+    headers: { authorization: "Bearer " + key, "content-type": "application/json",
+      "x-open-bot-member": uid, "idempotency-key": crypto.randomUUID() },
+    body: JSON.stringify(body),
+  })
 }
 
 export async function managedSettings(
@@ -181,7 +142,7 @@ export async function managedSettings(
   const team = slot === "managed_ai_team"
   const editable = !team || user.role === "admin"
   const key = db.getSetting(slot)
-  const state = { team, editable, origin, connected: !!key }
+  const state = { suite: !!suiteKey(db,user.id), team, editable, origin, connected: !!key }
   if (req.method === "GET") {
     if (!key || !editable) return Response.json(state)
     return Response.json({
@@ -193,11 +154,19 @@ export async function managedSettings(
   const body = (await req.json().catch(() => null)) as {
     key?: unknown
     team?: unknown
+    suite?: unknown
     action?: unknown
     code?: unknown
   } | null
   if (body?.team !== team)
     return Response.json({ error: "mode_changed" }, { status: 409 })
+  if (req.method === "PUT" && key && body.action === "refresh") {
+    return Response.json({ ...state, ...(await capabilities(key).catch(() => ({ unavailable: true }))) })
+  }
+  if (req.method === "PUT" && key && body.action === "services" && typeof body.suite === "boolean") {
+    db.setSetting(slot + ":suite", body.suite ? "1" : "")
+    return Response.json({ ...state, suite: body.suite, ...(await capabilities(key).catch(() => ({ unavailable: true }))) })
+  }
   const pairId = `${slot}:${user.id}`
   if (req.method === "POST" && body.action === "pair" && !key) {
     const proof = randomBytes(32).toString("base64url")
@@ -235,6 +204,8 @@ export async function managedSettings(
       return Response.json({ error: "settings_changed" }, { status: 409 })
     // Commit the single-use claim before waiting for the catalog.
     db.setSetting(slot, issued)
+    state.suite = body.suite === true
+    db.setSetting(slot + ":suite", state.suite ? "1" : "")
     pairs.delete(pairId)
     const data = await capabilities(issued).catch(() => ({ unavailable: true }))
     if (setting(db, user.id) !== slot || db.getSetting(slot) !== issued)
@@ -246,6 +217,8 @@ export async function managedSettings(
   if (req.method === "DELETE") {
     pairs.delete(pairId)
     db.setSetting(slot, "")
+    db.setSetting(slot + ":suite", "")
+    state.suite = false
     return Response.json({ ...state, connected: false })
   }
   if (
@@ -260,6 +233,8 @@ export async function managedSettings(
   if (setting(db, user.id) !== slot || db.getSetting(slot) !== key)
     return Response.json({ error: "settings_changed" }, { status: 409 })
   db.setSetting(slot, body.key)
+  state.suite = body.suite === true
+  db.setSetting(slot + ":suite", state.suite ? "1" : "")
   pairs.delete(pairId)
   return Response.json({ ...state, ...data, connected: true })
 }
@@ -289,16 +264,6 @@ export async function managedChat(
         team.providers.chat.model !== body.model))
   )
     return Response.json({ error: "Open-bot AI unavailable" }, { status: 403 })
-  return fetch(`${origin}/v1/chat/completions`, {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(300000),
-    headers: {
-      authorization: `Bearer ${key}`,
-      "content-type": "application/json",
-      "x-open-bot-member": user.id,
-      "idempotency-key": crypto.randomUUID(),
-    },
-    body: JSON.stringify({ ...body, model: String(body.model).slice(5) }),
-  })
+  return managedRequest(key, user.id, "chat/completions",
+    { ...body, model: String(body.model).slice(5) }, AbortSignal.timeout(300000))
 }

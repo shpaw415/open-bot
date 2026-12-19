@@ -43,9 +43,13 @@ if (process.env.OPEN_BOT_LLM_URL && process.env.OPEN_BOT_LLM_TOKEN) {
       name: "Open-bot AI",
       npm: "@ai-sdk/openai-compatible",
       options: { baseURL: "{env:OPEN_BOT_LLM_URL}", apiKey: "{env:OPEN_BOT_LLM_TOKEN}" },
-      models: Object.fromEntries(["auto", "inkling", "mistral", "gpt-4.1-mini", "glm-4.6"].map(id => [
-        `obai-${id}`, { name: id === "auto" ? "Auto" : id, tool_call: true, limit: { context: 128000, output: 16384 } },
-      ])),
+      // Keep the last live catalog through a reboot. The control plane syncs
+      // plan changes after startup and filters unavailable choices on reads.
+      models: (merged.provider["open-bot-ai"] as { models?: object } | undefined)?.models ?? {
+        "obai-auto": { name: "Auto", tool_call: true, attachment: true,
+          modalities: { input: ["text", "image"], output: ["text"] },
+          limit: { context: 128000, output: 16384 } },
+      },
     },
   })
 }
