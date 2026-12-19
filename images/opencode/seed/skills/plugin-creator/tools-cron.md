@@ -9,11 +9,11 @@
 - Validate inputs up front and fail loudly with the fix in the error string ("unknown id X — run `<tool> list`"). Never silently coerce.
 - Read settings and vault values fresh from `~/.config/open-bot/plugin-<id>.json` on each run (`vault.<slug>` = `{apiKey, accountId, baseUrl}`) — the control plane regenerates it (key rotations arrive on their own), so never edit it and never cache secrets across runs.
 - **Companion plugins are optional.** Calling another plugin's CLI (`ob-plugin-<other>-*`) must degrade: check availability first (`command -v` / `Bun.which`) and skip or fall back. `Bun.spawnSync` **throws ENOENT** on a missing binary instead of returning an exit code — an unguarded call crashes your tool. Test with the companion absent.
-- Prefer the desktop's built-in `ob-*` CLIs (`ob-media`, `ob-report`, `ob-system1`, `ob-api-key`) over bundling equivalent code or keys; handle their error JSON gracefully and never print tokens.
+- Prefer the desktop's built-in `ob-*` CLIs (`ob-media`, `ob-report`, `ob-system1`, `ob-api-key`, `ob-db` for Team Pack shared SQLite DBs, and `ob-plugin modal|fab|presence|notify`) over bundling equivalent code or keys; handle their error JSON gracefully and never print tokens.
 
 ## Cron: script over prompt, always
 
-A prompt job pays a full agent turn on every fire — tokens *and* steps, including every "nothing happened" run. The script does the checking, looping, and extracting (curl/jq/CLIs); the agent is woken only for judgment. Declare `{name, message, everySeconds}` (60–31,536,000) or `{name, message, cronExpr}` (5-field, **UTC**). Job names are stable identifiers — keep them short and prefixed by purpose.
+A prompt job pays a full agent turn on every fire — tokens *and* steps, including every "nothing happened" run. The script does the checking, looping, and extracting (curl/jq/CLIs); the agent is woken only for judgment. Declare `{name, everySeconds}` (60–31,536,000) or `{name, cronExpr}` (5-field, **UTC**); `message` is required for `prompt`, `both`, and `auto` (optional when `run: "script"`). Job names are stable identifiers — keep them short and prefixed by purpose.
 
 - Pick the cheapest `run` mode, in this preference order:
   - `run: "script"` — the script (max 16k chars) runs and its output posts to the job thread; the agent never wakes. It posts on every fire, an empty run included ("The script finished with no output"), so a job that is usually quiet wants `auto`. Default for collectors, extractors, and checks with a mechanical outcome.
@@ -29,20 +29,21 @@ A prompt job pays a full agent turn on every fire — tokens *and* steps, includ
 
 ## Hooks
 
-`hooks[]` (max 8; 20 runs/day/plugin) react to lifecycle events: `session.idle`, `thread.created`, `user.login`, `user.logout`, `user.online`, `user.offline`, `desktop.start`, `desktop.stop`, `plugin.enable`, `plugin.disable`, and `plugin.configChanged`. Worker threads never re-trigger hooks, so loops are impossible by design.
+`hooks[]` (max 8; 20 runs/day/plugin, max 2 concurrent; `message` ≤2000 chars, `script` ≤16,000 chars and only allowed with `run: "script" | "both" | "auto"`) react to lifecycle events: `session.idle`, `thread.created`, `user.login`, `user.logout`, `user.online`, `user.offline`, `desktop.start`, `desktop.stop`, `plugin.enable`, `plugin.disable`, and `plugin.configChanged`. Worker threads never re-trigger hooks, so loops are impossible by design.
 
 Pick the cheapest `run` mode:
 - **`run: "endpoint"`** (cheapest when you have a page server): declare `"endpoint": "/openbot/hooks"` (required in manifest `hooks[]` — setting `endpoint` implies `run: "endpoint"` and must match `hooksEndpoint`, which defaults to `"/openbot/hooks"` in `definePluginServer`). Dispatches authenticated JSON `{ event, at, pluginId, presence, sessionId?, folder?, project? }` with dual page + owner tokens directly into `definePluginServer({ hooks: { ... } })` (`server.md`).
-- **`run: "script"` / `"auto"`**: same deterministic bash filter pattern as cron, waking a hidden `worker:` thread only when `[cron-agent]` is emitted.
-- **`run: "both"` / `"prompt"`**: runs a short cold instruction in a hidden `worker:` thread (last resort — keep `message` tight). If the handler inspects presence outside the hook payload, declare `permissions.presence: true` and call `ctx.openbot.user.presence()`.
+- **`run: "script"` / `"auto"`**: same deterministic bash filter pattern as cron, receiving the JSON payload in env var `OPEN_BOT_EVENT` (`{ event, at, pluginId, presence, sessionId?, folder?, project? }`) and waking a hidden `worker:` thread only when `[cron-agent]` is emitted.
+- **`run: "both"` / `"prompt"`**: runs a short cold instruction in a hidden `worker:` thread (last resort — keep `message` tight). If the handler inspects presence outside the hook payload, declare `permissions.presence: true` and call `ctx.openbot.user.presence()` (or `ob-plugin presence <id>` from CLI scripts).
 
 ## MCP
 
-`opencode.mcp` maps server names to `{type: "local", command: [...]}` or `{type: "remote", url}` (optional `environment`/`headers`/`enabled`). Install merges the config **and hot-connects** into the running daemon — `connected` in the install output means the `<server>_*` tools work in new threads immediately. Local servers inherit the agent PATH unless the entry sets `environment.PATH`. Never restart OpenCode to activate MCP.
+`opencode.mcp` (max 16 servers) maps server names to `{type: "local", command: [...]}` or `{type: "remote", url}` (optional `environment`/`headers`/`enabled`). Install merges the config **and hot-connects** into the running daemon — `connected` in the install output means the `<server>_*` tools work in new threads immediately. Local servers inherit the agent PATH unless the entry sets `environment.PATH`. Never restart OpenCode to activate MCP.
 
 Only ship MCP when a real server is being wrapped — for your own logic, a CLI tool is cheaper (see `shape.md`). Block MCP per persona with the persona's `mcp` allowlist when a plugin's persona should not see every server.
 
 ## Vault and settings lifecycle
 
-- Fill `vaultCreate` slugs yourself with `ob-plugin vault <id> SLUG=value` (write-only, survives disable/reinstall). `vaultRead` slugs belong to the user: shared provider slugs live on the Config Keys tab, plugin slugs under Plugins → Settings → Vault keys. Point the user there; never ask for a key value in chat.
-- The behavior with a key *unset* is a designed state: the tool prints one error line naming the slug and where to set it, and the skill tells the agent to offer the CONFIG.md walkthrough. Test this path (see `testing.md`).
+- **User-held secrets (`vaultCreate` or secret-typed `configs[]`):** load the `secret` skill and teach `CONFIG.md` / plugin skills to request them through the dashboard consent card (`ob-secret request --session SESSION --operation plugin.store --target plugin/<id> --source <slug|config/KEY>`, or `openbot.vault.request` from an app frame) — never ask for keys in chat and never pass user-supplied secrets to `ob-plugin vault`.
+- **Plugin/agent-generated secrets only:** `ob-plugin vault <id> SLUG=value [--account ACCOUNT] [--url URL]` stores a write-only secret that you generated/obtained yourself (survives disable/reinstall). `vaultRead` slugs belong to the user: shared provider slugs live on the Config Keys tab, plugin slugs under Plugins → Settings → Vault keys.
+- Inspect/set non-secret settings with `ob-plugin settings <id> [key=value | key=]` and read the installed walkthrough with `ob-plugin guide <id>`. The behavior with a key or setting *unset* is a designed state: the tool prints one error line naming the slug and where to set it, and the skill tells the agent to offer the CONFIG.md walkthrough. Test this path (see `testing.md`).

@@ -22,7 +22,12 @@ import {
   type ThreadContext,
 } from "./context"
 import { withCors } from "./cors"
-import { createPluginDbClient, type PluginDbClient } from "./db"
+import {
+  createPackDbClient,
+  createPluginDbClient,
+  type PackDbClient,
+  type PluginDbClient,
+} from "./db"
 import {
   createHooksRequestHandler,
   createOpenbotClient,
@@ -92,6 +97,7 @@ export type PluginWsHub = {
 export type PluginRuntime = {
   readonly pluginId: string | null
   readonly db: PluginDbClient
+  readonly packDb: PackDbClient
   readonly openbot: OpenBotInteractionsClient
   readonly config: PluginConfigStore
   readonly hub: PluginWsHub
@@ -214,6 +220,7 @@ export type PluginHandler = {
   close(): Promise<void>
   readonly openbot: OpenBotInteractionsClient
   readonly db: PluginDbClient
+  readonly packDb: PackDbClient
   readonly config: PluginConfigStore
   readonly hub: PluginWsHub
   readonly spec: PluginServerSpec
@@ -487,6 +494,13 @@ export async function createPluginHandler(
     controlUrl: env.OPEN_BOT_CONTROL_URL,
     pageToken: tokens.pageToken,
     fetchImpl: runtimeEnv.fetchImpl,
+    shutdownSignal: ac.signal,
+  })
+  const packDb = createPackDbClient({
+    controlUrl: env.OPEN_BOT_CONTROL_URL,
+    pageToken: tokens.pageToken,
+    fetchImpl: runtimeEnv.fetchImpl,
+    shutdownSignal: ac.signal,
   })
   const openbot = createOpenbotClient({
     controlUrl: env.OPEN_BOT_CONTROL_URL,
@@ -501,6 +515,7 @@ export async function createPluginHandler(
   const runtime: PluginRuntime = {
     pluginId,
     db,
+    packDb,
     openbot,
     config,
     hub,
@@ -965,6 +980,7 @@ export async function createPluginHandler(
     close,
     openbot,
     db,
+    packDb,
     config,
     hub,
     spec,

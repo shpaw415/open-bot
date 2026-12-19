@@ -562,16 +562,70 @@ export type TourHandler = (visit: {
 export type DbValue = null | number | string | { $int: string } | { $blob: string }
 export type DbStatement = { sql: string; params?: readonly DbValue[] }
 export type DbResult = { changes: number; lastInsertRowid: DbValue }
+export type DbWriteOptions = { source?: string }
+export type DbChangeDetail = { seq: number; tables: string[]; source?: string }
+export type DbChangeFilter = {
+  tables?: readonly string[]
+  excludeSource?: string
+}
+export type PackDatabaseInfo = {
+  packId: string
+  packName: string
+  dbId: string
+  name: string
+  description: string
+  scope: "pack" | "group" | "organization"
+  groupId?: string
+  plugins?: string[]
+  tables: string[]
+}
+export type PackDbChangeDetail = DbChangeDetail & {
+  packId: string
+  dbId: string
+  actor?: string
+  at?: number
+}
 type DbRow = Record<string, unknown>
 
 export interface OpenBotDatabase {
   readonly status: "starting" | "ready" | "offline" | "error"
   get<Row = DbRow>(sql: string, params?: readonly DbValue[]): Promise<Row | undefined>
   all<Row = DbRow>(sql: string, params?: readonly DbValue[]): Promise<Row[]>
-  run(sql: string, params?: readonly DbValue[]): Promise<DbResult>
-  tx(stmts: readonly DbStatement[]): Promise<{ seq: number; results: DbResult[] }>
+  run(sql: string, params?: readonly DbValue[], opts?: DbWriteOptions): Promise<DbResult>
+  tx(stmts: readonly DbStatement[], opts?: DbWriteOptions): Promise<{ seq: number; results: DbResult[] }>
   sync(): Promise<number>
-  onChange(listener: (seq: number) => void): Unsubscribe
+  onChange(listener: (seq: number, detail: DbChangeDetail) => void): Unsubscribe
+  onChange(filter: DbChangeFilter, listener: (seq: number, detail: DbChangeDetail) => void): Unsubscribe
+}
+
+export interface OpenBotPackDatabase {
+  list(): Promise<PackDatabaseInfo[]>
+  get<Row = DbRow>(packId: string, dbId: string, sql: string, params?: readonly DbValue[]): Promise<Row | undefined>
+  all<Row = DbRow>(packId: string, dbId: string, sql: string, params?: readonly DbValue[]): Promise<Row[]>
+  run(
+    packId: string,
+    dbId: string,
+    sql: string,
+    params?: readonly DbValue[],
+    opts?: DbWriteOptions,
+  ): Promise<DbResult & { seq: number; tables: string[] }>
+  tx(
+    packId: string,
+    dbId: string,
+    stmts: readonly DbStatement[],
+    opts?: DbWriteOptions,
+  ): Promise<{ seq: number; results: DbResult[]; tables: string[] }>
+  onChange(
+    packId: string,
+    dbId: string,
+    listener: (detail: PackDbChangeDetail) => void,
+  ): Unsubscribe
+  onChange(
+    packId: string,
+    dbId: string,
+    filter: DbChangeFilter,
+    listener: (detail: PackDbChangeDetail) => void,
+  ): Unsubscribe
 }
 
 export type AgentRequestOptions = { resultType?: string }
@@ -743,6 +797,8 @@ export interface OpenBot {
   ui?: OpenBotUiControl
   /** Only injected for plugins declaring dashboard.database. */
   db?: OpenBotDatabase
+  /** Shared Team Pack SQLite databases authorized for this plugin. */
+  packDb?: OpenBotPackDatabase
 }
 
 declare global {

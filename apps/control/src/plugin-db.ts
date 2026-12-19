@@ -15,6 +15,12 @@ import {
   type PluginDatabase,
   validatePluginDatabase,
 } from "@open-bot/plugin-kit"
+import {
+  createDbEventsResponse,
+  parseSourceTag,
+  parseTableFilter,
+  publishDbChange,
+} from "./db-events"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
 import { HttpError, RetryableError } from "./http-error"
@@ -288,11 +294,27 @@ function scheduleIdle(key: string, child: Child) {
   idles.set(key, timer)
 }
 
+export type DbCallTarget = {
+  key: string
+  path: string
+  spec: PluginDatabase
+  check: () => void
+  shared: boolean
+}
+
 // Every request for one database runs on one queue: a request is sent when
 // the previous one is answered, so a process is never asked two things at
 // once and a request's budget is spent on its own work alone.
+export function runPluginDbCall<T>(
+  { key, path, spec, check, shared }: DbCallTarget,
+  method: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  return call<T>({ key, path, spec, check, shared }, method, args)
+}
+
 function call<T>(
-  { key, path, spec, check, shared }: Access,
+  { key, path, spec, check, shared }: DbCallTarget,
   method: string,
   args: Record<string, unknown>,
 ): Promise<T> {
@@ -485,9 +507,25 @@ function resolveAccess(
         "plugin_db_access",
       )
   }
-  function changed(hub: Pick<EventHub, "emit">, seq: number) {
+  function changed(
+    hub: Pick<EventHub, "emit">,
+    seq: number,
+    tables: string[] = [],
+    actor = "client",
+    source?: string,
+  ) {
     const emit = (id: string) =>
       hub.emit(id, { type: "plugin-db.changed", properties: { pluginId, seq } })
+    publishDbChange({
+      kind: "plugin",
+      key,
+      pluginId,
+      seq,
+      tables,
+      actor,
+      ...(source ? { source } : {}),
+      at: Date.now(),
+    })
     if (!shared) return emit(userId)
     for (const row of db.installedPluginsByPluginId(pluginId)) {
       if (databaseOf(row) && resolve(db, row.userId, pluginId) === owner)
@@ -585,19 +623,27 @@ export async function handlePluginDb(
         )
       }
     }
-    const pushed = await call<DbPushed>(access, "push", { ops })
+    const source = parseSourceTag(body.source)
+    const pushed = await call<DbPushed & { tables?: string[] }>(
+      access,
+      "push",
+      { ops },
+    )
+    const tables = Array.isArray(pushed.tables) ? pushed.tables : []
     // Wrote something: every mirror of this database is told to pull.
     if (pushed.applied.some((op) => !op.duplicate)) {
-      access.changed(hub, pushed.cursor)
+      access.changed(hub, pushed.cursor, tables, user.id, source)
     }
-    return json(pushed)
+    return json({ applied: pushed.applied, cursor: pushed.cursor })
   }
   return json({ error: "method not allowed", code: "method_not_allowed" }, 405)
 }
 
 export function isPluginDbPagePath(pathname: string): boolean {
   return (
-    pathname === "/api/plugins/db/query" || pathname === "/api/plugins/db/exec"
+    pathname === "/api/plugins/db/query" ||
+    pathname === "/api/plugins/db/exec" ||
+    pathname === "/api/plugins/db/events"
   )
 }
 
@@ -605,8 +651,9 @@ export function isPluginDbPagePath(pathname: string): boolean {
  * The page server's routes — authenticated by the page token the control
  * plane injects into every request it proxies to that server, which says
  * which user's which plugin is asking: `POST /api/plugins/db/query`
- * `{ sql, params?, limit? }` and `POST /api/plugins/db/exec`
- * `{ stmts: [{ sql, params? }] }` (or one `{ sql, params }`).
+ * `{ sql, params?, limit? }`, `POST /api/plugins/db/exec`
+ * `{ stmts: [{ sql, params? }] }` (or one `{ sql, params }`), and
+ * `GET /api/plugins/db/events` (SSE live change notifications).
  */
 export async function handlePluginDbPage(
   req: Request,
@@ -615,12 +662,6 @@ export async function handlePluginDbPage(
   hub: Pick<EventHub, "emit">,
   resolve = packBinding,
 ): Promise<Response> {
-  if (req.method !== "POST") {
-    return json(
-      { error: "method not allowed", code: "method_not_allowed" },
-      405,
-    )
-  }
   const token = req.headers.get("x-open-bot-page-token") ?? ""
   const owner = token ? pageServerByToken(token) : null
   if (!owner) {
@@ -628,6 +669,38 @@ export async function handlePluginDbPage(
   }
   const access = resolveAccess(db, owner.userId, owner.pluginId, resolve)
   if (!access) return notFound()
+  if (url.pathname === "/api/plugins/db/events") {
+    if (req.method !== "GET") {
+      return json(
+        { error: "method not allowed", code: "method_not_allowed" },
+        405,
+      )
+    }
+    const state = await call<DbState>(access, "state", {})
+    const sinceRaw = url.searchParams.get("since")
+    const sinceNum = sinceRaw !== null ? Number(sinceRaw) : null
+    const since =
+      sinceNum !== null && Number.isFinite(sinceNum) && sinceNum >= 0
+        ? Math.floor(sinceNum)
+        : null
+    return createDbEventsResponse({
+      req,
+      key: access.key,
+      cursor: state.cursor,
+      binding: access.binding,
+      meta: { pluginId: owner.pluginId },
+      tables: parseTableFilter(url.searchParams.get("tables")),
+      since,
+      excludeSource: parseSourceTag(url.searchParams.get("excludeSource")),
+      check: access.check,
+    })
+  }
+  if (req.method !== "POST") {
+    return json(
+      { error: "method not allowed", code: "method_not_allowed" },
+      405,
+    )
+  }
   const body = await readBody(req)
   if (url.pathname === "/api/plugins/db/query") {
     if (typeof body.sql !== "string") {
@@ -653,12 +726,25 @@ export async function handlePluginDbPage(
       "plugin_db_request",
     )
   }
+  const source = parseSourceTag(body.source)
   const outcome = await call<{
     seq: number
     results: DbStatementResult[]
-  }>(access, "write", { stmts })
-  access.changed(hub, outcome.seq)
-  return json(outcome)
+    tables?: string[]
+  }>(access, "write", {
+    stmts,
+    actor: `plugin:${owner.pluginId}:${owner.userId}`,
+    ...(typeof body.opId === "string" ? { opId: body.opId } : {}),
+  })
+  const tables = Array.isArray(outcome.tables) ? outcome.tables : []
+  access.changed(
+    hub,
+    outcome.seq,
+    tables,
+    `plugin:${owner.pluginId}:${owner.userId}`,
+    source,
+  )
+  return json({ seq: outcome.seq, results: outcome.results, tables })
 }
 
 /** Where the files live, for a status line or a test. */

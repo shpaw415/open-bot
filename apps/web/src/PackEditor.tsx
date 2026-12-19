@@ -39,7 +39,8 @@ export function PackEditor({
     [draft, set] = useState<Draft>(),
     [access, update] = useState<Policy & { mode: Pack["mode"] }>(),
     [trial, target] = useState(""),
-    [json, raw] = useState<string>()
+    [json, raw] = useState<string>(),
+    [schemaDrafts, setSchemaDrafts] = useState<Record<number, string>>({})
   const d = draft ?? p.draft,
     a = access ?? (p.policy && { ...p.policy, mode: p.mode }),
     users = members(data),
@@ -59,6 +60,9 @@ export function PackEditor({
   const destination = trial
     ? `Test · ${data.groups.find((g) => g.id === trial)?.name} (${p.reach?.trials[trial] ?? 0} destinataires effectifs sur ${p.reach?.eligibleTrials?.[trial] ?? 0} éligibles)`
     : "Tous les destinataires"
+  const packDatabases = Array.isArray(d.resources.databases)
+    ? (d.resources.databases as PackDbDraft[])
+    : []
   let invalid = ""
   if (json !== undefined)
     try {
@@ -68,6 +72,26 @@ export function PackEditor({
     } catch {
       invalid = "Contenu : un objet JSON valide est requis."
     }
+  if (
+    !invalid &&
+    packDatabases.some((dbItem, idx) => {
+      if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(dbItem.id ?? "")) return true
+      if (dbItem.scope === "group" && !dbItem.groupId) return true
+      const rawSchema = schemaDrafts[idx]
+      if (rawSchema !== undefined) {
+        try {
+          const parsed = JSON.parse(rawSchema)
+          if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.tables))
+            return true
+        } catch {
+          return true
+        }
+      }
+      return false
+    })
+  )
+    invalid =
+      "Contenu : vérifiez l’identifiant, le groupe et le schéma JSON de chaque base SQLite partagée."
   if (!d.name.trim() || !Number.isSafeInteger(d.priority))
     invalid = "Général : nom et priorité entière requis."
   if (d.personas.some((x) => !x.name.trim() || !x.instruction.trim()))
@@ -279,6 +303,165 @@ export function PackEditor({
               remove={() => edit({ plugins: d.plugins.filter((y) => y !== x) })}
             />
           ))}
+          <div className="tp-row">
+            <h3 className="tp-grow">
+              Bases SQLite partagées · {packDatabases.length}
+            </h3>
+            <button
+              type="button"
+              disabled={json !== undefined}
+              onClick={() => {
+                const nextId = `shared-db-${packDatabases.length + 1}`
+                const nextList: PackDbDraft[] = [
+                  ...packDatabases,
+                  {
+                    id: nextId,
+                    name: "Données partagées",
+                    scope: "pack",
+                    schema: {
+                      tables: [
+                        {
+                          name: "records",
+                          columns: [
+                            { name: "id", type: "text", primaryKey: true },
+                            { name: "payload", type: "text", notNull: true },
+                            { name: "updated_at", type: "integer", notNull: true },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                ]
+                edit({
+                  resources: { ...d.resources, databases: nextList },
+                })
+              }}
+            >
+              + Base SQLite partagée
+            </button>
+          </div>
+          {packDatabases.map((dbItem, idx) => {
+            const setDatabases = (nextList: PackDbDraft[]) => {
+              const nextResources = { ...d.resources }
+              if (nextList.length > 0) nextResources.databases = nextList
+              else delete nextResources.databases
+              edit({ resources: nextResources })
+            }
+            const patchDb = (patch: Partial<PackDbDraft>) =>
+              setDatabases(
+                packDatabases.map((item, i) =>
+                  i === idx ? { ...item, ...patch } : item,
+                ),
+              )
+            const schemaText =
+              schemaDrafts[idx] ?? JSON.stringify(dbItem.schema, null, 2)
+            return (
+              <div className="tp-card" key={`${dbItem.id}-${idx}`}>
+                <label>
+                  Identifiant (a-z, 0-9, tirets)
+                  <input
+                    value={dbItem.id}
+                    autoComplete="off"
+                    onChange={(e) => patchDb({ id: e.target.value.trim() })}
+                  />
+                </label>
+                <label>
+                  Nom
+                  <input
+                    value={dbItem.name ?? ""}
+                    autoComplete="off"
+                    onChange={(e) =>
+                      patchDb({ name: e.target.value || undefined })
+                    }
+                  />
+                </label>
+                <label>
+                  Portée de partage
+                  <select
+                    value={dbItem.scope ?? "pack"}
+                    onChange={(e) =>
+                      patchDb({
+                        scope: e.target.value as PackDbDraft["scope"],
+                        groupId:
+                          e.target.value === "group"
+                            ? dbItem.groupId
+                            : undefined,
+                      })
+                    }
+                  >
+                    <option value="pack">Pack</option>
+                    <option value="group">Groupe</option>
+                    <option value="organization">Organisation</option>
+                  </select>
+                </label>
+                {dbItem.scope === "group" && (
+                  <label>
+                    Groupe
+                    <select
+                      value={dbItem.groupId ?? ""}
+                      onChange={(e) => patchDb({ groupId: e.target.value })}
+                    >
+                      <option value="">Choisir…</option>
+                      {data.groups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label>
+                  Plugins autorisés (vide = tous les plugins du pack, séparés
+                  par virgules)
+                  <input
+                    value={(dbItem.plugins ?? []).join(", ")}
+                    autoComplete="off"
+                    placeholder="plugin-a, plugin-b"
+                    onChange={(e) => {
+                      const list = e.target.value
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                      patchDb({ plugins: list.length ? list : undefined })
+                    }}
+                  />
+                </label>
+                <label>
+                  Schéma SQLite (JSON)
+                  <textarea
+                    rows={6}
+                    value={schemaText}
+                    onChange={(e) => {
+                      const nextText = e.target.value
+                      setSchemaDrafts((prev) => ({ ...prev, [idx]: nextText }))
+                      try {
+                        const parsed = JSON.parse(nextText)
+                        if (
+                          parsed &&
+                          typeof parsed === "object" &&
+                          Array.isArray(parsed.tables)
+                        ) {
+                          patchDb({ schema: parsed })
+                        }
+                      } catch {
+                        // validation message shown above until valid JSON
+                      }
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="tp-danger"
+                  onClick={() => {
+                    setSchemaDrafts({})
+                    setDatabases(packDatabases.filter((_, i) => i !== idx))
+                  }}
+                >
+                  Retirer la base partagée
+                </button>
+              </div>
+            )
+          })}
           {data.sources && (
             <div className="tp-card">
               <h3>Ajouter depuis mon bureau</h3>
@@ -667,6 +850,16 @@ export function PackEditor({
       </footer>
     </>
   )
+}
+
+type PackDbDraft = {
+  id: string
+  name?: string
+  description?: string
+  scope?: "pack" | "group" | "organization"
+  groupId?: string
+  plugins?: string[]
+  schema: { tables: unknown[] }
 }
 
 type Pin = Draft["plugins"][number]

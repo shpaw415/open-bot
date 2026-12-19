@@ -39,7 +39,14 @@ export {
 } from "./context"
 export { allowHeadersFor, BLOCKED_CORS_HEADERS, withCors } from "./cors"
 export {
+  createPackDbClient,
   createPluginDbClient,
+  type PackDatabaseInfo,
+  type PackDbChangeEvent,
+  type PackDbClient,
+  type PackDbPullEntry,
+  type PackDbPullResult,
+  type PluginDbChangeEvent,
   type PluginDbClient,
   type PluginDbClientOptions,
   PluginDbError,
@@ -48,6 +55,9 @@ export {
   type PluginDbRunResult,
   type PluginDbStatement,
   type PluginDbTxResult,
+  type PluginDbUnsubscribe,
+  type PluginDbWatchOptions,
+  type PluginDbWriteOptions,
 } from "./db"
 export {
   createHooksRequestHandler,

@@ -410,6 +410,10 @@ type FrameInbound = StorageMessage & {
   params?: unknown
   stmts?: unknown
   limit?: unknown
+  packId?: unknown
+  dbId?: unknown
+  writeSource?: unknown
+  active?: unknown
 }
 
 // A bridge request's answer, in the frame's own terms.
@@ -1626,6 +1630,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     const resources = ["pickFile", "pickFolder", "share"].filter(name => tab.resources?.includes(name))
     if (resources.includes("share")) resources.push("drag")
     if (resources.length) capabilities.push("resources", ...resources.map(name => `resources.${name}`))
+    capabilities.push("packDb")
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame])
   useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel])
@@ -1679,12 +1684,13 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   // word (and a periodic pull) keep the browser's copy current.
   const dbRef = useRef<PluginDbClient | null>(null)
   const hasDatabase = Boolean(tab.hasDatabase) && identity !== ""
+  const [hasPackDbWatch, setHasPackDbWatch] = useState(false)
   const imageScope = followedThread && launch?.actionId && tab.imageActions?.includes(launch.actionId)
     ? new URLSearchParams({plugin:tab.pluginId, tab:tab.tabId, action:launch.actionId, thread:followedThread}).toString()
     : ""
   const imageScopeRef = useRef(imageScope)
   imageScopeRef.current = imageScope
-  const { subscribe, reconnects } = useEventStream(hasDatabase || !!imageScope)
+  const { subscribe, reconnects } = useEventStream(hasDatabase || !!imageScope || hasPackDbWatch)
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh images after missed events on reconnect
   useEffect(() => {
     if (!imageScope) return
@@ -1710,8 +1716,14 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     const client = acquirePluginDb({ pluginId: tab.pluginId, identity })
     dbRef.current = client
     void client.ready().catch(() => {})
-    const offChange = client.onChange((seq) =>
-      postToFrame({ source: "open-bot-shell", type: "db-changed", seq }),
+    const offChange = client.onChange((seq, detail) =>
+      postToFrame({
+        source: "open-bot-shell",
+        type: "db-changed",
+        seq,
+        tables: detail.tables,
+        ...(detail.source ? { changeSource: detail.source } : {}),
+      }),
     )
     const timer = setInterval(() => {
       if (document.visibilityState === "visible")
@@ -1725,18 +1737,45 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     }
   }, [hasDatabase, tab.pluginId, identity, postToFrame])
   useEffect(() => {
-    if (!hasDatabase) return
+    if (!hasDatabase && !hasPackDbWatch) return
     return subscribe((event) => {
       if (["plugins.changed", "packs.changed", "team.changed"].includes(event.type ?? "")) {
         void dbRef.current?.sync().catch(() => {})
         return
       }
-      if (event.type !== "plugin-db.changed") return
+      if (event.type === "pack-db.changed" && hasPackDbWatch) {
+        const changed = event.properties as
+          | {
+              packId?: string
+              dbId?: string
+              seq?: number
+              tables?: string[]
+              actor?: string
+              source?: string
+              at?: number
+            }
+          | undefined
+        if (changed?.packId && changed?.dbId) {
+          postToFrame({
+            source: "open-bot-shell",
+            type: "pack-db-changed",
+            packId: changed.packId,
+            dbId: changed.dbId,
+            seq: changed.seq,
+            tables: Array.isArray(changed.tables) ? changed.tables : [],
+            ...(changed.actor ? { actor: changed.actor } : {}),
+            ...(changed.source ? { changeSource: changed.source } : {}),
+            ...(typeof changed.at === "number" ? { at: changed.at } : {}),
+          })
+        }
+        return
+      }
+      if (event.type !== "plugin-db.changed" || !hasDatabase) return
       const changed = event.properties as { pluginId?: string } | undefined
       if (changed?.pluginId === tab.pluginId)
         void dbRef.current?.sync().catch(() => {})
     })
-  }, [subscribe, hasDatabase, tab.pluginId])
+  }, [subscribe, hasDatabase, hasPackDbWatch, tab.pluginId, postToFrame])
   // A stream that came back may have missed a change while it was down.
   useEffect(() => {
     if (reconnects > 0) void dbRef.current?.sync().catch(() => {})
@@ -1769,7 +1808,71 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       postCapabilities()
       return
     }
+    if (data.type === "pack-db-watch") {
+      setHasPackDbWatch(data.active === true)
+      return
+    }
     if (!id) return
+    if (data.type === "pack-db-list" || data.type === "pack-db-query" || data.type === "pack-db-write") {
+      const headers: Record<string, string> = {
+        "x-open-bot-plugin-id": tab.pluginId,
+      }
+      const runPackDb = async () => {
+        if (data.type === "pack-db-list") {
+          const res = await fetch("/api/pack-db", { cache: "no-store", headers })
+          const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+          if (!res.ok) throw new PluginDbRequestError(res.status, body)
+          return Array.isArray(body.databases) ? body.databases : []
+        }
+        const packId = typeof data.packId === "string" ? data.packId : ""
+        const dbId = typeof data.dbId === "string" ? data.dbId : ""
+        if (!packId || !dbId) {
+          throw new PluginDbError("plugin_db_request", "packId and dbId are required")
+        }
+        const base = `/api/pack-db/${encodeURIComponent(packId)}/${encodeURIComponent(dbId)}`
+        if (data.type === "pack-db-query") {
+          const limit = Number(data.limit)
+          const res = await fetch(`${base}/query`, {
+            method: "POST",
+            cache: "no-store",
+            headers: { ...headers, "content-type": "application/json" },
+            body: JSON.stringify({
+              sql: String(data.sql ?? ""),
+              params: Array.isArray(data.params) ? data.params : [],
+              ...(Number.isFinite(limit) && limit > 0 ? { limit } : {}),
+            }),
+          })
+          const body = (await res.json().catch(() => ({}))) as {
+            columns?: string[]
+            rows?: unknown[][]
+            error?: string
+            code?: string
+          }
+          if (!res.ok) throw new PluginDbRequestError(res.status, body as Record<string, unknown>)
+          const cols = Array.isArray(body.columns) ? body.columns : []
+          const rows = Array.isArray(body.rows) ? body.rows : []
+          return rows.map((row) => {
+            const obj: Record<string, unknown> = {}
+            for (let i = 0; i < cols.length; i++) obj[cols[i]] = row[i]
+            return obj
+          })
+        }
+        const res = await fetch(`${base}/exec`, {
+          method: "POST",
+          cache: "no-store",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({
+            stmts: Array.isArray(data.stmts) ? data.stmts : [],
+            ...(typeof data.writeSource === "string" ? { source: data.writeSource } : {}),
+          }),
+        })
+        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+        if (!res.ok) throw new PluginDbRequestError(res.status, body)
+        return body
+      }
+      void runPackDb().then(reply, refuse)
+      return
+    }
     if (data.type === "ob-surface") {
       const { signal } = surfaceCalls.current
       const current = () => !signal.aborted && event.source === frameRef.current?.contentWindow
@@ -1878,7 +1981,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             Number.isFinite(limit) && limit > 0 ? limit : undefined,
           )
         : data.type === "db-write"
-          ? client.write(Array.isArray(data.stmts) ? (data.stmts as never) : [])
+          ? client.write(
+              Array.isArray(data.stmts) ? (data.stmts as never) : [],
+              typeof data.writeSource === "string"
+                ? { source: data.writeSource }
+                : undefined,
+            )
           : data.type === "db-sync"
             ? client.sync()
             : null
@@ -1899,6 +2007,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         data.type.startsWith("storage-") ||
         data.type?.startsWith("images-") ||
         data.type?.startsWith("db-") ||
+        data.type?.startsWith("pack-db-") ||
         data.type?.startsWith("pane-")
       ) {
         answerBridge(data, event)

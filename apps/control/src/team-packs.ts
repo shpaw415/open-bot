@@ -260,6 +260,17 @@ function view(db: Db, c: Catalog, u: User, agent: boolean) {
                     id,
                     scope: scope ?? "personal",
                   })),
+                  databases: published?.resources?.databases?.map(
+                    ({ id, name, description, scope, groupId, plugins, schema }) => ({
+                      id,
+                      name: name ?? id,
+                      description: description ?? "",
+                      scope: scope ?? "pack",
+                      ...(scope === "group" && groupId ? { groupId } : {}),
+                      ...(plugins ? { plugins } : {}),
+                      tables: schema.tables.map((t) => t.name),
+                    }),
+                  ),
                   resources: Object.keys(published?.resources ?? {}),
                 }
               : undefined,

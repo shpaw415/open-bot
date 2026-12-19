@@ -183,6 +183,12 @@ import { ensureEssentialPacks } from "./pack-sync"
 import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
 import { handlePersonas, personaScope, resolvePersona } from "./personas"
 import {
+  handlePackDb,
+  handlePluginPackDb,
+  isPackDbPath,
+  isPluginPackDbPath,
+} from "./pack-db"
+import {
   handlePluginDb,
   handlePluginDbPage,
   isPluginDbPagePath,
@@ -2474,8 +2480,16 @@ async function api(
       userFromLlmToken(req, db)?.id,
     )
   }
-  if (isPluginDbPagePath(url.pathname))
+  if (isPluginDbPagePath(url.pathname)) {
+    if (url.pathname.endsWith("/events")) holdOpen?.()
     return handlePluginDbPage(req, url, db, hub)
+  }
+  if (isPluginPackDbPath(url.pathname)) {
+    if (url.pathname.endsWith("/events")) holdOpen?.()
+    const handled = await handlePluginPackDb(req, url, db, hub)
+    if (handled) return handled
+    return json({ error: "not found" }, 404)
+  }
   if (url.pathname === "/api/agent-config" && req.method === "PUT") {
     const agent = userFromLlmToken(req, db)
     if (!agent) return json({ error: "unauthorized" }, 401)
@@ -2617,6 +2631,7 @@ async function api(
     isCatalogDirsPath ||
     toursPath ||
     packsPath ||
+    isPackDbPath(url.pathname) ||
     isExperienceAgent ||
     isSkillsPath ||
     isCouncilsPath ||
@@ -2700,6 +2715,12 @@ async function api(
       if (packsPath) {
         holdOpen?.()
         return handlePacks(req, db, agent, true, hub)
+      }
+      if (isPackDbPath(url.pathname)) {
+        if (url.pathname.endsWith("/events")) holdOpen?.()
+        const handled = await handlePackDb(req, url, db, agent, hub, true)
+        if (handled) return handled
+        return json({ error: "not found" }, 404)
       }
       if (isCatalogDirsPath) {
         const handled = handleCatalogDirs(req, url, db, agent, hub)
@@ -3016,6 +3037,12 @@ async function api(
     return pluginThreadImages(db, user.id, url.searchParams)
   if (url.pathname === "/api/plugins/interactions")
     return handlePluginInteractions(req, db, hub, "cookie", user.id)
+  if (isPackDbPath(url.pathname)) {
+    if (url.pathname.endsWith("/events")) holdOpen?.()
+    const handled = await handlePackDb(req, url, db, user, hub, false)
+    if (handled) return handled
+    return json({ error: "not found" }, 404)
+  }
   if (isPluginDbPath(url.pathname)) {
     const handled = await handlePluginDb(req, url, db, user, hub)
     if (handled) return handled

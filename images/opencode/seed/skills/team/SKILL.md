@@ -21,7 +21,7 @@ Keep private notes and preferences personal. Save only intended team knowledge t
 
 ## Team Packs
 
-Load `pack` for managed personas, plugins, shared databases, groups, access and releases. Use `ob-pack list` for visible packs and `ob-pack status` to verify sync. For creation or changes, follow the pack skill's questions, preview and approval flow before acting. Only admin desktops can apply changes.
+Load `pack` for managed personas, plugins, shared databases, groups, access and releases. Use `ob-pack list` for visible packs and `ob-pack status` to verify sync. For creation or changes, follow the pack skill's questions, preview and approval flow before acting. Only admin desktops can apply changes. To query, write, or watch live updates on a pack-level shared SQLite database (`resources.databases`), load `db` and use `ob-db`.
 
 ## Providers and limits
 

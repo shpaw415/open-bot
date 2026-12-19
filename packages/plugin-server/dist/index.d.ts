@@ -200,10 +200,59 @@ export type PluginDbRunResult = {
   seq: number
   changes: number
   lastInsertRowid: DbValue
+  tables?: string[]
 }
 export type PluginDbTxResult = {
   seq: number
   results: { changes: number; lastInsertRowid: DbValue }[]
+  tables?: string[]
+}
+export type PluginDbWriteOptions = {
+  source?: string
+  opId?: string
+}
+export type PluginDbChangeEvent = {
+  seq: number
+  tables: string[]
+  actor?: string
+  source?: string
+  at?: number
+  catchUp?: boolean
+}
+export type PackDbChangeEvent = PluginDbChangeEvent & {
+  packId: string
+  dbId: string
+}
+export type PluginDbWatchOptions = {
+  tables?: readonly string[]
+  since?: number
+  excludeSource?: string
+  reconnectMs?: number
+  onError?: (error: unknown) => void
+  onRevoked?: () => void
+}
+export type PluginDbUnsubscribe = () => void
+export type PackDatabaseInfo = {
+  packId: string
+  packName: string
+  dbId: string
+  name: string
+  description: string
+  scope: "pack" | "group" | "organization"
+  groupId?: string
+  plugins?: string[]
+  tables: string[]
+}
+export type PackDbPullEntry = {
+  seq: number
+  opId: string
+  actor: string
+  changes: unknown[]
+}
+export type PackDbPullResult = {
+  entries: PackDbPullEntry[]
+  cursor: number
+  more: boolean
 }
 
 export declare class PluginDbError extends Error {
@@ -227,8 +276,67 @@ export interface PluginDbClient {
     sql: string,
     params?: readonly PluginDbParam[],
   ): Promise<Row | undefined>
-  run(sql: string, params?: readonly PluginDbParam[]): Promise<PluginDbRunResult>
-  tx(stmts: readonly PluginDbStatement[]): Promise<PluginDbTxResult>
+  run(
+    sql: string,
+    params?: readonly PluginDbParam[],
+    opts?: PluginDbWriteOptions,
+  ): Promise<PluginDbRunResult>
+  tx(
+    stmts: readonly PluginDbStatement[],
+    opts?: PluginDbWriteOptions,
+  ): Promise<PluginDbTxResult>
+  onChange(
+    listener: (event: PluginDbChangeEvent) => void,
+    opts?: PluginDbWatchOptions,
+  ): PluginDbUnsubscribe
+}
+
+export interface PackDbClient {
+  list(): Promise<PackDatabaseInfo[]>
+  query(
+    packId: string,
+    dbId: string,
+    sql: string,
+    params?: readonly PluginDbParam[],
+    opts?: { limit?: number },
+  ): Promise<PluginDbQueryResult>
+  all<Row extends Record<string, unknown> = Record<string, DbValue>>(
+    packId: string,
+    dbId: string,
+    sql: string,
+    params?: readonly PluginDbParam[],
+    opts?: { limit?: number },
+  ): Promise<Row[]>
+  get<Row extends Record<string, unknown> = Record<string, DbValue>>(
+    packId: string,
+    dbId: string,
+    sql: string,
+    params?: readonly PluginDbParam[],
+  ): Promise<Row | undefined>
+  run(
+    packId: string,
+    dbId: string,
+    sql: string,
+    params?: readonly PluginDbParam[],
+    opts?: PluginDbWriteOptions,
+  ): Promise<PluginDbRunResult>
+  tx(
+    packId: string,
+    dbId: string,
+    stmts: readonly PluginDbStatement[],
+    opts?: PluginDbWriteOptions,
+  ): Promise<PluginDbTxResult>
+  pull(
+    packId: string,
+    dbId: string,
+    opts?: { since?: number; limit?: number },
+  ): Promise<PackDbPullResult>
+  onChange(
+    packId: string,
+    dbId: string,
+    listener: (event: PackDbChangeEvent) => void,
+    opts?: PluginDbWatchOptions,
+  ): PluginDbUnsubscribe
 }
 
 export type PluginDbClientOptions = {
@@ -236,9 +344,11 @@ export type PluginDbClientOptions = {
   pageToken: string
   timeoutMs?: number
   fetchImpl?: typeof fetch
+  shutdownSignal?: AbortSignal
 }
 
 export declare function createPluginDbClient(opts: PluginDbClientOptions): PluginDbClient
+export declare function createPackDbClient(opts: PluginDbClientOptions): PackDbClient
 
 export type UserPresence = { online: boolean; connections: number; graceMs: number }
 export type ModalOpenOptions = {
@@ -377,6 +487,7 @@ export type PluginWsHub = {
 export type PluginRuntime = {
   readonly pluginId: string | null
   readonly db: PluginDbClient
+  readonly packDb: PackDbClient
   readonly openbot: OpenBotInteractionsClient
   readonly config: PluginConfigStore
   readonly hub: PluginWsHub
@@ -479,6 +590,7 @@ export type PluginHandler = {
   close(): Promise<void>
   readonly openbot: OpenBotInteractionsClient
   readonly db: PluginDbClient
+  readonly packDb: PackDbClient
   readonly config: PluginConfigStore
   readonly hub: PluginWsHub
   readonly spec: PluginServerSpec

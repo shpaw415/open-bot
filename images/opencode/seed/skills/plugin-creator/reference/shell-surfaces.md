@@ -1,0 +1,43 @@
+# Shell Surfaces, Modals, FAB, Voice, UI Control & Tours Reference
+
+Read only when using `dashboard.modals[]`, `dashboard.floating[]`, `openbot.voice`, `openbot.ui`, `openbot.agent.*`, `openbot.images`, `openbot.vault`, `dashboard.tours[]` constraints, or public webhook/mention rules.
+
+## Modals (`dashboard.modals[]`, max 8)
+
+Requires `permissions.modals: true` + `dashboard.pages.entry`.
+- Manifest entry: `{ id, title (≤48), path, dismissible?: boolean, width?: 1..4096, height?: 1..4096 }`.
+- Open from server (`ctx.openbot.modal.open(id, { data?, timeout?, deferred?, signal? })` / `.request` → `{ requestId }` / `.result(requestId)` → `{ status: "pending"|"submitted"|"dismissed"|"expired", data? }`), CLI (`ob-plugin modal open|status`), or frame (`openbot.modal.open({ id, data?, deferred?, timeout? })`).
+- Inside the modal's own iframe: `await openbot.modal.getData()`, `await openbot.modal.submit(data)`, `await openbot.modal.close()`.
+
+## Floating widgets & FAB (`dashboard.floating[]`, max 8)
+
+Requires at least one of `path`, `command`, or `menu`.
+- Manifest entry: `{ id, title (≤48), path?, command?, menu?: [{ command, icon? }] (1–16), icon? (≤48), color? (#RRGGBB), width?, height?, expanded?: { width, height }, position?: "top-left"|"top-right"|"bottom-left"|"bottom-right", transparent?, draggable?, loading?: "awake"|"lazy"|"on-demand", visibility?: "global" | { include?: string[], exclude?: string[], requiresThread?: boolean } }`.
+- `dashboard.contributions[]` with `slot: "floating.action"` accepts optional `{ icon, color, position, draggable, visibility }` (rejected on the other 7 slots).
+- Update via `ctx.openbot.fab.{update,hide,show,reset}`, `openbot.fab.*` from frames, or `ob-plugin fab update|hide|show|reset`. `FabPatch`: `{ badge?, label?, tooltip?, color?, icon?, progress?, active?, pulse?, visible?, disabled?, loading?, reset? }`.
+- Inside a floating iframe: `openbot.floating.{expand,collapse,hide,resize,onExpand,onCollapse,onVisibilityChange}`.
+
+## Presence, voice, UI control, agent helpers, images & native vault
+
+- **Presence (`permissions.presence: true`):** `ctx.openbot.user.presence()`, `openbot.user.presence()`, or `ob-plugin presence <id>` → `{ online, connections, graceMs }`.
+- **Voice (`permissions.voice: true` + page server):** `openbot.voice.availability()`, `openbot.voice.start(opts?)` → `{ on("listening"|"speaking"|"thinking"|"interrupted"|"audioLevel"|"transcript"|"ended"|"error", fn), mute(), unmute(), interrupt(), stop() }`.
+- **Dashboard UI control (`permissions.uiControl: "read" | "act"` + page server):** `openbot.ui.{state,read,navigate,click,type,select,scroll,key,wait,release}` (`pane: "primary"|"secondary"|"auto"`, `selector`, `name`, `includeText`, `replaceSelf`, `route`, `timeoutMs`). Load `ui-control` for conventions.
+- **Agent draft helpers (`agentRequests: true`):** alongside `openbot.agent.request(text, opts?)`, frames get `agent.summarize(text, opts?)`, `agent.extract(text, fields, opts?)`, `agent.classify(text, labels, opts?)`, `agent.generate(prompt, opts?)`, and `agent.translate(text, to, opts?)`.
+- **Thread images (`dashboard.actions[].threadImages: true`, requires `context: ["thread"]`):** `openbot.images.list()` → `{ id, name, mime, bytes, createdAt }[]`, `openbot.images.read(item)` → `Blob`, `openbot.images.onChange(listener)`.
+- **File/folder inputs (`dashboard.fileHandlers` / `dashboard.resources`):** `dashboard.resources` requires at least one `kind: "app"` tab; `onInput` delivers `FileResource` (`kind: "resource"`) or `FolderResource` (`{ kind: "folder", path, uri, name, source }`).
+- **Native vault (`permissions.vaultCreate`):** `openbot.vault.request({ slug, mode?: "set" | "append-binding", title?, destination, permissions, binding?, accountId?, baseUrl?, secretLabel, secretField, reason })` (`mode: "set"` is default when `binding` is omitted; receipt includes optional `configSync`).
+- **Frame metadata:** `openbot.apiVersion`, `openbot.system.info()` → `{ apiVersion, language, theme, capabilities }`, `isOpenBotError(err)`, `openbot.lifecycle.state` (`"running"|"suspended"|"closing"`), `openbot.storage.{get,set,remove,keys}`, `?obtheme=light|dark`, and `x-open-bot-context` (`ctx.contextId`).
+
+## Plugin `dashboard.tours[]` & `tour.json` (`parseTour`) rules
+
+- `dashboard.tours[]`: max 12 unique entries; `id` `^[a-z][a-z0-9-]{0,47}$`; manifest `title` must be a plain string (≤100 chars, not `{en, fr}`); `trigger` enum: `"install" | "update" | "first-open" | "feature" | "manual"`.
+- `tour.json`: 1–60 steps, total JSON ≤48,000 chars; optional `finish` restricted to `"/apps"` or `"/chat"`.
+- Optional step fields: `targets[]` (≤5), `highlight` (`circle|pulse|underline|cursor|spotlight|arrow`), `arrow`, `advance` (`next|click|input|ready|timer|event`), `ms` (`500–120000`), `callback` (only on `app:` steps), `optional`, `restrict`, `when` (`mobile|desktop|admin|team|personal`), `next`/`alternate`, `action`, `image`/`video` (`https://`), `code`, `sample`, `navigate` (`auto|manual`).
+- **Rejected in plugin tours:** `open`, `split`, and `thread`. Host-page targets are limited to `"page"`, `"chat.write"`, and `"plugin.settings"` on `/apps`, `/chat`, `/config/plugins`.
+- Frame API: `openbot.tours.offer(id)`, `openbot.tours.feature(id)` (automatic offer), `simulate(name, ({ step, sample, signal }) => cleanup)`, `register(name, ({ step, signal }) => ...)`.
+
+## Cards, public webhooks & mentions
+
+- Declarative `kind: "page"` cards: `stat`, `table` (≤32 `columns`), `list`, `markdown`, `link`, `iframe` (`http(s)://` `url`), optional `height`/`hint`; `pollSeconds` `5–3600` (requires `dataUrl`). `dashboard.tabs[].icon` takes emoji or material icon name (≤32 chars).
+- Public endpoints (`dashboard.pages.public: true`): manage webhook secret/URL with `ob-plugin endpoint <id> [show|url|secret [VALUE|--generate|clear]|clear]`.
+- `dashboard.mentions[].section` reserved names: `persona(s)`, `automatisation(s)`, `skill(s)`, `project(s)`, `report(s)`, `plugin(s)`, `pack(s)`, `doc(s)`, `document(s)`, `mcp`, `tour(s)`.

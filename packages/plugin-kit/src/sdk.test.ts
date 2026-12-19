@@ -51,6 +51,52 @@ test("preview detection follows injection and preserves live bridge getters", as
     const error: unknown = await denied.catch((reason) => reason)
     expect(isOpenBotError(error) && error.code).toBe("storage_thread")
     expect(isOpenBotError(new Error())).toBe(false)
+
+    // Pack shared DB live listener + watch toggle
+    expect(api.packDb).toBeDefined()
+    const packEvents: {
+      packId: string
+      dbId: string
+      seq: number
+      tables: string[]
+      source?: string
+    }[] = []
+    const offPack = api.packDb!.onChange(
+      "pack-1",
+      "ops-sync",
+      { tables: ["tasks"], excludeSource: "self" },
+      (ev) => packEvents.push(ev),
+    )
+    expect(requests.at(-1)).toMatchObject({ type: "pack-db-watch", active: true })
+    send({
+      type: "pack-db-changed",
+      packId: "pack-1",
+      dbId: "ops-sync",
+      seq: 1,
+      tables: ["other"],
+      changeSource: "peer",
+    })
+    send({
+      type: "pack-db-changed",
+      packId: "pack-1",
+      dbId: "ops-sync",
+      seq: 2,
+      tables: ["tasks"],
+      changeSource: "self",
+    })
+    send({
+      type: "pack-db-changed",
+      packId: "pack-1",
+      dbId: "ops-sync",
+      seq: 3,
+      tables: ["tasks"],
+      changeSource: "peer",
+    })
+    expect(packEvents).toEqual([
+      { packId: "pack-1", dbId: "ops-sync", seq: 3, tables: ["tasks"], source: "peer" },
+    ])
+    offPack()
+    expect(requests.at(-1)).toMatchObject({ type: "pack-db-watch", active: false })
   } finally {
     if (original) Object.defineProperty(globalThis, "window", original)
     else Reflect.deleteProperty(globalThis, "window")

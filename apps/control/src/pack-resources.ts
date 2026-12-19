@@ -1,4 +1,10 @@
 import type { CronJob, Db } from "@open-bot/db"
+import {
+  type DbIssue,
+  PLUGIN_ID_PATTERN,
+  type PluginDatabase,
+  validatePluginDatabase,
+} from "@open-bot/plugin-kit"
 import { parseTour, type Tour } from "../../../packages/plugin-kit/src/tours"
 import {
   nextCronTime,
@@ -24,6 +30,15 @@ type Automation = {
   recipients?: string[]
 }
 type Grant = { projectId: string; role?: "editor" | "viewer" }
+export type PackDatabase = {
+  id: string
+  name?: string
+  description?: string
+  scope?: "pack" | "group" | "organization"
+  groupId?: string
+  plugins?: string[]
+  schema: PluginDatabase
+}
 export type PackResources = {
   skills?: SkillDetail[]
   mcp?: Record<string, McpEntry>
@@ -37,6 +52,7 @@ export type PackResources = {
     projectId?: string
   }[]
   projectGrants?: Grant[]
+  databases?: PackDatabase[]
   defaults?: {
     model?: string
     thinkingEffort?: string
@@ -99,6 +115,7 @@ export function validatePackResources(
     "tours",
     "documents",
     "projectGrants",
+    "databases",
     "defaults",
   ])
   check(
@@ -259,6 +276,73 @@ export function validatePackResources(
       g.role === undefined || g.role === "editor" || g.role === "viewer",
       "expected viewer or editor",
     )
+  }
+  seen.clear()
+  if (r.databases !== undefined) {
+    check(
+      Array.isArray(r.databases) && r.databases.length <= 16,
+      "databases must be an array of up to 16 items",
+    )
+    for (const entry of r.databases) {
+      object(entry, [
+        "id",
+        "name",
+        "description",
+        "scope",
+        "groupId",
+        "plugins",
+        "schema",
+      ])
+      check(
+        typeof entry.id === "string" && PLUGIN_ID_PATTERN.test(entry.id),
+        "database id must match lowercase letters, digits and hyphens (2-63 chars)",
+      )
+      unique(entry.id, seen)
+      if (entry.name !== undefined) text(entry.name, 80)
+      if (entry.description !== undefined) {
+        check(
+          typeof entry.description === "string" &&
+            entry.description.length <= 400 &&
+            !entry.description.includes("\0"),
+          "database description must be up to 400 characters",
+        )
+      }
+      check(
+        entry.scope === undefined ||
+          entry.scope === "pack" ||
+          entry.scope === "group" ||
+          entry.scope === "organization",
+        "database scope must be pack, group, or organization",
+      )
+      if (entry.scope === "group") {
+        text(entry.groupId, 128)
+      } else {
+        check(
+          entry.groupId === undefined,
+          "database groupId is only allowed when scope is group",
+        )
+      }
+      if (entry.plugins !== undefined) {
+        check(
+          Array.isArray(entry.plugins) && entry.plugins.length <= 32,
+          "database plugins must be an array of up to 32 plugin IDs",
+        )
+        const pluginSeen = new Set<string>()
+        for (const pid of entry.plugins) {
+          check(
+            typeof pid === "string" && PLUGIN_ID_PATTERN.test(pid),
+            "invalid plugin ID in database plugins list",
+          )
+          unique(pid, pluginSeen)
+        }
+      }
+      const issues: DbIssue[] = []
+      check(
+        validatePluginDatabase(entry.schema, `databases.${entry.id}.schema`, issues) &&
+          issues.length === 0,
+        issues[0]?.message ?? "invalid database schema",
+      )
+    }
   }
   const d = r.defaults
   if (d !== undefined) {

@@ -61,6 +61,7 @@ export function indexDescription(desc: string): string {
 const ADMIN_AND_DEV_SKILLS = new Set([
   "cf-ai",
   "council",
+  "db",
   "experience",
   "improve",
   "pack",

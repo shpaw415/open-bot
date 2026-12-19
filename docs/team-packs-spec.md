@@ -48,6 +48,8 @@ On revocation stop serving shared data immediately, close the affected mirror an
 
 Acceptance: two Accounting members see each other's ledger edits after sync. A Sales member with the same plugin sees a separate ledger. Remove one Accounting member while their app is open: further reads, writes and sync are denied after their last grant ends, the other member retains the records, and both retain their personal databases. Repeat across reconnect and a pack rollback.
 
+Pack-level shared SQLite databases (`resources.databases`) extend this model for cross-plugin and agent/CLI synchronization with live metadata-only change listeners (`ob-db`, `window.openbot.packDb`, `ctx.packDb`, and `/events` SSE streams). See [pack-shared-databases.md](pack-shared-databases.md).
+
 ## Organization licensing (31–33)
 
 Marketplace organizations own purchases, have administrators and can register multiple instances, including replacement installations. Authors explicitly opt in to organization distribution and choose unlimited, per-seat or tiered pricing. A premium listing without organization pricing cannot be distributed via a pack. Validate the destination organization's entitlement and capacity before distribution. Registering an instance for billing alone grants no access to business records.

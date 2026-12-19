@@ -9,6 +9,7 @@ const CARDS = [
   "shape.md",
   "manifest.md",
   "tools-cron.md",
+  "server.md",
   "pages-theme.md",
   "panels.md",
   "apps-handoff.md",
@@ -18,10 +19,17 @@ const CARDS = [
   "publish.md",
 ]
 
+const REFERENCE_DOCS = [
+  "reference/manifest-advanced.md",
+  "reference/shell-surfaces.md",
+  "reference/databases-sync.md",
+  "reference/server-testing-api.md",
+]
+
 describe("plugin-creator seed skill", () => {
   test("the index is loadable and points at every card", () => {
     expect(index).toContain("name: plugin-creator")
-    for (const card of CARDS) {
+    for (const card of [...CARDS, ...REFERENCE_DOCS]) {
       expect(index).toContain(card)
       expect(existsSync(join(skillDir, card))).toBe(true)
     }

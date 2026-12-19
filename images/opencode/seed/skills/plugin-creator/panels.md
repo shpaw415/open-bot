@@ -15,7 +15,7 @@ Read this when the ask is any of: a button in the chat that opens your page besi
 ```
 
 - `tab` is the id of one of this plugin's `kind: "app"` tabs — the page the pane renders; `path` (optional) opens another route of that tab, so several actions can open different pages of one tab.
-- `context: ["thread"]` tells the page which conversation is open. The button then waits (disabled) until one is, and the pane follows the conversation while it stays open — switching threads in the chat switches what the page is told, with no reload. Omit it for a page that is not about the conversation.
+- `context: ["thread"]` tells the page which conversation is open. The button then waits (disabled) until one is, and the pane follows the conversation while it stays open — switching threads in the chat switches what the page is told, with no reload. Omit it for a page that is not about the conversation. Optional `threadImages: true` exposes `openbot.images` (`reference/shell-surfaces.md`).
 - `width` (0.25-0.75) is the share of the window the pane asks for when it opens; the person can still drag the divider.
 
 The buttons render in a row under the chat's title bar — one per action, for every enabled plugin. A label is plain text (max 48), an icon an emoji or a material icon name.
@@ -26,13 +26,13 @@ Add `"badge": true` to the action and register `actionBadges: { "open-notes": as
 
 ## What the page is told: `window.openbot`
 
-For typed access, copy `~/.config/opencode/skills/plugin/sdk.ts` (self-contained, zero external imports) into your frontend sources, include it in `files[]`, and import `getOpenBot` relatively. It returns undefined outside the dashboard. Declare `"compatibility": {"minApiVersion": "1.1.0"}` at manifest root for `@open-bot/plugin-server` plugins (or `"1.0.0"` only for legacy raw servers needing frame SDK v1). Await `openbot.system.info()` before checking `openbot.supports("storage.set")`. Use `openbot.storage.set(key, value, scope)` and `get(key, scope)` for browser-local JSON preferences (`user` default, `thread`, `session`, `window`), never secrets or durable records. `openbot.lifecycle.on("suspend", pause)` returns an unsubscribe function; resume on `resume`, refresh on `contextChanged`, and save early because `beforeClose` is best effort.
+For typed access, copy `~/.config/opencode/skills/plugin/sdk.ts` (self-contained, zero external imports) into your frontend sources, include it in `files[]`, and import `getOpenBot` and `isOpenBotError` relatively. `getOpenBot()` returns `undefined` outside the dashboard. Declare `"compatibility": {"minApiVersion": "1.1.0"}` at manifest root for `@open-bot/plugin-server` plugins (or `"1.0.0"` only for legacy raw servers needing frame SDK v1). Read `openbot.apiVersion` and `await openbot.system.info()` (`{ apiVersion, language, theme, capabilities }`) before checking `openbot.supports("storage.set")`. Use `openbot.storage.{get,set,remove,keys}` (`user` default, `thread`, `session`, `window`) for browser-local JSON preferences, never secrets or durable records. `openbot.lifecycle.state` reports `"running" | "suspended" | "closing"`, and `openbot.lifecycle.on("suspend", pause)` returns an unsubscribe function; resume on `resume`, refresh on `contextChanged`, and save early because `beforeClose` is best effort.
 
 The dashboard injects `window.openbot` into every plugin frame, ahead of the page's scripts:
 
-- `openbot.context` → `{ plugin: {id}, action: {id}, thread: {id, title, persona, folder?, project?} | null, params?, embedded? }`. `openbot.onContext(listener)` returns an unsubscribe function — render from the listener's argument, because the title can arrive a moment after the id and the whole object is replaced when the conversation or launch arguments change. When opened with arguments (`obparams`) or rendered embedded (`obembed=1`), `context.params` holds the JSON object synchronously on boot and `context.embedded` is `true` inside an embedded iframe (note: `openbot.db` is omitted in embedded frames — use your page server routes).
+- `openbot.context` → `{ plugin: {id}, action: {id}, thread: {id, title, persona, folder?: {id, name}, project?: {id, slug, name, inherited}} | null, params?, embedded? }`. `openbot.onContext(listener)` returns an unsubscribe function — render from the listener's argument, because the title can arrive a moment after the id and the whole object is replaced when the conversation or launch arguments change. When opened with arguments (`obparams`) or rendered embedded (`obembed=1`), `context.params` holds the JSON object synchronously on boot and `context.embedded` is `true` inside an embedded iframe (note: `openbot.db` and `openbot.packDb` are omitted in embedded frames — use your page server routes).
 - `openbot.apps` → `list({ extension?, format?, pluginId? })` discovers enabled app tabs (combining `dashboard.tabs[].extensions` — `.ext`, `url`/`url:https`, `base64`/`data-url`, `image/*`, `json`, etc. — and `dashboard.fileHandlers`), `open({ app?, pluginId?, tab?, extension?, format?, path?, params?, target?, width? })` opens an app with arguments (or a host "Open with…" chooser when only `extension`/`format` is given), `embed(...)` / `render(el, ...)` embeds an app in an opaque-origin iframe, and `onOpen((event) => ...)` receives live zero-refresh file/argument handoffs when the target app is already open in split screen (callers receive `status: "already_open"` and `url: null` / `iframe: null` so they skip rendering a duplicate iframe; pass `forceEmbed: true` to embed anyway). For live cross-plugin data transfer via strict canonical intents (`apps.handle`, `apps.listIntents`, `apps.request` with strict canonical formats and automatic `offers`/`returns` negotiation), load the standalone **`intent`** skill (single source of truth for receiver & sender examples). Prefix desktop file paths with **`filepath:<absolute-filepath>`** so the API verifies the file exists before forwarding (otherwise returning `code: "file_not_found"`, message `"the file does not exists"`). See **`apps-handoff.md`** for full "Open with…" / embed examples.
-- The page's own `fetch`/XHR calls to its page server carry `x-open-bot-thread`, `x-open-bot-thread-title`, `x-open-bot-thread-persona`, plus optional `x-open-bot-thread-folder*` and `x-open-bot-thread-project*` headers (in `@open-bot/plugin-server`, `ctx.thread` decodes all of these automatically). A header you set yourself is left alone; requests to another origin carry nothing. The document request gets the same facts as query params (`obthread`, `obtitle`, `obpersona`, `obaction`, `obplugin`, plus `obparams` and `obembed=1` when opened/embedded with arguments), so a server-rendered page can use them too.
+- The page's own `fetch`/XHR calls to its page server carry `x-open-bot-thread`, `x-open-bot-thread-title`, `x-open-bot-thread-persona`, plus authoritatively resolved `x-open-bot-thread-folder-id`, `x-open-bot-thread-folder`, `x-open-bot-thread-project`, `x-open-bot-thread-project-id`, `x-open-bot-thread-project-name`, and `x-open-bot-thread-project-inherited` (`"1"|"0"`) headers (title/persona/folder/project-name are percent-encoded; `@open-bot/plugin-server`'s `ctx.thread` decodes all of these automatically). A header you set yourself is left alone; requests to another origin carry nothing. The document request gets the same facts as query params (`obthread`, `obtitle`, `obpersona`, `obaction`, `obplugin`, `obfolderid`, `obfolder`, `obproject`, `obprojectid`, `obprojectname`, `obprojectinherited`, plus `obparams`, `obtheme`, and `obembed=1`).
 - `await openbot.pane.navigate(path)` asks the pane to render another of the plugin's routes (the page reloads there), `openbot.pane.setWidth(share)` resizes it, `openbot.pane.close()` closes it.
 
 Store the thread id as an opaque string and scope every query by it (`WHERE thread_id = ?`); never parse it. Do not copy the title or the persona into the database — they are conversation content and they change; keep the id and read the rest from `openbot.context` when you render.
@@ -77,9 +77,11 @@ await ob.db.run("INSERT INTO notes (id, thread_id, body) VALUES (?, ?, ?) ON CON
 const undo = ob.db.onChange(() => void render())   // another tab or the server wrote
 ```
 
-`db.get(sql, params)` returns the first row or `undefined`; `db.all(sql, params)` the rows (objects keyed by column); `db.run(sql, params)` → `{changes, lastInsertRowid}`; `db.tx(stmts)` runs `[{sql, params}, …]` in one transaction and returns `{seq, results}` (each entry `{changes, lastInsertRowid}`); `db.sync()` pulls now; `db.onChange(listener)` returns an unsubscribe function; `db.status` is `starting` | `ready` | `offline` | `error`. A read is answered from the browser's copy; a write goes to the server and resolves once the copy holds it. Positional `?` params only.
+`db.get(sql, params)` returns the first row or `undefined`; `db.all(sql, params)` the rows (objects keyed by column); `db.run(sql, params, opts?)` → `{changes, lastInsertRowid}`; `db.tx(stmts, opts?)` runs `[{sql, params}, …]` in one transaction and returns `{seq, results}` (each entry `{changes, lastInsertRowid}`); `db.sync()` pulls now; `db.onChange(listener)` or `db.onChange({ tables, excludeSource }, listener)` returns an unsubscribe function and delivers `(seq, { seq, tables, source? })`; `db.status` is `starting` | `ready` | `offline` | `error`. Pass `{ source: "my-tag" }` on writes and `excludeSource: "my-tag"` on listeners to avoid self-trigger loops. A read is answered from the browser's copy; a write goes to the server and resolves once the copy holds it. Positional `?` params only.
 
-**In the page server** — use `ctx.db` / `runtime.db` from `@open-bot/plugin-server` (`server.md`), which forwards `x-open-bot-page-token`, encodes/decodes `$int`/`$blob`, and throws typed `PluginDbError`:
+**Pack-level shared SQLite databases (`window.openbot.packDb`):** When a Team Pack declares `resources.databases[]` for cross-user / cross-plugin sharing, authorized plugins in that pack can call `ob.packDb.list()`, `.get(packId, dbId, sql, params)`, `.all(...)`, `.run(..., opts?)`, `.tx(..., opts?)`, and subscribe to live updates with `ob.packDb.onChange(packId, dbId, { tables?, excludeSource? }, (ev) => ...)`.
+
+**In the page server** — use `ctx.db` / `runtime.db` (and `ctx.packDb` / `runtime.packDb` for pack-level shared databases) from `@open-bot/plugin-server` (`server.md`), which forwards `x-open-bot-page-token`, encodes/decodes `$int`/`$blob`, supports live SSE change listeners (`runtime.db.onChange(fn, { tables?, since?, excludeSource? })` and `runtime.packDb.onChange(packId, dbId, fn, opts)`), and throws typed `PluginDbError`:
 
 ```ts
 const notes = await ctx.db.all<{ id: string; body: string }>(
@@ -96,13 +98,14 @@ The page server's requests learn the conversation from `ctx.thread` (decoded fro
 
 ## Rules (enforced, and the errors to expect)
 
-- **Tables:** 1-32, each with a primary key (one or more `text`/`integer` columns — every copy addresses a row by it), 1-64 columns each, types `text` | `integer` | `real` | `blob` | `numeric`.
-- **Reads:** one `SELECT` (or `WITH … SELECT`), at most 1,000 rows. Anything else is refused with `plugin_db_sql`.
-- **Writes:** `INSERT` / `UPDATE` / `DELETE` / `REPLACE` on declared tables only — no `PRAGMA`, `ATTACH`, `CREATE`, `ALTER`. At most 32 statements per write and 2,000 changed rows; a statement that fails rolls the whole write back (a unique or not-null violation is `plugin_db_constraint`).
+- **Tables & indexes:** 1-32 tables, each with a primary key (one or more `text`/`integer` columns — every copy addresses a row by it), 1-64 columns each, types `text` | `integer` | `real` | `blob` | `numeric`, optional `notNull`/`unique`/`default` (constant string ≤1024 without control chars, finite number, boolean, or `null` — never SQL expressions). Identifiers match `^[a-z][a-z0-9_]{0,39}$` (no `sqlite*` table names; reserved columns `rowid`/`oid`/`_rowid_` forbidden). Up to 16 indexes per table (max 8 columns each, optional `unique: true`, index names globally unique and distinct from table names).
+- **Reads:** one `SELECT` (or `WITH … SELECT`), SQL ≤8,000 chars, ≤64 params, at most 1,000 rows. Anything else is refused with `plugin_db_sql`.
+- **Writes:** `INSERT` / `UPDATE` / `DELETE` / `REPLACE` on declared tables only — no `PRAGMA`, `ATTACH`, `CREATE`, `ALTER`. At most 32 statements per write, 2,000 changed rows, and 1 MB of serialized row changes; a statement that fails rolls the whole write back (a unique or not-null violation is `plugin_db_constraint`).
 - **Values:** at most 64 KB each. Integers past the safe range cross the wire as `{$int: "…"}` and blobs as `{$blob: "<base64>"}`.
 - **Size and time:** the file is capped at 64 MB (`plugin_db_full`); a statement that outlives its 5 s budget is stopped (`503 plugin_db_timeout`) — add the index, page the query.
 - **Offline:** a read still answers from the browser's copy; a write fails. Nothing is written locally on its own.
 - **Schema changes:** adding a table, column or index migrates every copy on the next open; removing or retyping one does not (what exists stays) — never change a primary key.
+- **Team Pack sharing & pack-level `packDb`:** an admin can share any plugin's `dashboard.database` via Team Packs (`personal | group | pack | organization`) with zero manifest changes, and cross-plugin/agent sharing uses pack `resources.databases[]` (`window.openbot.packDb` / `ctx.packDb` / `ob-db`). Read **`reference/databases-sync.md`** for multi-user schema compatibility (`sharedPluginDbSchema`), `403`/`409` handling, `source`/`excludeSource` live listeners, and exact identifier/index caps.
 - **Lifecycle:** uninstalling the plugin deletes its database; disabling keeps it. A desktop backup includes the user's private plugin databases. Shared databases restore with the control database on restart.
 
 ## Test it
@@ -171,8 +174,17 @@ export function openbotStub(tables: Table[]) {
       async get<T = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) { return rows<T>(sql, params)[0] },
       run,
       async tx(stmts: readonly { sql: string; params?: readonly unknown[] }[]) { const results: { changes: number; lastInsertRowid: number }[] = []; for (const s of stmts) results.push(await run(s.sql, s.params)); return { seq: ++seq, results } },
-      async sync() {},
-      onChange(listener: () => void) { changeListeners.add(listener); return () => changeListeners.delete(listener) },
+      async sync() { return seq },
+      onChange(
+        filterOrListener: { tables?: readonly string[]; excludeSource?: string } | ((seq: number, detail: { seq: number; tables: string[] }) => void),
+        maybeListener?: (seq: number, detail: { seq: number; tables: string[] }) => void,
+      ) {
+        const listener = typeof filterOrListener === "function" ? filterOrListener : maybeListener
+        if (!listener) return () => {}
+        const wrap = () => listener(seq, { seq, tables: [] })
+        changeListeners.add(wrap)
+        return () => changeListeners.delete(wrap)
+      },
     },
   }
   return openbot
@@ -197,7 +209,7 @@ test("notes are scoped to the conversation and survive a switch", async () => {
 })
    ```
 
-2. **The installed copy, server side.** After `review.md` and isolated tests, `ob-plugin install --path ~/plugins-create/<slug>` installs a snapshot. Use `ob-plugin page <slug>` for the port. Call a database read route with `ob-plugin owner-token <slug>` inside the command, never printing the credential. Rows prove the server → control plane → database path. `@open-bot/plugin-server` enforces exact owner-token auth by default (`401` when unconfigured/invalid, `403` without owner token). Reject any legacy raw-server guard that is open while no owner token is configured; reject placeholders too. A preview token is not valid for the installed database. Never show an error as empty data.
+2. **The installed copy, server side.** After `review.md` and isolated tests, `ob-plugin install --path ~/plugins-create/<slug>` installs a snapshot. Use `ob-plugin page <slug>` for the port. Call a database read route with `ob-plugin owner-token <slug>` (pass `--rotate` if you ever need to rotate it) inside the command, never printing the credential. Rows prove the server → control plane → database path. `@open-bot/plugin-server` enforces exact owner-token auth by default (`401` when unconfigured/invalid, `403` without owner token). Reject any legacy raw-server guard that is open while no owner token is configured; reject placeholders too. A preview token is not valid for the installed database. Never show an error as empty data.
 
    ```ts
    // Legacy 1.0.0 raw Bun.serve reference only (handled automatically by @open-bot/plugin-server):
@@ -206,6 +218,6 @@ test("notes are scoped to the conversation and survive a switch", async () => {
      (expectedOwner !== "" && expectedOwner !== "dev-preview" &&
        req.headers.get("x-open-bot-owner-token") === expectedOwner)
    ```
-3. **The button is the user's click.** You cannot press it. After 1 and 2, end with one line asking the person to click the button in their chat (it stays disabled until a conversation is open when it declares `context`) and say what should happen — or state plainly that the pane is unverified. Never report the pane as tested.
+3. **Live dashboard check (`ui-control`) or user's click.** If the user currently has an active dashboard tab open, you can load `ui-control` (`ob-ui`) to inspect/drive the live dashboard tab, split panes (`--pane secondary`), and plugin iframes (`--frame`); otherwise leave the final chat-button/pane click to the user (it stays disabled until a conversation is open when it declares `context`) and say what should happen — or state plainly that the pane is unverified. Never report the pane as tested without actually verifying it.
 
 The `ob-preview` embed carries no `window.openbot` and its server has no page token the control plane knows (its database calls answer 401), so a preview cannot exercise this surface — say so when you show a preview.

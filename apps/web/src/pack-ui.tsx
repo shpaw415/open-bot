@@ -54,6 +54,15 @@ export type Pack = Entry & {
   items?: {
     personas: string[]
     plugins: { id: string; scope: string }[]
+    databases?: {
+      id: string
+      name: string
+      description: string
+      scope: string
+      groupId?: string
+      plugins?: string[]
+      tables: string[]
+    }[]
     resources: string[]
   }
   draft?: Draft
@@ -320,6 +329,7 @@ const labels: Record<string, string> = {
   documents: "Documents",
   projectGrants: "Accès aux projets",
   tours: "Visites guidées",
+  databases: "Bases SQLite partagées",
   automations: "Automatisations",
   snapshot: "Instantané",
   skillsNone: "Blocage des compétences",

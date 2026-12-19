@@ -26,13 +26,13 @@ Read this whenever your plugin has a `dashboard.pages.entry` server (API routes,
 | --- | --- |
 | `ui` | `{ routes?: string[]; html: () => Promise<{ default: unknown }> }`. `routes` defaults to `["/"]` and cannot overlap declared `GET`/`HEAD`/`ALL` or `ws` routes. |
 | `routes` | `Record<string, RouteHandler \| { auth?: "owner" \| "page" \| "none"; handler: RouteHandler }>`. Key is `"METHOD /path/:param"` or `"/path"` (defaults to `GET`; supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `ALL`). Default `auth` is **`"owner"`**. `auth: "page"` is for public `/hooks` paths listed in `dashboard.pages.publicRoutes`. `auth: "none"` is scrutinized in security review (forged tokens still return `401`). |
-| `ws` | `Record<string, { auth?: "owner" \| "page"; maxPayloadLength?: number; upgrade?(ctx, req); open?(ws, rt); message?(ws, msg, rt); close?(ws, code, reason, rt) }>`. Default `auth: "owner"`, `maxPayloadLength: 16_384` (oversized frames close `1009`). Same path may also serve HTTP/SSE in `routes`. `ws.data` carries `{ path, thread, lang, isOwner, contextId, custom }`. `hub.removeAll(ws)` runs automatically on socket `close`. |
+| `ws` | `Record<string, { auth?: "owner" \| "page"; maxPayloadLength?: number; upgrade?(ctx, req); open?(ws, rt); message?(ws, msg, rt); close?(ws, code, reason, rt) }>`. Default `auth: "owner"`, `maxPayloadLength: 16_384` (oversized frames close `1009`; throwing in `open`/`message` closes `1011`). Return value of `upgrade(ctx, req)` populates `ws.data.custom`. Same path may also serve HTTP/SSE in `routes`. `ws.data` carries `{ path, thread, lang, isOwner, contextId, custom }`. `hub.removeAll(ws)` runs automatically on socket `close`. |
 | `hooks` / `hooksEndpoint` | `hooks` maps lifecycle events (`session.idle`, `thread.created`, `user.login`, `user.logout`, `user.online`, `user.offline`, `desktop.start`, `desktop.stop`, `plugin.enable`, `plugin.disable`, `plugin.configChanged`) to `(payload, runtime) => void \| Promise<void>`. Mounted at `hooksEndpoint ?? "/openbot/hooks"` (manifest `hooks[]` must explicitly set `"endpoint": "/openbot/hooks"` or the matching path), requires **both** page + owner tokens, 64 KiB cap, validates `pluginId`, answers `204`. |
 | `messages` | Mounts `POST /openbot/messages` (requires page token + `x-open-bot-middleware: 1`, 64 KiB cap). CamelCase handlers: `beforeSend`, `beforeQueue`, `beforeDispatch`, `afterSend`, `onReceived`, `onStream`, `beforeRender`, `onError`, `onThreadCreated`, `onThreadIdle`, `onThreadDeleted` taking `(payload, runtime)` and returning `{ action: "allow" \| "cancel" \| "modify" \| "confirm", text?, reason? }`. |
 | `mentions` | Single handler (mounted at `GET /mentions`) or `Record<string, (ctx, req) => MentionItem[] \| Promise<MentionItem[]>>`. Always `"owner"` auth; wraps returned items in `{ items }`. |
 | `actionBadges` | `Record<string, (ctx, req) => number \| null \| { count: number } \| Promise<...>>`. Mounted at `GET /api/action-badge?action=<id>`, always `"owner"` auth; validates non-negative safe int and ≤1024 B, returns `204` on `null`. |
 | `fallback` | `{ auth?: "owner" \| "page"; fetch(req, ctx): Response \| Promise<Response> }` escape hatch for unmatched routes (e.g., mounting a sub-router). Default `"owner"`; `"none"` is disallowed. |
-| `onStart` / `onStop` / `healthCheck` | Async `onStart(runtime)` runs without blocking bind — `GET /healthz` answers `503` while `onStart` is running or `healthCheck(runtime)` returns `false`, then `200 ok`. `onStop(runtime)` runs on shutdown (bounded by `shutdownTimeoutMs`, default `1200` ms) and on `bun --hot` reload (bounded by `500` ms). |
+| `onStart` / `onStop` / `healthCheck` | Async `onStart(runtime)` runs without blocking bind — `GET /healthz` answers `503` while `onStart` is running or `healthCheck(runtime)` returns `false`, then `200 ok`; if `onStart` rejects, `servePlugin` stops the server and exits with code `1`. `onStop(runtime)` runs on shutdown (bounded by `shutdownTimeoutMs`, default `1200` ms) and on `bun --hot` reload (bounded by `500` ms). |
 | `selfTest` | `(t: PluginSelfTestContext) => void \| Promise<void>`. Shipped inside `server.ts`, reviewed by Security, and run zero-port by `verifyPluginServer(app)`, `ob-plugin compat-test`, `ob-plugin doctor`, and post-update compatibility sweeps. Must be **hermetic**: zero outbound network, zero host filesystem reads, zero subprocesses, zero CPU spin loops. |
 
 ## `ctx` (`PluginRequestContext`) and `runtime` (`PluginRuntime`)
@@ -40,8 +40,9 @@ Read this whenever your plugin has a `dashboard.pages.entry` server (API routes,
 Every `runtime` (and every `ctx`) exposes:
 
 - `pluginId`: `string | null` (validated lazily against `PLUGIN_ID_PATTERN` when `config.read()` or `dataDir()` needs it).
-- `db`: synced SQLite client (`all<Row>(sql, params?, { limit? })`, `get<Row>(sql, params?)`, `query(sql, params?, { limit? })`, `run(sql, params?)` → `{ seq, changes, lastInsertRowid }`, `tx(stmts)` for 1–32 statements). Automatically encodes/decodes `$int` (BigInt) and `$blob` (`Uint8Array`), throws `PluginDbError` (`code`, `status`) on error.
-- `openbot`: host interactions client — `modal.open(id, { data?, timeout?, deferred?, signal? })` / `modal.request` / `modal.result`, `fab.update(id, patch)` / `fab.hide` / `fab.show` / `fab.reset`, `user.presence()` (needs `permissions.presence`).
+- `db`: synced SQLite client (`all`, `get`, `query`, `run`, `tx`, and live SSE `onChange(listener, opts)` — transparently targets personal or Team Pack shared `dashboard.database`; full options in `reference/databases-sync.md`). Automatically encodes/decodes `$int`/`$blob` and throws `PluginDbError`.
+- `packDb`: Team Pack shared SQLite client for pack-declared `resources.databases[]` (`list`, `query`, `all`, `get`, `run`, `tx`, `pull`, `onChange` — `reference/databases-sync.md`).
+- `openbot`: host interactions client — `modal.{open,request,result}`, `fab.{update,hide,show,reset}`, `user.presence()` (`permissions.modals`/`presence`; full shapes in `reference/shell-surfaces.md`).
 - `config`: uncached fresh reads from `~/.config/open-bot/plugin-<id>.json` — `config.read<Settings, Vault>()` → `{ settings, language, vault }` and `config.vault(slug)`. Never cache secrets across requests.
 - `dataDir(ensureExists?)`: returns `DATA_DIR` or `~/.open-bot/pages-data/<pluginId>` (creates dir when `ensureExists` is `true`).
 - `hub`: built-in WebSocket topic hub — `add(topic, ws)`, `remove(topic, ws)`, `removeAll(ws)`, `broadcast(topic, payload)`, `size(topic?)`.
@@ -49,10 +50,11 @@ Every `runtime` (and every `ctx`) exposes:
 
 `ctx` adds per-request helpers:
 
-- `req`, `url`, `params` (`Readonly<Record<string, string>>`), `isOwner`, `lang` (`x-open-bot-language`, default `"en"`), `contextId`, `thread` (`{ id, title, persona, folder, project } | null` — `folder` and `project` are required nullable fields, percent-decoded safely).
-- `await ctx.json<T>(maxBytes = 1_048_576)`: bounded JSON parser (throws `HttpError` `400`/`413`).
+- `req`, `url`, `params` (`Readonly<Record<string, string>>`), `isOwner`, `lang` (`x-open-bot-language`, default `"en"`), `contextId` (`x-open-bot-context`), `thread` (`{ id, title, persona, folder, project } | null`, percent-decoded safely).
+- `await ctx.json<T>(maxBytes = 1_048_576)`: bounded request-body JSON parser (throws `HttpError` `400`/`413` — for JSON responses use `Response.json(...)`; for plain text import `readBoundedText`).
 - `ctx.sse((writer) => cleanup, { heartbeatMs = 25_000 })`: SSE `Response` with `x-accel-buffering: no`, `writer.send(data, event?, id?)`, `writer.comment(text)`, `writer.close()`, `writer.signal`, and automatic timer/subscription cleanup.
 - Throw `new HttpError(status, message, code?)` inside any route handler to return `{ error, code }` with that HTTP status (other thrown errors return `500 { error: "internal error" }` with scrubbed stderr logs).
+- For extra exports (`readBoundedText`, `withCors`, `scrubSecrets`, `createPackDbClient`, `createPluginHandler`), runtime env vars (`OPEN_BOT_CONTROL_URL`, `OPEN_BOT_PLUGIN_ID`, `NODE_ENV=production`), and harness options, see **`reference/server-testing-api.md`**.
 
 ## Compact end-to-end example
 

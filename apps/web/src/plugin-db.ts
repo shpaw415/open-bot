@@ -125,7 +125,9 @@ export class PluginDbClient {
       throw new PluginDbError("plugin_db_unavailable", "Database closed")
     return result
   }
-  private changeListeners = new Set<(seq: number) => void>()
+  private changeListeners = new Set<
+    (seq: number, detail: { seq: number; tables: string[]; source?: string }) => void
+  >()
   private statusListeners = new Set<(status: PluginDbStatus) => void>()
   private fetcher: Fetcher
   private timeoutMs: number
@@ -139,7 +141,12 @@ export class PluginDbClient {
     this.timeoutMs = deps.timeoutMs ?? WORKER_TIMEOUT_MS
   }
 
-  onChange(listener: (seq: number) => void): () => void {
+  onChange(
+    listener: (
+      seq: number,
+      detail: { seq: number; tables: string[]; source?: string },
+    ) => void,
+  ): () => void {
     this.changeListeners.add(listener)
     return () => {
       this.changeListeners.delete(listener)
@@ -326,7 +333,15 @@ export class PluginDbClient {
         }
         this.cursor = page.cursor
         if (page.entries.length > 0) {
-          for (const listener of this.changeListeners) listener(page.cursor)
+          const touched = new Set<string>()
+          for (const entry of page.entries) {
+            for (const change of entry.changes) {
+              if (typeof change.t === "string") touched.add(change.t)
+            }
+          }
+          const detail = { seq: page.cursor, tables: [...touched].sort() }
+          for (const listener of this.changeListeners)
+            listener(page.cursor, detail)
         }
         if (!page.more) break
       }
@@ -408,6 +423,7 @@ export class PluginDbClient {
    * statement's result once the mirror holds the write. */
   async write(
     stmts: DbWireStatement[],
+    opts?: { source?: string },
   ): Promise<{ seq: number; results: DbPushed["applied"][number]["results"] }> {
     const opId =
       typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -418,7 +434,10 @@ export class PluginDbClient {
       await this.ensureOpen()
       pushed = await this.bound<DbPushed>("push", {
         method: "POST",
-        body: JSON.stringify({ ops: [{ opId, stmts }] }),
+        body: JSON.stringify({
+          ops: [{ opId, stmts }],
+          ...(opts?.source ? { source: opts.source } : {}),
+        }),
         signal: AbortSignal.timeout(45_000),
       })
     } catch (error) {

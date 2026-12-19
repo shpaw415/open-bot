@@ -192,12 +192,12 @@ const app = definePluginServer({
       const raw = ctx.url.searchParams.get("file") ?? ""
       const full = resolve(raw)
       if (full !== WORKSPACE && !full.startsWith(WORKSPACE + sep)) {
-        return ctx.json({ error: "path outside workspace" }, 400)
+        return Response.json({ error: "path outside workspace" }, { status: 400 })
       }
       const file = Bun.file(full)
-      if (!(await file.exists())) return ctx.json({ error: "not found" }, 404)
+      if (!(await file.exists())) return Response.json({ error: "not found" }, { status: 404 })
       const text = (await file.text()).slice(0, 64_000)
-      return ctx.json({ title: full.slice(WORKSPACE.length + 1), preview: text })
+      return Response.json({ title: full.slice(WORKSPACE.length + 1), preview: text })
     },
   },
 })
@@ -389,6 +389,10 @@ await ob.apps.open({
 })
 
 // Embed a base64/JWT inspector for a short token or verified workspace file reference
+// (apps.render also accepts an existing <iframe> element directly, not only a container;
+//  handle.update({ params: null }) clears params or retargets app/path/extension/format/forceEmbed;
+//  handle.reload() remints and reloads the embedded iframe;
+//  apps.embed(...) returns { url, sandbox, referrerPolicy, expiresAt, status, app, pluginId, tabId, title, path, params }.)
 const handle = await ob.apps.render(slotEl, {
   format: "data:image/png;base64,",
   params: { file: "filepath:/home/agent/workspace/diagram.b64", encoding: "base64" },

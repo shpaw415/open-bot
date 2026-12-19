@@ -311,6 +311,17 @@ if (themeMode && typeof document !== "undefined" && document.documentElement) {
   } catch (_) {}
 }
 var changeListeners = [];
+var packDbListeners = [];
+function matchesDbFilter(entry, tables, source) {
+  if (entry.excludeSource && source && entry.excludeSource === source) return false;
+  if (entry.tables && entry.tables.length > 0 && Array.isArray(tables) && tables.length > 0) {
+    for (var i = 0; i < tables.length; i++) {
+      if (entry.tables.indexOf(tables[i]) >= 0) return true;
+    }
+    return false;
+  }
+  return true;
+}
 var imageListeners = new Set();
 var lifecycleListeners = new Map();
 var cached = false;
@@ -870,9 +881,37 @@ window.addEventListener("message", function (event) {
     return;
   }
   if (data.type === "db-changed") {
+    var dbTables = Array.isArray(data.tables) ? data.tables : [];
+    var dbSource = typeof data.changeSource === "string" ? data.changeSource : undefined;
+    var dbDetail = { seq: data.seq, tables: dbTables };
+    if (dbSource) dbDetail.source = dbSource;
     for (var i = 0; i < changeListeners.length; i++) {
+      var entry = changeListeners[i];
+      if (!matchesDbFilter(entry, dbTables, dbSource)) continue;
       try {
-        changeListeners[i](data.seq);
+        entry.listener(data.seq, dbDetail);
+      } catch (error) {}
+    }
+    return;
+  }
+  if (data.type === "pack-db-changed") {
+    var pdbTables = Array.isArray(data.tables) ? data.tables : [];
+    var pdbSource = typeof data.changeSource === "string" ? data.changeSource : undefined;
+    var pdbDetail = {
+      packId: String(data.packId || ""),
+      dbId: String(data.dbId || ""),
+      seq: data.seq,
+      tables: pdbTables,
+    };
+    if (typeof data.actor === "string") pdbDetail.actor = data.actor;
+    if (pdbSource) pdbDetail.source = pdbSource;
+    if (typeof data.at === "number") pdbDetail.at = data.at;
+    for (var j = 0; j < packDbListeners.length; j++) {
+      var pEntry = packDbListeners[j];
+      if (pEntry.packId !== pdbDetail.packId || pEntry.dbId !== pdbDetail.dbId) continue;
+      if (!matchesDbFilter(pEntry, pdbTables, pdbSource)) continue;
+      try {
+        pEntry.listener(pdbDetail);
       } catch (error) {}
     }
     return;
@@ -1753,23 +1792,35 @@ if (boot.db && !isEmbedded) {
     all: function (sql, params) {
       return call("db-query", { sql: String(sql), params: params || [] });
     },
-    run: function (sql, params) {
-      return call("db-write", { stmts: [{ sql: String(sql), params: params || [] }] }).then(function (receipt) {
+    run: function (sql, params, opts) {
+      var payload = { stmts: [{ sql: String(sql), params: params || [] }] };
+      if (opts && typeof opts.source === "string") payload.writeSource = opts.source;
+      return call("db-write", payload).then(function (receipt) {
         var results = Array.isArray(receipt) ? receipt : receipt?.results;
         if (!results?.[0]) throw failure("unconfirmed", "missing database write result");
         return results[0];
       });
     },
-    tx: function (stmts) {
-      return call("db-write", { stmts: stmts || [] });
+    tx: function (stmts, opts) {
+      var payload = { stmts: stmts || [] };
+      if (opts && typeof opts.source === "string") payload.writeSource = opts.source;
+      return call("db-write", payload);
     },
     sync: function () {
       return call("db-sync", {});
     },
-    onChange: function (listener) {
-      changeListeners.push(listener);
+    onChange: function (filterOrListener, maybeListener) {
+      var filter = typeof filterOrListener === "function" ? null : (filterOrListener || null);
+      var listener = typeof filterOrListener === "function" ? filterOrListener : maybeListener;
+      if (typeof listener !== "function") return function () {};
+      var entry = {
+        listener: listener,
+        tables: filter && Array.isArray(filter.tables) ? filter.tables.map(String) : null,
+        excludeSource: filter && typeof filter.excludeSource === "string" ? filter.excludeSource : null,
+      };
+      changeListeners.push(entry);
       return function () {
-        var at = changeListeners.indexOf(listener);
+        var at = changeListeners.indexOf(entry);
         if (at >= 0) changeListeners.splice(at, 1);
       };
     },
@@ -1788,6 +1839,79 @@ if (boot.db && !isEmbedded) {
       dbStatus = "error";
     },
   );
+}
+if (!isEmbedded) {
+  api.packDb = {
+    list: function () {
+      return call("pack-db-list", {});
+    },
+    get: function (packId, dbId, sql, params) {
+      return call("pack-db-query", {
+        packId: String(packId),
+        dbId: String(dbId),
+        sql: String(sql),
+        params: params || [],
+        limit: 1,
+      }).then(function (rows) {
+        return rows && rows[0] ? rows[0] : undefined;
+      });
+    },
+    all: function (packId, dbId, sql, params) {
+      return call("pack-db-query", {
+        packId: String(packId),
+        dbId: String(dbId),
+        sql: String(sql),
+        params: params || [],
+      });
+    },
+    run: function (packId, dbId, sql, params, opts) {
+      var payload = {
+        packId: String(packId),
+        dbId: String(dbId),
+        stmts: [{ sql: String(sql), params: params || [] }],
+      };
+      if (opts && typeof opts.source === "string") payload.writeSource = opts.source;
+      return call("pack-db-write", payload).then(function (receipt) {
+        var results = receipt && Array.isArray(receipt.results) ? receipt.results : null;
+        if (!results || !results[0]) throw failure("unconfirmed", "missing database write result");
+        return {
+          changes: results[0].changes,
+          lastInsertRowid: results[0].lastInsertRowid,
+          seq: receipt.seq,
+          tables: Array.isArray(receipt.tables) ? receipt.tables : [],
+        };
+      });
+    },
+    tx: function (packId, dbId, stmts, opts) {
+      var payload = {
+        packId: String(packId),
+        dbId: String(dbId),
+        stmts: stmts || [],
+      };
+      if (opts && typeof opts.source === "string") payload.writeSource = opts.source;
+      return call("pack-db-write", payload);
+    },
+    onChange: function (packId, dbId, filterOrListener, maybeListener) {
+      var filter = typeof filterOrListener === "function" ? null : (filterOrListener || null);
+      var listener = typeof filterOrListener === "function" ? filterOrListener : maybeListener;
+      if (typeof listener !== "function") return function () {};
+      var wasEmpty = packDbListeners.length === 0;
+      var entry = {
+        packId: String(packId),
+        dbId: String(dbId),
+        listener: listener,
+        tables: filter && Array.isArray(filter.tables) ? filter.tables.map(String) : null,
+        excludeSource: filter && typeof filter.excludeSource === "string" ? filter.excludeSource : null,
+      };
+      packDbListeners.push(entry);
+      if (wasEmpty) say({ type: "pack-db-watch", active: true });
+      return function () {
+        var at = packDbListeners.indexOf(entry);
+        if (at >= 0) packDbListeners.splice(at, 1);
+        if (packDbListeners.length === 0) say({ type: "pack-db-watch", active: false });
+      };
+    },
+  };
 }
 Object.defineProperty(window, "openbot", {
   value: api,

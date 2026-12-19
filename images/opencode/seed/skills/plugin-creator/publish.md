@@ -49,14 +49,14 @@ The `repo` manifest field must match the GitHub repo, and a release tagged `v<ve
 
 ## Every change after that
 
-Bump `version` → fresh review council (`review.md`) → test ladder + `ob-plugin validate` → commit → `gh release create v<version>` → `ob-plugin doctor` → `ob-plugin publish` → `ob-plugin install NAME`. Never retag a stable version; never publish another creator's plugin under your name; never publish a manifest you did not validate.
+Bump `version` → fresh review council (`review.md`) → test ladder + `ob-plugin validate` → commit → `gh release create v<version>` → `ob-plugin doctor` → `ob-plugin publish` (pass `--yes` only for non-interactive confirmation after council check) → `ob-plugin install NAME [--version X] [--yes]` (`ob-plugin install-status OP` polls async installs). Never retag a stable version; never publish another creator's plugin under your name; never publish a manifest you did not validate.
 
 ## Premium (only when the user asks for a paid listing)
 
-`pricing: {model: "one-time", amount: <USD cents, 99–50000>}` makes the listing paid; users buy once and own updates forever. If an install fails as unpurchased, relay the marketplace buy link to the user and stop — buying is a human step, never attempt to purchase.
+`pricing: {model: "one-time", amount: <USD cents, 99–50000>}` makes the listing paid; users buy once and own updates forever. To allow paid distribution through Team Packs, also opt into `pricing.organization`: `{ model: "unlimited" | "per-seat", amount: 99..50000 }` or `{ model: "tiered", tiers: [{ seats: 1..1000000, amount: 99..50000 }] }` (1–32 strictly increasing seat tiers). If an install fails as unpurchased, relay the marketplace buy link to the user and stop — buying is a human step, never attempt to purchase.
 
 ## The guard cron is yours
 
-Publish creates a daily `plugin:NAME:guard` job. It assesses open marketplace reports via a read-only reviewer and presents a proposed solution in the Attention Center with **Accept** (starts a Plugin Creator fix thread and stops before publishing), **Review the plan** (opens an interactive Plugin Creator planning thread with no turn-1 edits), and **Won't fix** (closes as `wontfix`). Never install, merge or publish from cron. `ob-plugin guard status NAME` shows it.
+Publish creates a daily `plugin:NAME:guard` job. It assesses open marketplace reports via a read-only reviewer and presents a proposed solution in the Attention Center with **Accept** (starts a Plugin Creator fix thread and stops before publishing), **Review the plan** (opens an interactive Plugin Creator planning thread with no turn-1 edits), and **Won't fix** (closes as `wontfix`). Never install, merge or publish from cron. `ob-plugin guard status NAME` shows it; `ob-plugin guard off NAME` disables it.
 
 Report to the user in one or two sentences: what shipped, which version, and that it passed the stress test — or exactly what still fails.

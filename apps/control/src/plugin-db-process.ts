@@ -77,7 +77,11 @@ function push(args: Record<string, unknown>) {
       `a push takes at most ${PLUGIN_DB_OPS_MAX} ops`,
     )
   }
+  const actor = typeof args.actor === "string" && args.actor.trim()
+    ? args.actor.trim().slice(0, 64)
+    : "client"
   const applied: unknown[] = []
+  const tables = new Set<string>()
   for (const op of ops) {
     if (typeof op !== "object" || op === null || typeof op.opId !== "string") {
       throw new DbEngineError("plugin_db_request", "an op needs an opId")
@@ -87,11 +91,14 @@ function push(args: Record<string, unknown>) {
       throw new DbEngineError("plugin_db_request", "an op needs an opId")
     }
     const outcome = engine.write(
-      "client",
+      actor,
       record.opId,
       statements(record.stmts),
       { compact: false },
     )
+    if (!outcome.duplicate) {
+      for (const change of outcome.changes) tables.add(change.t)
+    }
     applied.push({
       opId: record.opId,
       seq: outcome.seq,
@@ -100,7 +107,7 @@ function push(args: Record<string, unknown>) {
     })
   }
   engine.compactIfNeeded()
-  return { applied, cursor: engine.cursor() }
+  return { applied, cursor: engine.cursor(), tables: [...tables].sort() }
 }
 
 async function handle(request: Request) {
@@ -119,8 +126,11 @@ async function handle(request: Request) {
     else if (method === "push") value = push(args)
     else if (method === "write") {
       if (!engine) throw new DbEngineError("plugin_db_request", "not opened")
+      const actor = typeof args.actor === "string" && args.actor.trim()
+        ? args.actor.trim().slice(0, 64)
+        : "server"
       const outcome = engine.write(
-        "server",
+        actor,
         String(args.opId ?? `srv-${crypto.randomUUID()}`),
         statements(
           args.stmts ??
@@ -129,10 +139,12 @@ async function handle(request: Request) {
               : []),
         ),
       )
+      const tables = [...new Set(outcome.changes.map((c) => c.t))].sort()
       value = {
         seq: outcome.seq,
         results: outcome.results,
         changes: outcome.changes,
+        tables,
       }
     } else if (method === "query") {
       if (!engine) throw new DbEngineError("plugin_db_request", "not opened")
