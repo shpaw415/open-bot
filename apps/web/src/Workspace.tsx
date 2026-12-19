@@ -86,8 +86,10 @@ import {
   orbState,
   READING_ENTER_PX,
   reconcileScrollAfterResize,
+  shouldStopRecordingOnKeyDown,
   showWelcomeScreen,
   STOP_GUARD_MS,
+  voiceMicLabel,
 } from "./chat-controls"
 import { ChatMarkdown } from "./chat-markdown"
 import {
@@ -1962,9 +1964,10 @@ function validationMessage(text: string, validators: ComposerValidator[]) {
 const DRAFT_WRITE_DELAY = 400
 
 const READ_ALOUD_KEY = "ob-read-aloud"
-// Hold-to-talk limits: recordings below the floor are ignored, and the
-// recorder force-stops at the ceiling to stay well under the upload cap.
-const MIN_RECORD_MS = 700
+// Click-to-talk limits: recordings below the floor cancel silently (guards
+// accidental double-clicks), and the recorder force-stops at the ceiling to
+// stay well under the upload cap.
+const MIN_RECORD_MS = 250
 const MAX_RECORD_MS = 180_000
 
 // Sent as a normal user turn when a reply died with a provider connection
@@ -2190,10 +2193,13 @@ function Composer({
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const recordStartRef = useRef(0)
   const heldMs = useRef(0)
+  const clearSpaceKeyUpRef = useRef<(() => void) | null>(null)
 
   // release the microphone if the composer goes away mid-recording
   useLayoutEffect(() => {
     return () => {
+      clearSpaceKeyUpRef.current?.()
+      clearSpaceKeyUpRef.current = null
       takeRef.current?.abort()
       if (recordTimerRef.current) clearInterval(recordTimerRef.current)
       recorderRef.current?.state !== "inactive" && recorderRef.current?.stop()
@@ -2238,7 +2244,6 @@ function Composer({
       takeRef.current = null
       setPartial("")
       setTranscribing(false)
-      if (heldMs.current >= 150) onError("hold the mic while speaking")
     }
   }
 
@@ -2266,7 +2271,11 @@ function Composer({
       const transcript = final?.trim() ?? await batchTranscript(chunks, take.signal)
       if (take.signal.aborted) return
       if (!transcript) {
-        onError("nothing audible was picked up — hold the mic and speak")
+        onError(
+          fr
+            ? "Rien d’audible n’a été capté — cliquez sur le micro et parlez"
+            : "Nothing audible was picked up — click the mic and speak",
+        )
         return
       }
       const base = draftRef.current
@@ -2295,6 +2304,12 @@ function Composer({
 
   async function startRecording() {
     if (takeRef.current) return
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement === messageInputRef.current
+    ) {
+      document.activeElement.blur()
+    }
     const take = new AbortController()
     takeRef.current = take
     setRecording(true)
@@ -2351,6 +2366,49 @@ function Composer({
       onError("microphone unavailable — allow mic access for this page")
     }
   }
+
+  function toggleRecording() {
+    const active =
+      Boolean(takeRef.current) &&
+      (Boolean(recordStreamRef.current) || !recorderRef.current)
+    if (active) stopRecording()
+    else void startRecording()
+  }
+
+  const stopRecordingRef = useRef(stopRecording)
+  stopRecordingRef.current = stopRecording
+
+  // While dictating, pressing Space (outside editable fields and overlays)
+  // stops recording. Suppress the matching keyup so a focused mic button does
+  // not activate a synthetic click and immediately restart recording.
+  useEffect(() => {
+    if (!recording) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (overlayDepth() || !shouldStopRecordingOnKeyDown(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      clearSpaceKeyUpRef.current?.()
+      const clearKeyUp = () => {
+        window.removeEventListener("keyup", onKeyUp, true)
+        window.removeEventListener("blur", clearKeyUp)
+        if (clearSpaceKeyUpRef.current === clearKeyUp) {
+          clearSpaceKeyUpRef.current = null
+        }
+      }
+      const onKeyUp = (upEvent: KeyboardEvent) => {
+        if (upEvent.key !== " " && upEvent.code !== "Space") return
+        upEvent.preventDefault()
+        upEvent.stopPropagation()
+        clearKeyUp()
+      }
+      clearSpaceKeyUpRef.current = clearKeyUp
+      window.addEventListener("keyup", onKeyUp, true)
+      window.addEventListener("blur", clearKeyUp)
+      stopRecordingRef.current()
+    }
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => window.removeEventListener("keydown", onKeyDown, true)
+  }, [recording])
 
   // Live WS sync: when another tab or device edits this open draft, apply its
   // text directly without disturbing local typing echoes.
@@ -3241,24 +3299,17 @@ function Composer({
                 <AttachFileIcon />
               </IconButton>
               {quickAction}
-              <Tip
-                title={
-                  recording
-                    ? "Relâcher pour transcrire"
-                    : "Maintenir pour parler"
-                }
-              >
+              <Tip title={voiceMicLabel({ recording, mobile, fr })}>
                 <IconButton
                   size="medium"
-                  aria-label={
-                    recording
-                      ? "Relâcher pour transcrire"
-                      : "Maintenir pour parler"
+                  aria-label={voiceMicLabel({ recording, mobile, fr })}
+                  aria-pressed={recording}
+                  disabled={
+                    transcribing ||
+                    (!recording && (!running || sending || stopping))
                   }
-                  disabled={!running || sending || stopping || transcribing}
                   sx={{
                     flexShrink: 0,
-                    touchAction: "none",
                     ...(recording
                       ? {
                           bgcolor: "error.main",
@@ -3267,19 +3318,7 @@ function Composer({
                         }
                       : {}),
                   }}
-                  onPointerDown={(event) => {
-                    event.preventDefault()
-                    if (!event.isPrimary || event.button !== 0) return
-                    event.currentTarget.setPointerCapture(event.pointerId)
-                    void startRecording()
-                  }}
-                  onPointerUp={(event) => {
-                    event.preventDefault()
-                    if (event.isPrimary) stopRecording()
-                  }}
-                  onLostPointerCapture={stopRecording}
-                  onPointerCancel={stopRecording}
-                  onContextMenu={(event) => event.preventDefault()}
+                  onClick={toggleRecording}
                 >
                   {transcribing ? (
                     <CircularProgress size={1.1} />
@@ -3291,13 +3330,29 @@ function Composer({
                 </IconButton>
               </Tip>
               {recording ? (
-                <Typography
-                  variant="caption"
-                  color="error"
-                  sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}
-                >
-                  {Math.floor(recordMs / 1000)}s
-                </Typography>
+                <>
+                  <Typography
+                    variant="caption"
+                    color="error"
+                    sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {Math.floor(recordMs / 1000)}s
+                  </Typography>
+                  {!mobile ? (
+                    <Typography
+                      variant="caption"
+                      color="textSecondary"
+                      sx={{
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {fr ? "· Espace pour arrêter" : "· Space to stop"}
+                    </Typography>
+                  ) : null}
+                </>
               ) : null}
               <Tip
                 title={

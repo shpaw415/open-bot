@@ -290,3 +290,62 @@ export function chatActivityLabel(input: {
   }
   return input.fr ? "En cours…" : "Working…"
 }
+
+const RECORDING_SPACE_IGNORE_SELECTOR =
+  'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],.monaco-editor,.xterm'
+
+/**
+ * Whether a keydown event while chat voice dictation is active should stop
+ * recording. Plain Space (no modifiers, not repeating, not composing, and not
+ * typing inside an editable control) stops dictation.
+ */
+export function shouldStopRecordingOnKeyDown(
+  event: Pick<
+    KeyboardEvent,
+    | "key"
+    | "code"
+    | "repeat"
+    | "metaKey"
+    | "ctrlKey"
+    | "altKey"
+    | "shiftKey"
+    | "isComposing"
+    | "target"
+  >,
+): boolean {
+  if (event.key !== " " && event.code !== "Space") return false
+  if (
+    event.repeat ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey ||
+    event.isComposing
+  ) {
+    return false
+  }
+  if (
+    typeof Element !== "undefined" &&
+    event.target instanceof Element &&
+    event.target.closest(RECORDING_SPACE_IGNORE_SELECTOR)
+  ) {
+    return false
+  }
+  return true
+}
+
+/** Accessible label & tooltip for the chat composer's click-to-talk mic button. */
+export function voiceMicLabel(input: {
+  recording: boolean
+  mobile: boolean
+  fr: boolean
+}): string {
+  if (input.recording) {
+    if (input.mobile) return input.fr ? "Appuyer pour arrêter" : "Tap to stop"
+    return input.fr
+      ? "Cliquer ou appuyer sur Espace pour arrêter"
+      : "Click or press Space to stop"
+  }
+  if (input.mobile) return input.fr ? "Appuyer pour parler" : "Tap to speak"
+  return input.fr ? "Cliquer pour parler" : "Click to speak"
+}

@@ -1,0 +1,417 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { act, useState } from "react"
+import type { Root } from "react-dom/client"
+import { QuestionsProvider } from "./AgentQuestions"
+import { type Me } from "./api"
+import { PaneNavContext, patchSearch } from "./back-nav"
+import { ConversationsProvider } from "./conversations"
+import { PluginsProvider } from "./plugin-ui"
+import { setupReactDom } from "./test-support/react-dom"
+import { resetThreadDraftClientsForTest } from "./thread-draft-sync"
+import { Workspace } from "./Workspace"
+
+const reactDomPromise = setupReactDom()
+
+const ME: Me = {
+  id: "u-voice-ui",
+  email: "tester@localhost",
+  role: "user",
+  desktop: "running",
+  language: "fr",
+  model: { providerID: "openai", modelID: "gpt-5", thinkingEffort: "" },
+} as Me
+
+const realWebSocket = globalThis.WebSocket
+const realFetch = globalThis.fetch
+const realMatchMedia = globalThis.matchMedia
+const realMediaRecorder = Object.getOwnPropertyDescriptor(
+  globalThis,
+  "MediaRecorder",
+)
+const realMediaDevices = Object.getOwnPropertyDescriptor(
+  navigator,
+  "mediaDevices",
+)
+const realPerformanceNow = performance.now.bind(performance)
+
+type FakeRecorderInstance = {
+  state: "inactive" | "recording"
+  startCalls: number
+  stopCalls: number
+}
+
+const recorders: FakeRecorderInstance[] = []
+let trackStopCount = 0
+let sttRequests = 0
+let sttResponseText = "bonjour le monde"
+let nowOffset = 0
+
+function installFakes() {
+  recorders.length = 0
+  trackStopCount = 0
+  sttRequests = 0
+  sttResponseText = "bonjour le monde"
+  nowOffset = 0
+
+  performance.now = () => realPerformanceNow() + nowOffset
+
+  class FakeWebSocket {
+    static OPEN = 1
+    static CONNECTING = 0
+    static CLOSED = 3
+    readyState = 1
+    bufferedAmount = 0
+    onopen: (() => void) | null = null
+    onmessage: ((ev: { data: string }) => void) | null = null
+    onclose: (() => void) | null = null
+    onerror: (() => void) | null = null
+    constructor(readonly url: string) {
+      queueMicrotask(() => {
+        if (this.readyState === 1) this.onopen?.()
+      })
+    }
+    send() {}
+    close() {
+      this.readyState = 3
+      this.onclose?.()
+    }
+  }
+  ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWebSocket
+
+  class FakeMediaRecorder extends EventTarget {
+    static isTypeSupported = () => true
+    state: "inactive" | "recording" = "inactive"
+    startCalls = 0
+    stopCalls = 0
+    constructor(_stream: MediaStream, _opts?: MediaRecorderOptions) {
+      super()
+      recorders.push(this)
+    }
+    start() {
+      this.state = "recording"
+      this.startCalls++
+    }
+    stop() {
+      if (this.state === "inactive") return
+      this.state = "inactive"
+      this.stopCalls++
+      const dataEvent = new Event("dataavailable") as Event & { data: Blob }
+      dataEvent.data = new Blob(["audio-bytes"], { type: "audio/webm" })
+      this.dispatchEvent(dataEvent)
+      this.dispatchEvent(new Event("stop"))
+    }
+  }
+  Object.defineProperty(globalThis, "MediaRecorder", {
+    configurable: true,
+    writable: true,
+    value: FakeMediaRecorder,
+  })
+
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: async () =>
+        ({
+          getTracks: () => [
+            {
+              stop: () => {
+                trackStopCount++
+              },
+            },
+          ],
+        }) as unknown as MediaStream,
+    },
+  })
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString()
+    const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0]
+    const okJson = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    if (path === "/api/desktop") return okJson({ phase: "running" })
+    if (path === "/api/voice") return okJson({ sttStreaming: "off" })
+    if (path === "/api/stt" && (init?.method ?? "GET").toUpperCase() === "POST") {
+      sttRequests++
+      return okJson({ text: sttResponseText })
+    }
+    if (path === "/api/opencode/session") return okJson([])
+    if (path === "/api/opencode/session/status") return okJson({})
+    if (path === "/api/personas") return okJson({ personas: [] })
+    if (path === "/api/personas/threads") return okJson({ threads: [] })
+    if (path === "/api/thread-dirs") return okJson({ dirs: [] })
+    if (path === "/api/thread-dirs/assignments") return okJson({ threads: [] })
+    if (path === "/api/delegations") return okJson({ watches: [] })
+    if (path === "/api/councils") return okJson({ councils: [] })
+    if (path === "/api/sandbox-threads") return okJson({ threads: [] })
+    if (path === "/api/sandbox-profiles") return okJson({ profiles: [] })
+    if (path === "/api/viking/projects")
+      return okJson({ shared: false, projects: [] })
+    if (path === "/api/viking/thread-projects") return okJson({ threads: [] })
+    if (path === "/api/models") return okJson({ models: [] })
+    if (path === "/api/thread-model")
+      return okJson({ model: ME.model, thread: null })
+    if (path === "/api/projects") return okJson({ projects: [] })
+    if (path === "/api/plugins/installed") return okJson({ plugins: [] })
+    if (path === "/api/agent-questions") return okJson({ questions: [] })
+    if (path === "/api/subscription-usage") return okJson({ items: [] })
+    return okJson({})
+  }) as typeof fetch
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+async function flush(ms = 40) {
+  await act(async () => {
+    await sleep(ms)
+  })
+}
+
+function Harness() {
+  const [search, setSearch] = useState("")
+  return (
+    <PaneNavContext.Provider
+      value={{
+        pathname: "/chat",
+        search,
+        active: true,
+        pushSearch: (patch) => {
+          setSearch((cur) => patchSearch(cur, patch))
+          return true
+        },
+        backOr: () => {},
+      }}
+    >
+      <ConversationsProvider identity={ME.id}>
+        <PluginsProvider active={false} identity={ME.id}>
+          <QuestionsProvider lang="fr">
+            <Workspace
+              me={ME}
+              tab="chat"
+              onTab={() => {}}
+              blankChatRef={{ current: true }}
+            />
+          </QuestionsProvider>
+        </PluginsProvider>
+      </ConversationsProvider>
+    </PaneNavContext.Provider>
+  )
+}
+
+describe("Chat composer click-to-talk and Space-to-stop", () => {
+  let root: Root | null = null
+  let container: HTMLDivElement | null = null
+
+  beforeEach(() => {
+    localStorage.clear()
+    resetThreadDraftClientsForTest()
+    installFakes()
+    ;(globalThis as unknown as { matchMedia: unknown }).matchMedia = () => ({
+      matches: false,
+      media: "",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })
+  })
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => root?.unmount())
+      root = null
+    }
+    container?.remove()
+    container = null
+    resetThreadDraftClientsForTest()
+    performance.now = realPerformanceNow
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = realWebSocket
+    globalThis.fetch = realFetch
+    ;(globalThis as unknown as { matchMedia: unknown }).matchMedia =
+      realMatchMedia
+    if (realMediaRecorder) {
+      Object.defineProperty(globalThis, "MediaRecorder", realMediaRecorder)
+    } else {
+      Reflect.deleteProperty(globalThis, "MediaRecorder")
+    }
+    if (realMediaDevices) {
+      Object.defineProperty(navigator, "mediaDevices", realMediaDevices)
+    } else {
+      Reflect.deleteProperty(navigator, "mediaDevices")
+    }
+  })
+
+  async function mountWorkspace() {
+    const { createRoot } = await reactDomPromise
+    container = document.createElement("div")
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root?.render(<Harness />)
+    })
+    await flush(60)
+    const mic = () =>
+      container?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Cliquer pour parler"], button[aria-label="Cliquer ou appuyer sur Espace pour arrêter"]',
+      ) ?? null
+    const input = () =>
+      container?.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message"]',
+      ) ?? null
+    return { mic, input }
+  }
+
+  test("click once starts recording and stays recording across pointerup; click again stops and transcribes", async () => {
+    const { mic, input } = await mountWorkspace()
+    const btn = mic()
+    expect(btn).not.toBeNull()
+    expect(btn?.getAttribute("aria-pressed")).toBe("false")
+
+    // Clicking once starts recording — releasing the pointer does NOT stop it.
+    await act(async () => {
+      btn?.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, button: 0 }),
+      )
+      btn?.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, isPrimary: true, button: 0 }),
+      )
+      btn?.click()
+    })
+    await flush(40)
+
+    expect(recorders).toHaveLength(1)
+    expect(recorders[0]?.state).toBe("recording")
+    expect(mic()?.getAttribute("aria-pressed")).toBe("true")
+    expect(container?.textContent).toContain("Espace pour arrêter")
+
+    // Advance clock past accidental double-click floor and click again to stop.
+    nowOffset += 900
+    await act(async () => {
+      mic()?.click()
+    })
+    await flush(60)
+
+    expect(recorders[0]?.stopCalls).toBe(1)
+    expect(trackStopCount).toBe(1)
+    expect(sttRequests).toBe(1)
+    expect(mic()?.getAttribute("aria-pressed")).toBe("false")
+    expect(input()?.value).toBe("bonjour le monde")
+  })
+
+  test("pressing Space stops an active recording, prevents default on keydown/keyup, and transcribes", async () => {
+    const { mic, input } = await mountWorkspace()
+    sttResponseText = "arrêt par espace"
+
+    // Focus textarea first, then click mic — startRecording blurs textarea so
+    // Space immediately stops recording instead of typing into the field.
+    await act(async () => {
+      input()?.focus()
+      mic()?.focus()
+      mic()?.click()
+    })
+    await flush(40)
+
+    expect(recorders).toHaveLength(1)
+    expect(recorders[0]?.state).toBe("recording")
+
+    nowOffset += 800
+    const down = new KeyboardEvent("keydown", {
+      key: " ",
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    })
+    const up = new KeyboardEvent("keyup", {
+      key: " ",
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      mic()?.dispatchEvent(down)
+    })
+    await act(async () => {
+      mic()?.dispatchEvent(up)
+    })
+    await flush(60)
+
+    expect(down.defaultPrevented).toBe(true)
+    expect(up.defaultPrevented).toBe(true)
+    expect(recorders).toHaveLength(1)
+    expect(recorders[0]?.stopCalls).toBe(1)
+    expect(sttRequests).toBe(1)
+    expect(mic()?.getAttribute("aria-pressed")).toBe("false")
+    expect(input()?.value).toBe("arrêt par espace")
+  })
+
+  test("pressing Space while actively typing in the message textarea does not hijack Space", async () => {
+    const { mic, input } = await mountWorkspace()
+
+    await act(async () => {
+      mic()?.click()
+    })
+    await flush(40)
+    expect(recorders[0]?.state).toBe("recording")
+
+    // User explicitly clicks back into the textarea to edit their draft.
+    const field = input()
+    expect(field).not.toBeNull()
+    nowOffset += 800
+    const down = new KeyboardEvent("keydown", {
+      key: " ",
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      field?.focus()
+      field?.dispatchEvent(down)
+    })
+    await flush(30)
+
+    expect(down.defaultPrevented).toBe(false)
+    expect(recorders[0]?.state).toBe("recording")
+    expect(sttRequests).toBe(0)
+  })
+
+  test("stopping immediately (< 250ms) cancels silently without calling /api/stt or restarting on Space keyup", async () => {
+    const { mic } = await mountWorkspace()
+
+    await act(async () => {
+      mic()?.focus()
+      mic()?.click()
+    })
+    await flush(40)
+    expect(recorders[0]?.state).toBe("recording")
+
+    const down = new KeyboardEvent("keydown", {
+      key: " ",
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    })
+    const up = new KeyboardEvent("keyup", {
+      key: " ",
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      mic()?.dispatchEvent(down)
+    })
+    await act(async () => {
+      mic()?.dispatchEvent(up)
+    })
+    await flush(40)
+
+    expect(down.defaultPrevented).toBe(true)
+    expect(up.defaultPrevented).toBe(true)
+    expect(recorders).toHaveLength(1)
+    expect(recorders[0]?.stopCalls).toBe(1)
+    expect(sttRequests).toBe(0)
+    expect(mic()?.getAttribute("aria-pressed")).toBe("false")
+    expect(container?.textContent).not.toContain("hold the mic")
+  })
+})

@@ -16,8 +16,10 @@ import {
   READING_HYSTERESIS_MARGIN_PX,
   readingEnterThresholdPx,
   reconcileScrollAfterResize,
+  shouldStopRecordingOnKeyDown,
   showWelcomeScreen,
   STOP_GUARD_MS,
+  voiceMicLabel,
 } from "./chat-controls"
 
 describe("effortLabel", () => {
@@ -487,5 +489,55 @@ describe("chatActivityLabel — honest sending vs working captions", () => {
         fr: false,
       }),
     ).toBe("Initializing…")
+  })
+})
+
+describe("shouldStopRecordingOnKeyDown — click-to-talk Space shortcut", () => {
+  const baseEvent = {
+    key: " ",
+    code: "Space",
+    repeat: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    target: null as EventTarget | null,
+  }
+
+  test("matches plain Space (by key or code)", () => {
+    expect(shouldStopRecordingOnKeyDown(baseEvent)).toBe(true)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, key: "", code: "Space" })).toBe(true)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, key: " ", code: "" })).toBe(true)
+  })
+
+  test("ignores non-Space keys, key repeats, modifiers, and IME composition", () => {
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, key: "Enter", code: "Enter" })).toBe(false)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, repeat: true })).toBe(false)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, metaKey: true })).toBe(false)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, ctrlKey: true })).toBe(false)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, altKey: true })).toBe(false)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, shiftKey: true })).toBe(false)
+    expect(shouldStopRecordingOnKeyDown({ ...baseEvent, isComposing: true })).toBe(false)
+  })
+})
+
+describe("voiceMicLabel — click-to-talk labels", () => {
+  test("explains click-to-start and click-or-Space-to-stop on desktop", () => {
+    expect(voiceMicLabel({ recording: false, mobile: false, fr: true })).toBe("Cliquer pour parler")
+    expect(voiceMicLabel({ recording: true, mobile: false, fr: true })).toBe(
+      "Cliquer ou appuyer sur Espace pour arrêter",
+    )
+    expect(voiceMicLabel({ recording: false, mobile: false, fr: false })).toBe("Click to speak")
+    expect(voiceMicLabel({ recording: true, mobile: false, fr: false })).toBe(
+      "Click or press Space to stop",
+    )
+  })
+
+  test("uses tap wording on mobile without mentioning Space", () => {
+    expect(voiceMicLabel({ recording: false, mobile: true, fr: true })).toBe("Appuyer pour parler")
+    expect(voiceMicLabel({ recording: true, mobile: true, fr: true })).toBe("Appuyer pour arrêter")
+    expect(voiceMicLabel({ recording: false, mobile: true, fr: false })).toBe("Tap to speak")
+    expect(voiceMicLabel({ recording: true, mobile: true, fr: false })).toBe("Tap to stop")
   })
 })
