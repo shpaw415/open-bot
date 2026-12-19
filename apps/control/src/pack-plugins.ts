@@ -512,13 +512,69 @@ export async function snapshotPlugin(
   return prepared.pin
 }
 
-function conflict(id: string, a: string, b: string) {
+// Installs keep a manifest in the form it reached them: a marketplace install
+// keeps it as published, a checkout or pack install keeps what the validator
+// returned on the day, and the pack holds what the validator returns today.
+// The validator names every optional default a manifest leaves out, and adds
+// new ones over time, so a release published before an optional field existed
+// is not deep-equal to its own validated copy: the same version, refused as
+// "1.0.0 vs 1.0.0". Both sides therefore go through the validator before they
+// are compared. One the validator refuses is the same release only when it is
+// deep-equal as it is.
+function sameManifest(stored: unknown, release: unknown): boolean {
+  if (isDeepStrictEqual(stored, release)) return true
+  const canonical = (input: unknown) => {
+    const parsed = validatePluginManifest(input)
+    return parsed.ok ? JSON.parse(JSON.stringify(parsed.manifest)) : null
+  }
+  const left = canonical(stored)
+  const right = canonical(release)
+  return left !== null && right !== null && isDeepStrictEqual(left, right)
+}
+
+const CONFLICT = "pack_plugin_conflict"
+const packSource = (p: PackPlugin) =>
+  p.snapshot !== undefined ? "a frozen local snapshot" : "the marketplace"
+const installSource = (row: InstalledPlugin) =>
+  row.source === "local" ? "a local checkout" : "the marketplace"
+
+// A pack never replaces a personal install: the pack adopts the identical
+// release and refuses any other. The versions read the same in every case but
+// one, so the refusal names what differs and what would resolve it.
+function personalConflict(
+  row: InstalledPlugin,
+  p: PackPlugin,
+  difference: string,
+  remedy: string,
+) {
   return new HttpError(
     409,
-    `Plugin version, source or binding conflict for ${id}: ${a} vs ${b}`,
-    "pack_plugin_conflict",
+    `Plugin conflict for ${row.pluginId}: this account has a personal install (${row.version} from ${installSource(row)}) but the pack pins ${p.version} from ${packSource(p)}; ${difference}. A pack never replaces a personal install: ${remedy}.`,
+    CONFLICT,
   )
 }
+
+const versionConflict = (row: InstalledPlugin, p: PackPlugin) =>
+  personalConflict(
+    row,
+    p,
+    "the versions differ",
+    `update or uninstall it, or pin ${row.version}`,
+  )
+const sourceConflict = (row: InstalledPlugin, p: PackPlugin) =>
+  personalConflict(
+    row,
+    p,
+    "the sources differ",
+    "uninstall it, or pin the source it was installed from",
+  )
+const contentConflict = (row: InstalledPlugin, p: PackPlugin) =>
+  personalConflict(
+    row,
+    p,
+    `the installed copy is not the ${row.version} release the pack pins (same version and source, different content)`,
+    "reinstall or uninstall it, or pin what is installed",
+  )
 
 // The caller resolves assignments, opt-outs and dependencies. Each invocation
 // supplies the full desired set; revocations precede fallible release lookups.
@@ -546,7 +602,11 @@ export async function syncPackPlugins(
           (other.scope ?? "personal") !== (p.scope ?? "personal") ||
           other.groupId !== p.groupId)
       )
-        throw conflict(p.id, other.version, p.version)
+        throw new HttpError(
+          409,
+          `Plugin conflict for ${p.id}: pinned twice for this account with different versions or bindings (${other.version} ${other.scope ?? "personal"} vs ${p.version} ${p.scope ?? "personal"})`,
+          CONFLICT,
+        )
       wanted.set(p.id, p)
     }
     for (const row of db.installedPlugins(userId)) {
@@ -576,11 +636,9 @@ export async function syncPackPlugins(
       const row = db.installedPlugin(userId, id)
       const state = row && managedPlugin(db, userId, id)
       const personal = row && (!state || state.personalEnabled !== undefined)
-      if (
-        personal &&
-        (row.version !== version || (row.source === "local") !== !!snapshot)
-      )
-        throw conflict(id, row.version, version)
+      if (personal && row.version !== version) throw versionConflict(row, p)
+      if (personal && (row.source === "local") !== !!snapshot)
+        throw sourceConflict(row, p)
       const frozen =
         snapshot !== undefined ? frozenPlugin(db, snapshot, id, version) : null
       const market = frozen ? null : await marketplaceRelease(db, p)
@@ -607,12 +665,12 @@ export async function syncPackPlugins(
         row &&
         row.version === version &&
         row.source === (frozen ? "local" : "marketplace") &&
-        isDeepStrictEqual(row.manifest, JSON.parse(JSON.stringify(manifest))) &&
+        sameManifest(row.manifest, manifest) &&
         (state
           ? state.snapshot === snapshot && state.artifact === pin.artifact
           : !frozen || sha256(await localPayload(row)) === snapshot)
       if (personal) {
-        if (!identical) throw conflict(id, row.version, version)
+        if (!identical) throw contentConflict(row, p)
         pin.personalEnabled = state?.personalEnabled ?? row.enabled
       }
       plans.push(async () => {

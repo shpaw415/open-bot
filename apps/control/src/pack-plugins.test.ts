@@ -21,7 +21,9 @@ import {
 import { saveTeamConfig } from "./team"
 
 const pin = { id: "weather-pro", version: "1.0.0" }
-const parsed = validatePluginManifest({
+// What the marketplace serves and what an ordinary install keeps: as published,
+// with every optional section left out.
+const published = {
   ...pin,
   name: "Weather Pro",
   description: "Weather lookups.",
@@ -30,9 +32,47 @@ const parsed = validatePluginManifest({
   category: "utilities",
   tags: [],
   configs: [{ key: "city", label: "City", def: "Paris" }],
-})
+}
+const parsed = validatePluginManifest(published)
 if (!parsed.ok) throw Error(JSON.stringify(parsed.issues))
+// What the validator returns today: the same release with its defaults named.
 const manifest = parsed.manifest
+const approved = (served: typeof manifest) => ({
+  plugin: {
+    ...served,
+    status: "approved" as const,
+    downloads: 0,
+    createdAt: 1,
+    updatedAt: 1,
+  },
+  manifest: served,
+  readme: null,
+  versions: [
+    {
+      version: pin.version,
+      securityStatus: "pass" as const,
+      createdAt: 1,
+      notes: null,
+    },
+  ],
+})
+const personalInstall = (
+  over: Partial<Parameters<Db["createInstalledPlugin"]>[0]> = {},
+) =>
+  db.createInstalledPlugin({
+    id: "personal",
+    userId: "member",
+    pluginId: pin.id,
+    version: pin.version,
+    manifest: JSON.stringify(manifest),
+    source: "marketplace",
+    readme: null,
+    applied: "{}",
+    enabled: false,
+    createdAt: 1,
+    updatedAt: 1,
+    ...over,
+  })
 let db: Db
 beforeEach(() => {
   db = openDatabase(":memory:")
@@ -238,6 +278,94 @@ test("personal install keeps identity and previous disabled choice", async () =>
     enabled: true,
   })
   await syncPackPlugins(db, "member", [])
+  expect(db.installedPlugin("member", pin.id)).toMatchObject({
+    id: "personal",
+    enabled: false,
+  })
+  expect(managedPlugin(db, "member", pin.id)).toBeNull()
+})
+
+test("a personal install kept as published is the release the pack pins", async () => {
+  // The row keeps the marketplace's manifest as published; the pack holds what
+  // the validator returns for it, every optional default named. Same release.
+  const market = spyOn(plugins, "fetchDetail").mockResolvedValue(
+    approved(published as unknown as typeof manifest),
+  )
+  personalInstall({ manifest: JSON.stringify(published) })
+  await syncPackPlugins(db, "member", [pin])
+  expect(db.installedPlugin("member", pin.id)).toMatchObject({
+    id: "personal",
+    enabled: true,
+  })
+  expect(managedPlugin(db, "member", pin.id)).toMatchObject({
+    personalEnabled: false,
+  })
+  // Adopted in place: the same row, and the release read exactly once.
+  expect(market).toHaveBeenCalledTimes(1)
+})
+
+test("a personal checkout install saved before a validator default existed is the snapshot the pack pins", async () => {
+  // The loader validates a checkout's manifest on the day it is read; the row
+  // of an older install keeps what was stored then.
+  const path = "/home/agent/plugins-create/weather-pro"
+  const loaded = { manifest, path, readme: null }
+  spyOn(local, "readLocalPluginManifest").mockResolvedValue(loaded)
+  spyOn(revision, "checkoutRevision").mockResolvedValue({
+    ...loaded,
+    files: new Map(),
+    revision: "rev",
+    snapshot: "/tmp/frozen",
+  })
+  spyOn(local, "readLocalPluginFiles").mockResolvedValue([])
+  spyOn(local, "readLocalPluginConfigGuide").mockResolvedValue(null)
+  personalInstall({
+    id: "author",
+    userId: "admin",
+    manifest: JSON.stringify(published),
+    source: "local",
+    localPath: path,
+  })
+  const frozen = await snapshotPlugin(db, "admin", pin.id)
+  personalInstall({
+    manifest: JSON.stringify(published),
+    source: "local",
+    localPath: path,
+  })
+  await syncPackPlugins(db, "member", [frozen])
+  expect(db.installedPlugin("member", pin.id)).toMatchObject({
+    id: "personal",
+    enabled: true,
+  })
+  expect(managedPlugin(db, "member", pin.id)).toMatchObject({
+    snapshot: frozen.snapshot,
+    personalEnabled: false,
+  })
+})
+
+test("a real conflict says what differs and leaves the personal install alone", async () => {
+  spyOn(plugins, "fetchDetail").mockResolvedValue(approved(manifest))
+  // Another version of the same marketplace release.
+  personalInstall()
+  await expect(
+    syncPackPlugins(db, "member", [{ ...pin, version: "2.0.0" }]),
+  ).rejects.toThrow(
+    "personal install (1.0.0 from the marketplace) but the pack pins 2.0.0 from the marketplace",
+  )
+  // Same version, another source: a frozen snapshot never takes over a
+  // marketplace install. Refused before the snapshot is read.
+  await expect(
+    syncPackPlugins(db, "member", [{ ...pin, snapshot: "a".repeat(64) }]),
+  ).rejects.toThrow(
+    "personal install (1.0.0 from the marketplace) but the pack pins 1.0.0 from a frozen local snapshot",
+  )
+  // Same version and source, another content.
+  db.deleteInstalledPlugin("member", pin.id)
+  personalInstall({
+    manifest: JSON.stringify({ ...published, description: "Another release." }),
+  })
+  await expect(syncPackPlugins(db, "member", [pin])).rejects.toThrow(
+    "is not the 1.0.0 release the pack pins",
+  )
   expect(db.installedPlugin("member", pin.id)).toMatchObject({
     id: "personal",
     enabled: false,
