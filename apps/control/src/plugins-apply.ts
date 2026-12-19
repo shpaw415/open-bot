@@ -36,7 +36,8 @@ import {
 } from "./docker"
 import {parseTour} from '../../../packages/plugin-kit/src/tours'
 import { HttpError, RetryableError } from "./http-error"
-import { frozenPlugin, managedPlugin, type ManagedPlugin, packSync, personalMutation, saveManagedPlugin } from "./pack-plugin-state"
+import { frozenPlugin, managedPlugin, type ManagedPlugin, packSync, saveManagedPlugin } from "./pack-plugin-state"
+import { personalMutation } from "./pack-state"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
 import {
@@ -1269,7 +1270,13 @@ export async function applyPluginUninstall(
   user: User,
   row: InstalledPlugin,
 ): Promise<PluginRevertResult> {
-  return personalMutation(db, user.id, row.pluginId, () => uninstallPlugin(db, user, row))
+  return personalMutation(
+    db,
+    user.id,
+    row.pluginId,
+    () => uninstallPlugin(db, user, row),
+    true,
+  )
 }
 
 async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promise<PluginRevertResult> {
@@ -1315,6 +1322,10 @@ async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promis
   // The plugin's database goes with it: what it stored was its own.
   deletePluginDatabase(user.id, row.pluginId)
   db.deleteInstalledPlugin(user.id, row.pluginId)
+  // An install a removed pack left behind goes with its record: nothing may
+  // remember the plugin as the pack's once its row is gone, or the personal
+  // copy installed next would be refused as managed.
+  saveManagedPlugin(db, user.id, row.pluginId, null)
   if (row.manifest.providers)
     await syncInference(db, user.id, row).catch(() => console.warn("Plugin provider sync deferred"))
   reconcilePluginNames(db, user.id)

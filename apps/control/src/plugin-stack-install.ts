@@ -19,7 +19,7 @@ import {
 import { validTourTargets } from "../../../packages/plugin-kit/src/plugin-tour-targets"
 import { marketplaceUrl } from "./env"
 import { HttpError } from "./http-error"
-import { managedPlugin } from "./pack-plugin-state"
+import { packHold, packRefusal } from "./pack-state"
 import { sha256 } from "./passwords"
 import {
   fetchDetail,
@@ -422,7 +422,12 @@ export async function previewStackInstall(
 
   for (const ref of stack.plugins) {
     const installed = db.installedPlugin(user.id, ref.pluginId)
-    const managed = managedPlugin(db, user.id, ref.pluginId)
+    const hold = packHold(db, user.id, ref.pluginId)
+    // An install a removed pack left behind can neither be enabled nor
+    // replaced in place (pack-state.ts), so the stack says so instead of
+    // skipping it as the team's or offering to switch it on.
+    const released =
+      hold === "released" ? packRefusal(ref.pluginId, hold).message : undefined
     let detail: MarketDetail | null = null
     let fetchError: string | undefined
     try {
@@ -432,7 +437,7 @@ export async function previewStackInstall(
     }
 
     if (!detail) {
-      if (managed) {
+      if (hold === "held") {
         if (installed) manifests.set(ref.pluginId, installed.manifest as PluginManifest)
         members.push({
           pluginId: ref.pluginId,
@@ -455,6 +460,7 @@ export async function previewStackInstall(
           trust: null,
         })
       } else if (
+        !released &&
         installed &&
         installed.source === "marketplace" &&
         (!ref.version || installed.version === ref.version)
@@ -483,7 +489,7 @@ export async function previewStackInstall(
       } else {
         members.push({
           pluginId: ref.pluginId,
-          name: null,
+          name: (installed?.manifest as PluginManifest | undefined)?.name ?? null,
           requestedVersion: ref.version ?? null,
           resolvedVersion: null,
           installedVersion: installed?.version ?? null,
@@ -500,7 +506,7 @@ export async function previewStackInstall(
           defaultSettings: {},
           reviewDigest: null,
           trust: null,
-          error: fetchError ?? "plugin unavailable on marketplace",
+          error: released ?? fetchError ?? "plugin unavailable on marketplace",
         })
       }
       continue
@@ -548,9 +554,12 @@ export async function previewStackInstall(
       }
     }
 
-    if (managed) {
+    if (hold === "held") {
       status = "team_managed"
       error = undefined
+    } else if (hold === "released") {
+      status = "blocked"
+      error = released
     } else if (
       installed &&
       installed.source === "marketplace" &&
@@ -1409,7 +1418,9 @@ export async function uninstallStack(
         })
         continue
       }
-      if (managedPlugin(db, user.id, pid)) {
+      // A pack's install stays; one a removed pack left behind goes like any
+      // other the stack originated.
+      if (packHold(db, user.id, pid) === "held") {
         keptPlugins.push({
           pluginId: pid,
           reason: "managed by a Team Pack",

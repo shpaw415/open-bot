@@ -61,6 +61,7 @@ import {
 } from "./plugin-settings-dialog"
 import { pluginThemes } from "./plugin-theme"
 import { type InstalledPluginInfo, PluginBadges, usePlugins } from "./plugin-ui"
+import { packInstall } from "./pack-install"
 import { PARAM_PLUGINS_TAB } from "./routes"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
@@ -772,6 +773,7 @@ function InstalledTable({
             ) : (
               visible.map((plugin) => {
                 const rowBusy = blocked || !!actionId
+                const pack = packInstall(plugin, fr)
                 return (
                   <TableRow key={plugin.id} hover>
                     <TableCell>
@@ -817,16 +819,17 @@ function InstalledTable({
                       {plugin.updateAvailable ? (
                         <Tip
                           title={
-                            fr
+                            pack?.updateTitle ??
+                            (fr
                               ? `Nouvelle version stable disponible — met à jour vers v${plugin.updateAvailable} (relance la configuration et réapplique chaque surface)`
-                              : `New stable version available — updates to v${plugin.updateAvailable} (re-runs setup and re-applies every surface)`
+                              : `New stable version available — updates to v${plugin.updateAvailable} (re-runs setup and re-applies every surface)`)
                           }
                         >
                           <Button
                             size="small"
                             variant="outlined"
                             color="primary"
-                            disabled={rowBusy}
+                            disabled={rowBusy || !!pack}
                             onClick={() => onUpdate(plugin)}
                             sx={{ ml: 1 }}
                           >
@@ -1056,6 +1059,16 @@ function InstalledTable({
                             label={fr ? "échec compat." : "compat failed"}
                           />
                         ) : null}
+                        {pack ? (
+                          <Tip title={pack.chip.title}>
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              color={pack.chip.color}
+                              label={pack.chip.label}
+                            />
+                          </Tip>
+                        ) : null}
                         {actionId === plugin.pluginId ? (
                           <CircularProgress size={1} />
                         ) : null}
@@ -1067,18 +1080,19 @@ function InstalledTable({
                     >
                       <Tip
                         title={
-                          plugin.enabled
+                          pack?.switchTitle ??
+                          (plugin.enabled
                             ? fr
                               ? "Désactiver"
                               : "Disable"
                             : fr
                               ? "Activer"
-                              : "Enable"
+                              : "Enable")
                         }
                       >
                         <Switch
                           checked={plugin.enabled}
-                          disabled={rowBusy}
+                          disabled={rowBusy || !!pack}
                           aria-label={
                             plugin.enabled
                               ? fr
@@ -1101,7 +1115,8 @@ function InstalledTable({
                       >
                         <Tip
                           title={
-                            plugin.source === "local"
+                            pack?.updateTitle ??
+                            (plugin.source === "local"
                               ? fr
                                 ? `Réinstaller depuis ${plugin.localPath ?? "le dossier local"} — relit le dossier et relance la configuration`
                                 : `Re-install from ${plugin.localPath ?? "the local path"} — re-read the directory and re-run setup`
@@ -1111,7 +1126,7 @@ function InstalledTable({
                                   : `Re-install v${plugin.version} — re-pull the release and re-run setup to pick up republished dev fixes`
                                 : fr
                                   ? `Réinstaller v${plugin.version} — retélécharge la version et relance la configuration`
-                                  : `Re-install v${plugin.version} — re-pull the release and re-run setup`
+                                  : `Re-install v${plugin.version} — re-pull the release and re-run setup`)
                           }
                         >
                           <IconButton
@@ -1121,17 +1136,19 @@ function InstalledTable({
                                 ? `Réinstaller ${plugin.name}`
                                 : `Re-install ${plugin.name}`
                             }
-                            disabled={rowBusy}
+                            disabled={rowBusy || !!pack}
                             onClick={() => onReinstall(plugin)}
                           >
                             <RefreshIcon />
                           </IconButton>
                         </Tip>
+                        {/* An install a removed pack left behind keeps this one
+                            control: removing it is how its owner installs a
+                            personal copy. */}
                         <Tip
                           title={
-                            fr
-                              ? `Supprimer ${plugin.name}`
-                              : `Remove ${plugin.name}`
+                            pack?.removeTitle ??
+                            (fr ? `Supprimer ${plugin.name}` : `Remove ${plugin.name}`)
                           }
                         >
                           <IconButton
@@ -1141,7 +1158,7 @@ function InstalledTable({
                                 ? `Supprimer ${plugin.name}`
                                 : `Remove ${plugin.name}`
                             }
-                            disabled={rowBusy}
+                            disabled={rowBusy || plugin.managed === true}
                             onClick={() => setConfirmId(plugin.id)}
                           >
                             <DeleteIcon />
@@ -1185,6 +1202,14 @@ function InstalledTable({
                   : fr
                     ? "Laissez-la désactivée pour conserver ses paramètres et sa base de données."
                     : "Leave it disabled to keep settings and the database."}
+                {removal.packReleased ? (
+                  <>
+                    {" "}
+                    {fr
+                      ? "Si un pack d’équipe vous la fournit à nouveau, elle sera réactivée avec ses données."
+                      : "If a team pack provides it to you again, it will be switched back on with its data."}
+                  </>
+                ) : null}
               </p>
             </div>
             <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>

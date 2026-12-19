@@ -32,6 +32,8 @@ export function frozenPlugin(
 
 // Keep retired installs locked: enabling a private payload after the last
 // grant ended must go through reconciliation, never the personal toggle.
+// What a pack is to an install now — held, or released by a removed pack and
+// so removable — is `packHold` in pack-state.ts, which reads the catalog.
 export type ManagedPlugin = {
   settings?: import("./pack-plugins").PackPlugin["settings"]
   snapshot?: string
@@ -83,20 +85,3 @@ export async function serializePlugins<T>(
 }
 
 export const packSync = Symbol("pack sync")
-
-export function personalMutation<T>(
-  db: Db,
-  userId: string,
-  id: string,
-  run: () => Promise<T>,
-) {
-  return serializePlugins(userId, () => {
-    if (managedPlugin(db, userId, id))
-      throw new HttpError(
-        409,
-        `${id} is managed by a team pack`,
-        "plugin_managed",
-      )
-    return run()
-  })
-}

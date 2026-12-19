@@ -5,6 +5,7 @@ import * as docker from "./docker"
 import { managedPlugin } from "./pack-plugin-state"
 import {
   importSnapshot,
+  type PackPlugin,
   snapshotPlugin,
   syncPackPlugins,
   validatePackPlugin,
@@ -74,6 +75,49 @@ const personalInstall = (
     ...over,
   })
 let db: Db
+// The catalog as a published required pack granting `pins` to everyone —
+// where a sync's pins always come from — and the pack deleted.
+function grantPack(pins: PackPlugin[]) {
+  const content = {
+    name: "Ops",
+    description: "",
+    dependencies: [],
+    priority: 0,
+    personas: [],
+    plugins: pins,
+    resources: {},
+  }
+  db.setSetting(
+    "team-packs:v1",
+    JSON.stringify({
+      version: 1,
+      groups: [],
+      creators: [],
+      packs: [
+        {
+          id: "ops",
+          draft: content,
+          live: 1,
+          history: [{ content, actor: "admin", at: 1 }],
+          targets: ["*"],
+          editors: [],
+          managers: [],
+          requests: [],
+          mode: "required",
+          discoverable: true,
+          auto: false,
+          choices: {},
+          inherit: [],
+        },
+      ],
+    }),
+  )
+}
+const releasePack = () =>
+  db.setSetting(
+    "team-packs:v1",
+    JSON.stringify({ version: 1, groups: [], packs: [], creators: [] }),
+  )
 beforeEach(() => {
   db = openDatabase(":memory:")
   saveTeamConfig(db, { mode: "team" })
@@ -154,6 +198,7 @@ test("admin snapshot survives source removal and boot; overlap, retry, lifecycle
   db.deleteInstalledPlugin("admin", pin.id)
   read.mockRejectedValue(Error("checkout gone"))
   const write = spyOn(docker, "syncPluginTools").mockResolvedValue(true)
+  grantPack([frozen])
   await Promise.all([
     syncPackPlugins(db, "member", [frozen, frozen]),
     syncPackPlugins(db, "member", [frozen]),
@@ -181,9 +226,14 @@ test("admin snapshot survives source removal and boot; overlap, retry, lifecycle
     }),
   ).rejects.toThrow("managed")
   db.setPluginSetting("member", pin.id, "city", "London")
+  // The pack stops providing it; the next sync retires the install.
+  releasePack()
   await syncPackPlugins(db, "member", [])
   expect(db.installedPlugin("member", pin.id)?.enabled).toBe(false)
-  await expect(setPluginEnabled(db, user, row, true)).rejects.toThrow("managed")
+  await expect(setPluginEnabled(db, user, row, true)).rejects.toThrow(
+    "no longer provides it to this account",
+  )
+  grantPack([frozen])
   await syncPackPlugins(db, "member", [frozen])
   expect(db.installedPlugin("member", pin.id)).toMatchObject({
     id: row.id,

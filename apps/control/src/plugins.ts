@@ -29,7 +29,7 @@ import {
   publicOrigin,
   trustProxy,
 } from "./env"
-import { HttpError, RetryableError } from "./http-error"
+import { HttpError, httpErrorResponse, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import { effectiveProto } from "./origin-guard"
 import { sha256 } from "./passwords"
@@ -57,6 +57,7 @@ import {
   parseVaultCommitRequest,
 } from "./plugin-vault-store"
 import { managedPlugin } from "./pack-plugin-state"
+import { type PackHold, packHold, packRefusal } from "./pack-state"
 import {
   type InstallProgress,
   installReceipt,
@@ -602,6 +603,7 @@ function publicInstalled(
 ) {
   const shortcuts = names.filter((item) => item.pluginId === row.pluginId)
   const manifest = row.manifest as PluginManifest
+  const hold = packHold(db, row.userId, row.pluginId)
   const setupCommands = Array.isArray(manifest.setup?.commands)
     ? manifest.setup.commands
     : []
@@ -619,7 +621,9 @@ function publicInstalled(
     author: typeof manifest.author === "string" ? manifest.author : "",
     repo: typeof manifest.repo === "string" ? manifest.repo : "",
     enabled: row.enabled,
-    managed: !!managedPlugin(db, row.userId, row.pluginId),
+    // A pack provides this install now, or a removed pack left it here.
+    managed: hold === "held",
+    packReleased: hold === "released",
     permissions: pluginPermissionSummary(manifest),
     setupCommands,
     init: row.applied?.init ?? null,
@@ -1401,7 +1405,8 @@ async function installLocalPlugin(
   await pluginSetupDone(user.id)
   const loaded = await readLocalPluginManifest(user.id, checked.path)
   assertPluginCompatible(loaded.manifest)
-  if (managedPlugin(db, user.id, loaded.manifest.id)) return managedAnswer()
+  const localHold = packHold(db, user.id, loaded.manifest.id)
+  if (localHold) return packAnswer(loaded.manifest.id, localHold)
   if (reinstall && loaded.manifest.id !== reinstall.id) return changedReview()
   const currentPolicy = policy(db)
   const previous = db.installedPlugin(user.id, loaded.manifest.id)
@@ -1488,8 +1493,10 @@ async function installLocalPlugin(
   }
 }
 
-function managedAnswer() {
-  return json({ error: "Plugin managed by a team pack", code: "plugin_managed" }, 409)
+// The refusal a personal change to a pack install answers: held by a pack,
+// or left behind by a removed one (pack-state.ts says which, and why).
+function packAnswer(id: string, hold: PackHold) {
+  return httpErrorResponse(packRefusal(id, hold))
 }
 
 const vaultCommitHits = new Map<string, number[]>()
@@ -2471,7 +2478,10 @@ export function handlePlugins(
           )
         }
         const pluginId = String(body.pluginId ?? "").trim()
-        if (pluginId && managedPlugin(db, user.id, pluginId)) return managedAnswer()
+        const installHold = pluginId
+          ? packHold(db, user.id, pluginId)
+          : null
+        if (installHold) return packAnswer(pluginId, installHold)
         const version = String(body.version ?? "").trim()
         const rawPath = String(body.path ?? "").trim()
         const local = body.local === true
@@ -2803,7 +2813,10 @@ export function handlePlugins(
   if (installed && req.method === "DELETE") {
     keepAlive()
     const pluginId = decodeURIComponent(installed[1] ?? "")
-    if (managedPlugin(db, user.id, pluginId)) return managedAnswer()
+    // A removed pack's install may go; applyPluginUninstall decides again
+    // under the account's plugin queue, where a sync cannot slip in between.
+    const removalHold = packHold(db, user.id, pluginId)
+    if (removalHold === "held") return packAnswer(pluginId, removalHold)
     const row = db.installedPlugin(user.id, pluginId)
     if (!row) return json({ error: "not found" }, 404)
     return applyPluginUninstall(db, user, row)
@@ -2812,12 +2825,14 @@ export function handlePlugins(
         return json({ ok: true, leftoverSkills: result.leftoverSkills })
       })
       .catch((error: unknown) =>
-        json(
-          {
-            error: error instanceof Error ? error.message : "uninstall failed",
-          },
-          502,
-        ),
+        error instanceof HttpError && error.code === "plugin_managed"
+          ? packAnswer(pluginId, "held")
+          : json(
+              {
+                error: error instanceof Error ? error.message : "uninstall failed",
+              },
+              502,
+            ),
       )
   }
 
@@ -2920,8 +2935,14 @@ export function handlePlugins(
     keepAlive()
     const pluginId = decodeURIComponent(action[1] ?? "")
     const what = action[2]
-    const managed = managedPlugin(db, user.id, pluginId)
-    if (managed && (managed.retired || what === "enable" || what === "disable")) return managedAnswer()
+    const actionHold = packHold(db, user.id, pluginId)
+    // A held install keeps the pack's enabled state; a released one is never
+    // switched on again nor re-run by a personal action (pack-state.ts).
+    if (
+      actionHold === "released" ||
+      (actionHold && (what === "enable" || what === "disable"))
+    )
+      return packAnswer(pluginId, actionHold)
     const row = db.installedPlugin(user.id, pluginId)
     if (!row) return json({ error: "not found" }, 404)
     if (what === "refresh") {
@@ -3114,7 +3135,8 @@ export function handlePlugins(
         const clears = Array.isArray(body.clear)
           ? body.clear.filter((key): key is string => typeof key === "string")
           : []
-        const policies=managedPlugin(db,user.id,pluginId)?.settings
+        // Pack policies bind only while the pack provides the install.
+        const policies=packHold(db,user.id,pluginId)==="held"?managedPlugin(db,user.id,pluginId)?.settings:undefined
         if([...clears,...Object.keys(values)].some(k=>policies?.[k]?.mode==='enforced'))return json({error:'Setting managed by a team pack'},409)
         const manifest = row.manifest as PluginManifest
         const configs = new Map(

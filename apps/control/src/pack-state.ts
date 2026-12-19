@@ -1,5 +1,6 @@
 import type { Db, Persona } from "@open-bot/db"
-import { managedPlugin } from "./pack-plugin-state"
+import { HttpError } from "./http-error"
+import { managedPlugin, serializePlugins } from "./pack-plugin-state"
 import type { PackPlugin } from "./pack-plugins"
 import type { PackResources } from "./pack-resources"
 import { teamMode } from "./team"
@@ -164,4 +165,80 @@ export function packBinding(db: Db, user: string, id: string): string | null {
   } catch {
     return null
   }
+}
+
+// What a pack is to an install, read now rather than as the last sync left
+// it. The stored state (`pack_plugin:`) says what a pack applied; the catalog
+// says whether a pack still provides the plugin to this account — the
+// question every sync asks. A pack's removal is followed by the sync that
+// retires its installs (at once on a running desktop, at wake on a sleeping
+// one), and until that sync has run the two disagree: the catalog is the
+// truth. A catalog that cannot be read answers nothing, and the stored state
+// decides.
+export type PackHold = "held" | "released"
+
+function pluginGranted(db: Db, userId: string, id: string): boolean | null {
+  // The conditions under which a sync applies packs to an account at all.
+  if (teamMode(db) !== "team" || db.userById(userId)?.disabled) return false
+  try {
+    return audience(db, catalog(db), userId).plugins.has(id)
+  } catch {
+    return null
+  }
+}
+
+export function packHold(
+  db: Db,
+  userId: string,
+  id: string,
+): PackHold | null {
+  const managed = managedPlugin(db, userId, id)
+  if (!managed) return null
+  const granted = pluginGranted(db, userId, id)
+  if (granted === null) return managed.retired ? "released" : "held"
+  return granted ? "held" : "released"
+}
+
+// What a personal change to a pack install answers. Neither state lets the
+// install be changed in place. A held one is the pack's. A released one
+// carries a payload this account was given only for as long as the pack
+// provided it, so it is never switched on or swapped by a personal action:
+// it is removed, and a personal copy may be installed in its place.
+export function packRefusal(id: string, hold: PackHold): HttpError {
+  return hold === "held"
+    ? new HttpError(409, `${id} is managed by a team pack`, "plugin_managed", {
+        next: [
+          "a team administrator updates, changes or removes it from the pack",
+        ],
+      })
+    : new HttpError(
+        409,
+        `${id} was installed by a team pack that no longer provides it to this account; it cannot be changed in place`,
+        "plugin_retired",
+        {
+          next: [
+            `ob-plugin remove ${id}`,
+            "then install your own copy, or ask a team administrator for the pack again",
+          ],
+        },
+      )
+}
+
+// Personal installs, toggles and removals share one queue with the pack sync
+// and are refused while a pack holds the install. A released one — its pack
+// was removed, whether or not the sync has retired it yet — may be removed,
+// and by nothing else.
+export function personalMutation<T>(
+  db: Db,
+  userId: string,
+  id: string,
+  run: () => Promise<T>,
+  removing = false,
+): Promise<T> {
+  return serializePlugins(userId, () => {
+    const hold = packHold(db, userId, id)
+    if (hold && !(removing && hold === "released"))
+      throw packRefusal(id, hold)
+    return run()
+  })
 }

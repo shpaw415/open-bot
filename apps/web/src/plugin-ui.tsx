@@ -101,6 +101,10 @@ export type InstalledPluginInfo = {
   author: string
   repo: string
   enabled: boolean
+  // A team pack provides this install now (every change is the pack's), or a
+  // removed pack left it here (it can only be removed).
+  managed?: boolean
+  packReleased?: boolean
   source?: "marketplace" | "local"
   localPath?: string | null
   permissions: string[]
