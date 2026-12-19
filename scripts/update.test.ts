@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  bindMountedFiles,
+  deriveControlState,
+  fileDigestOf,
   parseComposeHash,
+  parseComposeImages,
   parseUpdateArgs,
   recreateDecision,
   resolveHealthTarget,
@@ -64,9 +70,11 @@ describe("cross-platform updater", () => {
 describe("control plane recreate decision", () => {
   const fresh = {
     running: true,
+    healthy: true,
     sameImage: true,
     configHash: "abc123",
     containerHash: "abc123",
+    configCurrent: true,
   }
 
   test("keeps a running container that a recreate would reproduce exactly", () => {
@@ -94,8 +102,20 @@ describe("control plane recreate decision", () => {
     )
   })
 
-  test("recreates a container that is not running", () => {
+  test("recreates when a bind-mounted file differs or could not be read", () => {
+    expect(recreateDecision({ ...fresh, configCurrent: false }, false)).toBe(
+      "recreate",
+    )
+    expect(recreateDecision({ ...fresh, configCurrent: null }, false)).toBe(
+      "recreate",
+    )
+  })
+
+  test("recreates a container that is not running or not healthy", () => {
     expect(recreateDecision({ ...fresh, running: false }, false)).toBe(
+      "recreate",
+    )
+    expect(recreateDecision({ ...fresh, healthy: false }, false)).toBe(
       "recreate",
     )
   })
@@ -112,5 +132,186 @@ describe("control plane recreate decision", () => {
     expect(parseComposeHash("", "open-bot")).toBeNull()
     expect(parseComposeHash("open-bot\n", "open-bot")).toBeNull()
     expect(parseComposeHash("other abc\n", "open-bot")).toBeNull()
+  })
+
+  test("the image reference is certain only for a single-image answer", () => {
+    expect(parseComposeImages("deploy-open-bot\n")).toBe("deploy-open-bot")
+    expect(parseComposeImages("\n")).toBeNull()
+    expect(parseComposeImages(null)).toBeNull()
+    expect(parseComposeImages("a\nb\n")).toBeNull()
+  })
+})
+
+describe("bind-mounted files and digests", () => {
+  test("only regular files the service bind-mounts are read at boot", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-mount-"))
+    const file = join(dir, "ai.ts")
+    writeFileSync(file, "export default {}\n")
+    // A real unix socket, like the docker socket the control plane mounts.
+    const socket = join(dir, "docker.sock")
+    const listener = createServer()
+    listener.listen(socket)
+    const config = JSON.stringify({
+      services: {
+        "open-bot": {
+          volumes: [
+            { type: "bind", source: file, target: "/app/config/ai.ts" },
+            { type: "bind", source: dir, target: "/data" },
+            { type: "bind", source: socket, target: "/var/run/docker.sock" },
+            { type: "bind", source: join(dir, "missing"), target: "/x" },
+            { type: "volume", source: "data", target: "/y" },
+          ],
+        },
+        other: {
+          volumes: [
+            { type: "bind", source: file, target: "/not-this-service" },
+          ],
+        },
+      },
+    })
+    const mounted = bindMountedFiles(config)
+    listener.close()
+    expect(mounted).toEqual([{ source: file, target: "/app/config/ai.ts" }])
+  })
+
+  test("the docker socket mount is never a file to read", () => {
+    const config = JSON.stringify({
+      services: {
+        "open-bot": {
+          volumes: [
+            { type: "bind", source: "/var/run/docker.sock", target: "/x" },
+          ],
+        },
+      },
+    })
+    // On a host without that socket the source does not exist; either way it
+    // is not a regular file to hash.
+    expect(bindMountedFiles(config)).toEqual([])
+  })
+
+  test("unreadable or absent configuration is unknown, not empty", () => {
+    expect(bindMountedFiles(null)).toBeNull()
+    expect(bindMountedFiles("not json")).toBeNull()
+    expect(bindMountedFiles("{}")).toEqual([])
+  })
+
+  test("reads the digest from sha256sum output and nothing else", () => {
+    expect(fileDigestOf(`${"a".repeat(64)}  /app/config/ai.ts\n`)).toBe(
+      "a".repeat(64),
+    )
+    expect(fileDigestOf("")).toBeNull()
+    expect(fileDigestOf("sha256:abc  /x")).toBeNull()
+    expect(fileDigestOf("error: No such container")).toBeNull()
+  })
+})
+
+describe("control state from docker's answers", () => {
+  const digest = "a".repeat(64)
+  const container = (state: object, extra: object = {}) =>
+    JSON.stringify({
+      State: state,
+      Image: "sha256:running",
+      Config: { Labels: { "com.docker.compose.config-hash": "abc123" } },
+      ...extra,
+    })
+  const identity = (id: string) => ({ id, layers: ["l1"], config: { A: 1 } })
+  const answers = {
+    container: container({ Running: true }),
+    images: "deploy-open-bot\n",
+    hashes: "open-bot abc123\n",
+    mounted: [{ source: "/host/config/ai.ts", target: "/app/config/ai.ts" }],
+    digests: [{ running: digest, host: digest }],
+    identity,
+  }
+
+  test("a healthy container on the built image, configuration and files is kept", () => {
+    const state = deriveControlState(answers)
+    expect(recreateDecision(state, false)).toBe("keep")
+    expect(state).toEqual({
+      running: true,
+      healthy: true,
+      sameImage: true,
+      configHash: "abc123",
+      containerHash: "abc123",
+      configCurrent: true,
+    })
+  })
+
+  test("same content under a new image ID is the same image", () => {
+    const state = deriveControlState({
+      ...answers,
+      container: container({ Running: true }, { Image: "sha256:rebuilt" }),
+    })
+    expect(state.sameImage).toBe(true)
+  })
+
+  test("an image that cannot be read is unknown", () => {
+    expect(
+      deriveControlState({
+        ...answers,
+        container: container({ Running: true }, { Image: 7 }),
+      }).sameImage,
+    ).toBeNull()
+    expect(
+      deriveControlState({ ...answers, images: "a\nb\n" }).sameImage,
+    ).toBeNull()
+  })
+
+  test("health is required, and its absence means no healthcheck", () => {
+    expect(deriveControlState(answers).healthy).toBe(true)
+    for (const status of ["healthy", "unhealthy", "starting"]) {
+      expect(
+        deriveControlState({
+          ...answers,
+          container: container({ Running: true, Health: { Status: status } }),
+        }).healthy,
+      ).toBe(status !== "unhealthy" && status !== "starting")
+    }
+  })
+
+  test("a bind-mounted file that differs from the host recreates", () => {
+    expect(
+      deriveControlState({
+        ...answers,
+        digests: [{ running: digest, host: "b".repeat(64) }],
+      }).configCurrent,
+    ).toBe(false)
+    expect(
+      deriveControlState({
+        ...answers,
+        digests: [{ running: null, host: digest }],
+      }).configCurrent,
+    ).toBe(false)
+    expect(
+      deriveControlState({
+        ...answers,
+        digests: [],
+      }).configCurrent,
+    ).toBe(false)
+  })
+
+  test("no mounted file is nothing to compare; an unreadable list is unknown", () => {
+    expect(
+      deriveControlState({ ...answers, mounted: [], digests: [] })
+        .configCurrent,
+    ).toBe(true)
+    expect(
+      deriveControlState({ ...answers, mounted: null, digests: [] })
+        .configCurrent,
+    ).toBeNull()
+  })
+
+  test("a missing container leaves everything unknown and stopped", () => {
+    expect(deriveControlState({ ...answers, container: null })).toEqual({
+      running: false,
+      healthy: false,
+      sameImage: null,
+      configHash: null,
+      containerHash: null,
+      configCurrent: null,
+    })
+    expect(deriveControlState({ ...answers, container: "{" }).running).toBe(
+      false,
+    )
   })
 })

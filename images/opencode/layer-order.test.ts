@@ -42,8 +42,29 @@ describe("desktop image layer order", () => {
       )
     expect(sync).toBeGreaterThan(lastCopyInto("ob-tab-sweep"))
     expect(sync).toBeGreaterThan(lastCopyInto("agy"))
+    // Anything after the sync that wrote under /usr/local would leave the
+    // snapshot behind what the desktop boots with. The sync sits in the last
+    // RUN: no instruction after it may touch that tree.
+    const lastWriting = last(
+      (line) => /^(RUN|COPY|ADD) /.test(line) && line.includes("/usr/local"),
+    )
+    expect(lines[sync]).toBe(lines[lastWriting])
   })
 
+  test("the sync mirrors the tree with the attributes the boot restore uses", () => {
+    const entrypoint = readFileSync(
+      join(import.meta.dir, "entrypoint.sh"),
+      "utf8",
+    )
+    const restore = entrypoint.match(/\/usr\/bin\/rsync +(-[\w-]+) +/)?.[1]
+    const syncLine = lines[first("/usr/local/ /opt/image-usr-local/")]
+    const sync = syncLine.match(/rsync +(-[\w-]+) +/)?.[1]
+    // -HAX: hard links, ACLs and xattrs survive the snapshot the way they
+    // survive the restore into the desktop's persistent volume.
+    expect(restore).toBe("-aHAX")
+    expect(sync).toBe("-aHAX")
+    expect(syncLine).toContain("--delete")
+  })
   test("the pinned npm installs sit with the downloads, not behind the copies", () => {
     const typescript = first("typescript@5.9.2 @types/bun@1.4.5")
     const viking = first("@openviking/opencode-plugin@")

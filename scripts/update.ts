@@ -1,8 +1,12 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { imageIdentity, sameImage } from "../apps/control/src/image-identity.ts"
+import {
+  imageIdentity,
+  sameImage,
+  sha256,
+} from "../apps/control/src/image-identity.ts"
 import {
   dashboardUrl,
   defaultPublishHost,
@@ -76,12 +80,18 @@ function runInherit(command: string, args: string[], timeoutMs?: number) {
 
 export type ControlState = {
   running: boolean
+  // false when docker reports the container unhealthy or still starting.
+  healthy: boolean
   // null: an image could not be read.
   sameImage: boolean | null
   // What compose would give the service now, and what the running container
   // was created with. null: unknown.
   configHash: string | null
   containerHash: string | null
+  // Whether every file bind-mounted into the container is the one on disk.
+  // They are read at boot and are in neither the image nor the compose hash
+  // (config/ai.ts). null: unknown.
+  configCurrent: boolean | null
 }
 
 export type RecreateDecision = "recreate" | "keep"
@@ -89,14 +99,16 @@ export type RecreateDecision = "recreate" | "keep"
 // `docker compose up` recreates the control plane whenever the image ID
 // moved, and BuildKit gives a fully cached rebuild a new ID every time. The
 // container is kept only when a recreate would reproduce it exactly: same
-// image content, same compose configuration, and running. Anything unknown
-// recreates, as before.
+// image content, same compose configuration, same bind-mounted files, and
+// running and healthy. Anything unknown recreates, as before.
 export function recreateDecision(
   state: ControlState,
   force: boolean,
 ): RecreateDecision {
   if (force) return "recreate"
-  if (!state.running || state.sameImage !== true) return "recreate"
+  if (!state.running || !state.healthy) return "recreate"
+  if (state.sameImage !== true || state.configCurrent !== true)
+    return "recreate"
   if (!state.configHash || state.configHash !== state.containerHash)
     return "recreate"
   return "keep"
@@ -114,6 +126,114 @@ export function parseComposeHash(
   return null
 }
 
+// `docker compose config --images` prints one image per service. Only a
+// single-image answer names this service's image for sure.
+export function parseComposeImages(stdout: string | null): string | null {
+  const lines = (stdout ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+  return lines.length === 1 ? lines[0] : null
+}
+
+export type MountedFile = { source: string; target: string }
+
+// The regular files the service bind-mounts (from `docker compose config
+// --format json`), by their host path and their path in the container.
+// Directories and sockets (the docker socket) are not read at boot.
+export function bindMountedFiles(
+  configJson: string | null,
+): MountedFile[] | null {
+  if (configJson === null) return null
+  try {
+    const services = (
+      JSON.parse(configJson) as {
+        services?: Record<string, { volumes?: unknown }>
+      }
+    ).services
+    const volumes = services?.[SERVICE]?.volumes
+    if (!Array.isArray(volumes)) return []
+    const files: MountedFile[] = []
+    for (const volume of volumes) {
+      const { type, source, target } = (volume ?? {}) as {
+        type?: unknown
+        source?: unknown
+        target?: unknown
+      }
+      if (type !== "bind" || typeof source !== "string") continue
+      if (typeof target !== "string") continue
+      try {
+        if (statSync(source).isFile()) files.push({ source, target })
+      } catch {
+        // Not there on the host: a recreate is what would create it.
+      }
+    }
+    return files
+  } catch {
+    return null
+  }
+}
+
+export function fileDigestOf(output: string): string | null {
+  const digest = output.trim().split(/\s+/)[0]
+  return digest && /^[0-9a-f]{64}$/.test(digest) ? digest : null
+}
+
+// The control plane's state from what docker answered. Every answer may be
+// null; each unreadable part stays unknown, and unknown recreates.
+export function deriveControlState(input: {
+  container: string | null
+  images: string | null
+  hashes: string | null
+  mounted: MountedFile[] | null
+  // sha256 of each mounted file in the container and on the host, or null.
+  digests: Array<{ running: string | null; host: string | null }>
+  identity: (ref: string) => ImageIdentity | null
+}): ControlState {
+  const state: ControlState = {
+    running: false,
+    healthy: false,
+    sameImage: null,
+    configHash: null,
+    containerHash: null,
+    configCurrent: null,
+  }
+  if (input.container === null) return state
+  try {
+    const record = JSON.parse(input.container) as {
+      State?: { Running?: unknown; Health?: { Status?: unknown } }
+      Image?: unknown
+      Config?: { Labels?: Record<string, string | undefined> }
+    }
+    state.running = record.State?.Running === true
+    const health = record.State?.Health?.Status
+    state.healthy = health === undefined || health === "healthy"
+    state.containerHash = record.Config?.Labels?.[CONFIG_HASH_LABEL] ?? null
+    const ref = parseComposeImages(input.images)
+    if (ref && typeof record.Image === "string") {
+      state.sameImage = sameImage(
+        input.identity(ref),
+        input.identity(record.Image),
+      )
+    }
+    if (input.hashes !== null)
+      state.configHash = parseComposeHash(input.hashes, SERVICE)
+    if (input.mounted !== null) {
+      state.configCurrent =
+        input.digests.length === input.mounted.length &&
+        input.digests.every(
+          (pair) =>
+            pair.running !== null &&
+            pair.host !== null &&
+            pair.running === pair.host,
+        )
+    }
+  } catch {
+    // Unreadable is unknown, and unknown recreates.
+  }
+  return state
+}
+
 function capture(args: string[]): string | null {
   const result = Bun.spawnSync(["docker", ...args], {
     cwd: root,
@@ -126,39 +246,41 @@ function capture(args: string[]): string | null {
 }
 
 export function readControlState(composeArgs: string[]): ControlState {
-  const state: ControlState = {
-    running: false,
-    sameImage: null,
-    configHash: null,
-    containerHash: null,
-  }
   const container = capture(["inspect", "--format", "{{json .}}", SERVICE])
-  if (container === null) return state
+  if (container === null) return deriveControlState(noAnswers)
+  const mounted = bindMountedFiles(
+    capture([...composeArgs, "config", "--format", "json"]),
+  )
+  return deriveControlState({
+    container,
+    images: capture([...composeArgs, "config", "--images"]),
+    hashes: capture([...composeArgs, "config", "--hash", SERVICE]),
+    mounted,
+    digests: (mounted ?? []).map((file) => ({
+      running: fileDigestOf(
+        capture(["exec", SERVICE, "sha256sum", file.target]) ?? "",
+      ),
+      host: fileDigestOf(readHostFile(file.source)),
+    })),
+    identity: imageIdentity,
+  })
+}
+
+const noAnswers = {
+  container: null,
+  images: null,
+  hashes: null,
+  mounted: null,
+  digests: [],
+  identity: imageIdentity,
+}
+
+function readHostFile(path: string): string {
   try {
-    const record = JSON.parse(container) as {
-      State?: { Running?: unknown }
-      Image?: unknown
-      Config?: { Labels?: Record<string, string | undefined> }
-    }
-    state.running = record.State?.Running === true
-    state.containerHash = record.Config?.Labels?.[CONFIG_HASH_LABEL] ?? null
-    const images = capture([...composeArgs, "config", "--images"])
-    const ref = images
-      ?.split("\n")
-      .map((line) => line.trim())
-      .find(Boolean)
-    if (ref && typeof record.Image === "string") {
-      state.sameImage = sameImage(
-        imageIdentity(ref),
-        imageIdentity(record.Image),
-      )
-    }
-    const hashes = capture([...composeArgs, "config", "--hash", SERVICE])
-    if (hashes !== null) state.configHash = parseComposeHash(hashes, SERVICE)
+    return sha256(readFileSync(path))
   } catch {
-    // Unreadable is unknown, and unknown recreates.
+    return ""
   }
-  return state
 }
 
 async function main() {
@@ -226,6 +348,7 @@ async function main() {
     "up",
     "-d",
     ...(decision === "keep" ? ["--no-recreate"] : []),
+    ...(flags.force ? ["--force-recreate"] : []),
   ])
   if (upCode !== 0) process.exit(upCode)
 

@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { allSame, identityOf, sameImage } from "./image-identity"
+import {
+  allSame,
+  createdAfter,
+  epochMillis,
+  identityOf,
+  sameImage,
+  sha256,
+  upToDate,
+} from "./image-identity"
 
 const image = (id: string, layers: string[], env: string[] = ["A=1"]) => ({
   id,
@@ -62,5 +70,46 @@ describe("image identity", () => {
     expect(allSame([true, false])).toBe(false)
     expect(allSame([true, null])).toBe(false)
     expect(allSame([])).toBe(false)
+  })
+
+  test("a timestamp keeps its order past the milliseconds docker reports", () => {
+    const base = Date.parse("2026-12-19T02:05:50.123Z")
+    expect(epochMillis("2026-12-19T02:05:50.123456789Z")).toBe(base)
+    expect(epochMillis("2026-12-19T02:05:50.124Z")).toBe(base + 1)
+    expect(epochMillis("2026-12-19T03:05:50.123456789+01:00")).toBe(base)
+    expect(epochMillis("2026-12-19T02:05:50Z")).toBe(base - 123)
+    expect(epochMillis("yesterday")).toBeNull()
+    expect(epochMillis("")).toBeNull()
+  })
+
+  test("created after is unknown when either side is unknown", () => {
+    expect(createdAfter("2026-12-19T02:06:00Z", 1)).toBe(true)
+    expect(
+      createdAfter("2026-12-19T02:06:00Z", Date.parse("2026-12-19T02:06:00Z")),
+    ).toBe(false)
+    expect(createdAfter("2026-12-19T02:06:00Z", null)).toBeNull()
+    expect(createdAfter("nope", 1)).toBeNull()
+  })
+
+  test("up to date needs every image and the current control plane", () => {
+    expect(
+      upToDate({ images: [true, true], createdByCurrentControl: true }),
+    ).toBe(true)
+    expect(
+      upToDate({ images: [true, true], createdByCurrentControl: false }),
+    ).toBe(false)
+    expect(
+      upToDate({ images: [true, true], createdByCurrentControl: null }),
+    ).toBe(false)
+    expect(
+      upToDate({ images: [true, null], createdByCurrentControl: true }),
+    ).toBe(false)
+    expect(upToDate({ images: [], createdByCurrentControl: true })).toBe(false)
+  })
+
+  test("sha256 of a file's bytes", () => {
+    expect(sha256("")).toBe(
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    )
   })
 })

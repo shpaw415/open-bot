@@ -6,9 +6,10 @@
 **/node_modules
 **/dist
 **/.wrangler
-**/.frame-master
+apps/marketplace/.frame-master
+apps/marketplace/functions
+apps/doc/.frame-master/build
 **/.git
-.opencode
 data
 **/*.sqlite
 **/*.sqlite-journal

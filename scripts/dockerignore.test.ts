@@ -25,7 +25,7 @@ describe(".dockerignore", () => {
       "**/node_modules",
       "**/dist",
       "**/.wrangler",
-      "**/.frame-master",
+      "apps/marketplace/.frame-master",
       "**/.git",
       "**/*.sqlite",
       "**/*.sqlite-journal",
@@ -55,5 +55,16 @@ describe(".dockerignore", () => {
     ]) {
       expect(index(example)).toBeGreaterThan(index("**/.env*"))
     }
+  })
+
+  test("no tracked file is left out of the build context", () => {
+    // git reads the same pattern shapes. Anything it lists here is a file the
+    // repository ships that no image can copy any more.
+    const listed = Bun.spawnSync(
+      ["git", "ls-files", "-ci", "--exclude-from=.dockerignore"],
+      { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" },
+    )
+    if (listed.exitCode !== 0) return
+    expect(listed.stdout.toString().trim()).toBe("")
   })
 })

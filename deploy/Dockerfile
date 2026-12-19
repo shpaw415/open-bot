@@ -17,8 +17,9 @@ WORKDIR /app
 COPY package.json bun.lock* tsconfig.json biome.json ./
 # Workspace manifests alone first: `bun install` then caches on the lockfile
 # and the manifests, and a source edit no longer re-installs the monorepo.
-# A new workspace needs a line here; the frozen install after the sources
-# is the net that catches a missing one.
+# A new workspace needs a line here. Without one, the first install rewrites
+# the lockfile without it and the frozen install after the sources fails the
+# build, naming the lockfile: that is the net.
 COPY apps/control/package.json apps/control/package.json
 COPY apps/doc/package.json apps/doc/package.json
 COPY apps/marketplace/package.json apps/marketplace/package.json
