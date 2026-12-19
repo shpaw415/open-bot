@@ -386,7 +386,7 @@ export function SetupWizard({
                 <div className="ly-row" role="group" aria-label={t("Expérience", "Experience")}>
                   {guides.map(g =>
                     <button key={g} type="button" className="ly-choice" data-guide={g} disabled={inactive} aria-pressed={guide===g} onClick={()=>{pick({guide:g,variant});setIntro("language")}}>
-                      {{Laya: t("Intime","Intimate"), Ero: t("Professionnelle","Professional"), Yuri: t("Créative","Creative"), Donny: t("Drôle","Funny")}[g]}
+                      {{Laya: t("Chaleureuse","Warm"), Ero: t("Professionnelle","Professional"), Yuri: t("Créative","Creative"), Donny: t("Drôle","Funny")}[g]}
                     </button>)}
                 </div>
                   {resumable && resume && (

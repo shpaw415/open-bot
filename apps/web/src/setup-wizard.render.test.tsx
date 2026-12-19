@@ -107,7 +107,7 @@ async function walk(
 test("intro stays until playback ends or is skipped; a failed model check cannot save the default", async () => {
   await walk(async (click, host, calls) => {
     const scene = host.querySelector("canvas")
-    await click("Intime")
+    await click("Chaleureuse")
     await click("Français")
     await click("Laya")
     await click("Commencer")
