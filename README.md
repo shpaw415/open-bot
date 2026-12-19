@@ -361,9 +361,12 @@ bun run update
 ```
 
 The updater rebuilds the images, brings up the control plane and restarts
-idle desktops. It keeps the volumes and skips busy desktops by default.
-Restart skipped desktops once their work finishes to pick up the new image, or
-pass `bun run update -- --force` to restart busy desktops as well. Use
+idle desktops. It keeps the volumes and skips busy desktops by default. A
+control plane already running the built image and configuration is kept, and
+so is a desktop already running the built images, so a repeated update with
+nothing changed costs seconds. Restart skipped desktops once their work
+finishes to pick up the new image, or pass `bun run update -- --force` to
+recreate the control plane and restart busy desktops as well. Use
 `bun run update -- --pull-viking` to refresh OpenViking.
 
 ### Versioned updates

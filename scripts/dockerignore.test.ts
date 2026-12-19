@@ -1,0 +1,59 @@
+import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
+const patterns = readFileSync(join(import.meta.dir, "../.dockerignore"), "utf8")
+  .split("\n")
+  .map((line) => line.trim())
+  .filter((line) => line && !line.startsWith("#"))
+const index = (pattern: string) => patterns.indexOf(pattern)
+
+// The context root is the repository for all four images, and a pattern is
+// anchored there unless it starts with **/. Root-only `node_modules` and
+// `dist` let the host's apps/web/dist (hundreds of stale chunks) and nested
+// node_modules into the control image, with apps/marketplace/.env beside them.
+describe(".dockerignore", () => {
+  test("no pattern carries a literal $ (it is not an anchor there)", () => {
+    for (const pattern of patterns) {
+      expect(pattern).not.toContain("$")
+      expect(pattern.endsWith("/")).toBe(false)
+    }
+  })
+
+  test("dependencies, build output and local files are ignored at any depth", () => {
+    for (const pattern of [
+      "**/node_modules",
+      "**/dist",
+      "**/.wrangler",
+      "**/.frame-master",
+      "**/.git",
+      "**/*.sqlite",
+      "**/*.sqlite-journal",
+      "**/.env*",
+      "**/.dev.vars",
+      "config/ai.ts",
+      "deploy/.env",
+    ]) {
+      expect(index(pattern)).toBeGreaterThan(-1)
+    }
+  })
+
+  test("each exception follows the pattern it opens, and nothing after it", () => {
+    expect(index("!packages/plugin-server/dist")).toBeGreaterThan(
+      index("**/dist"),
+    )
+    expect(index("packages/plugin-server/dist/*")).toBeGreaterThan(
+      index("!packages/plugin-server/dist"),
+    )
+    expect(index("!packages/plugin-server/dist/index.d.ts")).toBeGreaterThan(
+      index("packages/plugin-server/dist/*"),
+    )
+    for (const example of [
+      "!**/.env.example",
+      "!**/.env.exemple",
+      "!**/.env.sample",
+    ]) {
+      expect(index(example)).toBeGreaterThan(index("**/.env*"))
+    }
+  })
+})

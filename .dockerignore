@@ -1,9 +1,32 @@
+# Host-only files never belong in an image. A pattern is anchored at the
+# context root unless it starts with **/, and this monorepo keeps dependencies
+# and build output at every depth (apps/*, packages/*), not only at the root:
+# nested node_modules and apps/web/dist were being copied into the control
+# image, and local env files with them.
+**/node_modules
+**/dist
+**/.wrangler
+**/.frame-master
+**/.git
+.opencode
+data
+**/*.sqlite
+**/*.sqlite-journal
+**/*.sqlite-wal
+**/*.sqlite-shm
 config/ai.ts
 config/ai.ts.bak.*
 deploy/.env
-node_modules
-data
-.git
-dist
-*.sqlite
-*.sqlite-journal
+**/.env*
+!**/.env.example
+!**/.env.exemple
+!**/.env.sample
+**/.dev.vars
+# Dev-server output of apps/web; the image build generates its own in dist/.
+apps/web/public/monaco
+apps/web/public/message-db
+apps/web/public/first-login
+# Tracked on purpose: the desktop image ships the plugin-server type declarations.
+!packages/plugin-server/dist
+packages/plugin-server/dist/*
+!packages/plugin-server/dist/index.d.ts

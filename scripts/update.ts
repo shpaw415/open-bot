@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { imageIdentity, sameImage } from "../apps/control/src/image-identity.ts"
 import {
   dashboardUrl,
   defaultPublishHost,
@@ -14,6 +15,9 @@ const root = join(import.meta.dir, "..")
 const envPath = join(root, "deploy/.env")
 const RECYCLE_TIMEOUT_MS = 2_400_000
 const HEALTH_WAIT_SECONDS = 90
+const SERVICE = "open-bot"
+const CONFIG_HASH_LABEL = "com.docker.compose.config-hash"
+const INSPECT_TIMEOUT_MS = 30_000
 
 export type UpdateFlags = {
   pullViking: boolean
@@ -70,6 +74,93 @@ function runInherit(command: string, args: string[], timeoutMs?: number) {
   })
 }
 
+export type ControlState = {
+  running: boolean
+  // null: an image could not be read.
+  sameImage: boolean | null
+  // What compose would give the service now, and what the running container
+  // was created with. null: unknown.
+  configHash: string | null
+  containerHash: string | null
+}
+
+export type RecreateDecision = "recreate" | "keep"
+
+// `docker compose up` recreates the control plane whenever the image ID
+// moved, and BuildKit gives a fully cached rebuild a new ID every time. The
+// container is kept only when a recreate would reproduce it exactly: same
+// image content, same compose configuration, and running. Anything unknown
+// recreates, as before.
+export function recreateDecision(
+  state: ControlState,
+  force: boolean,
+): RecreateDecision {
+  if (force) return "recreate"
+  if (!state.running || state.sameImage !== true) return "recreate"
+  if (!state.configHash || state.configHash !== state.containerHash)
+    return "recreate"
+  return "keep"
+}
+
+// `docker compose config --hash SERVICE` prints `<service> <hash>` per line.
+export function parseComposeHash(
+  stdout: string,
+  service: string,
+): string | null {
+  for (const line of stdout.split("\n")) {
+    const [name, hash] = line.trim().split(/\s+/)
+    if (name === service && hash && /^[0-9a-f]+$/.test(hash)) return hash
+  }
+  return null
+}
+
+function capture(args: string[]): string | null {
+  const result = Bun.spawnSync(["docker", ...args], {
+    cwd: root,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: INSPECT_TIMEOUT_MS,
+  })
+  if (result.exitCode !== 0) return null
+  return result.stdout.toString()
+}
+
+export function readControlState(composeArgs: string[]): ControlState {
+  const state: ControlState = {
+    running: false,
+    sameImage: null,
+    configHash: null,
+    containerHash: null,
+  }
+  const container = capture(["inspect", "--format", "{{json .}}", SERVICE])
+  if (container === null) return state
+  try {
+    const record = JSON.parse(container) as {
+      State?: { Running?: unknown }
+      Image?: unknown
+      Config?: { Labels?: Record<string, string | undefined> }
+    }
+    state.running = record.State?.Running === true
+    state.containerHash = record.Config?.Labels?.[CONFIG_HASH_LABEL] ?? null
+    const images = capture([...composeArgs, "config", "--images"])
+    const ref = images
+      ?.split("\n")
+      .map((line) => line.trim())
+      .find(Boolean)
+    if (ref && typeof record.Image === "string") {
+      state.sameImage = sameImage(
+        imageIdentity(ref),
+        imageIdentity(record.Image),
+      )
+    }
+    const hashes = capture([...composeArgs, "config", "--hash", SERVICE])
+    if (hashes !== null) state.configHash = parseComposeHash(hashes, SERVICE)
+  } catch {
+    // Unreadable is unknown, and unknown recreates.
+  }
+  return state
+}
+
 async function main() {
   if (existsSync("/.dockerenv") || process.env.OPEN_BOT_IN_DOCKER === "1") {
     console.error("run update on the host, not inside the open-bot container")
@@ -118,10 +209,24 @@ async function main() {
   if (existsSync(envPath)) {
     composeArgs.push("--env-file", "deploy/.env")
   }
-  composeArgs.push("-f", "deploy/compose.yml", "up", "--build", "-d")
+  composeArgs.push("-f", "deploy/compose.yml")
 
-  console.log("recreating control plane")
-  const upCode = await runInherit("docker", composeArgs)
+  console.log("building control plane")
+  const controlBuildCode = await runInherit("docker", [...composeArgs, "build"])
+  if (controlBuildCode !== 0) process.exit(controlBuildCode)
+
+  const decision = recreateDecision(readControlState(composeArgs), flags.force)
+  console.log(
+    decision === "keep"
+      ? "control plane already runs this image and configuration; keeping the container"
+      : "recreating control plane",
+  )
+  const upCode = await runInherit("docker", [
+    ...composeArgs,
+    "up",
+    "-d",
+    ...(decision === "keep" ? ["--no-recreate"] : []),
+  ])
   if (upCode !== 0) process.exit(upCode)
 
   const envSource = existsSync(envPath) ? readFileSync(envPath, "utf8") : ""

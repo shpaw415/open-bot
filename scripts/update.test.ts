@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { parseUpdateArgs, resolveHealthTarget } from "./update.ts"
+import {
+  parseComposeHash,
+  parseUpdateArgs,
+  recreateDecision,
+  resolveHealthTarget,
+} from "./update.ts"
 
 describe("cross-platform updater", () => {
   test("parses --pull-viking, --force, --dev, --help, and unknown flags", () => {
@@ -53,5 +58,59 @@ describe("cross-platform updater", () => {
     )
     expect(pkg.scripts.update).toBe("bun scripts/update.ts")
     expect(pkg.scripts["update:dev"]).toBe("bun scripts/update.ts --dev")
+  })
+})
+
+describe("control plane recreate decision", () => {
+  const fresh = {
+    running: true,
+    sameImage: true,
+    configHash: "abc123",
+    containerHash: "abc123",
+  }
+
+  test("keeps a running container that a recreate would reproduce exactly", () => {
+    expect(recreateDecision(fresh, false)).toBe("keep")
+  })
+
+  test("recreates when the image changed or cannot be read", () => {
+    expect(recreateDecision({ ...fresh, sameImage: false }, false)).toBe(
+      "recreate",
+    )
+    expect(recreateDecision({ ...fresh, sameImage: null }, false)).toBe(
+      "recreate",
+    )
+  })
+
+  test("recreates when the compose configuration changed or is unknown", () => {
+    expect(recreateDecision({ ...fresh, configHash: "other" }, false)).toBe(
+      "recreate",
+    )
+    expect(recreateDecision({ ...fresh, configHash: null }, false)).toBe(
+      "recreate",
+    )
+    expect(recreateDecision({ ...fresh, containerHash: null }, false)).toBe(
+      "recreate",
+    )
+  })
+
+  test("recreates a container that is not running", () => {
+    expect(recreateDecision({ ...fresh, running: false }, false)).toBe(
+      "recreate",
+    )
+  })
+
+  test("--force recreates regardless", () => {
+    expect(recreateDecision(fresh, true)).toBe("recreate")
+  })
+
+  test("reads the service hash from what compose prints", () => {
+    expect(parseComposeHash("open-bot f9ca7b\n", "open-bot")).toBe("f9ca7b")
+    expect(parseComposeHash("other abc\nopen-bot f9ca7b\n", "open-bot")).toBe(
+      "f9ca7b",
+    )
+    expect(parseComposeHash("", "open-bot")).toBeNull()
+    expect(parseComposeHash("open-bot\n", "open-bot")).toBeNull()
+    expect(parseComposeHash("other abc\n", "open-bot")).toBeNull()
   })
 })

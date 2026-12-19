@@ -15,6 +15,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 WORKDIR /app
 COPY package.json bun.lock* tsconfig.json biome.json ./
+# Workspace manifests alone first: `bun install` then caches on the lockfile
+# and the manifests, and a source edit no longer re-installs the monorepo.
+# A new workspace needs a line here; the frozen install after the sources
+# is the net that catches a missing one.
+COPY apps/control/package.json apps/control/package.json
+COPY apps/doc/package.json apps/doc/package.json
+COPY apps/marketplace/package.json apps/marketplace/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY apps/workers/review-worker/package.json apps/workers/review-worker/package.json
+COPY packages/ai/package.json packages/ai/package.json
+COPY packages/db/package.json packages/db/package.json
+COPY packages/nav-dom/package.json packages/nav-dom/package.json
+COPY packages/plugin-kit/package.json packages/plugin-kit/package.json
+COPY packages/plugin-server/package.json packages/plugin-server/package.json
+RUN --mount=type=cache,target=/root/.bun/install/cache bun install
 COPY apps ./apps
 COPY auditions/first-login ./auditions/first-login
 COPY auditions/interests/lines.json ./auditions/interests/lines.json
@@ -23,7 +38,7 @@ COPY packages ./packages
 COPY images ./images
 COPY scripts ./scripts
 COPY config ./config
-RUN bun install && bun run --cwd apps/web build
+RUN bun install --frozen-lockfile && bun run --cwd apps/web build
 
 ENV OPEN_BOT_IN_DOCKER=1
 ENV DATA_DIR=/data

@@ -83,6 +83,16 @@ RUN arch=$(dpkg --print-architecture) \
 RUN version="$(opencode --version)" && test -n "$version" \
     && npm install --prefix /opt/open-bot/plugin-deps --ignore-scripts --no-audit --no-fund --save-exact "@opencode-ai/plugin@$version"
 
+# Plugin-authoring toolchain: a pinned registry package that nothing in this
+# repository feeds, so it is installed with the other downloads instead of
+# behind the seed and script copies that change on most commits.
+RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.4.5 \
+    && ln -sf /opt/open-bot/ts/node_modules/.bin/tsc /usr/local/bin/tsc
+# OpenCode 1.x needs a working v1 factory. Newer Viking versions export a
+# no-op for it. The pinned plugin is installed here, with the other downloads;
+# the check further down verifies actual MCP registration before shipping.
+RUN npm install --ignore-scripts --no-audit --no-fund --prefix /opt/open-bot/viking-v1 @openviking/opencode-plugin@2026.12.2
+
 RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" \
     && cp /root/.bun/bin/bun /usr/local/bin/bun \
     && chmod 755 /usr/local/bin/bun \
@@ -122,6 +132,14 @@ RUN curl -fsSL -o /tmp/agy-install.sh https://antigravity.google/cli/install.sh 
         && /opt/antigravity/agy --version) \
     ; rm -rf /tmp/agy-install.sh /root/.gemini /root/.config/antigravity /root/.cache/antigravity \
     ; [ -x /opt/antigravity/agy ] || echo "antigravity install failed; cli-bridge will report it missing"
+
+# /usr/local is a persistent volume on the desktop: the entrypoint restores
+# this copy over it at boot, so the image carries a second copy of everything
+# installed there. Take it here, once, while the tree is stable and cached
+# with the downloads above. The steps below only add small CLI files to
+# /usr/local, and the last step syncs those into the copy (rsync, no rewrite),
+# so a seed or script edit no longer re-creates a 1.1 GB layer.
+RUN cp -a /usr/local /opt/image-usr-local
 
 COPY images/opencode/gpio-3d /opt/gpio-3d
 RUN python3 -m venv /opt/gpio-3d/venv \
@@ -167,8 +185,6 @@ RUN printf '{"name":"@open-bot/plugin-server","version":"1.1.0","type":"module",
     && printf '{"compilerOptions":{"jsx":"react-jsx","paths":{"@open-bot/plugin-server":["/opt/open-bot/node_modules/@open-bot/plugin-server"],"@open-bot/plugin-server/*":["/opt/open-bot/plugin-server-forbidden.ts"]}}}\n' \
       > /opt/open-bot/plugin-server-tsconfig.json \
     && : > /opt/open-bot/empty-bunfig.toml \
-    && npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.4.5 \
-    && ln -sf /opt/open-bot/ts/node_modules/.bin/tsc /usr/local/bin/tsc \
     && chmod -R a+rX /opt/open-bot/node_modules/@open-bot/plugin-server /opt/open-bot/ts /opt/open-bot/plugin-compat-test.js /opt/open-bot/plugin-server-forbidden.ts /opt/open-bot/plugin-server-tsconfig.json /opt/open-bot/empty-bunfig.toml
 ENV NODE_PATH=/opt/open-bot/node_modules
 RUN cd / \
@@ -182,9 +198,7 @@ RUN cd / \
 COPY scripts/ob-backup.sh /usr/local/bin/ob-backup
 COPY scripts/ob-reset.sh /usr/local/bin/ob-reset
 COPY images/opencode/apply-plugin-auth.sh /opt/open-bot/apply-plugin-auth.sh
-# OpenCode 1.x needs a working v1 factory. Newer Viking versions export a
-# no-op for it. Verify actual MCP registration before shipping the image.
-RUN npm install --ignore-scripts --no-audit --no-fund --prefix /opt/open-bot/viking-v1 @openviking/opencode-plugin@2026.12.2
+# viking-v1 factory check; the pinned plugin itself is installed above.
 COPY images/opencode/viking-v1.mjs /opt/open-bot/viking-v1/index.mjs
 RUN OPENVIKING_URL=http://127.0.0.1:1 OPENVIKING_API_KEY=fixture bun -e 'const {default:plugin}=await import("/opt/open-bot/viking-v1/index.mjs"); const hooks=await plugin({directory:"/tmp",client:{}}); const config={}; await hooks.config(config); const server=config.mcp?.openviking; if(!server?.command || !(server.timeout >= 270000) || !(Number(server.environment?.OPENVIKING_TIMEOUT_MS) >= 255000) || !hooks["chat.message"]) process.exit(1)'
 COPY images/opencode/entrypoint.sh /opt/open-bot/entrypoint.sh
@@ -260,7 +274,7 @@ RUN ln -s /usr/bin/ob-sandbox /usr/local/bin/ob-sandbox \
      && chmod 755 /usr/local/bin/ob-chrome /usr/local/bin/ob-record /opt/open-bot/record.ts /opt/open-bot/screen-heal.sh /opt/open-bot/screen-ensure.sh
 RUN LC_ALL=C apt-mark showmanual | LC_ALL=C sort > /opt/open-bot/apt-baseline \
      && chmod 755 /usr/local/bin/ob-ui /usr/local/bin/ob-vnc /usr/local/bin/ob-app /usr/local/bin/ob-process /usr/local/bin/ob-nav /usr/local/bin/ob-system1 /usr/local/bin/ob-cron /usr/local/bin/ob-persona /usr/local/bin/ob-project /usr/local/bin/ob-report /usr/local/bin/ob-thread /usr/local/bin/ob-media /usr/local/bin/ob-api-key /usr/local/bin/ob-config /usr/local/bin/ob-page /usr/local/bin/ob-plugin /usr/local/bin/ob-backup /usr/local/bin/ob-reset /usr/local/bin/ob-preview /usr/local/bin/ob-memory /usr/local/bin/ob-tab-sweep /usr/local/bin/ob-pages-logs /opt/open-bot/ob-pages-logs.ts /opt/open-bot/preview-server.ts /opt/open-bot/preview-spawn.ts /usr/local/bin/agy \
-    && cp -a /usr/local /opt/image-usr-local \
+     && rsync -aHAX --delete /usr/local/ /opt/image-usr-local/ \
     && printf 'Defaults:agent always_set_home\nagent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/open-bot-agent \
     && chmod 440 /etc/sudoers.d/open-bot-agent \
     && visudo -cf /etc/sudoers.d/open-bot-agent \

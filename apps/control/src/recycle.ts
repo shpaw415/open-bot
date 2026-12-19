@@ -9,8 +9,14 @@ import {
   startDesktop,
   stopDesktop,
 } from "./docker"
-import { dataDir, names } from "./env"
+import { computerImage, dataDir, names, opencodeImage } from "./env"
 import { stopFileWatch } from "./file-watch"
+import {
+  allSame,
+  containerImageIdentity,
+  imageIdentity,
+  sameImage,
+} from "./image-identity"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { reapplyPluginSetup } from "./plugins-apply"
 import { fetchSessionStatusMap } from "./session-state"
@@ -46,6 +52,19 @@ onDesktopReady((userId) => reapplyPluginSetup(db, userId))
 // sessions survive on the volume. For updates that must land now.
 const force = process.argv.includes("--force")
 
+// The restart exists to move a desktop onto a newly built image. A desktop
+// already running the built opencode and computer images is kept running:
+// BuildKit gives a fully cached rebuild a new image ID, so "new" is judged by
+// content (layers and configuration), and an unreadable answer restarts.
+// --force ignores this like it ignores a busy desktop.
+const builtOpencode = force ? null : imageIdentity(opencodeImage)
+const builtComputer = force ? null : imageIdentity(computerImage)
+const runsBuiltImages = (userId: string) =>
+  allSame([
+    sameImage(builtOpencode, containerImageIdentity(names(userId).opencode)),
+    sameImage(builtComputer, containerImageIdentity(names(userId).computer)),
+  ])
+
 function busyIds(status: unknown): string[] {
   if (!status || typeof status !== "object") return []
   return Object.entries(status as Record<string, { type?: string }>).flatMap(
@@ -56,11 +75,19 @@ function busyIds(status: unknown): string[] {
 let restarted = 0
 let failed = 0
 let skipped = 0
+let kept = 0
 const restartedIds: string[] = []
 for (const userId of db.desktopUserIds()) {
   const desktop = db.desktop(userId)
   if (!desktop) continue
   if (!(await isRunning(names(userId).opencode))) continue
+  if (runsBuiltImages(userId)) {
+    kept += 1
+    console.log(
+      `${names(userId).opencode} already runs the built images, kept running`,
+    )
+    continue
+  }
   try {
     const base = await endpoint(userId, "opencode", 4096)
     const status = await fetchSessionStatusMap(base, {
@@ -117,8 +144,10 @@ for (const userId of db.desktopUserIds()) {
   stopFileWatch(userId)
 }
 
-if (restarted === 0 && failed === 0 && skipped === 0)
+if (restarted === 0 && failed === 0 && skipped === 0 && kept === 0)
   console.log("no running desktops")
+if (kept > 0 && restarted === 0 && skipped === 0)
+  console.log("running desktops already use the built images")
 if (skipped > 0)
   console.log("busy desktops keep the old image until their next idle restart")
 
