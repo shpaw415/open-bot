@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase } from "@open-bot/db"
+import { parseCouncilReceipt } from "../../web/src/council-receipt"
 import { isInternalPrompt } from "./internal-prompt"
 import {
   ALLOCATION_SETTLE_MS,
@@ -443,6 +444,11 @@ describe("#377 bounded capacity wait queue and screen-free notifications", () =>
       "[screen] A screen slot freed up and is ready for this thread.",
     )
     expect(isInternalPrompt(queued[0]?.text ?? "")).toBe(true)
+    expect(parseCouncilReceipt(queued[0]?.text ?? "", "fr")).toEqual({
+      title: "Écran",
+      label: `Écran alloué · :${DISPLAY_MIN}`,
+      tone: "success",
+    })
 
     expect(cancelScreenWait(user.id, "ses-wait-2")).toBe(true)
     expect(screenWaitQueueFor(user.id)).toHaveLength(0)
@@ -465,5 +471,10 @@ describe("#377 bounded capacity wait queue and screen-free notifications", () =>
       "[screen] Bounded screen wait timed out without a free slot.",
     )
     expect(isInternalPrompt(queued[0]?.text ?? "")).toBe(true)
+    expect(parseCouncilReceipt(queued[0]?.text ?? "", "en")).toEqual({
+      title: "Screen",
+      label: "Wait timed out · no free screen",
+      tone: "warning",
+    })
   })
 })

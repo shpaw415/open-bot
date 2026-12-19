@@ -1005,6 +1005,32 @@ test("resolveScreenOutcome marks handoffs done once the user replies, but ignore
     }),
   ).toBe("later")
 
+  // The screen-capacity and secure-request notices are automatic too.
+  for (const text of [
+    "[screen] Bounded screen wait timed out without a free slot. Emitted at 2026-12-19T18:10:52.178Z. Retry with ob-thread screen ses_1 --ensure --wait 60 once another thread finishes.",
+    "[secret request] sr_3f2504e0-4f89-41d3-9a0c-0305e82c3301: accepted. Emitted at 2026-12-19T18:10:52.178Z. Continue the task. Acceptance does not confirm deployment completion.",
+  ]) {
+    const withNotice = transcriptBubbles(
+      [
+        handoffMsg,
+        {
+          info: { id: "msg_notice", role: "user", time: { created: 2000 } },
+          parts: [{ type: "text", text }],
+        } as ChatMessage,
+      ],
+      [],
+    )
+    expect(isHandoffResolvedByTranscript(withNotice, 0)).toBe(false)
+    expect(
+      resolveScreenOutcome({
+        bubbles: withNotice,
+        index: 0,
+        lastHandoff: 0,
+        stored: { stamp: "id:msg_h", kind: "later" },
+      }),
+    ).toBe("later")
+  }
+
   // SCREEN_DONE_PROMPT resolves to "done" even with no stored outcome (reload / new tab).
   const withDone = transcriptBubbles([handoffMsg, doneReply], [])
   expect(isHandoffResolvedByTranscript(withDone, 0)).toBe(true)

@@ -53,6 +53,47 @@ const TEAMMATE_UPDATE = new RegExp(
   `^\\[teammate update from \\S+\\] Emitted at ${ISO_STAMP}\\. [\\s\\S]+$`,
 )
 
+const SCREEN_HEADER = /^\[screen\] ([\s\S]+)$/
+
+const SCREEN_WAIT_TIMEOUT = new RegExp(
+  `^Bounded screen wait timed out without a free slot\\.(?: Emitted at ${ISO_STAMP}\\.)? Retry with ob-thread screen \\S+ --ensure --wait \\d+ once another thread finishes\\.$`,
+)
+
+const SCREEN_READY = new RegExp(
+  `^A screen slot freed up and is ready for this thread\\.(?: Emitted at ${ISO_STAMP}\\.)? Display :(\\d+) is now allocated to \\S+; continue browser work without switching screens\\.$`,
+)
+
+const SECRET_REQUEST = new RegExp(
+  `^\\[secret request\\] sr_[a-f0-9-]+: (accepted|refused|declined|expired|unknown)\\.(?: Emitted at ${ISO_STAMP}\\.)? `,
+)
+
+const SECRET_ACCEPTED =
+  "Continue the task. Acceptance does not confirm deployment completion."
+const SECRET_NOT_ACCEPTED = "Do not retry or ask for credentials in chat."
+
+function secretLabel(status: string, lang: "en" | "fr"): string {
+  if (lang === "en") {
+    return status === "accepted"
+      ? "Accepted"
+      : status === "refused"
+        ? "Refused"
+        : status === "declined"
+          ? "Declined"
+          : status === "expired"
+            ? "Expired"
+            : "Result unknown"
+  }
+  return status === "accepted"
+    ? "Acceptée"
+    : status === "refused"
+      ? "Refusée"
+      : status === "declined"
+        ? "Déclinée"
+        : status === "expired"
+          ? "Expirée"
+          : "Résultat inconnu"
+}
+
 const QUESTION_TITLE_MAX = 44
 
 function stripWakeBanners(text: string): {
@@ -319,6 +360,53 @@ export function parseCouncilReceipt(
 
     // 3. Standalone teammate deferred relaunch outcome.
     return parseDeferredRelaunch(rest, fallbackTeammate, lang, false)
+  }
+
+  const screen = SCREEN_HEADER.exec(body)
+  if (screen) {
+    const rest = (screen[1] ?? "").trimEnd()
+    const title = lang === "en" ? "Screen" : "Écran"
+    if (SCREEN_WAIT_TIMEOUT.test(rest)) {
+      return {
+        title,
+        label:
+          lang === "en"
+            ? "Wait timed out · no free screen"
+            : "Attente dépassée · aucun écran libre",
+        tone: "warning",
+      }
+    }
+    const ready = SCREEN_READY.exec(rest)
+    if (ready) {
+      return {
+        title,
+        label:
+          lang === "en"
+            ? `Screen ready · :${ready[1]}`
+            : `Écran alloué · :${ready[1]}`,
+        tone: "success",
+      }
+    }
+  }
+
+  const secret = SECRET_REQUEST.exec(body)
+  if (secret) {
+    const status = secret[1] ?? ""
+    const rest = body.slice(secret[0].length)
+    const instruction =
+      status === "accepted" ? SECRET_ACCEPTED : SECRET_NOT_ACCEPTED
+    if (rest === instruction || rest.startsWith(`${instruction} `)) {
+      return {
+        title: lang === "en" ? "Secure request" : "Demande sécurisée",
+        label: secretLabel(status, lang),
+        tone:
+          status === "accepted"
+            ? "success"
+            : status === "refused"
+              ? "danger"
+              : "warning",
+      }
+    }
   }
 
   return null

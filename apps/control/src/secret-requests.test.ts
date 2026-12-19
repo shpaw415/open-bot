@@ -1,4 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test"
+import { parseCouncilReceipt } from "../../web/src/council-receipt"
 import type { PluginSecretTarget } from "./secret-requests"
 import { executeSecret, SecretRequests } from "./secret-requests"
 
@@ -176,6 +177,11 @@ test("approval is atomic; exception text cannot reach a wake, response or listin
   expect(f.notices).toHaveLength(1)
   expect(f.notices[0]).toContain("unknown")
   expect(f.notices[0]).not.toContain(token)
+  expect(parseCouncilReceipt(f.notices[0] ?? "", "en")).toEqual({
+    title: "Secure request",
+    label: "Result unknown",
+    tone: "warning",
+  })
   for (const r of [
     ...results,
     await f.call(`?sessionId=${sessionId}`, f.agent),
@@ -208,6 +214,11 @@ test("approval requires owner, chat, origin and dashboard principal; decline bur
     409,
   )
   expect(f.count()).toBe(0)
+  expect(parseCouncilReceipt(f.notices[0] ?? "", "fr")).toEqual({
+    title: "Demande sécurisée",
+    label: "Déclinée",
+    tone: "warning",
+  })
   f.bucket.clear()
 })
 test("expiry wakes once and deleted chats leave no request", async () => {
@@ -215,6 +226,11 @@ test("expiry wakes once and deleted chats leave no request", async () => {
   const id = await f.create()
   await Bun.sleep(30)
   expect(f.notices[0]).toContain("expired")
+  expect(parseCouncilReceipt(f.notices[0] ?? "", "en")).toEqual({
+    title: "Secure request",
+    label: "Expired",
+    tone: "warning",
+  })
   expect(
     (await f.call(`${id}/submit`, f.dashboard, { sessionId, token })).status,
   ).toBe(409)
@@ -672,6 +688,11 @@ test("plugin.store saves into the plugin's own configuration and never dispatche
   })
   expect(f.notices[0]).toContain("accepted")
   expect(f.notices[0]).not.toContain(token)
+  expect(parseCouncilReceipt(f.notices[0] ?? "", "en")).toEqual({
+    title: "Secure request",
+    label: "Accepted",
+    tone: "success",
+  })
 
   // Secret-typed config setting path, plus the token never reaches execute.
   const configRes = await f.call("", f.agent, configRequest)
@@ -719,6 +740,11 @@ test("plugin.store refuses stale values, unavailable plugins and bad tokens", as
   })
   expect((await stale.json()).status).toBe("refused")
   expect(f.notices.at(-1)).toContain("moved")
+  expect(parseCouncilReceipt(f.notices.at(-1) ?? "", "en")).toEqual({
+    title: "Secure request",
+    label: "Refused",
+    tone: "danger",
+  })
   expect(row.state.vault["weather-key"]).toBeUndefined()
   f.pf.moved(false)
   // Plugin uninstalled between request and submit refuses without a write.

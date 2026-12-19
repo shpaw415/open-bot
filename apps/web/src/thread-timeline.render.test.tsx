@@ -531,3 +531,200 @@ describe("councilReceipt — automatic council and teammate wakes", () => {
     expect(withFileHtml).toContain("Edit queued message")
   })
 })
+
+describe("councilReceipt — screen and secure-request notices", () => {
+  const SCREEN_TIMEOUT =
+    "[screen] Bounded screen wait timed out without a free slot. Emitted at 2026-12-19T18:10:52.178Z. Retry with ob-thread screen ses_d75ac8c35ffedqyY845rd60TXu --ensure --wait 60 once another thread finishes."
+  const SCREEN_READY =
+    "[screen] A screen slot freed up and is ready for this thread. Emitted at 2026-12-19T18:11:30.001Z. Display :5 is now allocated to ses_d75ac8c35ffedqyY845rd60TXu; continue browser work without switching screens."
+  const secretWake = (status: string, note = "") =>
+    `[secret request] sr_3f2504e0-4f89-41d3-9a0c-0305e82c3301: ${status}. Emitted at 2026-12-19T18:10:52.178Z. ${
+      status === "accepted"
+        ? "Continue the task. Acceptance does not confirm deployment completion."
+        : "Do not retry or ask for credentials in chat."
+    }${note}`
+
+  test("the screen wait timeout is an orange pill in both languages", () => {
+    expect(parseCouncilReceipt(SCREEN_TIMEOUT, "fr")).toEqual({
+      title: "Écran",
+      label: "Attente dépassée · aucun écran libre",
+      tone: "warning",
+    })
+    expect(parseCouncilReceipt(SCREEN_TIMEOUT, "en")).toEqual({
+      title: "Screen",
+      label: "Wait timed out · no free screen",
+      tone: "warning",
+    })
+
+    const html = renderToStaticMarkup(councilReceipt(SCREEN_TIMEOUT, "fr"))
+    expect(html).toContain('role="note"')
+    expect(html).toContain('data-tone="warning"')
+    expect(html).toContain('data-warning="true"')
+    expect(html).toContain("M1 21h22L12 2 1 21z")
+    expect(html).toContain('title="Écran"')
+    expect(html).toContain("Attente dépassée · aucun écran libre")
+    expect(html).not.toContain("ses_d75ac8c35ffedqyY845rd60TXu")
+    expect(html).not.toContain("ob-thread screen")
+    expect(html).not.toContain("Emitted at")
+  })
+
+  test("a screen notice written before the stamp existed is still recognised", () => {
+    expect(
+      parseCouncilReceipt(
+        "[screen] Bounded screen wait timed out without a free slot. Retry with ob-thread screen ses_1 --ensure --wait 60 once another thread finishes.",
+        "en",
+      ),
+    ).toEqual({
+      title: "Screen",
+      label: "Wait timed out · no free screen",
+      tone: "warning",
+    })
+    expect(
+      parseCouncilReceipt(
+        "[screen] A screen slot freed up and is ready for this thread. Display :3 is now allocated to ses_1; continue browser work without switching screens.",
+        "en",
+      ),
+    ).toEqual({
+      title: "Screen",
+      label: "Screen ready · :3",
+      tone: "success",
+    })
+    expect(
+      parseCouncilReceipt(
+        "[secret request] sr_3f2504e0-4f89-41d3-9a0c-0305e82c3301: accepted. Continue the task. Acceptance does not confirm deployment completion.",
+        "en",
+      ),
+    ).toEqual({
+      title: "Secure request",
+      label: "Accepted",
+      tone: "success",
+    })
+  })
+
+  test("a freed screen slot is a green pill naming the display", () => {
+    expect(parseCouncilReceipt(SCREEN_READY, "fr")).toEqual({
+      title: "Écran",
+      label: "Écran alloué · :5",
+      tone: "success",
+    })
+    expect(parseCouncilReceipt(SCREEN_READY, "en")).toEqual({
+      title: "Screen",
+      label: "Screen ready · :5",
+      tone: "success",
+    })
+
+    const html = renderToStaticMarkup(councilReceipt(SCREEN_READY, "en"))
+    expect(html).toContain('data-tone="success"')
+    expect(html).not.toContain('data-warning="true"')
+    expect(html).toContain("M12 2C6.48 2 2 6.48")
+    expect(html).not.toContain("M1 21h22L12 2 1 21z")
+    expect(html).toContain("Screen ready · :5")
+    expect(html).not.toContain("ses_d75ac8c35ffedqyY845rd60TXu")
+  })
+
+  test("secure-request wakes: accepted is green, refused is red, the rest orange", () => {
+    expect(parseCouncilReceipt(secretWake("accepted"), "fr")).toEqual({
+      title: "Demande sécurisée",
+      label: "Acceptée",
+      tone: "success",
+    })
+    expect(parseCouncilReceipt(secretWake("accepted"), "en")).toEqual({
+      title: "Secure request",
+      label: "Accepted",
+      tone: "success",
+    })
+    expect(parseCouncilReceipt(secretWake("refused"), "en")).toEqual({
+      title: "Secure request",
+      label: "Refused",
+      tone: "danger",
+    })
+    expect(parseCouncilReceipt(secretWake("declined"), "fr")).toEqual({
+      title: "Demande sécurisée",
+      label: "Déclinée",
+      tone: "warning",
+    })
+    expect(parseCouncilReceipt(secretWake("expired"), "fr")).toEqual({
+      title: "Demande sécurisée",
+      label: "Expirée",
+      tone: "warning",
+    })
+    expect(parseCouncilReceipt(secretWake("unknown"), "en")).toEqual({
+      title: "Secure request",
+      label: "Result unknown",
+      tone: "warning",
+    })
+
+    // The note the control plane appends (a git grant, a plugin write) follows the instruction.
+    expect(
+      parseCouncilReceipt(
+        secretWake(
+          "accepted",
+          " Git push authorized for owner/repo (grant gt_1, lease until 2026-12-19T19:00:00.000Z). Run: ob-secret git push --grant gt_1",
+        ),
+        "en",
+      ),
+    ).toEqual({
+      title: "Secure request",
+      label: "Accepted",
+      tone: "success",
+    })
+
+    const refused = renderToStaticMarkup(
+      councilReceipt(secretWake("refused"), "en"),
+    )
+    expect(refused).toContain('data-tone="danger"')
+    expect(refused).toContain("h-2V7h2v6z")
+    expect(refused).toContain("Refused")
+    expect(refused).not.toContain("sr_3f2504e0")
+    expect(refused).not.toContain("Do not retry")
+  })
+
+  test("keeps a person's own words, a quoted notice and an unknown status readable", () => {
+    expect(parseCouncilReceipt("[screen] please retry the screen")).toBeNull()
+    expect(
+      parseCouncilReceipt(`${SCREEN_TIMEOUT}\n\nWhy did it time out?`),
+    ).toBeNull()
+    expect(parseCouncilReceipt(`I saw this: ${SCREEN_TIMEOUT}`)).toBeNull()
+    expect(
+      parseCouncilReceipt(
+        "[screen] This thread's screen was re-provisioned: The previous screen was evicted. Emitted at 2026-12-19T18:10:52.178Z. Ignore this browser reset unless the task needs Chrome. It reopened at about:blank with a new tab id and no session cookies; the persistent profile is kept.",
+      ),
+    ).toBeNull()
+    expect(
+      parseCouncilReceipt("[secret request] sr_3f2504e0: accepted"),
+    ).toBeNull()
+    expect(
+      parseCouncilReceipt(
+        "[secret request] sr_3f2504e0: accepted. Emitted at 2026-12-19T18:10:52.178Z. Can you ask again?",
+      ),
+    ).toBeNull()
+    expect(
+      parseCouncilReceipt(
+        "[secret request] sr_3f2504e0-4f89-41d3-9a0c-0305e82c3301: cancelled. Emitted at 2026-12-19T18:10:52.178Z. Do not retry or ask for credentials in chat.",
+      ),
+    ).toBeNull()
+    expect(
+      parseCouncilReceipt(`Pasted log:\n${secretWake("accepted")}`),
+    ).toBeNull()
+  })
+
+  test("QueueDock shows a queued screen notice as the pill, without the raw sentence", () => {
+    const html = renderToStaticMarkup(
+      <QueueDock
+        items={[item("q1", SCREEN_TIMEOUT)]}
+        busyId=""
+        onSendNow={noop}
+        onRemove={noop}
+        onSaveEdit={saveNoop}
+      />,
+    )
+    expect(html).toContain("ob-council-receipt")
+    expect(html).toContain('data-tone="warning"')
+    expect(html).toContain("Attente dépassée · aucun écran libre")
+    expect(html).not.toContain("ob-queue-text")
+    expect(html).not.toContain("ob-thread screen")
+    expect(html).not.toContain("ses_d75ac8c35ffedqyY845rd60TXu")
+    expect(html).not.toContain("Modifier le message en attente")
+    expect(html).toContain("Retirer de la file d’attente")
+  })
+})
