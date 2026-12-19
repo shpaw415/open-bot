@@ -634,6 +634,36 @@ test("#385 inspectReviewReport returns exact structural reasons and messageId", 
   if (!extraUser.ok) expect(extraUser.reason).toBe("extra_user_messages")
 })
 
+test("advisory formatting repairs preserve findings and cannot override release decisions", () => {
+  const recommendations = [
+    "low sync-check-in-plan: add verification",
+    "info no-secrets-found: checked files",
+    "info: no secrets in manifest",
+    "medium: keep me",
+  ]
+  const inspect = (extra: Record<string, unknown>) =>
+    inspectReviewReport(transcript("review", { ...report, recommendations, ...extra }), path, 512)
+  expect(inspect({})).toMatchObject({
+    ok: true,
+    verdict: "approve",
+    normalized: 3,
+    recommendations: [
+      "low: sync-check-in-plan: add verification",
+      "suggestion: info: no-secrets-found: checked files",
+      "suggestion: info: no secrets in manifest",
+      "medium: keep me",
+    ],
+  })
+  expect(inspect({ verdict: "changes-requested", blockers: ["high: data loss"] }))
+    .toMatchObject({ ok: true, verdict: "changes-requested", blockers: ["high: data loss"] })
+  for (const item of ["critical: unsafe", "high: issue", "info:", "low: ", "low prose", 3, null])
+    expect(inspect({ recommendations: [item] }).ok).toBe(false)
+  for (const extra of [
+    { blockers: ["high: loss"] }, { verdict: "changes-requested" },
+    { checked: ["ok", null] }, { unverified: [false] }, { recommendations: null },
+  ]) expect(inspect(extra).ok).toBe(false)
+})
+
 test("#378 buildSkillReviewBundle decodes long inline skills and paginates lines > 1600 chars losslessly", () => {
   const longLine = "A".repeat(VIEW_LINE_LIMIT + 900)
   const body = `# My Skill\n\nIntro line\n${longLine}\nFooter`
@@ -901,9 +931,11 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
     effort: null,
   })
   const prompts = new Map<string, string>()
+  const systems = new Map<string, string>()
   const rolesBySession = new Map<string, string>()
   let created = 0
   let directiveReadFile = false
+  let advisory = "unsupported: untrusted reviewer content"
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -922,6 +954,7 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
       if (req.method === "PATCH") return Response.json({})
       if (route.endsWith("/prompt_async")) {
         const body = await req.json()
+        systems.set(id, body.system)
         prompts.set(id, body.parts[0].text)
         return new Response(null, { status: 204 })
       }
@@ -957,7 +990,7 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
           { info: { role: "assistant", finish: "tool-calls" }, parts: reads },
           {
             info: { role: "assistant", finish: "stop", time: { completed: 123 } },
-            parts: [{ type: "text", text: JSON.stringify(report) }],
+            parts: [{ type: "text", text: JSON.stringify(isDirective ? { ...report, recommendations: [advisory] } : report) }],
           },
         ])
       }
@@ -1022,13 +1055,30 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
       shown.lastAttempt.diagnostics.find((d) => d.role === "Directive")?.reason,
     ).toBe("directive_not_read")
 
-    // Once Directive actually reads DIRECTIVE.md, finish approves unanimously.
+    const firstSystem = systems.get(directiveMember.sessionId)!
+    expect(firstSystem).toContain("medium:, low:, or suggestion:")
+    expect(firstSystem).toContain('"additionalProperties":false')
+    const resumed = (await pluginCouncil(db, user, { action: "resume", path })) as {
+      members: { sessionId: string }[]
+      resumedRoles: string[]
+    }
+    expect(resumed.resumedRoles).toEqual(["Directive"])
+    expect(systems.get(resumed.members[0]!.sessionId)).toContain("directive_not_read")
+    expect(systems.size).toBe(4)
     directiveReadFile = true
+    const retry = (await pluginCouncil(db, user, { action: "resume", path })) as typeof resumed
+    expect(retry.resumedRoles).toEqual(["Directive"])
+    const retrySystem = systems.get(retry.members[0]!.sessionId)!
+    expect(retrySystem).toContain("invalid_recommendations")
+    expect(retrySystem).not.toContain("untrusted reviewer content")
+    // The only remaining defect is a recognized advisory prefix. No new reviewer.
+    advisory = "info: no personal information found"
     const finished = (await pluginCouncil(db, user, {
       action: "finish",
       path,
     })) as { approvedAt?: number }
     expect(finished.approvedAt).toBeNumber()
+    expect(systems.size).toBe(5)
   } finally {
     for (const spy of spies) spy.mockRestore()
     upstream.stop(true)

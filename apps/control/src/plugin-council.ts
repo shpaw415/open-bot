@@ -72,6 +72,7 @@ export type ReviewDiagnostic = {
   blockerCount?: number
   blockers?: string[]
   recommendations?: string[]
+  normalized?: number
   messageId?: string
   reason?: string
   detail?: string
@@ -379,6 +380,37 @@ export function reviewPermissions(root: string, viewDir?: string): ScopeRule[] {
   ]
 }
 
+// Keep the revision-bound user brief byte-identical for in-flight councils.
+// The model has only read permission, so validate its final JSON locally rather
+// than granting a structured-output tool permission in a read-only transcript.
+const stringListSchema = { type: "array", items: { type: "string", pattern: "\\S" } }
+const reviewSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["verdict", "blockers", "recommendations", "checked", "unverified"],
+  properties: {
+    verdict: { enum: ["approve", "changes-requested"] },
+    blockers: stringListSchema,
+    recommendations: {
+      type: "array",
+      items: { type: "string", pattern: "^(medium|low|suggestion):\\s*\\S" },
+    },
+    checked: { ...stringListSchema, minItems: 1 },
+    unverified: stringListSchema,
+  },
+} as const
+
+function reviewerSystem(role: Role, previous?: ReviewDiagnostic) {
+  // Never feed reviewer-authored text, filenames or parser excerpts back as instructions.
+  const reason = previous?.status === "invalid_report" ? previous.reason : undefined
+  const feedback =
+    reason && /^[a-z_]{1,48}$/.test(reason)
+      ? ` Previous ${role} response failed validation (${reason}). ${reason === "directive_not_read" ? "Complete a read of DIRECTIVE.md." : "Check that field and the full JSON against this schema before returning."}`
+      : ""
+  return `You are an independent ${role} reviewer. Use only read. No actions, memory or delegation. <open-bot-persona-scope skills="" mcp=""/>
+Return one bare JSON object matching ${JSON.stringify(reviewSchema)}. Approve only with zero blockers. Use changes-requested with one or more concrete blockers. Every recommendation must begin with exactly medium:, low:, or suggestion: including the colon. Example: "low: spacing: styles.css, align margins". Put successful checks in checked, never in info: recommendations. Use [] when there are none.${feedback}`
+}
+
 function brief(
   source: PluginRevision,
   role: Role,
@@ -530,7 +562,7 @@ async function start(
             signal: AbortSignal.timeout(30000),
             body: JSON.stringify({
               model,
-              system: `You are an independent ${role} reviewer. Use only read. No actions, memory or delegation. <open-bot-persona-scope skills="" mcp=""/>`,
+              system: reviewerSystem(role),
               parts: [
                 { type: "text", text: brief(source, role, focus, viewDir) },
               ],
@@ -583,6 +615,7 @@ export type ReviewReportInspection =
       verdict: "approve" | "changes-requested"
       blockers: string[]
       recommendations: string[]
+      normalized?: number
       messageId?: string
     }
   | {
@@ -733,6 +766,26 @@ export function verifyReadOnlyTranscript(
   }
 }
 
+function nonBlank(value: unknown): value is string {
+  return typeof value === "string" && Boolean(value.trim())
+}
+
+const recommendationPattern = new RegExp(
+  reviewSchema.properties.recommendations.items.pattern,
+  "i",
+)
+function normalizeRecommendation(value: unknown): string | null {
+  if (!nonBlank(value)) return null
+  if (recommendationPattern.test(value)) return value
+  // "low stable-id: ..." and "info no-secrets: ..." appeared in legacy reports.
+  const fixed = value.replace(
+    /^(medium|low|suggestion|info)[ \t]+(?=[a-z0-9_-]+:\s*\S)/i,
+    "$1: ",
+  )
+  if (/^info:\s*\S/i.test(fixed)) return `suggestion: ${fixed}`
+  return recommendationPattern.test(fixed) ? fixed : null
+}
+
 export function inspectReviewReport(
   messages: unknown,
   root: string,
@@ -769,13 +822,7 @@ export function inspectReviewReport(
       ...(messageId ? { messageId } : {}),
     }
   }
-  const allowedKeys = [
-    "verdict",
-    "blockers",
-    "checked",
-    "unverified",
-    "recommendations",
-  ]
+  const allowedKeys = Object.keys(reviewSchema.properties)
   const unknownKeys = Object.keys(report).filter(
     (k) => !allowedKeys.includes(k),
   )
@@ -796,11 +843,11 @@ export function inspectReviewReport(
       detail: `verdict must be "approve" or "changes-requested", got ${JSON.stringify(report.verdict)}`,
       ...(messageId ? { messageId } : {}),
     }
-  if (!Array.isArray(report.blockers))
+  if (!Array.isArray(report.blockers) || !report.blockers.every(nonBlank))
     return {
       ok: false,
       reason: "invalid_blockers",
-      detail: "blockers must be an array",
+      detail: "blockers must be an array of non-empty strings",
       ...(messageId ? { messageId } : {}),
     }
   if (report.verdict === "approve" && report.blockers.length > 0)
@@ -817,29 +864,34 @@ export function inspectReviewReport(
       detail: `verdict "changes-requested" requires at least 1 blocker`,
       ...(messageId ? { messageId } : {}),
     }
-  if (report.recommendations !== undefined) {
-    if (!Array.isArray(report.recommendations))
+  // Older briefs omit recommendations. Only repair known advisory labels.
+  // Never infer a verdict, rewrite a blocker or accept an unknown severity.
+  const raw = report.recommendations === undefined ? [] : report.recommendations
+  if (!Array.isArray(raw))
+    return {
+      ok: false,
+      reason: "invalid_recommendations",
+      detail: "recommendations must be an array of strings",
+      ...(messageId ? { messageId } : {}),
+    }
+  const recommendations: string[] = []
+  let normalized = 0
+  for (const item of raw) {
+    const value = normalizeRecommendation(item)
+    if (!value)
       return {
         ok: false,
         reason: "invalid_recommendations",
-        detail: "recommendations must be an array of strings",
+        detail: `recommendation must start with medium:, low:, or suggestion: (item ${recommendations.length + 1})`,
         ...(messageId ? { messageId } : {}),
       }
-    const badRec = report.recommendations.find(
-      (v: unknown) =>
-        typeof v !== "string" || !/^(medium|low|suggestion):/i.test(v),
-    )
-    if (badRec !== undefined)
-      return {
-        ok: false,
-        reason: "invalid_recommendations",
-        detail: `recommendation must start with medium:, low:, or suggestion: (got ${JSON.stringify(String(badRec).slice(0, 80))})`,
-        ...(messageId ? { messageId } : {}),
-      }
+    if (value !== item) normalized++
+    recommendations.push(value)
   }
   if (
     !Array.isArray(report.checked) ||
-    !report.checked.some((v: unknown) => typeof v === "string" && v.trim())
+    !report.checked.length ||
+    !report.checked.every(nonBlank)
   )
     return {
       ok: false,
@@ -849,7 +901,7 @@ export function inspectReviewReport(
     }
   if (
     !Array.isArray(report.unverified) ||
-    !report.unverified.every((v: unknown) => typeof v === "string")
+    !report.unverified.every(nonBlank)
   )
     return {
       ok: false,
@@ -857,21 +909,16 @@ export function inspectReviewReport(
       detail: "unverified must be an array of strings",
       ...(messageId ? { messageId } : {}),
     }
-  const briefList = (items: unknown[]) =>
+  const briefList = (items: string[]) =>
     items
       .slice(0, 12)
-      .map((item) =>
-        redactSecrets(
-          typeof item === "string" ? item : JSON.stringify(item),
-        ).slice(0, 320),
-      )
+      .map((item) => redactSecrets(item).slice(0, 320))
   return {
     ok: true,
     verdict: report.verdict,
     blockers: briefList(report.blockers),
-    recommendations: briefList(
-      (report.recommendations as unknown[] | undefined) ?? [],
-    ),
+    recommendations: briefList(recommendations),
+    ...(normalized ? { normalized } : {}),
     ...(messageId ? { messageId } : {}),
   }
 }
@@ -991,7 +1038,10 @@ async function resumeMissingRoles(
           signal: AbortSignal.timeout(30000),
           body: JSON.stringify({
             model,
-            system: `You are an independent ${role} reviewer. Use only read. No actions, memory or delegation. <open-bot-persona-scope skills="" mcp=""/>`,
+            system: reviewerSystem(
+              role,
+              row.lastAttempt?.diagnostics.find((d) => d.role === role),
+            ),
             parts: [
               { type: "text", text: brief(source, role, row.focus, viewDir) },
             ],
@@ -1397,6 +1447,7 @@ async function finish(
       status: approved ? "approved" : "changes_requested",
       verdict: inspected.verdict,
       blockerCount: inspected.blockers.length,
+      ...(inspected.normalized ? { normalized: inspected.normalized } : {}),
       blockers: inspected.blockers,
       recommendations: inspected.recommendations,
       ...(inspected.messageId ? { messageId: inspected.messageId } : {}),
