@@ -1,3 +1,4 @@
+import { syncInference } from "./plugin-providers"
 import { createReadStream, readFileSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import { join, normalize, sep } from "node:path"
@@ -4166,6 +4167,7 @@ async function api(
       ? await inspectSharedVikingEmbedding(db)
       : await inspectDesktopVikingEmbedding(db, user.id)
     return json({
+      managed: !!resolved?.value.baseURL.includes("/llm/managed/"),
       baseURL: shown?.baseURL ?? "",
       hasKey: hasKey(shared, saved?.apiKey ?? "", resolved?.value.apiKey ?? ""),
       keySource: resolved?.keySource ?? null,
@@ -4980,7 +4982,7 @@ async function api(
     }
     db.clearSystem1(user.id)
     try {
-      await syncSystem1(user.id, null)
+      await syncSystem1(user.id, resolveSystem1(db, user.id)?.value ?? null)
     } catch (error) {
       const message = error instanceof Error ? error.message : ""
       if (!message.includes("missing system1 setup")) {
@@ -5431,7 +5433,17 @@ async function api(
       note,
     })
   }
-  if (url.pathname === "/api/managed-ai") return managedSettings(req, db, user)
+  if (url.pathname === "/api/managed-ai") {
+    const response = await managedSettings(req, db, user)
+    if (response.ok && req.method === "PUT") {
+      const targets = teamMode(db) === "team" ? db.listUsers().filter(u => !u.disabled) : [user]
+      for (const target of targets) {
+        if (db.desktop(target.id)) void syncInference(db, target.id, undefined, hub)
+          .catch(() => console.warn("Managed catalog refresh deferred until desktop startup"))
+      }
+    }
+    return response
+  }
   if (url.pathname === "/api/agent-cap" && req.method === "GET") {
     const desktop = db.desktop(user.id)
     return json({

@@ -615,6 +615,8 @@ export function startCompanion(
 
   const wsUrl = new URL("/api/companion/ws", window.location.href)
   wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:"
+  wsUrl.searchParams.set("billing", options.availability.billing)
+  wsUrl.searchParams.set("rate", String(options.availability.creditsPerMinute))
   wsUrl.searchParams.set("maxDurationSeconds", String(options.maxDurationSeconds))
   if (allowTools) wsUrl.searchParams.set("tools", "1")
   if (allowThread) wsUrl.searchParams.set("thread", "1")

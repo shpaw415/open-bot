@@ -440,6 +440,7 @@ export function SetupQuestions(props: Props) {
   async function checkMemory() {
     const [viking, vault] = await Promise.all([
       api<{
+        managed?: boolean
         indexEmbedding?: unknown
         embedModel?: string
         vlmModel?: string
@@ -447,6 +448,11 @@ export function SetupQuestions(props: Props) {
       }>("/api/viking"),
       api<{ entries: { slug: string; hasKey: boolean }[] }>("/api/keys"),
     ])
+    if (viking.managed) {
+      setSuggest(false)
+      setNotice(t("Open-bot AI fournit la mémoire avec BGE-M3 et Mistral.", "Open-bot AI supplies memory through BGE-M3 and Mistral."))
+      return
+    }
     const compatible =
       model?.providerID === "openai" &&
       viking.supportedVlmProviders.includes("openai") &&

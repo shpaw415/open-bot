@@ -150,10 +150,17 @@ async function deliver(path: string) {
 
 async function main() {
   const args = process.argv.slice(2)
+  let source = "", mask = ""
   let prompt = ""
   let out = ""
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--cutout") {
+    if (args[i] === "--image" || args[i] === "--mask") {
+      const flag = args[i]
+      const path = args[++i]
+      if (!path || path.startsWith("--")) fail("Expected PNG path after " + flag)
+      if (flag === "--mask") mask = path
+      else source = path
+    } else if (args[i] === "--cutout") {
       cutout = true
     } else if (args[i] === "-o" || args[i] === "--output") {
       out = args[++i] ?? ""
@@ -164,7 +171,18 @@ async function main() {
   if (prompt.trim() === "") {
     fail('usage: gen-image "prompt" [-o out.png] [--cutout]')
   }
-  const plugin = await generatePluginMedia("image", prompt)
+  if (mask && !source) fail("--mask requires --image")
+  async function loadPng(path: string) {
+    const file = Bun.file(path)
+    if (!file.size || file.size > 3 * 1024 * 1024) fail("Use a PNG up to 3 MiB")
+    const bytes = Buffer.from(await file.arrayBuffer())
+    if (bytes.length < 24 || bytes.toString("hex", 0, 8) !== "89504e470d0a1a0a" ||
+      bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > 1000000) fail("Use a PNG up to one megapixel")
+    return bytes.toString("base64")
+  }
+  const edit = source ? { image: await loadPng(source), mask: mask ? await loadPng(mask) : undefined } : undefined
+  const plugin = await generatePluginMedia("image", prompt, edit)
+  if (edit && !plugin) fail("Image editing requires Open-bot AI media")
   if (plugin) return saveImage(plugin.bytes, plugin.ext, out)
   const marker = await readJson<Marker>(`${configDir}/image.json`)
   if (!marker?.provider || !marker.model) {

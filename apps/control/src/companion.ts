@@ -389,6 +389,10 @@ export async function prepareCompanionSocket(
   const result = await offerLookup(db, user.id).catch((): ManagedVoiceResult => ({ ok: false, reason: "gateway_unreachable" }))
   if (!result.ok) return { ok: false, response: json({ error: result.reason }, 503) }
   const { offer } = result
+  const quoted = url.searchParams
+  if (quoted.get("billing") !== offer.billing ||
+      quoted.get("rate") !== String(offer.creditsPerMinute) || !quoted.has("maxDurationSeconds"))
+    return { ok: false, response: json({ error: "voice_quote_changed" }, 409) }
   const rawMax = url.searchParams.get("maxDurationSeconds")
   let maxDurationSeconds = offer.maxDurationSeconds
   if (rawMax !== null) {
@@ -396,12 +400,16 @@ export async function prepareCompanionSocket(
     if (!Number.isSafeInteger(parsed) || parsed < 1) {
       return { ok: false, response: json({ error: "invalid_duration" }, 400) }
     }
-    maxDurationSeconds = Math.min(offer.maxDurationSeconds, parsed)
+    if (parsed > offer.maxDurationSeconds) return { ok: false, response: json({ error: "voice_quote_changed" }, 409) }
+    maxDurationSeconds = parsed
   }
   // Least privilege: plugin-initiated calls are strictly isolated from dashboard
   // tools and user conversations (no prompt-injection exfiltration surface).
   // For host calls, reading the selected conversation works independently of
   // enabling general dashboard/agent tools.
+  const gateway = new URL(offer.gatewayUrl)
+  gateway.search = new URLSearchParams({ seconds: String(maxDurationSeconds),
+    rate: String(offer.creditsPerMinute), billing: offer.billing }).toString()
   const allowTools = !pluginId && url.searchParams.get("tools") === "1"
   const allowThread = !pluginId && url.searchParams.get("thread") === "1"
   const identity = companionIdentity(db, user)
@@ -410,7 +418,7 @@ export async function prepareCompanionSocket(
     data: {
       kind: "companion",
       userId: user.id,
-      gatewayUrl: offer.gatewayUrl,
+      gatewayUrl: gateway.href,
       apiKey: offer.key,
       voice: identity.voice,
       instructions: identity.instructions,

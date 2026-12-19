@@ -10,6 +10,10 @@ description: Generate images from text prompts with the gen-image CLI. It reads 
 `~/.config/open-bot/image-auth.json` (mode 600). One command works for every
 provider — never call provider APIs directly and never read the auth files.
 
+When Open-bot AI supplies images, edit a PNG with `gen-image "change the sky" --image scene.png -o edited.png`.
+For inpainting, add `--mask mask.png` with white over the area to replace.
+Use equally sized PNGs up to one megapixel and 3 MiB each. These operations send the images to the managed provider and spend credits.
+
 Personal plugin selection takes precedence over local configuration. Run the
 command even without a local marker. A plugin returns PNG, JPEG or WebP;
 omit `-o` for automatic extension detection. Don't retry failures elsewhere.

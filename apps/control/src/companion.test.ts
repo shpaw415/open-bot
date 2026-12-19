@@ -76,55 +76,23 @@ test("companionIdentity preserves all eight onboarding personalities, voices and
   }
 })
 
-test("managedVoiceOffer returns structured reasons for not_connected, credits, subscription and gateway origin", async () => {
+test("managed voice requires a real quote and rejects a changed rate before dialing", async () => {
   const { db, user } = setupFixture()
   expect(await managedVoiceOffer(db, user.id)).toEqual({ ok: false, reason: "not_connected" })
   db.setSetting(`managed_ai:${user.id}`, `obai_${"a".repeat(43)}`)
-
-  globalThis.fetch = (async () => Response.json({
-    plan: "pro",
-    credits: 100,
-    chat: [{ id: "auto", model: "auto" }],
-    voice: { available: true, billing: "subscription", creditsPerMinute: 0, maxDurationSeconds: 600 },
-  })) as unknown as typeof fetch
-  expect(await managedVoiceOffer(db, user.id)).toEqual({
-    ok: true,
-    offer: {
-      key: `obai_${"a".repeat(43)}`,
-      billing: "subscription",
-      creditsPerMinute: 0,
-      maxDurationSeconds: 600,
-      gatewayUrl: "wss://ai.m2-tech.cloud/v1/realtime",
-    },
-  })
-
-  globalThis.fetch = (async () => Response.json({
-    plan: "payg",
-    credits: 12,
-    chat: [{ id: "auto", model: "auto" }],
-    voice: { available: true, billing: "payg", creditsPerMinute: 5, maxDurationSeconds: 600 },
-  })) as unknown as typeof fetch
-  const payg = await managedVoiceOffer(db, user.id)
-  expect(payg.ok && payg.offer).toMatchObject({
-    billing: "payg",
-    creditsPerMinute: 5,
-    maxDurationSeconds: 120,
-  })
-
-  globalThis.fetch = (async () => Response.json({
-    plan: "payg",
-    credits: 2,
-    chat: [{ id: "auto", model: "auto" }],
-    voice: { available: true, billing: "payg", creditsPerMinute: 5, maxDurationSeconds: 600 },
-  })) as unknown as typeof fetch
-  expect(await managedVoiceOffer(db, user.id)).toEqual({ ok: false, reason: "insufficient_credits" })
-
-  globalThis.fetch = (async () => Response.json({
-    plan: "pro",
-    credits: 100,
-    chat: [{ id: "auto", model: "auto" }],
-    voice: { available: true, url: "wss://evil.example/v1/realtime" },
-  })) as unknown as typeof fetch
+  const quote = { available: true, billing: "payg", creditsPerMinute: 10, maxDurationSeconds: 120 }
+  globalThis.fetch = (async (input, init) => {
+    expect(String(input)).toBe("https://ai.m2-tech.cloud/v1/realtime/availability")
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer obai_" + "a".repeat(43))
+    return Response.json(quote)
+  }) as typeof fetch
+  const url = new URL("http://control/api/companion/ws?maxDurationSeconds=50&billing=payg&rate=10")
+  const result = await prepareCompanionSocket(url, db, user)
+  expect(result.ok && result.data.gatewayUrl).toBe("wss://ai.m2-tech.cloud/v1/realtime?seconds=50&rate=10&billing=payg")
+  quote.creditsPerMinute++
+  const stale = await prepareCompanionSocket(url, db, user)
+  expect(!stale.ok && stale.response.status).toBe(409)
+  quote.available = false
   expect(await managedVoiceOffer(db, user.id)).toEqual({ ok: false, reason: "voice_unavailable" })
 })
 
@@ -230,7 +198,7 @@ test("plugin calls are isolated from tools/threads; host read-only thread works 
 
   // 1. Plugin call attempting tools=1&thread=1 MUST get allowTools=false, allowThread=false.
   const pluginPrep = await prepareCompanionSocket(
-    new URL("http://control/api/companion/ws?maxDurationSeconds=90&tools=1&thread=1&pluginId=notes"),
+    new URL("http://control/api/companion/ws?billing=payg&rate=3&maxDurationSeconds=90&tools=1&thread=1&pluginId=notes"),
     db,
     user,
     offer,
@@ -316,7 +284,7 @@ test("plugin calls are isolated from tools/threads; host read-only thread works 
 
   // 2. Host call with thread=1 and tools=0 allows read-only thread tools with server canonical schemas.
   const readOnlyPrep = await prepareCompanionSocket(
-    new URL("http://control/api/companion/ws?tools=0&thread=1"),
+    new URL("http://control/api/companion/ws?billing=payg&rate=3&maxDurationSeconds=120&tools=0&thread=1"),
     db,
     user,
     offer,
@@ -517,13 +485,8 @@ test("real createServer HTTP routes enforce session auth, strict WS Origin, cont
     db.setSetting(`managed_ai:${user.id}`, `obai_${"b".repeat(43)}`)
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes("/v1/capabilities")) {
-        return Response.json({
-          plan: "pro",
-          credits: 100,
-          chat: [{ id: "auto", model: "auto" }],
-          voice: { available: true, billing: "subscription", creditsPerMinute: 0, maxDurationSeconds: 120 },
-        })
+      if (String(input).includes("/v1/realtime/availability")) {
+        return Response.json({ available: true, billing: "subscription", creditsPerMinute: 10, maxDurationSeconds: 120 })
       }
       return realFetch(input, init)
     }) as typeof fetch
@@ -533,7 +496,7 @@ test("real createServer HTTP routes enforce session auth, strict WS Origin, cont
       }
       const received: Record<string, unknown>[] = []
       const done = Promise.withResolvers<void>()
-      const ws = new Socket(`ws://127.0.0.1:${server.port}/api/companion/ws?tools=1&thread=1`, {
+      const ws = new Socket(`ws://127.0.0.1:${server.port}/api/companion/ws?tools=1&thread=1&rate=10&billing=subscription&maxDurationSeconds=120`, {
         headers: { cookie, origin: base },
       })
       ws.onopen = () => {

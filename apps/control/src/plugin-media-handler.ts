@@ -74,22 +74,26 @@ type Service = {
 }
 
 export async function handlePluginMedia(req: Request, db: Db, user: User, kind: Kind,
-  select: (db: Db, uid: string, kind: Kind) => Service | null | Promise<Service | null>,
+  select: (db: Db, uid: string, kind: Kind, edit: boolean) => Service | null | Promise<Service | null>,
 ): Promise<Response> {
   if (req.method !== "POST") return new Response(null, { status: 405 })
   if (user.disabled) return new Response(null, { status: 403 })
-  const body = req.body && await boundedJson(req.body, 65536).catch(() => null)
-  if (typeof body?.prompt !== "string" || !body.prompt.trim() || Object.keys(body).length !== 1) {
+  const body = req.body && await boundedJson(req.body, kind === "image" ? 9 * 1024 * 1024 : 65536).catch(() => null)
+  const edit = kind === "image" && typeof body?.image === "string"
+  const valid = edit ? Object.keys(body).every(k => ["image", "mask", "prompt"].includes(k)) &&
+    (body.mask === undefined || typeof body.mask === "string") : Object.keys(body ?? {}).length === 1
+  if (typeof body?.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 65500 || !valid) {
     return Response.json({ error: "invalid_media_prompt" }, { status: 400 })
   }
   try {
-    const service = await select(db, user.id, kind)
+    const service = await select(db, user.id, kind, edit)
+    if (edit && !service) return Response.json({ error: "image_edit_unavailable" }, { status: 409 })
     if (service === null) return new Response(null, {
       status: 204, headers: { "x-open-bot-media": "fallback", "cache-control": "no-store" },
     })
-    const signal = AbortSignal.any([req.signal, AbortSignal.timeout(180_000)])
+    const signal = AbortSignal.any([req.signal, AbortSignal.timeout(540_000)])
     signal.throwIfAborted()
-    const stream = await service.request({ model: service.model, prompt: body.prompt }, signal)
+    const stream = await service.request({ model: service.model, ...body }, signal)
     const result = await boundedJson(stream, 16_000_000)
     signal.throwIfAborted()
     const response = Array.isArray(result?.data) && media(kind, result.data[0]?.b64_json)

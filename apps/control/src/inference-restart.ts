@@ -14,16 +14,17 @@ type Catalog = Record<string, { models: object }>
 function matches(body: unknown, expected: Catalog) {
   const data = body as { connected?: unknown; all?: unknown }
   if (!Array.isArray(data?.connected) || !Array.isArray(data.all)) return false
+  const tracked = (id: string) => id.startsWith(pluginPrefix) || (id === "open-bot-ai" && Object.hasOwn(expected, id))
   const wanted = new Set(Object.keys(expected))
   for (const id of data.connected) {
-    if (typeof id !== "string" || (id.startsWith(pluginPrefix) && !wanted.delete(id))) return false
+    if (typeof id !== "string" || (tracked(id) && !wanted.delete(id))) return false
   }
   if (wanted.size) return false
   // Check `all` too: a removed provider may still be listed but disconnected.
   const remaining = new Set(Object.keys(expected))
   for (const row of data.all) {
     if (typeof row?.id !== "string") return false
-    if (!row.id.startsWith(pluginPrefix)) continue
+    if (!tracked(row.id)) continue
     if (!remaining.delete(row.id) || !row.models || typeof row.models !== "object" || Array.isArray(row.models)) return false
     const models = Object.keys(expected[row.id].models)
     if (models.length !== Object.keys(row.models).length || !models.every(m => Object.hasOwn(row.models, m))) return false
