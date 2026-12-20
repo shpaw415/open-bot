@@ -44,8 +44,10 @@ Usage:
    ob-plugin council history DIR      recent recorded blockers and recommendations
    ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
-   ob-plugin dev DIR [--port N]       preview the approved revision without hot reload
-   ob-plugin test DIR                 test the frozen, council-approved revision
+   ob-plugin dev DIR [--port N]       preview the approved revision (requires a UI or page server)
+   ob-plugin test DIR                 static build report on the frozen, council-approved revision
+                                      without running server.ts; no UI or page server returns
+                                      mode "none" with a skipped reason (exit 0)
    ob-plugin review ID [--version X]  poll the marketplace security review for one version
                                       (exit 0 passed or unreviewed, 3 in flight, 1 failed or rejected)
    ob-plugin guard status ID          show the plugin's maintenance guard cron
@@ -2330,7 +2332,7 @@ EOF
         tour_bad=0
         for tsrc in $(jq -r '(.dashboard.tours // [])[] | .source // empty' "$file" 2>/dev/null); do
           if [ ! -f "$dir/$tsrc" ] || ! jq -e 'type == "object" and (.steps | type == "array" and length > 0)' "$dir/$tsrc" >/dev/null 2>&1; then
-            echo "guided tour: FAILED — $tsrc is missing or invalid tour JSON (needs object with non-empty steps[]; validate with ob-tour validate)"
+            echo "guided tour: FAILED — $tsrc is missing or invalid tour JSON (needs object with non-empty steps[]; validate with: ob-tour validate \"$dir/$tsrc\" --plugin \"$dir\")"
             tour_bad=1
           fi
         done
@@ -2534,8 +2536,22 @@ EOF
     # metadata — versioned specs like lodash@4.17.21 and sha512- integrity
     # digests are not personal data) and test/spec/fixture files (fictitious
     # data is their point; the publish-time AI review still reads them).
+    # A space-separated RGB triplet looks like a SIN. Mask colour syntax
+    # and recheck the same pattern, keeping the original line if a second
+    # match survives (e.g. a phone number in a comment beside the colour).
+    privacy_re='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+|([0-9]{3}[-. ][0-9]{3}[-. ][0-9]{4})|([0-9]{3}[- ][0-9]{3}[- ][0-9]{3})'
+    # Only the channels are colour data. Comments and other arguments
+    # inside a call (including nested colours in color-mix) stay searchable.
+    channel='([01][0-9]{2}|2[0-4][0-9]|25[0-5])'
+    triplet="$channel $channel $channel"
+    space='(srgb|srgb-linear|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz|xyz-d50|xyz-d65)'
+    colour_call="(^|[^a-z0-9_-])((rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(|color\([[:blank:]]*$space[[:blank:]]+)[[:blank:]]*$triplet[[:blank:]]*[)/]"
+    # CSS custom properties, setProperty("--x", "...") and JS colour fields.
+    quote="[\"'\`]"
+    colour_key="(--[a-z0-9_-]+$quote?[[:blank:]]*[:,]|[a-z0-9_\$-]*(rgb|color)[a-z0-9_\$-]*$quote?[[:blank:]]*[:=])"
+    colour_value="$quote?$triplet($quote|[[:blank:]]*[,;})/!]|[[:blank:]]*$)"
     privacy_hits=$(grep -rInE \
-      '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+|([0-9]{3}[-. ][0-9]{3}[-. ][0-9]{4})|([0-9]{3}[- ][0-9]{3}[- ][0-9]{3})' \
+      "$privacy_re" \
       "$dir" \
       --exclude-dir=node_modules --exclude-dir=.git \
       --exclude-dir=fixtures --exclude-dir=__tests__ \
@@ -2545,6 +2561,8 @@ EOF
       --exclude='*.test.ts' --exclude='*.test.tsx' --exclude='*.spec.ts' \
       2>/dev/null \
       | grep -viE '@(example|sample|test|acme)\.|@(example|sample|test|acme)(\.|,| |$)|example\.(com|org|net|ca)|acme\.|jane\.doe|john\.doe|\.(test|invalid|example|localhost)([^A-Za-z]|$)|@[0-9]+(\.[0-9]+)+|"[^"]*integrity[^"]*": *"(sha512|sha1)-|(sha512|sha256)-[A-Za-z0-9+/=_-]{20,}' \
+      | sed -En -e h -e "s~$colour_call~ ~gI" \
+          -e "s~$colour_key[[:blank:]]*$colour_value~ ~gI" -e "/$privacy_re/{g;p;}" \
       | head -20 || true)
     if [ -n "$privacy_hits" ]; then
       echo "warning: possible personal information in plugin files — published source is public; use placeholders (example.com, Acme Corp, Alex) and personalize through settings/vault/runtime data instead (see the plugin-privacy skill):"

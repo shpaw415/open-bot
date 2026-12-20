@@ -54,6 +54,7 @@ import {
   parsePluginManifest,
   publicRouteAllowed,
 } from "../packages/plugin-kit/src/index"
+import { parseTour } from "../packages/plugin-kit/src/tours"
 import {
   type AuthMode,
   type DevPermissions,
@@ -385,7 +386,19 @@ type ApiBuild = {
   }
 }
 
-type AnyBuild = FullstackBuild | UiBuild | ApiBuild
+type NoneBuild = {
+  kind: "none"
+  manifest: PluginManifest
+  report: {
+    ok: true
+    mode: "none"
+    pluginId: string
+    skipped: string
+    revision: string
+  }
+}
+
+type AnyBuild = FullstackBuild | UiBuild | ApiBuild | NoneBuild
 
 function buildPlugin(
   { files, revision }: ReturnType<typeof snapshot>,
@@ -404,7 +417,17 @@ function buildPlugin(
   const ui = dashboard?.pages?.ui
   const entry = dashboard?.pages?.entry
   if (!ui && !entry)
-    throw new Error("Expected dashboard.pages.ui or dashboard.pages.entry")
+    return {
+      kind: "none",
+      manifest,
+      report: {
+        ok: true,
+        mode: "none",
+        pluginId,
+        skipped: "no dashboard.pages.ui or dashboard.pages.entry",
+        revision,
+      },
+    }
   const dbSpec = dashboard?.database
 
   // Validate DB schema eagerly (always safe in-memory, never executes plugin code).
@@ -521,6 +544,33 @@ function buildPlugin(
       revision,
     },
   }
+}
+
+// Match installation against the frozen sources, including the manifest's
+// reference id. A plugin can declare several tours, so name the file on error.
+function checkTours(manifest: PluginManifest, files: Map<string, Buffer>) {
+  const tabs = (manifest.dashboard?.tabs ?? [])
+    .filter((tab) => tab.kind === "app")
+    .map((tab) => tab.id)
+  return (manifest.dashboard?.tours ?? []).map((ref) => {
+    try {
+      const source = files.get(ref.source)
+      if (!source) throw new Error("file not found")
+      const tour = parseTour(
+        JSON.parse(source.toString()),
+        "plugins",
+        manifest.id,
+        tabs,
+      )
+      if (tour.id !== `plugin.${manifest.id}.${ref.id}`)
+        throw new Error(`expected tour id "${ref.id}"`)
+      return { id: ref.id, steps: tour.steps.length }
+    } catch (err) {
+      throw new Error(
+        `Tour ${ref.source}: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  })
 }
 
 const SELF_SCRIPT = resolve(process.argv[1] ?? import.meta.filename)
@@ -3073,8 +3123,13 @@ async function main() {
   const current = buildPlugin(initial, { noServer })
   if (command === "test") {
     if (current.kind === "ui") current.db?.close()
-    return current.report
+    const tours = checkTours(current.manifest, initial.files)
+    return tours.length ? { ...current.report, tours } : current.report
   }
+  if (current.kind === "none")
+    throw new Error(
+      `Nothing to preview: ${current.report.pluginId} declares neither dashboard.pages.ui nor dashboard.pages.entry`,
+    )
 
   if (current.kind === "fullstack") {
     return await runFullstackServer(root, current, { port, frozen })

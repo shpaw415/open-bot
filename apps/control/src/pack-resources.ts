@@ -5,7 +5,11 @@ import {
   type PluginDatabase,
   validatePluginDatabase,
 } from "@open-bot/plugin-kit"
-import { parseTour, type Tour } from "../../../packages/plugin-kit/src/tours"
+import {
+  parseStoredPackTour,
+  parseTour,
+  type Tour,
+} from "../../../packages/plugin-kit/src/tours"
 import {
   nextCronTime,
   nextRunMs,
@@ -443,7 +447,7 @@ export function syncPackControlResources(
         grants.set(g.projectId, g.role ?? "viewer")
     }
     for (const raw of p.resources.tours ?? []) {
-      const tour = parseTour(raw, "org")
+      const tour = parseStoredPackTour(raw)
       tours.push({ ...tour, id: `pack.${namespace(p.id)}.${raw.id}` })
     }
     for (const j of p.resources.cron ?? []) {

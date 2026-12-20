@@ -113,7 +113,14 @@ describe("plugin-creator seed skill", () => {
     expect(read("pages-theme.md")).toContain("Guided tour (enforced")
     expect(read("pages-theme.md")).toContain("dashboard.tours")
     expect(read("pages-theme.md")).toContain("openbot?.tours?.offer")
-    expect(read("testing.md")).toContain("ob-tour validate")
+    // #406: a plugin tour is checked with --plugin DIR; a bare validate is the personal check.
+    expect(read("testing.md")).toContain("ob-tour validate FILE --plugin DIR")
+    expect(read("testing.md")).not.toContain(
+      "**do not** run `ob-tour validate`",
+    )
+    expect(read("testing.md")).toContain("there is no `slug` field")
+    expect(read("testing.md")).toContain('mode: "none"')
+    expect(directive).toContain("there is no `slug` field")
     expect(read("testing.md")).toContain("Gate D — Guided tour")
     expect(review).toContain("Guided tour (enforced")
     // Directive reviewer role in review.md

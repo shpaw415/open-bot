@@ -749,7 +749,7 @@ test("#389 API-only page server (dashboard.mentions without ui) works in test an
       ],
       dashboard: {
         pages: { entry: "server.ts" },
-        mentions: [{ section: "docs", label: "Docs", path: "/mentions" }],
+        mentions: [{ section: "item-docs", label: "Docs", path: "/mentions" }],
       },
     }),
   )
@@ -785,7 +785,7 @@ test("#389 API-only page server (dashboard.mentions without ui) works in test an
     ok: true,
     mode: "api",
     entry: "server.ts",
-    mentions: [{ section: "docs", path: "/mentions" }],
+    mentions: [{ section: "item-docs", path: "/mentions" }],
   })
   expect(await Bun.file(ranApi).exists()).toBe(false)
 
@@ -801,9 +801,73 @@ test("#389 API-only page server (dashboard.mentions without ui) works in test an
   })
   expect(await (await fetch(report.probeUrl)).json()).toMatchObject({
     ok: true,
-    mentions: [{ section: "docs", ok: true, count: 1 }],
+    mentions: [{ section: "item-docs", ok: true, count: 1 }],
   })
   expect((await fetch(new URL("mentions", base), { headers: { origin: "null" } })).status).toBe(403)
+})
+
+test("#402 a plugin with no dashboard is reported by test and refused by dev", () => {
+  const dir = join(cwd, "no-dashboard")
+  mkdirSync(join(dir, "bin"), { recursive: true })
+  writeFileSync(
+    join(dir, "open-bot.plugin.json"),
+    JSON.stringify({
+      id: "no-dashboard",
+      name: "No Dashboard",
+      author: "test",
+      description: "A plugin that only ships a command",
+      repo: "example/no-dashboard",
+      category: "utilities",
+      version: "1.0.0",
+      tags: [],
+      files: [{ name: "hello", source: "bin/hello", exec: true }],
+    }),
+  )
+  writeFileSync(join(dir, "bin", "hello"), "#!/bin/sh\necho hello\n")
+  const run = Bun.spawnSync([process.execPath, cli, "test", dir])
+  expect(run.exitCode, run.stdout.toString()).toBe(0)
+  expect(JSON.parse(run.stdout.toString())).toEqual({
+    ok: true,
+    mode: "none",
+    revision: expect.any(String),
+    pluginId: "no-dashboard",
+    skipped: "no dashboard.pages.ui or dashboard.pages.entry",
+  })
+  const dev = Bun.spawnSync([process.execPath, cli, "dev", dir, "--frozen"])
+  expect(dev.exitCode).toBe(1)
+  expect(dev.stdout.toString() + dev.stderr.toString()).toContain(
+    "Nothing to preview: no-dashboard",
+  )
+})
+
+test("#406 test parses a declared plugin tour as the installer does", () => {
+  const dir = join(cwd, "stock-dashboard")
+  cpSync(join(import.meta.dir, "..", "examples", "stock-dashboard"), dir, {
+    recursive: true,
+  })
+  const check = () =>
+    Bun.spawnSync([process.execPath, cli, "test", dir, "--no-server"])
+  const run = check()
+  expect(run.exitCode, run.stdout.toString()).toBe(0)
+  expect(JSON.parse(run.stdout.toString()).tours).toMatchObject([
+    { id: "inventory" },
+  ])
+  const file = join(dir, "tour.json")
+  const tour = JSON.parse(readFileSync(file, "utf8"))
+  writeFileSync(file, JSON.stringify({ ...tour, id: "other" }))
+  const mismatch = check()
+  expect(mismatch.exitCode).toBe(1)
+  expect(JSON.parse(mismatch.stdout.toString()).error).toContain(
+    'expected tour id "inventory"',
+  )
+  tour.steps[0] = { ...tour.steps[0], page: "app:missing" }
+  writeFileSync(file, JSON.stringify(tour))
+  const broken = check()
+  expect(broken.exitCode).toBe(1)
+  expect(broken.stdout.toString()).toContain(
+    "Tour tour.json: Invalid tour step 1",
+  )
+  expect(broken.stdout.toString()).toContain("app:missing")
 })
 
 describe("#398 SSE idleTimeout and heartbeats", () => {
