@@ -981,11 +981,29 @@ function QuestionHistory({
 }: {
   onOpenThread?: (id: string) => void
 }) {
-  const { revision } = useQuestions()
+  const { revision, lang } = useQuestions()
   const [rows, setRows] = useState<SettledQuestion[] | null>(null)
   const [failed, setFailed] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [clearFailed, setClearFailed] = useState(false)
+  async function clearHistory() {
+    setClearing(true)
+    setClearFailed(false)
+    try {
+      await api("/api/questions/history", {
+        method: "POST",
+        body: JSON.stringify({ action: "clear" }),
+      })
+      setRows([])
+    } catch {
+      setClearFailed(true)
+    } finally {
+      setClearing(false)
+    }
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision reloads the settled requests after every inbox change
   useEffect(() => {
+    if (clearing) return
     let live = true
     api<{ items: SettledQuestion[] }>("/api/questions/history")
       .then((response) => {
@@ -999,11 +1017,23 @@ function QuestionHistory({
     return () => {
       live = false
     }
-  }, [revision])
+  }, [revision, clearing])
   if (!rows) return <p>{failed ? "Historique indisponible." : "Chargement…"}</p>
   if (!rows.length) return <p>Aucune demande traitée pour l’instant.</p>
   return (
     <>
+      <div style={{ textAlign: "right", padding: "8px var(--inset) 0" }}>
+        {clearFailed && (
+          <span role="alert">
+            {lang === "en"
+              ? "Couldn’t clear history."
+              : "Impossible de vider l’historique."}
+          </span>
+        )}
+        <Button size="small" disabled={clearing} onClick={clearHistory}>
+          {lang === "en" ? "Clear history" : "Vider l’historique"}
+        </Button>
+      </div>
       {rows.map((q) => {
         const en = q.spec.helpMode === "en"
         return (

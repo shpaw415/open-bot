@@ -85,6 +85,10 @@ function install(owed: unknown[], history?: unknown) {
     if (method !== "GET") {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null
       calls.push({ path, body })
+      if (path === "/api/questions/history" && method === "POST") {
+        history = { items: [] }
+        return Response.json({ ok: true })
+      }
       // What the answer route does: an answered request leaves the inbox.
       if (path.endsWith("/answer")) {
         const id = path.split("/").at(-2)
@@ -547,6 +551,15 @@ test("the request center gathers every request, answers from there, and keeps th
     expect(dialog().textContent).toContain("État inconnu")
     // A failed resume is not presented as an answer that went through.
     expect(dialog().textContent).not.toContain("Réponse : yes")
+    await act(async () => button(dialog(), "Vider l’historique").click())
+    expect(dialog().querySelectorAll("article")).toHaveLength(0)
+    await act(async () => button(dialog(), "À traiter").click())
+    await act(async () => button(dialog(), "Historique").click())
+    await flush()
+    expect(dialog().textContent).toContain("Aucune demande traitée")
+    expect(again.calls).toEqual([
+      { path: "/api/questions/history", body: { action: "clear" } },
+    ])
   } finally {
     await second.close()
     again.restore()
@@ -745,6 +758,8 @@ test("a reminder opens the conversation the request is answered in, and is its o
   ).toEqual({
     id: "n1",
     kind: "question",
+    channel: "reminder",
+    dedupeKey: "question-reminder:q",
     title: "L’agent attend toujours votre réponse : Which branch?",
     body: expect.stringContaining("À traiter"),
     sessionId: "ses_a",
