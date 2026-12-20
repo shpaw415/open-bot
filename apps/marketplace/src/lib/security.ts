@@ -1,32 +1,9 @@
 import { createHash } from "node:crypto"
 
-function deepEqualJson(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (typeof a !== typeof b || a === null || b === null) return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
-      return false
-    }
-    return a.every((item, idx) => deepEqualJson(item, b[idx]))
-  }
-  if (typeof a === "object" && typeof b === "object") {
-    const recA = a as Record<string, unknown>
-    const recB = b as Record<string, unknown>
-    const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined)
-    const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined)
-    if (keysA.length !== keysB.length) return false
-    return keysA.every(
-      (k) =>
-        Object.prototype.hasOwnProperty.call(recB, k) &&
-        deepEqualJson(recA[k], recB[k]),
-    )
-  }
-  return false
-}
 import {
+  archiveManifestVerdict,
   type PluginFile,
   type PluginManifest,
-  parsePluginManifest,
   REVIEW_MANIFEST_CHARS,
   REVIEW_PAYLOAD_FILE_CHARS,
   REVIEW_PAYLOAD_TOTAL_CHARS,
@@ -181,6 +158,10 @@ const MAX_PAYLOAD_TOTAL_CHARS = REVIEW_PAYLOAD_TOTAL_CHARS
 // The conventional repo-root configuration guide ships in every release
 // tarball and is reviewed as agent-facing instructions.
 const CONFIG_GUIDE_SOURCE = "CONFIG.md"
+// The manifest every release archive carries at its root. The control plane
+// checks it against the reviewed copy at install, so the review checks it
+// first, on every release.
+const MANIFEST_SOURCE = "open-bot.plugin.json"
 const README_SOURCE = "README.md"
 export const MAX_CONFIG_GUIDE_CHARS = 50_000
 // A files[] entry that declares `vendored` claims its bytes are an
@@ -958,7 +939,7 @@ async function fetchTagRawText(
   githubToken?: string,
 ): Promise<
   | { ok: true; text: string | null; bytes: Uint8Array | null }
-  | { ok: false; error: string }
+  | { ok: false; error: string; transient?: boolean }
 > {
   const encodedPath = filePath
     .split("/")
@@ -981,6 +962,10 @@ async function fetchTagRawText(
       await response.body?.cancel().catch(() => undefined)
       return {
         ok: false,
+        transient:
+          response.status === 408 ||
+          response.status === 429 ||
+          response.status >= 500,
         error: `could not read ${filePath} from ${repo} tag ${tag} (${response.status})`,
       }
     }
@@ -1024,6 +1009,7 @@ async function fetchTagRawText(
   } catch {
     return {
       ok: false,
+      transient: true,
       error: `could not fetch ${filePath} from ${repo} tag ${tag}`,
     }
   }
@@ -1241,7 +1227,10 @@ const MAX_KEPT_PAYLOAD_BYTES = 3 * MAX_PAYLOAD_FILE_CHARS
 // 500K-char total review window, so dropping further entries on the fly keeps
 // peak isolate memory bounded (~1.5 MiB) even for 128 x 740 KB tarballs.
 const MAX_KEPT_TOTAL_BYTES = 3 * MAX_PAYLOAD_TOTAL_CHARS
-const EXEMPT_RELEASE_TOTAL_PATHS = new Set([CONFIG_GUIDE_SOURCE])
+const EXEMPT_RELEASE_TOTAL_PATHS = new Set([
+  CONFIG_GUIDE_SOURCE,
+  MANIFEST_SOURCE,
+])
 const EXEMPT_DIFF_TOTAL_PATHS = new Set([CONFIG_GUIDE_SOURCE, "README.md"])
 // The most a release may unpack to: the bound the vendored reader holds an
 // npm tarball to. A review holds at most a 5 MiB staging buffer while this
@@ -1446,7 +1435,66 @@ function releaseWanted(
         : "digest",
     )
   if (!wanted.has(CONFIG_GUIDE_SOURCE)) wanted.set(CONFIG_GUIDE_SOURCE, "bytes")
+  // Read as the tag keeps it, to compare with the manifest that was reviewed.
+  wanted.set(MANIFEST_SOURCE, "bytes")
   return wanted
+}
+
+// Compare the tag to the submitted manifest with the installer's validator.
+export function tagManifestRefusal(
+  text: string,
+  manifest: PluginManifest,
+  where: string,
+): string | null {
+  if (text.length > MAX_MANIFEST_CHARS) {
+    return `${MANIFEST_SOURCE} exceeds the ${MAX_MANIFEST_CHARS}-character review cap`
+  }
+  const verdict = archiveManifestVerdict(text, manifest)
+  if (verdict.ok) return null
+  // Review errors reach the publisher. Keep commands, credentials and
+  // parser excerpts out of the response, even when both values are strings.
+  const path = verdict.path ?? verdict.issues[0]?.path ?? "manifest"
+  const field = /^[A-Za-z0-9_$.[\]-]{1,120}$/.test(path) ? path : "[field]"
+  if (verdict.reason === "content_differs") {
+    return `${MANIFEST_SOURCE} on ${where} does not match the submitted manifest at \`${field}\` — commit the manifest you submit to the tag, or publish the tag's content`
+  }
+  const side =
+    verdict.reason === "archive_invalid"
+      ? `${MANIFEST_SOURCE} on ${where}`
+      : "The submitted manifest"
+  return `${side} is not a valid manifest at \`${field}\``
+}
+
+// A GitHub release asset or a manifest-only review without a readable
+// tarball still needs the git tag's copy. Cap the raw read before decoding.
+async function rawTagRefusal(
+  repo: string,
+  tag: string,
+  manifest: PluginManifest,
+  githubToken?: string,
+): Promise<string | null> {
+  const read = await fetchTagRawText(
+    repo,
+    tag,
+    MANIFEST_SOURCE,
+    MAX_MANIFEST_CHARS * 4,
+    githubToken,
+  )
+  if (!read.ok) {
+    if (read.transient) {
+      throw new ReviewTransientError({
+        pass: "security",
+        stage: "call",
+        reason: "tag",
+        finishReason: null,
+        contentChars: 0,
+      })
+    }
+    return read.error
+  }
+  const where = `${repo} tag ${tag}`
+  if (read.text === null) return `${MANIFEST_SOURCE} not found on ${where}`
+  return tagManifestRefusal(read.text, manifest, where)
 }
 
 // The declared payload files' decoded text (paths relative to the tarball
@@ -1776,6 +1824,7 @@ export type TransientReason =
   | "unparseable"
   // The npm registry could not vouch for a declared vendored file.
   | "registry"
+  | "tag"
 
 // Structured detail of one transient failure. On the final delivery attempt
 // it is what security_error holds (compact JSON from transientDetailText), so
@@ -1797,6 +1846,7 @@ const REASON_TEXT: Record<TransientReason, string> = {
   empty: "the model returned no content",
   exhausted: "the model exhausted its token budget before a verdict",
   unparseable: "the model reply carried no verdict",
+  tag: "the release tag could not be fetched from GitHub",
   registry:
     "the npm registry could not be reached to verify a declared vendored file",
 }
@@ -1827,6 +1877,7 @@ const REASONS: readonly TransientReason[] = [
   "exhausted",
   "unparseable",
   "registry",
+  "tag",
 ]
 
 // Reads back what transientDetailText wrote. Null for anything else, i.e. the
@@ -2762,6 +2813,27 @@ export async function reviewPublish(
       await tarball.openStream(),
       releaseWanted(manifest, candidates),
     )
+    // Read the same bytes that R2 will serve, before starting a vendor
+    // review. Refused archives get their payload diagnostics below.
+    if (!payloads.refused) {
+      const tagManifest = payloads.bytes.get(MANIFEST_SOURCE)
+      const where = `${repo} tag ${tag}`
+      if (tagManifest === undefined) {
+        return {
+          status: "error",
+          ...base,
+          error: payloads.oversize.has(MANIFEST_SOURCE)
+            ? `${MANIFEST_SOURCE} exceeds the ${MAX_MANIFEST_CHARS}-character review cap`
+            : `${MANIFEST_SOURCE} not found in the release tarball of ${where}`,
+        }
+      }
+      const refusal = tagManifestRefusal(
+        new TextDecoder().decode(tagManifest),
+        manifest,
+        where,
+      )
+      if (refusal) return { status: "error", ...base, error: refusal }
+    }
     const proof = await verifyVendoredPayloads(
       manifest,
       payloads,
@@ -2885,6 +2957,8 @@ export async function reviewPublish(
           error: `${CONFIG_GUIDE_SOURCE} is not readable in the release tarball (${payloads.refused}) — the security review cannot verify it`,
         }
       }
+      const refusal = await rawTagRefusal(repo, tag, manifest, env.GITHUB_TOKEN)
+      if (refusal) return { status: "error", ...base, error: refusal }
     }
     if (totalChars > MAX_PAYLOAD_TOTAL_CHARS) {
       unreviewedReasons.push(
@@ -3108,42 +3182,8 @@ export async function reviewPublish(
     // deterministic static pre-scan + AI review on manifest/setup/cron/agentsMd/
     // CONFIG.md, and publish as `unreviewed` pinned by GitHub's immutable
     // SHA-256 digest (0 bytes stored in R2).
-    const tagManifestRead = await fetchTagRawText(
-      repo,
-      tag,
-      "open-bot.plugin.json",
-      MAX_MANIFEST_CHARS * 4,
-      env.GITHUB_TOKEN,
-    )
-    if (!tagManifestRead.ok || !tagManifestRead.text) {
-      return {
-        status: "error",
-        ...base,
-        error: tagManifestRead.ok
-          ? `open-bot.plugin.json not found on ${repo} tag ${tag}`
-          : tagManifestRead.error,
-      }
-    }
-    if (tagManifestRead.text.length > MAX_MANIFEST_CHARS) {
-      return {
-        status: "error",
-        ...base,
-        error: `open-bot.plugin.json exceeds the ${MAX_MANIFEST_CHARS}-character review cap`,
-      }
-    }
-    const parsedTagManifest = parsePluginManifest(tagManifestRead.text)
-    const canonicalSubmitted = parsePluginManifest(JSON.stringify(manifest))
-    if (
-      !parsedTagManifest.ok ||
-      !canonicalSubmitted.ok ||
-      !deepEqualJson(parsedTagManifest.manifest, canonicalSubmitted.manifest)
-    ) {
-      return {
-        status: "error",
-        ...base,
-        error: `open-bot.plugin.json on ${repo} tag ${tag} does not match the submitted manifest`,
-      }
-    }
+    const refusal = await rawTagRefusal(repo, tag, manifest, env.GITHUB_TOKEN)
+    if (refusal) return { status: "error", ...base, error: refusal }
     const guideRead = await fetchTagRawText(
       repo,
       tag,
@@ -3213,6 +3253,8 @@ export async function reviewPublish(
       error: "release tarball could not be fetched for payload review",
     }
   } else {
+    const refusal = await rawTagRefusal(repo, tag, manifest, env.GITHUB_TOKEN)
+    if (refusal) return { status: "error", ...base, error: refusal }
     // No payload is declared: run static manifest/readme scan before sampling
     // repository scripts, and compute surfaceChanged if a prior approval exists.
     const prev = env.previousReview

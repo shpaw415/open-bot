@@ -1,11 +1,15 @@
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import {
+  isPlaceholderAuthor,
+  PLACEHOLDER_AUTHOR,
+  type PluginManifest,
+} from "@open-bot/plugin-kit"
 
-export const DEFAULT_AGENT_AUTHOR = "open-bot agent"
+// The placeholder and its test live in plugin-kit, where the control plane's
+// archive check reads them too; this is the one place the marketplace takes
+// them from, under the names its callers already import.
+export const DEFAULT_AGENT_AUTHOR = PLACEHOLDER_AUTHOR
+export { isPlaceholderAuthor }
 const MAX_AUTHOR_LENGTH = 64
-
-export function isPlaceholderAuthor(author: string): boolean {
-  return author.trim().toLowerCase() === DEFAULT_AGENT_AUTHOR
-}
 
 export function normalizeAuthorName(value: unknown): string | null {
   if (typeof value !== "string") return null
@@ -37,14 +41,22 @@ export async function getUserDisplayName(
   return normalizeAuthorName(row?.name)
 }
 
+// Resolve display metadata separately so version rows keep the reviewed JSON.
+export async function resolveListingAuthor(
+  db: D1Database,
+  manifest: PluginManifest,
+  userId: string | null,
+): Promise<string> {
+  if (!isPlaceholderAuthor(manifest.author)) return manifest.author
+  const accountName = userId ? await getUserDisplayName(db, userId) : null
+  return accountName ?? repoOwner(manifest.repo) ?? manifest.author
+}
+
 export async function resolvePublishAuthor(
   db: D1Database,
   manifest: PluginManifest,
   userId: string | null,
 ): Promise<PluginManifest> {
-  if (!isPlaceholderAuthor(manifest.author)) return manifest
-  const accountName = userId ? await getUserDisplayName(db, userId) : null
-  const resolved = accountName ?? repoOwner(manifest.repo)
-  if (!resolved) return manifest
-  return { ...manifest, author: resolved }
+  const author = await resolveListingAuthor(db, manifest, userId)
+  return author === manifest.author ? manifest : { ...manifest, author }
 }

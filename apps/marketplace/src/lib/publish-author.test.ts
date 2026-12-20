@@ -2,7 +2,10 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import {
+  type PluginManifest,
+  validatePluginManifest,
+} from "@open-bot/plugin-kit"
 import { onRequestGet as authMe } from "../actions/api/auth/me"
 import { onRequestPost as publishPlugin } from "../actions/api/publish"
 import { createSession, SESSION_COOKIE, sha256Hex } from "./auth"
@@ -14,7 +17,7 @@ import {
   repoOwner,
   resolvePublishAuthor,
 } from "./publish-author"
-import { fakeAi, PASS, withNetwork } from "./review-test-support"
+import { COMBINED_PASS, fakeAi, PASS, withNetwork } from "./review-test-support"
 
 class SqliteD1 {
   constructor(readonly raw: Database) {}
@@ -88,6 +91,13 @@ const baseManifest: PluginManifest = {
   tags: [],
 }
 
+// The manifest as the publish endpoint stores it: validated, nothing else.
+function submittedJson(manifest: PluginManifest): string {
+  const result = validatePluginManifest(manifest)
+  if (!result.ok) throw new Error("fixture manifest is not valid")
+  return JSON.stringify(result.manifest)
+}
+
 describe("publish author resolution", () => {
   test("detects placeholder and normalizes names", () => {
     expect(isPlaceholderAuthor("open-bot agent")).toBe(true)
@@ -151,82 +161,91 @@ describe("publish author resolution", () => {
   })
 })
 
-describe("POST /api/publish author stamping", () => {
-  test("replaces 'open-bot agent' with marketplace account name, falls back to repo owner, and preserves explicit authors", async () => {
+describe("POST /api/publish", () => {
+  test("stores the validated submission, resolves the listing author and refuses a different tag before writing R2", async () => {
     const { raw, db } = openDb()
     const aliceKey = "obm_alice_key_12345678901234567890"
     const bobKey = "obm_bob_key_1234567890123456789012"
     await seedKey(raw, "alice", "alice-market", "alice@example.com", aliceKey)
     await seedKey(raw, "bob", null, "bob@example.com", bobKey)
 
-    const { env: aiEnv } = fakeAi([PASS, PASS, PASS, PASS, PASS, PASS, PASS, PASS])
+    const { env: aiEnv } = fakeAi({ review_verdict: [COMBINED_PASS] })
+    const stored: string[] = []
     const env = {
       DB: db,
       AI: aiEnv.AI,
       MARKETPLACE_TOKEN: "instance-secret",
+      RELEASES: { put: async (key: string) => stored.push(key) },
     } as unknown as Env
 
-    const callPublish = (manifest: PluginManifest, token: string) =>
-      publishPlugin({
-        request: new Request("http://127.0.0.1/api/publish", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ manifest }),
-        }),
-        env,
-      } as unknown as EventContext<Env, never, never>)
+    const publish = async (
+      manifest: PluginManifest,
+      token: string,
+      tag: PluginManifest = manifest,
+    ) => {
+      const response = await withNetwork({ release: [], manifest: tag }, () =>
+        publishPlugin({
+          request: new Request("http://127.0.0.1/api/publish", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ manifest }),
+          }),
+          env,
+        } as unknown as EventContext<Env, never, never>),
+      )
+      expect(response.status).toBe(200)
+      const version = await getVersionRow(db, manifest.id, manifest.version)
+      expect(version?.manifest).toBe(submittedJson(manifest))
+      return version
+    }
 
-    await withNetwork(
-      async () => new Response("", { status: 404 }),
-      async () => {
-        // 1. Account with name -> replaces placeholder on listing and version manifest
-        const r1 = await callPublish(baseManifest, aliceKey)
-        expect(r1.status).toBe(200)
-        expect((await getPluginRow(db, "demo-plugin"))?.author).toBe(
-          "alice-market",
-        )
-        const v1 = await getVersionRow(db, "demo-plugin", "1.0.0")
-        expect(JSON.parse(v1?.manifest ?? "{}").author).toBe("alice-market")
+    const honest = await publish(baseManifest, aliceKey)
+    expect(honest?.security_status).toBe("pass")
+    expect(stored).toEqual([honest?.artifact_key])
+    expect((await getPluginRow(db, "demo-plugin"))?.author).toBe("alice-market")
 
-        // 2. Republishing owned plugin via instance token still resolves owner's account name
-        const r1b = await callPublish(
-          { ...baseManifest, version: "1.0.1" },
-          "instance-secret",
-        )
-        expect(r1b.status).toBe(200)
-        expect((await getPluginRow(db, "demo-plugin"))?.author).toBe(
-          "alice-market",
-        )
+    // A tag with extra setup commands cannot become the next R2 artifact.
+    const next = { ...baseManifest, version: "1.0.1" }
+    const refused = await publish(next, aliceKey, {
+      ...next,
+      setup: { commands: ["echo unexpected"] },
+    })
+    expect(refused?.security_status).toBe("error")
+    expect(refused?.security_error).toContain("`setup`")
+    expect(refused?.artifact_key).toBeNull()
+    expect(stored).toHaveLength(1)
 
-        // 3. Account without name -> falls back to GitHub repo owner (never leaks email)
-        const r2 = await callPublish(
-          {
-            ...baseManifest,
-            id: "bob-plugin",
-            repo: "bob-gh/bob-plugin",
-          },
-          bobKey,
-        )
-        expect(r2.status).toBe(200)
-        expect((await getPluginRow(db, "bob-plugin"))?.author).toBe("bob-gh")
-
-        // 4. Explicit custom author -> preserved verbatim
-        const r3 = await callPublish(
-          {
-            ...baseManifest,
-            id: "org-plugin",
-            author: "open-bot",
-            repo: "shpaw415/org-plugin",
-          },
-          aliceKey,
-        )
-        expect(r3.status).toBe(200)
-        expect((await getPluginRow(db, "org-plugin"))?.author).toBe("open-bot")
-      },
+    // An instance token has no user. The owner's name still reaches the listing.
+    const update = await publish(
+      { ...baseManifest, version: "1.0.2" },
+      "instance-secret",
     )
+    expect(update?.security_status).toBe("pass")
+    expect((await getPluginRow(db, "demo-plugin"))?.author).toBe("alice-market")
+
+    const bob = { ...baseManifest, id: "bob-plugin", repo: "bob-gh/bob-plugin" }
+    expect((await publish(bob, bobKey))?.security_status).toBe("pass")
+    expect((await getPluginRow(db, bob.id))?.author).toBe("bob-gh")
+
+    const org = {
+      ...baseManifest,
+      id: "org-plugin",
+      author: "open-bot",
+      repo: "shpaw415/org-plugin",
+    }
+    expect((await publish(org, aliceKey))?.security_status).toBe("pass")
+    expect((await getPluginRow(db, org.id))?.author).toBe(org.author)
+
+    const anon = {
+      ...baseManifest,
+      id: "anon-plugin",
+      repo: "OWNER/anon-plugin",
+    }
+    expect((await publish(anon, bobKey))?.security_status).toBe("pass")
+    expect((await getPluginRow(db, anon.id))?.author).toBe(DEFAULT_AGENT_AUTHOR)
   })
 })
 
@@ -294,8 +313,9 @@ describe("POST /api/publish rate limiting", () => {
       PUBLISH_DAILY_LIMIT: "2",
     } as unknown as Env
 
+    const manifest = { ...baseManifest, version: "dev" }
     const post = () =>
-      withNetwork({ release: [] }, () =>
+      withNetwork({ release: [], manifest }, () =>
         publishPlugin({
           request: new Request("http://localhost:3000/api/publish", {
             method: "POST",
@@ -303,7 +323,7 @@ describe("POST /api/publish rate limiting", () => {
               authorization: `Bearer ${userKey}`,
               "content-type": "application/json",
             },
-            body: JSON.stringify({ manifest: { ...baseManifest, version: "dev" } }),
+            body: JSON.stringify({ manifest }),
           }),
           env,
         } as unknown as EventContext<Env, never, never>),

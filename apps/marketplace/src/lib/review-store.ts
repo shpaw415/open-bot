@@ -6,6 +6,7 @@ import {
   type PluginRow,
   type VersionRow,
 } from "./db"
+import { isPlaceholderAuthor, resolveListingAuthor } from "./publish-author"
 import { syncListingPrice } from "./purchases"
 import { inlineReadmeImages, stripInlineImages } from "./readme-images"
 import {
@@ -329,6 +330,7 @@ async function writeListing(
   readme: string | null,
   now: number,
   existing: PluginRow | null,
+  author: string,
   ownerUserId: string | null = null,
 ) {
   const tags = JSON.stringify(manifest.tags ?? [])
@@ -347,7 +349,7 @@ async function writeListing(
         manifest.id,
         manifest.name,
         manifest.description,
-        manifest.author,
+        author,
         manifest.repo,
         manifest.category,
         tags,
@@ -373,7 +375,7 @@ async function writeListing(
       manifest.id,
       manifest.name,
       manifest.description,
-      manifest.author,
+      author,
       manifest.repo,
       manifest.category,
       tags,
@@ -413,6 +415,11 @@ export async function enqueueSecurityReview(
       readme,
       enqueuedAt,
       existing,
+      await resolveListingAuthor(
+        db,
+        manifest,
+        requester ?? existing?.owner_user_id ?? null,
+      ),
       existing ? null : ownerUserId,
     )
   } else if (existing) {
@@ -440,6 +447,19 @@ export async function applySecurityReview(
   attemptId: string | null = null,
 ): Promise<boolean> {
   const db = env.DB
+  // A terminal version is skipped on redelivery. Resolve the display
+  // name while the attempt is still retryable. The conditional update
+  // below remains the only authority to promote the listing.
+  let author = manifest.author
+  if (isPlaceholderAuthor(author)) {
+    const version = await getVersionRow(db, manifest.id, manifest.version)
+    if (!version || version.review_enqueued_at !== enqueuedAt) return false
+    const requester =
+      version.review_requester ??
+      (await getPluginRow(db, manifest.id))?.owner_user_id ??
+      null
+    author = await resolveListingAuthor(db, manifest, requester)
+  }
   const now = Date.now()
   const written = await db
     .prepare(
@@ -452,7 +472,8 @@ export async function applySecurityReview(
          security_error = ?8,
          issue_url = ?9
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?10
-         AND security_status IN ('queued','running') AND review_attempt IS ?11`,
+         AND security_status IN ('queued','running') AND review_attempt IS ?11
+       RETURNING 1 AS settled`,
     )
     .bind(
       manifest.id,
@@ -472,8 +493,8 @@ export async function applySecurityReview(
       enqueuedAt,
       attemptId,
     )
-    .run()
-  if ((written.meta.changes ?? 0) === 0) return false
+    .first<{ settled: number }>()
+  if (!written) return false
 
   const plugin = await getPluginRow(db, manifest.id)
   if (!plugin) return true
@@ -487,7 +508,15 @@ export async function applySecurityReview(
     enqueuedAt,
   )
   if (decision.touchListing) {
-    await writeListing(db, manifest, decision.listing, readme, now, plugin)
+    await writeListing(
+      db,
+      manifest,
+      decision.listing,
+      readme,
+      now,
+      plugin,
+      author,
+    )
     await syncListingPrice(db, manifest.id).catch(() => undefined)
   }
   if (review.status === "concern" && review.findings.length > 0) {

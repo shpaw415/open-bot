@@ -140,14 +140,19 @@ export function passCalls(calls: { name: string }[], name: string) {
   return calls.filter((call) => call.name === name)
 }
 
-// Keeps a review offline: every GitHub fetch answers 404. The expected
+// Only the tag manifest is available, without a tarball. The expected
 // console.error lines of a transient failure are muted so the run stays
 // readable.
-export async function offline<T>(fn: () => Promise<T>): Promise<T> {
+export async function offline<T>(
+  fn: () => Promise<T>,
+  manifest: PluginManifest | null = MANIFEST,
+): Promise<T> {
   const originalFetch = globalThis.fetch
   const originalError = console.error
-  globalThis.fetch = (async () =>
-    new Response("not found", { status: 404 })) as typeof fetch
+  globalThis.fetch = (async (input) =>
+    manifest && String(input).endsWith(`/${TAG_MANIFEST}`)
+      ? Response.json(manifest)
+      : new Response("not found", { status: 404 })) as typeof fetch
   console.error = () => undefined
   try {
     return await fn()
@@ -221,6 +226,9 @@ export type RegistryRoute =
 export type NetworkRoutes = {
   // What codeload serves for the tag, by path relative to the repository.
   release: [string, string][]
+  // The tag's open-bot.plugin.json, when `release` does not carry one: this
+  // manifest, else MANIFEST.
+  manifest?: PluginManifest
   // Served by codeload instead of the archive built from `release`: the
   // archive's own bytes (one a test built its own way), or "corrupt" for a
   // body that is not a gzip archive.
@@ -256,6 +264,7 @@ export type NetworkRoutes = {
     | { down: true }
 }
 
+const TAG_MANIFEST = "open-bot.plugin.json"
 const NPM_TARBALL = "https://registry.npmjs.org/katex/-/katex-0.19.1.tgz"
 
 // Every file of an npm tarball sits under package/.
@@ -276,27 +285,29 @@ export async function withNetwork<T>(
   let integrity: Promise<string> | null = null
   globalThis.fetch = (async (input, init) => {
     const url = String(input)
-    if (url.startsWith("https://codeload.github.com/"))
-      return routes.archive === "corrupt"
-        ? new Response("this is not a tarball")
-        : new Response(
-            routes.archive ??
-              // GitHub's archive keeps the tag's tree under one root
-              // directory.
-              (await gzTar(
-                routes.release.map(([path, body]) => [
-                  `v${MANIFEST.version}/${path}`,
-                  body,
-                ]),
-              )),
-          )
+    const tag = routes.manifest ?? MANIFEST
+    if (url.startsWith("https://codeload.github.com/")) {
+      if (routes.archive === "corrupt")
+        return new Response("this is not a tarball")
+      if (routes.archive) return new Response(routes.archive)
+      const files = [...routes.release]
+      if (!files.some(([path]) => path === TAG_MANIFEST))
+        files.push([TAG_MANIFEST, JSON.stringify(tag)])
+      return new Response(
+        await gzTar(
+          files.map(([path, body]) => [`v${tag.version}/${path}`, body]),
+        ),
+      )
+    }
     if (url.startsWith("https://api.github.com/") && routes.tree)
       return Response.json({
         tree: routes.tree.map((entry) => ({ ...entry, type: "blob" })),
       })
     if (url.startsWith("https://raw.githubusercontent.com/")) {
       const path = url.split("/").slice(6).join("/")
-      const body = routes.raw?.[path]
+      const body =
+        routes.raw?.[path] ??
+        (path === TAG_MANIFEST ? JSON.stringify(tag) : undefined)
       return body === undefined
         ? new Response("not found", { status: 404 })
         : new Response(body)

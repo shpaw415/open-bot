@@ -27,6 +27,7 @@ import {
   CONCERN,
   EXHAUSTED,
   fakeAi,
+  COMBINED_PASS,
   MANIFEST,
   NO_VERDICT,
   offline,
@@ -103,6 +104,81 @@ async function version(env: TestEnv): Promise<VersionRow> {
 }
 
 const caught = (error: unknown) => error
+
+test("an unavailable display name leaves the attempt retryable", async () => {
+  const { env } = openEnv({ review_verdict: [COMBINED_PASS, COMBINED_PASS] })
+  await env.DB.prepare(
+    "INSERT INTO market_users (id, email, name, created_at, last_login_at) VALUES ('alice', 'alice@example.com', 'Alice', 1, 1)",
+  ).run()
+  const manifest = { ...MANIFEST, author: "open-bot agent" }
+  const { enqueuedAt } = await enqueueSecurityReview(
+    env,
+    manifest,
+    null,
+    null,
+    null,
+    "alice",
+  )
+  const message = {
+    pluginId: manifest.id,
+    version: manifest.version,
+    enqueuedAt,
+  }
+  const deliver = (attempt: number) =>
+    withNetwork({ release: [], manifest }, () =>
+      processSecurityReview(env, message, { attempt }),
+    )
+  await env.DB.prepare("UPDATE plugins SET author = 'stale'").run()
+  await env.DB.prepare(
+    "ALTER TABLE market_users RENAME TO unavailable_users",
+  ).run()
+  await expect(deliver(1)).rejects.toThrow("market_users")
+  expect((await version(env)).security_status).toBe("running")
+  await env.DB.prepare(
+    "ALTER TABLE unavailable_users RENAME TO market_users",
+  ).run()
+  await deliver(2)
+  expect((await version(env)).security_status).toBe("pass")
+  expect((await getPluginRow(env.DB, manifest.id))?.author).toBe("Alice")
+})
+
+test("the worker resolves the listing from the requester and keeps the submitted manifest", async () => {
+  const { env, calls } = openEnv({
+    security_verdict: [PASS],
+    privacy_verdict: [PASS],
+  })
+  await env.DB.prepare(
+    "INSERT INTO market_users (id, email, name, created_at, last_login_at) VALUES ('alice', 'alice@example.com', 'Alice', 1, 1)",
+  ).run()
+  const manifest = { ...MANIFEST, author: "open-bot agent" }
+  const submitted = JSON.stringify(manifest)
+  const { enqueuedAt } = await enqueueSecurityReview(
+    env,
+    manifest,
+    null,
+    null,
+    null,
+    "alice",
+  )
+  expect((await version(env)).manifest).toBe(submitted)
+  expect((await getPluginRow(env.DB, manifest.id))?.author).toBe("Alice")
+
+  // No listing owner or request session to resolve the display name from.
+  await env.DB.prepare("UPDATE plugins SET author = 'stale'").run()
+  await withNetwork({ release: [], manifest }, () =>
+    processSecurityReview(env, {
+      pluginId: manifest.id,
+      version: manifest.version,
+      enqueuedAt,
+    }),
+  )
+  expect(await version(env)).toMatchObject({
+    manifest: submitted,
+    security_status: "pass",
+  })
+  expect((await getPluginRow(env.DB, manifest.id))?.author).toBe("Alice")
+  expect(JSON.stringify(calls[0]?.request)).toContain("by open-bot agent")
+})
 
 test("a last delivery that failed before claiming settles only the untouched queue row", async () => {
   const { env } = openEnv([])
@@ -430,6 +506,7 @@ describe("vendored payload files in the stored review", () => {
     ],
   }
   const routes = {
+    manifest,
     release: [["vendor/katex.mjs", renderer]] as [string, string][],
     registry: { tarball: [["dist/katex.mjs", renderer]] as [string, string][] },
   }
@@ -960,6 +1037,7 @@ describe("vendored payload files in the stored review", () => {
     const q1 = await enqueueSecurityReview(env, m1, "# Clean README", null, "owner", "owner")
     await withNetwork(
       {
+        manifest: m1,
         release: [
           ["app.js", "export const a = 1\n"],
           ["README.md", "# Clean README"],
@@ -982,6 +1060,7 @@ describe("vendored payload files in the stored review", () => {
     const q2 = await enqueueSecurityReview(env, m2, evilReadme, null, "owner", "owner")
     await withNetwork(
       {
+        manifest: m2,
         release: [
           ["app.js", "export const a = 1\n"],
           ["README.md", evilReadme],
@@ -1036,6 +1115,7 @@ describe("vendored payload files in the stored review", () => {
     const q1 = await enqueueSecurityReview(env, m1, null, null, "owner", "owner")
     await withNetwork(
       {
+        manifest: m1,
         release: [
           ["lib.js", bigUnchanged],
           ["app.js", smallV1],
@@ -1060,6 +1140,7 @@ describe("vendored payload files in the stored review", () => {
     const q2 = await enqueueSecurityReview(env, m2, null, null, "owner", "owner")
     await withNetwork(
       {
+        manifest: m2,
         release: [
           ["lib.js", bigUnchanged],
           ["app.js", smallV2],
@@ -1094,6 +1175,7 @@ describe("vendored payload files in the stored review", () => {
     const q3 = await enqueueSecurityReview(env, m3, null, null, "owner", "owner")
     await withNetwork(
       {
+        manifest: m3,
         release: [
           ["lib.js", bigUnchanged],
           ["app.js", smallV2],

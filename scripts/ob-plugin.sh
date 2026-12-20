@@ -299,6 +299,7 @@ review_retry_note() {
   line=$(printf '%s' "$doc" | jq -r --arg mode "$mode" --arg id "$id" --arg version "$version" '
     def reason_text:
       if . == "exception" then "the model call raised an error"
+      elif . == "tag" then "the release tag could not be fetched from GitHub"
       elif . == "empty" then "the model returned no content"
       elif . == "exhausted" then "the model exhausted its token budget before a verdict"
       elif . == "registry" then "the npm registry could not be reached to verify a declared vendored file"
