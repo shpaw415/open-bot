@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -35,6 +41,24 @@ describe("preview path", () => {
 })
 
 describe("reload script", () => {
+  test("a nested SPA route reloads from the frame root or the direct server root", () => {
+    const script = injectReload("").slice(
+      "<script>".length,
+      -"</script>".length,
+    )
+    for (const base of ["/api/preview/frame/token/", "/"]) {
+      const location = new URL(`https://example.test${base}account/settings`)
+      let opened = ""
+      class Socket {
+        constructor(url: string) {
+          opened = String(url)
+        }
+      }
+      new Function("location", "WebSocket", script)(location, Socket)
+      expect(opened).toBe(`wss://example.test${base}__ob/reload`)
+    }
+  })
+
   test("injects a protocol-aware websocket and does not double-inject", () => {
     const html = injectReload("<html><body><h1>Hi</h1></body></html>")
     expect(html).toContain('location.protocol === "https:" ? "wss:" : "ws:"')
@@ -127,8 +151,23 @@ describe("preview proxy server", () => {
       hostname: "127.0.0.1",
       async fetch(req, srv) {
         const url = new URL(req.url)
+        if (url.pathname === "/hmr") {
+          const offered = req.headers.get("sec-websocket-protocol")
+          if (
+            offered
+              ?.split(",")
+              .map((name) => name.trim())
+              .includes("vite-hmr") &&
+            srv.upgrade(req, {
+              data: undefined,
+              headers: { "Sec-WebSocket-Protocol": "vite-hmr" },
+            })
+          )
+            return undefined
+          return new Response("missing protocol", { status: 400 })
+        }
         if (url.pathname === "/ws") {
-          if (srv.upgrade(req, { data: undefined })) return undefined
+          if (srv.upgrade(req, { data: "greet" })) return undefined
           return new Response("no upgrade", { status: 400 })
         }
         seen.push({
@@ -172,6 +211,9 @@ describe("preview proxy server", () => {
         return new Response("dev 404", { status: 404 })
       },
       websocket: {
+        open(ws) {
+          if (ws.data === "greet") ws.send("hello")
+        },
         message(ws, message) {
           ws.send(typeof message === "string" ? `echo:${message}` : message)
         },
@@ -298,12 +340,12 @@ describe("preview proxy server", () => {
     expect(res.headers.get("location")).toBe("/landing")
   })
 
-  test("answers a missing route from a file of the folder, else with the dev server's 404", async () => {
+  test("answers a missing route from public/, else with the dev server's 404", async () => {
     const dev = devServer()
     const base = preview(dev.server.port as number, {
       files: {
-        "logo.txt": "from disk",
-        "page.html": "<html><body>disk page</body></html>",
+        "public/logo.txt": "from disk",
+        "public/page.html": "<html><body>disk page</body></html>",
       },
     })
     const file = await fetch(`${base}/logo.txt`)
@@ -319,11 +361,47 @@ describe("preview proxy server", () => {
     expect(await (await fetch(`${base}/`)).text()).toBe("dev home")
   })
 
+  test("a proxy miss never publishes source, hidden paths or symlink escapes", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number, {
+      spa: true,
+      files: {
+        "server.ts": "source",
+        ".env": "private",
+        "public/.env": "private",
+        "public/.git/config": "private",
+        "public/index.html": "shell",
+      },
+    })
+    symlinkSync("../server.ts", join(lastRoot, "public/leak.txt"))
+    symlinkSync(".env", join(lastRoot, "public/alias.txt"))
+    symlinkSync("..", join(lastRoot, "public/escape"))
+    for (const path of [
+      "server.ts",
+      ".env",
+      "%2eenv",
+      ".git/config",
+      "leak.txt",
+      "alias.txt",
+      "escape/server.ts",
+    ]) {
+      const res = await fetch(`${base}/${path}`)
+      expect(res.status, path).toBe(404)
+      expect(await res.text()).toBe("dev 404")
+    }
+    const linked = preview(dev.server.port as number, {
+      spa: true,
+      files: { "index.html": "private" },
+    })
+    symlinkSync(".", join(lastRoot, "public"))
+    expect((await fetch(`${linked}/route`)).status).toBe(404)
+  })
+
   test("--spa serves index.html for an extensionless miss, never for a file name", async () => {
     const dev = devServer()
     const base = preview(dev.server.port as number, {
       spa: true,
-      files: { "index.html": "<html><body>shell</body></html>" },
+      files: { "public/index.html": "<html><body>shell</body></html>" },
     })
     const route = await fetch(`${base}/dashboard/settings`)
     expect(route.status).toBe(200)
@@ -333,7 +411,7 @@ describe("preview proxy server", () => {
     expect(await asset.text()).toBe("dev 404")
     // Without --spa the same route is the dev server's 404.
     const plain = preview(dev.server.port as number, {
-      files: { "index.html": "<html><body>shell</body></html>" },
+      files: { "public/index.html": "<html><body>shell</body></html>" },
     })
     expect((await fetch(`${plain}/dashboard/settings`)).status).toBe(404)
   })
@@ -383,22 +461,69 @@ describe("preview proxy server", () => {
     const dev = devServer()
     const base = preview(dev.server.port as number)
     const ws = new WebSocket(`${base.replace("http", "ws")}/ws`)
-    const messages: string[] = []
-    ws.onmessage = (event) => messages.push(String(event.data))
+    ws.binaryType = "arraybuffer"
+    const messages: (string | Uint8Array)[] = []
+    const received = new Promise<void>((resolve) => {
+      ws.onmessage = (event) => {
+        messages.push(
+          typeof event.data === "string"
+            ? event.data
+            : new Uint8Array(event.data),
+        )
+        if (messages.length === 4) resolve()
+      }
+    })
     await new Promise<void>((resolve, reject) => {
       ws.onopen = () => resolve()
       ws.onerror = () => reject(new Error("socket failed"))
     })
-    // Sent at once, before the upstream leg is open: queued, never lost.
+    // The upstream must be ready for the first frame on open.
     ws.send("ping")
     ws.send("pong")
-    await Bun.sleep(300)
-    expect(messages).toEqual(["echo:ping", "echo:pong"])
+    const bytes = new Uint8Array([1, 2, 255])
+    ws.send(bytes)
+    await received
+    expect(messages).toEqual(["hello", "echo:ping", "echo:pong", bytes])
     const closed = new Promise<void>((resolve) => {
       ws.onclose = () => resolve()
     })
     ws.close(1000)
     await closed
+  })
+
+  test("the upstream selects the second offered WebSocket subprotocol", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const ws = new WebSocket(`${base.replace("http", "ws")}/hmr`, [
+      "other",
+      "vite-hmr",
+    ])
+    try {
+      const message = await new Promise<string>((resolve, reject) => {
+        ws.onopen = () => ws.send("ping")
+        ws.onmessage = (event) => resolve(String(event.data))
+        ws.onerror = ws.onclose = () => reject(new Error("negotiation failed"))
+      })
+      expect(ws.protocol).toBe("vite-hmr")
+      expect(message).toBe("echo:ping")
+    } finally {
+      ws.close()
+    }
+  })
+
+  test("a refused subprotocol never gets a successful client upgrade", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const ws = new WebSocket(`${base.replace("http", "ws")}/hmr`, "other")
+    try {
+      const opened = await new Promise<boolean>((resolve) => {
+        ws.onopen = () => resolve(true)
+        ws.onerror = ws.onclose = () => resolve(false)
+      })
+      expect(opened).toBe(false)
+    } finally {
+      ws.close()
+    }
   })
 
   test("the reload socket stays the preview's own", async () => {

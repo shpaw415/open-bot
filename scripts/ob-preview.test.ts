@@ -1275,7 +1275,7 @@ function holdLowest() {
 
 test("up starts this session's marked server, is a no-op the second time, and a restart or another entry replaces it", async () => {
   const f = await fixture({ listen: false, alive: false })
-  const held: ReturnType<typeof Bun.listen>[] = []
+  const held: ReturnType<typeof holdLowest>[] = []
   try {
     const { copy, entry, entry2, root } = await runningScript(f)
     // The lowest port of the range is taken, so the preview takes the
@@ -1449,7 +1449,7 @@ test("a registration whose pid is somebody else's is replaced, said on stderr, a
 
 test("up with no free port evicts the oldest registration — and only that session's server", async () => {
   const f = await fixture({ listen: false, alive: false })
-  const held: ReturnType<typeof Bun.listen>[] = []
+  const held: ReturnType<typeof holdLowest>[] = []
   const sessions = ["ses_old", "ses_mid", "ses_new"]
   try {
     const { copy, entry, entry2, entry3 } = await runningScript(f)
@@ -1731,9 +1731,10 @@ async function proxyScript(f: Fixture) {
     running.copy,
     text.replace(`SPAWN=${spawnReal}`, `SPAWN=${spawnCopy}`),
   )
-  writeFileSync(join(running.root, "logo.txt"), "from disk")
+  mkdirSync(join(running.root, "public"))
+  writeFileSync(join(running.root, "public/logo.txt"), "from disk")
   writeFileSync(
-    join(running.root, "index.html"),
+    join(running.root, "public/index.html"),
     "<html><body>shell</body></html>",
   )
   return running
@@ -1853,6 +1854,90 @@ test("up --proxy serves the dev server through the preview port: no-op, replace,
     cleanup(f)
   }
 }, 90_000)
+
+test("the control wake command restores a dead directory preview only for the same root", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  const dev = devServer()
+  const session = "ses_wake_proxy"
+  try {
+    const { copy, root, workspace } = await proxyScript(f)
+    const url = `http://127.0.0.1:${dev.port}`
+    const wake = (dir: string) =>
+      run(f, ["up", "--session", session, dir], {}, copy)
+    const dead = (target: string, spa: string) =>
+      writeFileSync(
+        join(f.regdir, session),
+        [f.serverPort, root, f.pid, "dir", "", "", "", target, spa, ""].join(
+          "\n",
+        ),
+      )
+    dead("https://example.com", "1")
+    expect((await wake(root)).stderr).toContain("invalid saved proxy")
+    const restart = await run(f, ["restart", "--session", session], {}, copy)
+    expect(restart.stderr).toContain("invalid saved proxy")
+    dead(url, "1")
+    expect((await wake(root)).code).toBe(0)
+    const reg = registration(f, session)
+    expect(reg).toMatchObject({ proxy: url, spa: "1" })
+    const base = `http://127.0.0.1:${reg.port}`
+    expect(await (await fetch(base)).text()).toBe("dev home")
+    expect(await (await fetch(`${base}/account/settings`)).text()).toContain(
+      "shell",
+    )
+    // A live preview can still be deliberately switched back to static.
+    expect((await wake(root)).code).toBe(0)
+    expect(registration(f, session)).toMatchObject({ proxy: "", spa: "" })
+    await run(f, ["down", "--session", session], {}, copy)
+    dead("", "1")
+    expect((await wake(root)).code).toBe(0)
+    expect(registration(f, session)).toMatchObject({ proxy: "", spa: "1" })
+    await run(f, ["down", "--session", session], {}, copy)
+    dead(url, "1")
+    expect((await wake(workspace)).code).toBe(0)
+    expect(registration(f, session)).toMatchObject({ proxy: "", spa: "" })
+  } finally {
+    takeMarked([session])
+    cleanup(f)
+  }
+}, 60_000)
+
+test("proxy startup and reuse are independent of a slow backend render", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  let requests = 0
+  const dev = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch() {
+      requests++
+      await Bun.sleep(650)
+      return new Response("rendered")
+    },
+  })
+  servers.push(dev)
+  const session = "ses_slow_proxy"
+  try {
+    const { copy, root } = await proxyScript(f)
+    const args = [
+      "up",
+      "--session",
+      session,
+      root,
+      "--proxy",
+      `http://127.0.0.1:${dev.port}`,
+    ]
+    expect((await run(f, args, {}, copy)).code).toBe(0)
+    const reg = registration(f, session)
+    expect((await run(f, args, {}, copy)).code).toBe(0)
+    expect(registration(f, session).pid).toBe(reg.pid)
+    expect(requests).toBe(0)
+    expect(await (await fetch(`http://127.0.0.1:${reg.port}/`)).text()).toBe(
+      "rendered",
+    )
+  } finally {
+    takeMarked([session])
+    cleanup(f)
+  }
+}, 60_000)
 
 test("up --proxy starts when the dev server is not up yet, says so, and answers 502 as its own", async () => {
   const f = await fixture({ listen: false, alive: false })

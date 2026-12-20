@@ -71,6 +71,7 @@ proxy_host() {
 # The registered page tokens go to the preview's own port only: `bare` (the
 # third word) sends none, for a dev server the preview proxies to, and the
 # fourth word names its host (`localhost` as the proxy URL spells it).
+# Startup can request a shorter timeout in milliseconds as the fifth.
 http_probe() {
   if [ "${3:-}" = bare ]; then
     probe_page=""
@@ -89,7 +90,7 @@ http_probe() {
       const res = await fetch(`http://${host}:${port}${route}`, {
         headers:process.env.OB_LOCAL_PAGE ? {"x-open-bot-page-token":process.env.OB_LOCAL_PAGE,"x-open-bot-owner-token":process.env.OB_LOCAL_OWNER??""}:undefined,
         redirect: "manual",
-        signal: AbortSignal.timeout(2000),
+        signal: AbortSignal.timeout(Number(process.argv[4])),
       })
       await res.body?.cancel().catch(() => {})
       console.log(`${res.status} ${ms()}`)
@@ -104,7 +105,7 @@ http_probe() {
         console.log(`0 ${ms()} connection_reset`)
       else console.log(`0 ${ms()} unreachable`)
     }
-  ' "$1" "${2:-/}" "${4:-}" 2>/dev/null || printf '0 0 unavailable\n'
+  ' "$1" "${2:-/}" "${4:-}" "${5:-2000}" 2>/dev/null || printf '0 0 unavailable\n'
 }
 
 json_int() {
@@ -468,7 +469,11 @@ read_reg() {
   # The proxy target is trusted the way the port is: only as the one shape
   # `up` accepts. Anything else in the row reads as no proxy, and the
   # probe and the restart never see it.
-  valid_proxy "$reg_proxy" || reg_proxy=""
+  reg_bad_proxy=""
+  if [ -n "$reg_proxy" ] && ! valid_proxy "$reg_proxy"; then
+    reg_bad_proxy=1
+    reg_proxy=""
+  fi
   [ "$reg_spa" = 1 ] || reg_spa=""
   # One to five digits — no digit string can overflow the shell's integers
   # — and inside the range; a pid is a number above 1.
@@ -540,12 +545,33 @@ deregister_process() {
   rm -f "$PROC_REG/$proc_id.json" 2>/dev/null || true
 }
 
+restore_options() {
+  # Never turn a damaged proxy registration into a static file server
+  # for the whole checkout.
+  if [ -n "$reg_bad_proxy" ]; then
+    echo "ob-preview: invalid saved proxy — run ob-preview down --session $session and register it again" >&2
+    exit 1
+  fi
+  proxy=$reg_proxy
+  spa=$reg_spa
+}
+
+# A plain GET on the reload socket answers 426 here without asking the
+# upstream to render a page. Entry servers still answer on their own /.
+preview_ready() {
+  if [ -n "$proxy" ]; then
+    [ "$(http_probe "$1" /__ob/reload bare "" "$2" | awk '{print $1}')" = 426 ]
+  else
+    [ "$(http_probe "$1" / "${3:-}" "" "$2" | awk '{print $1}')" != 0 ]
+  fi
+}
+
 wait_ready() {
   port=$1
   pid=$2
   i=0
   while [ "$i" -lt 40 ]; do
-    if bun -e 'fetch(`http://127.0.0.1:${process.argv[1]}/`,{signal:AbortSignal.timeout(400)}).then(()=>process.exit(0)).catch(()=>process.exit(1))' "$port"; then
+    if preview_ready "$port" 400 bare; then
       return 0
     fi
     if ! alive "$pid"; then
@@ -683,8 +709,7 @@ case "$cmd" in
     # The port it had is the port it keeps: the dashboard remembers a
     # registration's port a moment, and a page left open keeps asking.
     prefer=$reg_port
-    proxy=$reg_proxy
-    spa=$reg_spa
+    restore_options
     forget_registration "$reg"
     ;;
   status)
@@ -967,6 +992,13 @@ fi
 
 if [ -f "$reg" ]; then
   read_reg "$reg"
+  # After sleep control replays only "up --session S DIR". Recover the
+  # saved options for this directory if the marked process is gone (the
+  # PID may already belong to someone else). Explicit flags always win.
+  if [ "$kind" = dir ] && [ "$reg_kind" = dir ] && [ "$reg_root" = "$root" ] &&
+    [ -z "$proxy$spa" ] && ! is_preview_pid "$reg_pid" "$session"; then
+    restore_options
+  fi
   # Same folder is not the same preview (#249): switching --entry inside one
   # directory must restart with the new entry, not report the old one as a
   # no-op. kind+entry both have to match the running registration — and
@@ -975,7 +1007,7 @@ if [ -f "$reg" ]; then
   # server of ours can hang; either way the preview is not being served.
   if is_preview_pid "$reg_pid" "$session" && [ -n "$reg_port" ] && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ] &&
     [ "$reg_proxy" = "$proxy" ] && [ "$reg_spa" = "$spa" ] &&
-    [ "$(http_probe "$reg_port" | awk '{print $1}')" != 0 ]; then
+    preview_ready "$reg_port" 2000; then
     echo "![preview](open-bot://preview)"
     exit 0
   fi
@@ -1027,8 +1059,14 @@ register_process "$session" "$pid" "ob-preview $kind $root" "$root" "$log" || tr
 if [ -n "$proxy" ]; then
   # The preview starts either way — it answers 502 until the dev server
   # does — but a server nobody started is the usual reason, so it is said.
-  probe=$(http_probe "${proxy##*:}" / bare "$(proxy_host "$proxy")")
-  if [ "$(printf '%s\n' "$probe" | awk '{print $1}')" = 0 ]; then
+  # Only check for a listener. Leave the HTTP probes to status and relay.
+  if ! bun -e '
+    import { connect } from "node:net"
+    const socket = connect(Number(process.argv[1]), process.argv[2])
+    socket.once("connect", () => process.exit(0))
+    socket.once("error", () => process.exit(1))
+    setTimeout(() => process.exit(1), 2000)
+  ' "${proxy##*:}" "$(proxy_host "$proxy")"; then
     echo "ob-preview: nothing answers on $proxy yet — start the dev server as its own job (ob-process start -- bun run dev); the preview proxies to it and answers 502 until then" >&2
   fi
 fi

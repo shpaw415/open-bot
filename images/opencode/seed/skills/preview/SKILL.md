@@ -55,13 +55,13 @@ ob-preview up --session SESSION /home/agent/workspace/app --proxy http://127.0.0
 
 | Flag | Meaning |
 | --- | --- |
-| `--proxy URL` | Pass every request to the dev server (any method, streamed bodies, WebSockets; HMR works). Only `http://127.0.0.1:PORT` or `http://localhost:PORT` — no path, no other host, no https, and not a preview port (4700-4719); anything else is refused (exit 2). The preview keeps its own port, so the embed needs nothing more. |
-| `--spa` | An extensionless path the dev server does not know (404) answers with `index.html` of DIR, for a client-side router. Also works on a plain static folder. |
+| `--proxy URL` | Forward HTTP requests, streamed bodies and WebSocket upgrades to a local dev server. Use only `http://127.0.0.1:PORT` or `http://localhost:PORT`. Paths, HTTPS, other hosts and preview ports 4700–4719 are refused (exit 2). |
+| `--spa` | Serve the app shell for extensionless misses. With a proxy the shell is `DIR/public/index.html`. A static preview uses `DIR/index.html`. |
 
-- A path the dev server answers 404 for falls back to the file of the same name in DIR; otherwise the dev server's own 404 stands. The folder never shadows a route the dev server answers.
-- DIR is still required (it holds the fallback files and is watched for the reload socket); `--proxy` does not combine with `--entry`.
-- The dev server is **not** the preview's process: `ob-preview down` stops the preview only, and `ob-process stop` stops the dev server. Start the dev server first, or the preview answers `502` (`proxy_upstream_unreachable`, the preview's own answer — not the control plane's `preview_upstream_unreachable`) until it listens; `up` says so on stderr.
-- `ob-preview status` prints `proxy=<url> upstream=<status>` beside the preview's own `http=`; `restart` replays `--proxy` and `--spa`, and a second `up` with a different target replaces the preview.
+- Use a trusted dev server. Everything it serves is visible in the preview. On a GET or HEAD 404, the proxy looks only in `DIR/public/` for a fallback. For example, `DIR/public/logo.svg` answers `/logo.svg`. Leave that directory absent to keep upstream 404s. Keep source and secrets outside it. Hidden paths and links escaping the public tree are refused. A plain static preview serves DIR itself, so point it at a dedicated public folder.
+- DIR is required and watched for reloads. The local reload script runs on static HTML, including the fallback shell. Proxied HTML relies on the dev server's own hot reload. The desktop proxy negotiates WebSocket subprotocols, but the chat relay drops the offers. HMR that requires a protocol such as `vite-hmr` can fail in the embed. Reload the preview manually after edits in that case.
+- Run the backend as a separate job. `ob-preview down` stops the preview only. Use `ob-process stop` for the backend. The preview can start before the backend listens and returns its own `502` (`proxy_upstream_unreachable`) until then. After desktop sleep, start the dev job again if needed.
+- `ob-preview status` prints `proxy=<url> upstream=<status>` beside the preview's own `http=`. Both `restart` and a wake of the same DIR restore `--proxy` and `--spa`. To clear a dead registration, run `ob-preview down --session SESSION` before starting another preview. An explicit new target replaces the old one. Use `--proxy` with DIR only, never with `--entry`.
 - Bind the dev server so `127.0.0.1` (or `localhost`) reaches it, and keep its asset URLs relative or root-absolute to the preview, never `http://localhost:3000/...`.
 
 ## How the chat embed proxies your server

@@ -1,12 +1,13 @@
 import { watch } from "node:fs"
-import { stat } from "node:fs/promises"
+import { realpath, stat } from "node:fs/promises"
 import { join, relative } from "node:path"
 
 export const RELOAD_PATH = "/__ob/reload"
 
 const RELOAD_SCRIPT = `<script>
 (function () {
-  var base = location.pathname.replace(/[^/]*$/, "")
+  var frame = location.pathname.match("^/api/preview/frame/[^/]+/")
+  var base = frame ? frame[0] : "/"
   var proto = location.protocol === "https:" ? "wss:" : "ws:"
   var retries = 0
   function connect() {
@@ -49,6 +50,10 @@ export function safePreviewPath(pathname: string): string | null {
   return parts.join("/")
 }
 
+function hidden(path: string) {
+  return path.split("/").some((part) => part.startsWith("."))
+}
+
 function insideRoot(root: string, file: string) {
   const rel = relative(root, file)
   return (
@@ -64,16 +69,7 @@ function isRoute(rel: string): boolean {
 }
 
 type ReloadSocket = { kind: "reload" }
-type ProxySocket = {
-  kind: "proxy"
-  target: string
-  protocols: string[]
-  headers: Record<string, string>
-  upstream: WebSocket | null
-  queue: (string | Uint8Array)[]
-  queueBytes: number
-  closed: boolean
-}
+type ProxySocket = { kind: "proxy"; upstream: WebSocket }
 type SocketData = ReloadSocket | ProxySocket
 
 const clients = new Set<Bun.ServerWebSocket<SocketData>>()
@@ -96,9 +92,16 @@ export async function servePreview(
   root: string,
   pathname: string,
   spa = false,
+  publicOnly = false,
 ) {
   const rel = safePreviewPath(pathname)
   if (!rel) return new Response("bad path", { status: 400 })
+  if (publicOnly) {
+    // A dev server checkout is private. Only its public/ tree may fill a
+    // miss, even for clean routes and the SPA shell.
+    if (hidden(rel)) return new Response("not found", { status: 404 })
+    root = join(root, "public")
+  }
   let file = join(root, rel)
   if (!insideRoot(root, file)) return new Response("bad path", { status: 400 })
   let info = await stat(file).catch(() => null)
@@ -125,6 +128,18 @@ export async function servePreview(
   }
   if (!info?.isFile() || !insideRoot(root, file)) {
     return new Response("not found", { status: 404 })
+  }
+  if (publicOnly) {
+    // The CLI canonicalizes DIR. Keep DIR/public literal so a symlink in
+    // place of public/ cannot move the boundary to the checkout or beyond.
+    const resolved = await realpath(file).catch(() => null)
+    if (
+      !resolved ||
+      !insideRoot(root, resolved) ||
+      hidden(relative(root, resolved))
+    )
+      return new Response("not found", { status: 404 })
+    file = resolved
   }
   const blob = Bun.file(file)
   if (file.endsWith(".html") || blob.type.includes("text/html")) {
@@ -254,8 +269,63 @@ export async function proxyRequest(
   })
 }
 
-const WS_QUEUE_MAX = 32
-const WS_QUEUE_BYTES_MAX = 256 * 1024
+// TypeScript's DOM lib hides Bun's constructor overload.
+const BunWebSocket = WebSocket as typeof WebSocket & {
+  new (url: string, options: Bun.WebSocketOptions): WebSocket
+}
+
+// Bun otherwise accepts the first offered protocol at upgrade time. Wait
+// for the dev server to choose before acknowledging the browser's upgrade.
+// This also means the browser cannot send frames before the upstream opens.
+function upgradeProxy(
+  req: Request,
+  server: Bun.Server<SocketData>,
+  target: string,
+  protocols: string[],
+  headers: Record<string, string>,
+): Promise<Response | undefined> {
+  return new Promise((resolve) => {
+    let upstream: WebSocket
+    try {
+      upstream = new BunWebSocket(target, { headers, protocols })
+    } catch {
+      resolve(new Response("upstream connect failed", { status: 502 }))
+      return
+    }
+    upstream.binaryType = "arraybuffer"
+    const timer = setTimeout(fail, 5000)
+    function cleanup() {
+      clearTimeout(timer)
+      req.signal.removeEventListener("abort", fail)
+      upstream.onopen = upstream.onerror = upstream.onclose = null
+    }
+    function fail() {
+      cleanup()
+      upstream.close()
+      resolve(new Response("upstream upgrade failed", { status: 502 }))
+    }
+    req.signal.addEventListener("abort", fail)
+    upstream.onerror = upstream.onclose = fail
+    upstream.onopen = () => {
+      const selected = upstream.protocol
+      if (protocols.length && !protocols.includes(selected)) return fail()
+      cleanup()
+      if (
+        !server.upgrade(req, {
+          headers: selected
+            ? { "Sec-WebSocket-Protocol": selected }
+            : undefined,
+          data: { kind: "proxy", upstream },
+        })
+      ) {
+        upstream.close()
+        resolve(new Response("upgrade failed", { status: 400 }))
+        return
+      }
+      resolve(undefined)
+    }
+  })
+}
 
 // Only a code a peer may send on the wire is forwarded; the reserved ones
 // (1005, 1006, 1015) make `close()` throw.
@@ -263,107 +333,37 @@ function forwardableCloseCode(code: number): number | undefined {
   return code === 1000 || (code >= 3000 && code <= 4999) ? code : undefined
 }
 
-function closeProxySocket(ws: Bun.ServerWebSocket<SocketData>, code: number) {
-  const data = ws.data
-  if (data.kind !== "proxy" || data.closed) return
-  data.closed = true
-  data.queue = []
-  data.queueBytes = 0
-  try {
-    data.upstream?.close(forwardableCloseCode(code))
-  } catch {}
-}
-
 const websocket: Bun.WebSocketHandler<SocketData> = {
   open(ws) {
-    const data = ws.data
-    if (data.kind === "reload") {
+    if (ws.data.kind === "reload") {
       clients.add(ws)
       return
     }
-    let upstream: WebSocket
-    try {
-      upstream = new WebSocket(data.target, {
-        headers: data.headers,
-        protocol: data.protocols,
-      } as never)
-    } catch {
-      data.closed = true
-      ws.close(1011, "upstream connect failed")
-      return
+    const { upstream } = ws.data
+    upstream.onmessage = (event) => {
+      if (typeof event.data === "string") ws.send(event.data)
+      else if (event.data instanceof ArrayBuffer)
+        ws.send(new Uint8Array(event.data))
     }
-    data.upstream = upstream
-    upstream.binaryType = "arraybuffer"
-    upstream.addEventListener("open", () => {
-      if (data.closed) {
-        upstream.close()
-        return
-      }
-      for (const frame of data.queue) {
-        try {
-          upstream.send(frame)
-        } catch {}
-      }
-      data.queue = []
-      data.queueBytes = 0
-    })
-    upstream.addEventListener("message", (event) => {
-      if (data.closed) return
-      try {
-        if (typeof event.data === "string") ws.send(event.data)
-        else if (event.data instanceof ArrayBuffer)
-          ws.send(new Uint8Array(event.data))
-      } catch {}
-    })
-    upstream.addEventListener("close", (event) => {
-      if (data.closed) return
-      data.closed = true
-      data.queue = []
-      data.queueBytes = 0
+    upstream.onclose = (event) => {
       const code = forwardableCloseCode(event.code)
-      try {
-        if (code !== undefined) ws.close(code, event.reason)
-        else ws.close()
-      } catch {}
-    })
+      if (code !== undefined) ws.close(code, event.reason)
+      else ws.close()
+    }
   },
   message(ws, msg) {
-    const data = ws.data
-    if (data.kind !== "proxy" || data.closed) return
-    const up = data.upstream
-    if (up && up.readyState === WebSocket.OPEN) {
-      try {
-        up.send(
-          typeof msg === "string"
-            ? msg
-            : new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength),
-        )
-      } catch {}
-      return
-    }
-    // Copy binary payloads before queueing to avoid pooled-buffer aliasing.
-    const queued = typeof msg === "string" ? msg : new Uint8Array(msg)
-    const size =
-      typeof queued === "string" ? Buffer.byteLength(queued) : queued.byteLength
-    if (
-      data.queue.length >= WS_QUEUE_MAX ||
-      data.queueBytes + size > WS_QUEUE_BYTES_MAX
-    ) {
-      closeProxySocket(ws, 1009)
-      try {
-        ws.close(1009, "queue overflow")
-      } catch {}
-      return
-    }
-    data.queue.push(queued)
-    data.queueBytes += size
+    if (ws.data.kind !== "proxy") return
+    const { upstream } = ws.data
+    if (upstream.readyState === WebSocket.OPEN) upstream.send(msg)
   },
   close(ws, code) {
     if (ws.data.kind === "reload") {
       clients.delete(ws)
       return
     }
-    closeProxySocket(ws, code)
+    const { upstream } = ws.data
+    upstream.onmessage = upstream.onclose = null
+    upstream.close(forwardableCloseCode(code))
   },
 }
 
@@ -407,29 +407,14 @@ export function previewFetch(
       // The origin a dev server's own check expects is its own.
       if (headers.origin) headers.origin = proxy.origin
       const target = `ws://${proxy.host}${url.pathname}${url.search}`
-      const ok = server.upgrade(req, {
-        data: {
-          kind: "proxy",
-          target,
-          protocols,
-          headers,
-          upstream: null,
-          queue: [],
-          queueBytes: 0,
-          closed: false,
-        },
-      })
-      if (ok) return undefined
-      return new Response("upgrade failed", { status: 400 })
+      return upgradeProxy(req, server, target, protocols, headers)
     }
     // Long-lived streams (SSE, HMR) outlast Bun's 10 s idle default.
     server.timeout(req, 0)
     const answer = await proxyRequest(proxy, req)
     if (answer.status !== 404 || !get) return answer
-    // The dev server has no such route: a file of the folder answers, and
-    // under --spa an extensionless miss is the app shell's route. When
-    // neither does, the dev server's own 404 stands.
-    const local = await servePreview(root, url.pathname, spa)
+    // Preserve the upstream 404, including its body, on any local miss.
+    const local = await servePreview(root, url.pathname, spa, true)
     if (local.status !== 200) return answer
     void answer.body?.cancel().catch(() => {})
     return local
