@@ -24,7 +24,7 @@ export const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex")
 
 // Host records only. The adapter never takes a placement or authority from a manifest.
-// PR 3 will persist approvals, and the broker must recheck them before any effect.
+// The broker must recheck persisted authority before any effect.
 export type Approval = {
   account: string
   installation: string
@@ -33,6 +33,7 @@ export type Approval = {
   digest: string
   entry: string
   source: string
+  compiled?: string
   trust: "operator-approved-local"
   sharing?: string
   input: WorkerShape
@@ -87,13 +88,15 @@ export function prepare(placement: Placement, image: string) {
     } else if (target.effect !== "database.receipt") throw unavailable()
     checkWorkerModule(m.entry, Buffer.from(m.source))
     const loader = m.entry.endsWith(".ts") ? "ts" : "js"
-    const source = new Bun.Transpiler({ loader }).transformSync(m.source)
+    const source =
+      m.compiled ?? new Bun.Transpiler({ loader }).transformSync(m.source)
     checkWorkerModule("handler.js", Buffer.from(source))
     const key = digest(
       JSON.stringify([
         account,
         m.installation,
         m.digest,
+        digest(source),
         m.revision,
         m.authority,
         m.input,

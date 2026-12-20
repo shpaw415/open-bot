@@ -73,6 +73,9 @@ import {
   workspaceMedia,
 } from "./schema"
 
+import { workerStore } from "./workers"
+export { pauseWorkerSnapshot } from "./workers"
+
 export type Role = "admin" | "user"
 
 export type User = {
@@ -935,6 +938,7 @@ export type PluginCompatTestReceipt = {
 }
 
 export type PluginAppliedLog = {
+  worker?: { digest: string; revision: string }
   review?: { snapshot: string; revision: string }
   artifact?: {
     sha256: string
@@ -1290,7 +1294,9 @@ export function openDatabase(path: string) {
     },
   })
 
+  const workers = workerStore(sqlite)
   return {
+    workers,
     createUser(user: User) {
       orm.insert(users).values(user).run()
     },
@@ -5736,6 +5742,7 @@ export function openDatabase(path: string) {
     },
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
+        workers.pause(userId)
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
           .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`ai_grants:${userId}`]))

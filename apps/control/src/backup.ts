@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
-import type { Db } from "@open-bot/db"
+import { type Db, pauseWorkerSnapshot } from "@open-bot/db"
 import {
   createDecryptStream,
   decryptBuffer,
@@ -1582,6 +1582,7 @@ async function snapshotControlDb(
   } finally {
     live.close()
   }
+  pauseWorkerSnapshot(tmp)
   const gz = Bun.gzipSync(readFileSync(tmp))
   rmSync(tmp, { force: true })
   const payload = passphrase ? encryptBuffer(gz, passphrase) : gz
@@ -1789,6 +1790,7 @@ function swapStagedDir(dir: string, name: string) {
 export function applyPendingRestore(dir = dataDir): boolean {
   const restore = join(dir, "open-bot.sqlite.restore")
   if (!existsSync(restore)) return false
+  pauseWorkerSnapshot(restore)
   const live = join(dir, "open-bot.sqlite")
   // Clear stale .pre-restore sidecars so old WAL/SHM never pair with a new DB copy.
   for (const suffix of ["", "-wal", "-shm"]) {

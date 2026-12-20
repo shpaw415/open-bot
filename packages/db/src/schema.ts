@@ -1064,3 +1064,48 @@ export const threadVikingProjects = sqliteTable(
     index("thread_viking_projects_project").on(table.projectId),
   ],
 )
+
+// Code stays in the control snapshot, never in an installed plugin's payload.
+export const workerBundles = sqliteTable(
+  "worker_bundles",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    pluginId: text("plugin_id").notNull(),
+    digest: text("digest").notNull(),
+    payload: text("payload").notNull(),
+    phase: text("phase", { enum: ["staged", "active", "previous"] }).notNull(),
+    parentRevision: text("parent_revision"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("worker_bundle_slot").on(
+      table.userId,
+      table.pluginId,
+      table.phase,
+    ),
+  ],
+)
+
+export const workerDeployments = sqliteTable("worker_deployments", {
+  installationId: text("installation_id").primaryKey(),
+  bundleId: text("bundle_id").notNull(),
+  revision: text("revision").notNull(),
+  authority: text("authority"),
+  endpointDigest: text("endpoint_digest"),
+})
+
+export const workerGrants = sqliteTable(
+  "worker_grants",
+  {
+    consumer: text("consumer").notNull(),
+    consumerRevision: text("consumer_revision").notNull(),
+    provider: text("provider").notNull(),
+    providerRevision: text("provider_revision").notNull(),
+    binding: text("binding").notNull(),
+    operation: text("operation").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.consumer, table.binding, table.operation] }),
+  ],
+)

@@ -1,0 +1,356 @@
+import type { Db } from "@open-bot/db"
+import { personalMutation } from "../pack-state"
+import { startInstall } from "../plugin-install-receipts"
+import { withPluginPageUpdate } from "../plugin-pages"
+import { pluginInstallPolicy } from "../plugins"
+import { digest, type Placement, prepare, unavailable } from "./placement"
+import { workerPool } from "./pool"
+import { reapOrphans } from "./runner"
+import { assertReviewed, member, stageWorker, verifyBundle } from "./stage"
+
+// Internal host decisions only. Neither the HTTP plugin manager nor a manifest
+// supplies these values. Even auto installs require explicit owner confirmation.
+type Decision = {
+  user: string
+  plugin: string
+  id: string
+  digest: string
+  parent: string | null
+  ownerConfirmed: true
+}
+type Binding = { user: string; plugin: string; revision: string }
+type Live = { revoke: () => Promise<void> }
+
+export function deploymentService(db: Db, image: string, instance: string) {
+  // The lifecycle owner holds the instance lease. All probes and serving
+  // groups share this pool and one startup reconciliation before first use.
+  const pool = workerPool(instance, image)
+  let startup: Promise<void> | undefined
+  function ready() {
+    startup ??= reapOrphans(instance).catch((error) => {
+      startup = undefined
+      throw error
+    })
+    return startup
+  }
+  const cleanupFailures = new Set<string>()
+  const open = new Map<string, Live>()
+  const key = (user: string, plugin: string) => JSON.stringify([user, plugin])
+
+  function current(user: string, plugin: string, expected: string) {
+    const row = db.installedPlugin(user, plugin)
+    if (
+      !row ||
+      row.frameRevision !== expected ||
+      !row.applied.worker ||
+      !Object.hasOwn(row.manifest, "worker") ||
+      !db.workers.deployment(row.id)
+    )
+      throw unavailable()
+    return row
+  }
+  function release(user: string, plugin: string, phase: "staged" | "active") {
+    const bundle = db.workers.bundle(user, plugin, phase)
+    if (!bundle) throw unavailable()
+    const snapshot = verifyBundle(
+      bundle.payload,
+      bundle.digest,
+      user,
+      plugin,
+      image,
+    )
+    return { bundle, snapshot }
+  }
+  function change<T>(
+    user: string,
+    plugin: string,
+    commit: () => T,
+    remove = false,
+  ) {
+    return personalMutation(
+      db,
+      user,
+      plugin,
+      () =>
+        withPluginPageUpdate(user, plugin, async () => {
+          const result = db.atomic(commit)
+          const ownerKey = key(user, plugin)
+          // After commit the revision fence already blocks the old group.
+          // A failed container removal must not turn success into a failed receipt.
+          try {
+            await open.get(ownerKey)?.revoke()
+          } catch {
+            cleanupFailures.add(ownerKey)
+          }
+          return result
+        }),
+      remove,
+    )
+  }
+
+  function activate(decision: Decision) {
+    const {
+      user,
+      plugin,
+      id,
+      parent,
+      ownerConfirmed,
+      digest: expected,
+    } = decision
+    return change(user, plugin, () => {
+      const { bundle, snapshot } = release(user, plugin, "staged")
+      const old = db.installedPlugin(user, plugin)
+      if (
+        !ownerConfirmed ||
+        bundle.id !== id ||
+        bundle.digest !== expected ||
+        bundle.parentRevision !== parent ||
+        (old?.frameRevision ?? null) !== parent ||
+        (old &&
+          (!old.applied.worker ||
+            !Object.hasOwn(old.manifest, "worker") ||
+            !db.workers.deployment(old.id))) ||
+        bundle.createdAt < Date.now() - 86400000
+      )
+        throw unavailable()
+      assertReviewed(db, snapshot)
+      const { name, version } = snapshot.manifest
+      const now = Date.now()
+      // Legacy binaries only ever see inert metadata. No file, snapshot path,
+      // setup, page server, database, webhook token or desktop permissions.
+      db.createInstalledPlugin({
+        id: old?.id ?? crypto.randomUUID(),
+        userId: user,
+        pluginId: plugin,
+        version,
+        manifest: JSON.stringify({
+          id: plugin,
+          name,
+          version,
+          worker: { entry: snapshot.manifest.worker?.entry },
+        }),
+        source: "local",
+        readme: null,
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      db.setInstalledPluginEnabled(user, plugin, true)
+      db.setInstalledPluginWebhookToken(user, plugin, null)
+      db.setInstalledPluginApplied(user, plugin, {
+        worker: { digest: expected, revision: snapshot.revision },
+        personaIds: [],
+        cronJobIds: [],
+        skills: [],
+        keys: [],
+        tools: [],
+        opencode: false,
+      })
+      const row = db.installedPlugin(user, plugin)
+      if (!row?.frameRevision) throw unavailable()
+      db.workers.promote(
+        user,
+        plugin,
+        id,
+        row.id,
+        row.frameRevision,
+        crypto.randomUUID(),
+      )
+      return row
+    })
+  }
+
+  function live(binding: Binding) {
+    const { user, plugin, revision } = binding
+    const row = current(user, plugin, revision)
+    const d = db.workers.deployment(row.id)
+    const owner = db.userById(user)
+    if (
+      !owner ||
+      owner.disabled ||
+      !row.enabled ||
+      !d?.authority ||
+      d.revision !== revision
+    )
+      throw unavailable()
+    const { bundle, snapshot } = release(user, plugin, "active")
+    if (
+      d.bundleId !== bundle.id ||
+      row.applied.worker?.digest !== bundle.digest
+    )
+      throw unavailable()
+    return {
+      ...member(snapshot),
+      revision,
+      authority: d.authority,
+      compiled: JSON.parse(bundle.payload).compiled as string,
+    }
+  }
+
+  // A shared roster is a distinct operator decision. The approved key includes
+  // each emitted module, authority, deployment revision and the runtime image.
+  function roster(bindings: Binding[], group?: string): Placement {
+    if (!bindings.length) throw unavailable()
+    return {
+      account: bindings[0].user,
+      group,
+      generation: digest(JSON.stringify(bindings)),
+      members: bindings.map((binding) => ({
+        ...live(binding),
+        sharing: group,
+      })),
+    }
+  }
+  function connect(request: Binding[], approvedKey: string, group?: string) {
+    const bindings = structuredClone(request)
+    const placement = roster(bindings, group)
+    if (prepare(placement, image).key !== approvedKey) throw unavailable()
+    let retired = false
+    const check = () => {
+      if (
+        retired ||
+        !bindings.every(({ user, plugin, revision }, i) =>
+          db.workers.authorized(
+            user,
+            plugin,
+            revision,
+            placement.members[i].authority,
+          ),
+        )
+      )
+        throw unavailable()
+    }
+    const handle = pool.register(placement, check)
+    const keys = bindings.map((b) => key(b.user, b.plugin))
+    const connection = {
+      async revoke() {
+        retired = true
+        await handle.revoke()
+        for (const k of keys) if (open.get(k) === connection) open.delete(k)
+      },
+      async invoke(plugin: string, value: unknown, signal: AbortSignal) {
+        await ready()
+        check()
+        const result = await handle.invoke(plugin, value, signal)
+        check()
+        return result
+      },
+    }
+    for (const k of keys) open.set(k, connection)
+    return connection
+  }
+
+  return {
+    activate,
+    connect,
+    cleanupPending: (user: string, plugin: string) =>
+      cleanupFailures.has(key(user, plugin)),
+    stage: (
+      snapshot: Parameters<typeof stageWorker>[1],
+      operatorDigest: string,
+      sample: unknown,
+    ) =>
+      stageWorker(
+        db,
+        snapshot,
+        image,
+        operatorDigest,
+        sample,
+        async (m, value) => {
+          await ready()
+          const installation = `probe:${m.installation}`
+          const probe = pool.register({
+            account: m.account,
+            generation: m.revision,
+            members: [{ ...m, installation }],
+          })
+          try {
+            await probe.invoke(installation, value, AbortSignal.timeout(10000))
+          } finally {
+            await probe.revoke()
+          }
+        },
+      ),
+    placementKey: (bindings: Binding[], group?: string) =>
+      prepare(roster(bindings, group), image).key,
+    install(operationId: string, decision: Decision) {
+      const fixed = structuredClone(decision)
+      return startInstall(
+        db,
+        fixed.user,
+        operationId,
+        { local: true, worker: fixed },
+        async (progress) => {
+          if (pluginInstallPolicy(db) === "manual" && !fixed.ownerConfirmed)
+            throw unavailable()
+          progress("activating_worker")
+          const row = await activate(fixed)
+          return Response.json({
+            plugin: {
+              pluginId: row.pluginId,
+              version: row.version,
+              source: row.source,
+              name: row.manifest.name,
+              warnings: cleanupFailures.has(key(fixed.user, fixed.plugin))
+                ? ["Worker cleanup pending"]
+                : [],
+            },
+          })
+        },
+      )
+    },
+    disable({ user, plugin, revision }: Binding) {
+      return change(user, plugin, () => {
+        current(user, plugin, revision)
+        return db.setInstalledPluginEnabled(user, plugin, false)
+      })
+    },
+    resume({
+      user,
+      plugin,
+      id,
+      parent,
+      digest: expected,
+      ownerConfirmed,
+    }: Decision) {
+      return change(user, plugin, () => {
+        if (!parent || !ownerConfirmed) throw unavailable()
+        const row = current(user, plugin, parent)
+        const { bundle } = release(user, plugin, "active")
+        if (
+          row.enabled ||
+          bundle.id !== id ||
+          bundle.digest !== expected ||
+          row.applied.worker?.digest !== expected
+        )
+          throw unavailable()
+        // Closed review evidence travels with the approved bytes. The rolling
+        // council history may now describe a newer, unsuccessful upgrade.
+        const owner = db.userById(user)
+        if (!owner || owner.disabled) throw unavailable()
+        const next = db.setInstalledPluginEnabled(user, plugin, true)
+        if (!next?.frameRevision) throw unavailable()
+        db.workers.resume(row.id, id, next.frameRevision, crypto.randomUUID())
+        return next
+      })
+    },
+    rotate({ user, plugin, revision }: Binding, endpointDigest: string | null) {
+      return change(user, plugin, () => {
+        const row = current(user, plugin, revision)
+        return db.workers.rotate(row.id, revision, endpointDigest)
+      })
+    },
+    remove({ user, plugin, revision }: Binding) {
+      return change(
+        user,
+        plugin,
+        () => {
+          current(user, plugin, revision)
+          return db.deleteInstalledPlugin(user, plugin)
+        },
+        true,
+      )
+    },
+    shutdown: () => pool.shutdown(),
+  }
+}

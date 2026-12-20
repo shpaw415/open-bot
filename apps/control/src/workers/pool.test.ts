@@ -222,3 +222,22 @@ test("revoke during startup fences the pending runner before dispatch", async ()
   expect(calls).toBe(0)
   await pool.shutdown()
 })
+
+test("a revoked grant is checked again before queued work reaches the runner", async () => {
+  const { pool, blocked, calls } = harness()
+  const gate = Promise.withResolvers<void>()
+  blocked.set(1, gate.promise)
+  let authorized = true
+  const group = pool.register(fixture(), () => {
+    if (!authorized) throw Error("revoked")
+  })
+  const first = run(group, 1)
+  const waiter = run(group, 2)
+  await Promise.resolve()
+  authorized = false
+  gate.resolve()
+  await first
+  await expect(waiter).rejects.toThrow("Worker unavailable")
+  expect(calls).toEqual([1])
+  await pool.shutdown()
+})

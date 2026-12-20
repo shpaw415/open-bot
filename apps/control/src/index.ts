@@ -106,6 +106,7 @@ if (!loaded.default) {
 const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+db.workers.recover()
 // A first sign-in may happen long after an invitation was accepted.
 if (!db.getSetting('guided_tours_since')) db.setSetting('guided_tours_since',String(Date.now()))
 ensureTeamVikingOverlay(db)

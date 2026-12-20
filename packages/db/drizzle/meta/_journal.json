@@ -330,6 +330,13 @@
       "when": 1797743650934,
       "tag": "0046_desktop_frame_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1797805530081,
+      "tag": "0047_worker_deployments",
+      "breakpoints": true
     }
   ]
 }

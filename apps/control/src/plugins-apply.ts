@@ -570,6 +570,7 @@ async function replacePluginPayload(
   const { manifest } = entry
   const progress = options.progress
   const existing = db.installedPlugin(user.id, manifest.id)
+  if (existing) assertDesktopPlugin(existing.manifest as PluginManifest)
   const previous = existing?.applied
   const reusedPersonaIds: string[] = []
   const source = options.source === "local" ? "local" : "marketplace"
@@ -1302,6 +1303,9 @@ export async function applyPluginUninstall(
 }
 
 async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promise<PluginRevertResult> {
+  assertDesktopPlugin(row.manifest as PluginManifest)
+  const current = db.installedPlugin(user.id, row.pluginId)
+  if (current) assertDesktopPlugin(current.manifest as PluginManifest)
   // Best-effort environment cleanup before the managed artifacts disappear.
   await stopPluginPageServer(user.id, row.pluginId).catch(() => {})
   await removePluginPageLog(user.id, row.pluginId).catch(() => {})
@@ -1420,12 +1424,14 @@ export async function setPluginEnabled(
   enable: boolean,
   authority?: typeof packSync,
 ): Promise<InstalledPlugin> {
-  if (enable) assertDesktopPlugin(row.manifest as PluginManifest)
+  assertDesktopPlugin(row.manifest as PluginManifest)
   const run = () => togglePlugin(db, user, row, enable)
   return authority === packSync ? run() : personalMutation(db, user.id, row.pluginId, run)
 }
 
 async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: boolean): Promise<InstalledPlugin> {
+  const current = db.installedPlugin(user.id, row.pluginId)
+  if (current) assertDesktopPlugin(current.manifest as PluginManifest)
   const manifest = row.manifest as PluginManifest
   const pluginId = row.pluginId
 

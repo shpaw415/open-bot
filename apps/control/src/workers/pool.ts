@@ -22,6 +22,7 @@ const defaults = {
 }
 type Group = {
   plan: Prepared
+  beforeDispatch?: () => void
   running: Set<number>
   runner?: Runner
   starting?: boolean
@@ -87,6 +88,7 @@ export function workerPool(
       await runner.ready
       if (g.runner !== runner || performance.now() >= job.deadline)
         throw unavailable()
+      g.beforeDispatch?.()
       g.starting = false
       const result = await runner.invoke(slot, job.body)
       if (g.runner !== runner || !runner.alive || g.revoked) throw unavailable()
@@ -241,7 +243,7 @@ export function workerPool(
   }
 
   return {
-    register(placement: Placement) {
+    register(placement: Placement, beforeDispatch?: () => void) {
       const plan = prepare(placement, image)
       if (closed || groups.has(plan.key)) throw unavailable()
       for (const { plan: current } of groups.values()) {
@@ -256,6 +258,7 @@ export function workerPool(
       }
       const group: Group = {
         plan,
+        beforeDispatch,
         running: new Set(),
         blockedUntil: 0,
         revoked: false,
