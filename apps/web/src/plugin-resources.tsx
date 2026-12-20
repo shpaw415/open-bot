@@ -30,6 +30,8 @@ import {
   type TreeEntry,
 } from "./ide/file-utils"
 import type { Command } from "./plugin-commands"
+import { listenFrame, sendToFrame } from "./desktop/frame-transport"
+import { type DesktopPeer, sameDocument, soleReview } from "./desktop/peer"
 import { French, Handoff } from "./plugin-handoff"
 import type { PluginTab } from "./plugin-tabs"
 import { usePlugins } from "./plugin-ui"
@@ -43,7 +45,7 @@ export const ResourcePane = createContext<Pane>(1)
 type Destination = { cmd: Command; mode: "open" | "send" }
 type DocumentSource =
   | { name: string; from: Pane; path: string }
-  | { name: string; from: Pane; file: FileResource }
+  | { name: string; from: Pane; file: FileResource; valid?: () => boolean }
 type Request =
   | {
       kind: "pickFile" | "pickFolder"
@@ -166,6 +168,7 @@ function Picker({
   busy: boolean
 }) {
   const fr = useContext(French)
+  const desktop = useContext(Handoff)?.desktop
   const [dir, setDir] = useState(ROOT)
   const [listing, setListing] = useState<TreeEntry[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -226,9 +229,15 @@ function Picker({
                 key={item.path}
                 type="button"
                 disabled={busy}
-                onClick={() =>
-                  item.isDir ? setDir(item.path) : choose(item.path)
-                }
+                onClick={(event) => {
+                  if (
+                    desktop &&
+                    (!event.isTrusted || !soleReview(event.currentTarget))
+                  )
+                    return
+                  if (item.isDir) setDir(item.path)
+                  else choose(item.path)
+                }}
               >
                 <bdi>{item.name}</bdi>
                 {item.isDir ? " →" : ""}
@@ -242,7 +251,14 @@ function Picker({
             <Button
               variant="contained"
               disabled={busy}
-              onClick={() => choose(dir)}
+              onClick={(event) => {
+                if (
+                  desktop &&
+                  (!event.isTrusted || !soleReview(event.currentTarget))
+                )
+                  return
+                choose(dir)
+              }}
             >
               {fr ? "Choisir ce dossier" : "Choose this folder"}
             </Button>
@@ -365,13 +381,21 @@ export function ResourceProvider({
             !request.only ||
             (item.cmd.id === request.only.cmd.id &&
               item.mode === request.only.mode &&
-              item.cmd.installId === request.only.cmd.installId),
+              item.cmd.installId === request.only.cmd.installId &&
+              item.cmd.frameRevision === request.only.cmd.frameRevision),
         )
       : []
   const latest = useRef(commands)
   latest.current = commands
   async function choose(item: Request, path: string, target?: Destination) {
     if (!host || current.current !== item || pending.current) return
+    if (
+      item.kind === "choose" &&
+      "file" in item.doc &&
+      item.doc.valid &&
+      !item.doc.valid()
+    )
+      return close(item)
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
@@ -398,8 +422,9 @@ export function ResourceProvider({
         mode: target.mode,
         resource: file,
       })
-      if (!open(url, target.cmd.target.width, item.doc.from)) {
-        host.clear()
+      if (!url || !open(url, target.cmd.target.width, item.doc.from)) {
+        const shareId = new URLSearchParams(url.split("?")[1]).get("obshare")
+        if (shareId) host.discard(shareId)
         return close(item)
       }
       close(item, true)
@@ -560,7 +585,11 @@ export function ResourceProvider({
                           type="button"
                           disabled={busy}
                           onClick={(e) => {
-                            if (!e.isTrusted) return
+                            if (
+                              !e.isTrusted ||
+                              (host?.desktop && !soleReview(e.currentTarget))
+                            )
+                              return
                             void choose(
                               request,
                               "path" in request.doc ? request.doc.path : "",
@@ -684,14 +713,17 @@ export function useResourceFrame(
   tab: PluginTab,
   frame: RefObject<HTMLIFrameElement | null>,
   src: string,
+  peer?: DesktopPeer,
 ) {
+  const owner = useRef(peer)
+  owner.current = peer
   const broker = useContext(Resources)
   const from = useContext(ResourcePane)
   const latest = useRef(broker)
   latest.current = broker
   const capabilities = tab.resources?.join(",") ?? ""
   useEffect(() => {
-    if (!src) return
+    if (!src || peer?.visible === false || peer?.focused === false) return
     const features = capabilities.split(",")
     let dragging = ""
     let pending: Request | undefined
@@ -714,6 +746,11 @@ export function useResourceFrame(
         return
       if (data.type === "ob-ready") return clear()
       if (!data.type.startsWith("resource-")) return
+      const handle = owner.current?.handle()
+      if (owner.current && (!handle || !owner.current.active())) return clear()
+      const valid = owner.current
+        ? () => !!owner.current?.active() && sameDocument(owner.current, handle)
+        : undefined
       const kind = data.type.slice(9)
       if (kind === "dragend") {
         if (!dragging || data.key !== dragging) return
@@ -744,14 +781,23 @@ export function useResourceFrame(
           data.key.length <= 64
         ) {
           dragging = data.key
-          host.drag({ key: data.key, doc: { from, name: file.name, file } })
+          host.drag({
+            key: data.key,
+            doc: { from, name: file.name, file, valid },
+          })
         }
         return
       }
       if (typeof data.id !== "string" || !data.id) return
       function reply(value?: AppResource | boolean, code = "cancelled") {
-        if (source && source === frame.current?.contentWindow)
-          source.postMessage(
+        if (
+          source &&
+          source === frame.current?.contentWindow &&
+          sameDocument(owner.current, handle) &&
+          (!owner.current || value === undefined || owner.current.active())
+        )
+          sendToFrame(
+            source,
             {
               source: "open-bot-shell",
               id: data.id,
@@ -772,16 +818,25 @@ export function useResourceFrame(
       else if (kind === "share" && file)
         pending = {
           kind: "choose",
-          doc: { from, name: file.name, file },
+          doc: { from, name: file.name, file, valid },
           finish,
         }
       else return reply(undefined, "invalid_resource")
       if (!host.request(pending)) finish()
     }
-    window.addEventListener("message", receive)
+    const off = listenFrame(frame, receive)
     return () => {
-      window.removeEventListener("message", receive)
+      off()
       clear()
     }
-  }, [src, frame, tab.pluginId, tab.pluginName, capabilities, from])
+  }, [
+    src,
+    frame,
+    tab.pluginId,
+    tab.pluginName,
+    capabilities,
+    from,
+    peer?.focused,
+    peer?.visible,
+  ])
 }

@@ -24,6 +24,9 @@ import {
 } from "../../../packages/plugin-kit/src/intents"
 import { FILE_NOT_FOUND_MESSAGE } from "../../../packages/plugin-kit/src/manifest"
 import AccessibleDialog, { DialogActions, DialogContent, DialogTitle } from "./AccessibleDialog"
+import { listenFrame, sendToFrame } from "./desktop/frame-transport"
+import { type DesktopPeer, soleReview } from "./desktop/peer"
+import { overlayDepth } from "./dialog-a11y"
 import { verifyFilepathRefs } from "./plugin-apps"
 import type { PluginTab } from "./plugin-tabs"
 
@@ -54,6 +57,8 @@ type Frame = {
   app: string
   title: string
   label: string
+  desktop: boolean
+  active: () => boolean
   handlers: Map<IntentKind, Registration>
   live: () => boolean
   post: (message: Record<string, unknown>) => void
@@ -92,13 +97,13 @@ function cancelFor(frame: Frame, intent?: IntentKind) {
 function listIntentsFor(requester: Frame, id: string, rawFilter: unknown) {
   const refuse = (code: string, message = code) =>
     requester.post({ id, ok: false, error: { code, message } })
-  if (!requester.live()) return refuse("apps_unavailable")
+  if (!requester.active()) return refuse("apps_unavailable")
   const parsed = validateIntentListFilter(rawFilter)
   if (!parsed.ok) return refuse(parsed.code, parsed.message)
   const filter = parsed.value
   const items: IntentDescriptor[] = []
   for (const frame of frames) {
-    if (frame === requester || frame.account !== requester.account || !frame.live()) continue
+    if (frame === requester || frame.account !== requester.account || frame.desktop !== requester.desktop || !frame.live()) continue
     for (const [intent, { spec }] of frame.handlers) {
       const desc: IntentDescriptor = {
         intent,
@@ -129,6 +134,7 @@ function matchCandidates(
     (frame) =>
       frame !== requester &&
       frame.account === requester.account &&
+      frame.desktop === requester.desktop &&
       frame.live() &&
       frame.handlers.has(req.intent) &&
       (!req.target || frame.app === req.target),
@@ -186,7 +192,7 @@ function request(requester: Frame, id: string, data: Record<string, unknown>) {
   const refuse = (code: string, message = code) =>
     requester.post({ id, ok: false, error: { code, message } })
   if (pending.has(account)) return refuse("apps_busy")
-  if (!requester.live()) return refuse("apps_unavailable")
+  if (!requester.active()) return refuse("apps_unavailable")
 
   if ("input" in data || "intent" in data) return refuse("apps_invalid")
   const parsed = validateIntentRequest(data.request)
@@ -219,7 +225,7 @@ function request(requester: Frame, id: string, data: Record<string, unknown>) {
         return refuse(code ?? "apps_cancelled", message ?? code ?? "apps_cancelled")
       }
       if (Date.now() >= expires) return refuse("apps_timeout")
-      if (!requester.live() || !call.receiver?.live()) return refuse("apps_cancelled")
+      if (!requester.active() || !call.receiver?.live()) return refuse("apps_cancelled")
       requester.post({ id, ok: true, value: JSON.parse(result) })
     },
   }
@@ -229,6 +235,7 @@ function request(requester: Frame, id: string, data: Record<string, unknown>) {
   // Snapshot the negotiation once. Never add a newly matched payload after
   // checking a different set of paths. Re-registration invalidates the call.
   const openConsent = () => {
+    if (requester.desktop && overlayDepth()) return call.finish("apps_busy")
     requester.review({
       intent,
       from: requester.label,
@@ -245,7 +252,7 @@ function request(requester: Frame, id: string, data: Record<string, unknown>) {
           if (pending.get(account) !== call || call.receiver) return
           if (Date.now() >= expires) return call.finish("apps_timeout")
           if (
-            !requester.live() ||
+            !requester.active() ||
             !entry.receiver.live() ||
             entry.receiver.handlers.get(intent) !== entry.registration
           ) {
@@ -282,7 +289,7 @@ function request(requester: Frame, id: string, data: Record<string, unknown>) {
     if (pending.get(account) !== call || verifyAbort.signal.aborted) return
     if (!res.ok) return call.finish(res.code, undefined, res.message)
     if (Date.now() >= expires) return call.finish("apps_timeout")
-    if (!requester.live()) return call.finish("apps_unavailable")
+    if (!requester.active()) return call.finish("apps_unavailable")
     openConsent()
   })
 }
@@ -323,6 +330,8 @@ function receive(frame: Frame, data: Record<string, unknown>) {
 
     const openReturnConsent = () => {
       if (pending.get(frame.account) !== call) return
+      if (!frame.live() || !call.requester.active()) return call.finish("apps_cancelled")
+      if (frame.desktop && overlayDepth()) return call.finish("apps_busy")
       call.requester.review({
         intent: call.intent,
         from: frame.label,
@@ -386,20 +395,27 @@ export function usePluginIntents(
   ref: RefObject<HTMLIFrameElement | null>,
   src: string,
   split: boolean,
+  desktop?: DesktopPeer,
 ) {
+  const owner = useRef(desktop)
+  owner.current = desktop
   const [review, setReview] = useState<Review | null>(null)
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const enabled = useRef(split)
+  const shown = desktop?.visible ?? split
+  const focused = desktop?.focused ?? true
+  const enabled = useRef(shown)
   const current = useRef<Frame | null>(null)
 
   useLayoutEffect(() => {
-    setSelectedIndex(0)
+    if (review) setSelectedIndex(0)
   }, [review])
 
   useLayoutEffect(() => {
-    enabled.current = split
-    if (!split && current.current) cancelFor(current.current)
-  }, [split])
+    enabled.current = shown
+    const frame = current.current
+    if (frame && (!enabled.current || (!focused &&
+      pending.get(account)?.requester === frame))) cancelFor(frame)
+  }, [shown, focused, account])
 
   useLayoutEffect(() => {
     const element = ref.current
@@ -414,12 +430,17 @@ export function usePluginIntents(
       tabId,
       app: appId,
       title,
-      label: `${title} (${appId})`,
+      get label() {
+        const ordinal = owner.current?.label
+        return `${title} (${appId})${ordinal ? ` ${ordinal}` : ""}`
+      },
+      desktop: !!owner.current,
+      active: () => frame.live() && (!owner.current || owner.current.active()),
       handlers: new Map(),
       review: setReview,
-      live: () => enabled.current && attached(),
+      live: () => enabled.current && attached() && (!owner.current || owner.current.shown()),
       post(message) {
-        if (attached()) peer?.postMessage({ source: "open-bot-shell", ...message }, "*")
+        if (attached() && peer) sendToFrame(peer, { source: "open-bot-shell", ...message })
       },
     }
     current.current = frame
@@ -456,9 +477,9 @@ export function usePluginIntents(
       receive(frame, data)
     }
     element.addEventListener("load", load)
-    window.addEventListener("message", message)
+    const off = listenFrame(ref, message)
     return () => {
-      window.removeEventListener("message", message)
+      off()
       element.removeEventListener("load", load)
       current.current = null
       frames.delete(frame)
@@ -536,7 +557,7 @@ export function usePluginIntents(
               key={option.key}
               variant="contained"
               onClick={(e) => {
-                if (!e.isTrusted) return
+                if (!e.isTrusted || (desktop && !soleReview(e.currentTarget))) return
                 option.approve()
               }}
             >
@@ -547,7 +568,7 @@ export function usePluginIntents(
           <Button
             variant="contained"
             onClick={(e) => {
-              if (!e.isTrusted) return
+              if (!e.isTrusted || (desktop && !soleReview(e.currentTarget))) return
               activeOption.approve()
             }}
           >

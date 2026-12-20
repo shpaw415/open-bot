@@ -19,6 +19,7 @@ import type { SearchEntry } from "./search"
 export type Command = {
   handlers?: FileHandler[]
   installId?: string
+  frameRevision?: string
   id: string
   title: string
   shortcut?: string
@@ -131,6 +132,7 @@ export function shellRegistry(
       commands.push({
         id,
         installId: plugin.id,
+        frameRevision: plugin.frameRevision,
         handlers: "run" in target ? undefined : dashboard.fileHandlers?.filter((h) => h.command === cmd.id),
         title: cmd.title,
         keywords: cmd.keywords,

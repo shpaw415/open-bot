@@ -18,6 +18,8 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import type { PluginCardBlock } from "./chat-view"
+import { listenFrame, sendToFrame } from "./desktop/frame-transport"
+import { type DesktopPeer, sameDocument, soleReview } from "./desktop/peer"
 import { overlayDepth } from "./dialog-a11y"
 import { MoreVertIcon } from "./icons"
 import { pluginActionUrl } from "./plugin-actions"
@@ -32,6 +34,11 @@ export type PluginInput =
   | { kind: "card"; type: string; data: Record<string, unknown> }
 
 type Delivery = {
+  windowId?: string
+  document?: string
+  chatEpoch?: number
+  revision?: string
+  path?: string | null
   installId?: string
   id: string
   expires: number
@@ -44,18 +51,39 @@ type Delivery = {
 
 type AgentSend = (text: string) => Promise<"sent" | "queued">
 
-// One mailbox per signed-in shell. Only the launch id goes in history. A
-// page reload or a second visit to the same history entry cannot replay it.
-export function createHandoff() {
-  let pending: Delivery | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
+// Classic has one slot. Desktop reserves each launch once, then binds the
+// slot to the first authorized document of its selected instance.
+export function createHandoff(desktop = false) {
+  const pending = new Map<string, Delivery>()
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const chats = new Map<string, AgentSend>()
+  let currentThread = ""
+  let chatEpoch = 0
+  function discard(id: string) {
+    clearTimeout(timers.get(id))
+    timers.delete(id)
+    pending.delete(id)
+  }
   function clear() {
-    clearTimeout(timer)
-    pending = undefined
+    for (const id of pending.keys()) discard(id)
+  }
+  function lookup(id: string) {
+    const item = pending.get(id)
+    if (item && item.expires <= Date.now()) {
+      discard(id)
+      return
+    }
+    return item
+  }
+  function dropDesktop(windowId: string) {
+    for (const item of pending.values())
+      if (item.windowId === windowId) discard(item.id)
   }
   return {
+    desktop,
     clear,
+    discard,
+    dropDesktop,
     stage(cmd: Command, thread: string, input: PluginInput) {
       if ("run" in cmd.target) throw new Error("Expected an app destination")
       if (
@@ -63,24 +91,72 @@ export function createHandoff() {
         (cmd.target.thread || thread || !cmd.installId)
       )
         throw new Error("Invalid file destination")
+      if (!desktop) clear()
+      // Eight reserved windows and at most one in-flight review.
+      if (pending.size >= 9) return ""
       const id = crypto.getRandomValues(new Uint32Array(4)).join("-")
       const command = cmd.id.slice(cmd.target.pluginId.length + 1)
-      pending = {
+      pending.set(id, {
         id,
         expires: Date.now() + 60_000,
         tab: cmd.target.tabKey,
         action: cmd.target.plainTab
-          ? `${cmd.target.pluginId}:`
+          ? cmd.target.pluginId + ":"
           : cmd.target.key,
-        installId: input.kind === "resource" ? cmd.installId : undefined,
+        installId:
+          desktop || input.kind === "resource" ? cmd.installId : undefined,
+        revision: cmd.frameRevision,
+        chatEpoch,
+        path: cmd.target.path,
         thread,
         command,
         input,
-      }
-      clearTimeout(timer)
-      timer = setTimeout(clear, 60_000)
+      })
+      timers.set(
+        id,
+        setTimeout(() => discard(id), 60_000),
+      )
       const url = pluginActionUrl(cmd.target, thread)
       return `${url}${url.includes("?") ? "&" : "?"}obshare=${id}`
+    },
+    reserveDesktop(
+      id: string,
+      windowId: string,
+      tab: PluginTab,
+      launch: PluginPanelLaunch,
+    ) {
+      const item = lookup(id)
+      if (
+        !desktop ||
+        !item ||
+        item.windowId ||
+        !windowId.startsWith("desk:") ||
+        id !== launch.shareId ||
+        !item.installId ||
+        !item.revision ||
+        item.installId !== tab.installId ||
+        item.revision !== tab.frameRevision ||
+        item.tab !== tab.key ||
+        item.thread !== (launch.threadId ?? "") ||
+        item.action !== tab.pluginId + ":" + (launch.actionId ?? "") ||
+        item.path !== launch.path
+      )
+        return false
+      for (const other of pending.values())
+        if (other.windowId === windowId && lookup(other.id)) return false
+      item.windowId = windowId
+      return true
+    },
+    bindDocument(id: string, windowId: string, handle: string) {
+      const item = lookup(id)
+      if (!item || !handle || !desktop || item.windowId !== windowId)
+        return false
+      if (item.document && item.document !== handle) {
+        discard(id)
+        return false
+      }
+      item.document = handle
+      return true
     },
     take(
       id: string,
@@ -88,22 +164,46 @@ export function createHandoff() {
       action: string,
       thread: string,
       installId?: string,
+      peer?: DesktopPeer,
+      revision?: string,
     ) {
+      const item = lookup(id)
       if (
-        !pending ||
-        pending.expires <= Date.now() ||
-        pending.id !== id ||
-        (pending.installId && pending.installId !== installId) ||
-        pending.tab !== tab ||
-        pending.action !== action ||
-        pending.thread !== thread
+        !item ||
+        desktop !== !!peer ||
+        (peer &&
+          (!item.document ||
+            item.document !== peer.handle() ||
+            item.windowId !== peer.windowId ||
+            item.revision !== revision ||
+            !peer.shown())) ||
+        (item.installId && item.installId !== installId) ||
+        item.tab !== tab ||
+        item.action !== action ||
+        item.thread !== thread
       )
         return null
-      const { command, input } = pending
-      clear()
+      // Once the conversation changes, never replay into it, even on return.
+      if (
+        peer &&
+        thread &&
+        (!chats.has(thread) || item.chatEpoch !== chatEpoch)
+      ) {
+        discard(id)
+        return null
+      }
+      const { command, input } = item
+      discard(id)
       return { command, threadId: thread, ...input }
     },
+    get chatEpoch() {
+      return chatEpoch
+    },
     register(thread: string, send: AgentSend) {
+      if (desktop && thread !== currentThread) {
+        currentThread = thread
+        chatEpoch++
+      }
       chats.set(thread, send)
       return () => {
         if (chats.get(thread) === send) chats.delete(thread)
@@ -121,11 +221,13 @@ export const Handoff = createContext<ReturnType<typeof createHandoff> | null>(
 export function HandoffProvider({
   children,
   fr,
+  desktop = false,
 }: {
+  desktop?: boolean
   children: ReactNode
   fr: boolean
 }) {
-  const host = useMemo(createHandoff, [])
+  const host = useMemo(() => createHandoff(desktop), [desktop])
   useEffect(() => host.clear, [host])
   return (
     <Handoff.Provider value={host}>
@@ -136,6 +238,8 @@ export function HandoffProvider({
 export const French = createContext(false)
 
 type Review = {
+  handle?: string
+  chatEpoch?: number
   id: string
   text: string
   thread: string
@@ -150,7 +254,10 @@ export function usePluginHandoff(
   launch: PluginPanelLaunch | null,
   frame: RefObject<HTMLIFrameElement | null>,
   src: string,
+  peer?: DesktopPeer,
 ) {
+  const currentPeer = useRef(peer)
+  currentPeer.current = peer
   const host = useContext(Handoff)
   const fr = useContext(French)
   const [request, setRequest] = useState<Review | null>(null)
@@ -166,16 +273,18 @@ export function usePluginHandoff(
   const active =
     request &&
     request.src === src &&
+    sameDocument(peer, request.handle) &&
+    (!peer || peer.active()) &&
     request.thread === thread &&
     request.action === action &&
     allowed &&
     (!request.resultType || tab.resultTypes?.includes(request.resultType))
   const reply = useCallback(
-    (id: string, result: object) =>
-      frame.current?.contentWindow?.postMessage(
-        { source: "open-bot-shell", id, ...result },
-        "*",
-      ),
+    (id: string, result: object) => {
+      const target = frame.current?.contentWindow
+      if (target)
+        sendToFrame(target, { source: "open-bot-shell", id, ...result })
+    },
     [frame],
   )
   const finish = useCallback(
@@ -185,7 +294,7 @@ export function usePluginHandoff(
       sending.current = false
       setRequest(null)
       setBusy(false)
-      reply(item.id, result)
+      if (sameDocument(currentPeer.current, item.handle)) reply(item.id, result)
     },
     [reply],
   )
@@ -212,8 +321,21 @@ export function usePluginHandoff(
   }, [request, active, busy, cancel])
   useEffect(() => {
     if (!host || !src) return
+    function bind() {
+      const owner = currentPeer.current
+      const handle = owner?.handle()
+      if (owner && handle && launch?.shareId)
+        host?.bindDocument(launch.shareId, owner.windowId, handle)
+    }
     function deliver() {
-      if (!host || !launch?.shareId || inputReady.current !== src) return
+      bind()
+      if (
+        !host ||
+        !launch?.shareId ||
+        inputReady.current !== src ||
+        peer?.visible === false
+      )
+        return
       const target = frame.current?.contentWindow
       if (!target) return
       const input = host.take(
@@ -222,18 +344,22 @@ export function usePluginHandoff(
         `${tab.pluginId}:${action}`,
         thread,
         tab.installId,
+        currentPeer.current,
+        tab.frameRevision,
       )
       if (input)
-        target.postMessage(
-          { source: "open-bot-shell", type: "ob-input", input },
-          "*",
-        )
+        sendToFrame(target, {
+          source: "open-bot-shell",
+          type: "ob-input",
+          input,
+        })
     }
     function receive(event: MessageEvent) {
       if (!event.source || event.source !== frame.current?.contentWindow) return
       const data = event.data
       if (data?.source !== "open-bot-frame") return
       if (data.type === "ob-ready" || data.type === "input-closed") {
+        bind()
         inputReady.current = ""
         return
       }
@@ -253,6 +379,7 @@ export function usePluginHandoff(
         reply(id, { ok: false, error: { code, message: code } })
       if (
         !allowed ||
+        (currentPeer.current && !currentPeer.current.active()) ||
         thread !== data.thread ||
         !host?.chat(thread) ||
         frame.current?.closest("[hidden]") ||
@@ -270,6 +397,8 @@ export function usePluginHandoff(
       )
         return deny("invalid_request")
       const item = {
+        handle: currentPeer.current?.handle(),
+        chatEpoch: host.chatEpoch,
         id,
         text,
         thread,
@@ -281,9 +410,9 @@ export function usePluginHandoff(
       current.current = item
       setRequest(item)
     }
-    window.addEventListener("message", receive)
+    const off = listenFrame(frame, receive)
     deliver()
-    return () => window.removeEventListener("message", receive)
+    return off
   }, [
     host,
     thread,
@@ -291,6 +420,8 @@ export function usePluginHandoff(
     allowed,
     frame,
     launch?.shareId,
+    peer?.visible,
+    tab.frameRevision,
     src,
     tab.key,
     tab.installId,
@@ -305,7 +436,16 @@ export function usePluginHandoff(
   async function send(item: Review) {
     if (current.current !== item || sending.current) return
     const chat = host?.chat(item.thread)
-    if (!chat || Date.now() >= item.expires) return cancel(item)
+    if (
+      !chat ||
+      Date.now() >= item.expires ||
+      (peer &&
+        (document.hidden ||
+          !peer.active() ||
+          !sameDocument(peer, item.handle) ||
+          item.chatEpoch !== host?.chatEpoch))
+    )
+      return cancel(item)
     sending.current = true
     setBusy(true)
     try {
@@ -381,7 +521,7 @@ export function usePluginHandoff(
           variant="contained"
           disabled={busy || !request.text.trim()}
           onClick={(e) => {
-            if (!e.isTrusted) return
+            if (!e.isTrusted || (peer && !soleReview(e.currentTarget))) return
             void send(request)
           }}
         >
@@ -469,7 +609,12 @@ export function ChatSharing({
     <Sharing.Provider value={value}>
       {children}
       {current && input && (
-        <AccessibleDialog open uiProtected aria-label={title} onClose={() => review(null)}>
+        <AccessibleDialog
+          open
+          uiProtected
+          aria-label={title}
+          onClose={() => review(null)}
+        >
           <DialogTitle>{title}</DialogTitle>
           <DialogContent>
             {!current.commands.length && (
@@ -514,9 +659,15 @@ export function ChatSharing({
                     sx={{ display: "block", my: 1 }}
                     onClick={(e) => {
                       if (!e.isTrusted) return
-                      if (!host || !open) return
+                      if (
+                        !host ||
+                        !open ||
+                        (host.desktop && !soleReview(e.currentTarget))
+                      )
+                        return
                       review(null)
-                      open(host.stage(cmd, thread, input), cmd.target.width)
+                      const url = host.stage(cmd, thread, input)
+                      if (url) open(url, cmd.target.width)
                     }}
                   >
                     {fr ? "Envoyer à" : "Send to"} {cmd.target.pluginName} ·{" "}
