@@ -979,6 +979,29 @@ function pageStarting(message: string, retryAfter = PAGE_START_RETRY_SECONDS) {
   return new RetryableError(503, message, "plugin_page_starting", retryAfter)
 }
 
+// Installs are serialized per desktop. Between stopping the old process and
+// recording the new manifest a lazy launch could revive the old code, even
+// on an idle plugin the installer has no reason to restart.
+const updatingPages = new Set<string>()
+export async function withPluginPageUpdate<T>(
+  userId: string,
+  pluginId: string,
+  install: () => Promise<T>,
+): Promise<T> {
+  const key = stateKey(userId, pluginId)
+  updatingPages.add(key)
+  try {
+    return await install()
+  } finally {
+    updatingPages.delete(key)
+  }
+}
+
+export function assertPageNotUpdating(userId: string, pluginId: string) {
+  if (updatingPages.has(stateKey(userId, pluginId)))
+    throw pageStarting("plugin update in progress")
+}
+
 // Why a start ended once its budget was spent. Warming is its own verdict:
 // the server listens and is not ready — the fix is the plugin's (answer
 // /healthz without 503 once it can serve), not a longer wait.
@@ -1141,6 +1164,7 @@ async function launchPageServerLocked(
   }
   const pluginId = row.pluginId
   const key = stateKey(userId, pluginId)
+  assertPageNotUpdating(userId, pluginId)
   const lifecycle = pageLifecycle(manifest.dashboard?.pages)
   const pending = attempts.get(key)
   if (pending && !pending.done) {

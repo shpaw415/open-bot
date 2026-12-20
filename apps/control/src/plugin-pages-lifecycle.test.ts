@@ -41,6 +41,7 @@ import {
   stopPluginPageServer,
   sweepIdlePluginPageServers,
   sweepPageServers,
+  withPluginPageUpdate,
 } from "./plugin-pages"
 import * as shellModule from "./shell"
 
@@ -164,6 +165,19 @@ afterEach(() => {
 })
 
 describe("page-server cold start", () => {
+  test("a lazy start cannot revive an old payload during installation, even if the install fails", async () => {
+    await expect(withPluginPageUpdate("u1", "stock-pro", async () => {
+      const blocked = await refused(ensurePluginPageServer("u1", row()))
+      expect(blocked).toMatchObject({ status: 503, code: "plugin_page_starting" })
+      const forced = await refused(restartPluginPageServer("u1", row()))
+      expect(forced).toMatchObject({ status: 503, code: "plugin_page_starting" })
+      expect(spawns()).toBe(0)
+      throw new Error("install failed")
+    })).rejects.toThrow("install failed")
+    await ensurePluginPageServer("u1", row())
+    expect(spawns()).toBe(1)
+  })
+
   test("a request arriving during a cold start adopts it instead of restarting the server", async () => {
     reset()
     const readyAt = Date.now() + 1_200

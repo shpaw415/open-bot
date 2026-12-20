@@ -1,18 +1,20 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import type { Db, InstalledPlugin } from "@open-bot/db"
 import { type PluginManifest, publicRouteAllowed } from "@open-bot/plugin-kit"
-import { wakeDesktop } from "./desktop-wake"
-import { endpoint } from "./docker"
 import { readBoundedBytes } from "./body-limit"
-import { HttpError } from "./http-error"
+import { wakeDesktop } from "./desktop-wake"
+import { endpoint, pluginSetupDone, pluginSetupInFlight } from "./docker"
+import { HttpError, RetryableError } from "./http-error"
 import { THREAD_HEADERS } from "./plugin-frame-bridge"
 import {
   applyPublicHooksCachePolicy,
   stripDirectPageHeaders,
 } from "./plugin-frame-proxy"
 import {
+  assertPageNotUpdating,
   canAcceptPluginPageSocket,
   ensurePluginPageServer,
+  PAGE_START_RETRY_SECONDS,
   pageStateFor,
   pluginUpstreamUrl,
   type RegisteredPluginPageSocket,
@@ -247,9 +249,8 @@ export async function forwardToPlugin(
   parsed: ParsedWebhookPath,
   state: Pick<PageServerState, "port" | "token">,
   body: BodyInit | undefined,
-  resolveBase: typeof endpoint = endpoint,
+  base: string,
 ): Promise<Response> {
-  const base = await resolveBase(row.userId, "opencode", state.port)
   const query = new URLSearchParams(url.searchParams)
   query.delete(ASYNC_PARAM)
   // On secured installs the platform consumed ?secret= as the webhook
@@ -297,6 +298,34 @@ export async function forwardToPlugin(
   return applyPublicHooksCachePolicy(stripDirectPageHeaders(upstream))
 }
 
+function starting() {
+  return new RetryableError(
+    503,
+    "plugin page is starting or restarting",
+    "plugin_page_starting",
+    PAGE_START_RETRY_SECONDS,
+  )
+}
+
+// Desktop wake starts the pack refresh and payload restoration in the
+// background. Give that shared job a short head start, never cancel it or
+// leave a deferred delivery behind when the request runs out of time.
+async function waitForSetup(userId: string) {
+  if (!pluginSetupInFlight(userId)) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      pluginSetupDone(userId),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 3000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+  if (pluginSetupInFlight(userId)) throw starting()
+}
+
 // Entry point wired in server.ts ahead of /api/ dispatch. No cookie auth —
 // the URL is public; a secret is checked only when the install set one.
 // Lookup failures answer a plain 404 so the surface leaks nothing. Every
@@ -313,10 +342,11 @@ export async function handlePluginWebhook(
   const secret = webhookSecret(req, url)
   const deprecate = (res: Response) =>
     secretCameFromQuery(req, url) ? withSecretDeprecation(res) : res
-  const target =
+  const resolve = () =>
     parsed.kind === "user"
       ? resolveUserWebhookTarget(db, parsed.userId, parsed.pluginId, secret)
       : resolveWebhookTarget(db, parsed.pluginId, secret)
+  const target = resolve()
   if (target.kind === "not_found") {
     return new Response("not found", { status: 404, headers: NEVER_STORED })
   }
@@ -329,20 +359,25 @@ export async function handlePluginWebhook(
       { status: 409, headers: NEVER_STORED },
     )
   }
-  const row = target.row
-  const user = db.userById(row.userId)
-  if (!user || user.disabled || !db.desktop(row.userId)) {
-    return new Response("not found", { status: 404, headers: NEVER_STORED })
+  const missing = () =>
+    new Response("not found", { status: 404, headers: NEVER_STORED })
+  // Resolve legacy aliases again too. A second install must never cause
+  // an in-flight request to switch accounts, even if the route is public.
+  const authorized = (current: WebhookTarget) => {
+    if (current.kind !== "ok") return null
+    const row = current.row
+    if (row.id !== target.row.id || row.userId !== target.row.userId)
+      return null
+    const user = db.userById(row.userId)
+    if (!user || user.disabled || !db.desktop(row.userId)) return null
+    const routes = (row.manifest as PluginManifest).dashboard?.pages
+      ?.publicRoutes
+    return publicRouteAllowed(routes, parsed.rest) ? row : null
   }
-  // Manifest allowlist: a private path is indistinguishable from a missing
-  // endpoint, and is rejected before throttle/wake so probing private
-  // routes costs the desktop nothing. Absent list = legacy all-public.
-  const publicRoutes = (row.manifest as PluginManifest).dashboard?.pages
-    ?.publicRoutes
-  if (!publicRouteAllowed(publicRoutes, parsed.rest)) {
-    return new Response("not found", { status: 404, headers: NEVER_STORED })
-  }
-  const retry = webhookRetryAfter(row.userId, row.pluginId)
+  // Deny private paths before throttle or wake.
+  if (!authorized(target)) return missing()
+  const { userId, pluginId } = target.row
+  const retry = webhookRetryAfter(userId, pluginId)
   if (retry) {
     return Response.json(
       { error: "too many webhook requests", code: "webhook_throttled" },
@@ -352,27 +387,38 @@ export async function handlePluginWebhook(
       },
     )
   }
-  await wakeDesktop(db, row.userId)
-  await ensurePluginPageServer(row.userId, row)
-  // Public traffic counts as activity: an actively-called endpoint stays up,
-  // and the idle sweeper stops it five minutes after the last hit.
-  touchPluginPageActivity(row.userId, row.pluginId)
-  const state = pageStateFor(row.userId, row.pluginId)
-  if (!state) {
-    throw new HttpError(
-      502,
-      "page server is not running",
-      "webhook_page_server",
-    )
-  }
-  if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+  assertPageNotUpdating(userId, pluginId)
+  if (!(await wakeDesktop(db, userId))) return missing()
+  await waitForSetup(userId)
+  const row = authorized(resolve())
+  if (!row) return missing()
+  assertPageNotUpdating(userId, pluginId)
+  const port = await ensurePluginPageServer(userId, row)
+  const state = pageStateFor(userId, pluginId)
+  if (!state || state.port !== port) throw starting()
+
+  // Buffer before the 202. After the last await, check the actual process
+  // and access again, then hand off exactly once for HTTP, async or WS.
+  const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
+  const body = upgrade ? undefined : await readWebhookBody(req)
+  const base = await endpoint(userId, "opencode", port)
+  const current = authorized(resolve())
+  if (!current) return missing()
+  assertPageNotUpdating(userId, pluginId)
+  if (
+    pluginSetupInFlight(userId) ||
+    pageStateFor(userId, pluginId) !== state ||
+    current.version !== row.version
+  )
+    throw starting()
+  touchPluginPageActivity(userId, pluginId)
+  if (upgrade) {
     if (!canAcceptPluginPageSocket(row.userId, row.pluginId, "public")) {
       return new Response("too many websockets", {
         status: 429,
         headers: NEVER_STORED,
       })
     }
-    const base = await endpoint(row.userId, "opencode", state.port)
     const query = new URLSearchParams(url.searchParams)
     query.delete(ASYNC_PARAM)
     if (row.webhookToken) query.delete("secret")
@@ -382,7 +428,7 @@ export async function handlePluginWebhook(
       const owner = db.userById(row.userId)
       if (!owner || owner.disabled) return false
       const current = pageStateFor(row.userId, row.pluginId)
-      return Boolean(current && current.token === expectedToken)
+      return current === state
     }
     const ok = server.upgrade(req, {
       data: {
@@ -422,11 +468,10 @@ export async function handlePluginWebhook(
       ? undefined
       : new Response("upgrade failed", { status: 400, headers: NEVER_STORED })
   }
-  // Buffered up front: the 202 path responds before delivery, and Bun would
-  // cancel an unread request body once the response is sent.
-  const body = await readWebhookBody(req)
   if (url.searchParams.get(ASYNC_PARAM) === "1") {
-    void forwardToPlugin(req, url, row, parsed, state, body).catch(() => {})
+    void forwardToPlugin(req, url, row, parsed, state, body, base).catch(
+      () => {},
+    )
     return deprecate(
       Response.json(
         { ok: true, accepted: true },
@@ -434,5 +479,7 @@ export async function handlePluginWebhook(
       ),
     )
   }
-  return deprecate(await forwardToPlugin(req, url, row, parsed, state, body))
+  return deprecate(
+    await forwardToPlugin(req, url, row, parsed, state, body, base),
+  )
 }

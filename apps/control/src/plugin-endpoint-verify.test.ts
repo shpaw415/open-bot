@@ -112,6 +112,30 @@ describe("the route --verify asks for", () => {
 })
 
 describe("verifyPluginEndpoint", () => {
+  test("the public GET observes cold startup before the internal check and skips signed links", async () => {
+    const order: string[] = []
+    const answer = await verifyPluginEndpoint({
+      db: {} as never,
+      row: install({ publicRoutes: ["/ping", "/dl-signed/*"] }),
+      publicOrigin: ORIGIN,
+      localBuild: "0123456789abcdef",
+      fetch: (async (url: string) => {
+        if (url.endsWith("/api/build")) return buildAnswer("0123456789abcdef")
+        order.push(new URL(url).pathname)
+        return new Response(null, { status: 503 })
+      }) as unknown as typeof fetch,
+      internal: async (route) => {
+        order.push(route)
+        return new Response("pong")
+      },
+    })
+    expect(order).toEqual(["/hooks/u1/hook-pro/ping", "/ping"])
+    expect(answer.ok).toBe(false)
+    expect(answer.public?.status).toBe(503)
+    expect(answer.notes.join(" ")).toContain("startup readiness")
+    expect(answer.notes.join(" ")).toContain("wildcard")
+  })
+
   test("a matching build and one status from both sides verifies", async () => {
     const { answer, asked } = await run(
       install({ publicRoutes: ["/api/info"] }),
