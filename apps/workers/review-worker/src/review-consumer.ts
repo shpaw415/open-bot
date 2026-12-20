@@ -1,19 +1,31 @@
 import {
-  processVendor,
-  wakeVendorWaiters,
-} from "../../../marketplace/src/lib/vendor-review"
-import {
   REVIEW_MAX_ATTEMPTS,
+  reviewRetryDelaySeconds,
   type SecurityReviewMessage,
 } from "../../../marketplace/src/lib/review-state"
 import {
-  failSecurityReview,
   expireReviews,
+  failSecurityReview,
+  markReviewRetry,
   processSecurityReview,
   prunePublishEvents,
   terminalReviewError,
 } from "../../../marketplace/src/lib/review-store"
-import { pruneStagedReleases } from "../../../marketplace/src/lib/security"
+import {
+  isReviewTransientError,
+  pruneStagedReleases,
+} from "../../../marketplace/src/lib/security"
+import {
+  processVendor,
+  wakeVendorWaiters,
+} from "../../../marketplace/src/lib/vendor-review"
+
+// Redeliver after the schedule's wait for this attempt, never at once: a model
+// outage outlasts three immediate replays (#413).
+function retryLater(message: Message<SecurityReviewMessage>) {
+  const delaySeconds = reviewRetryDelaySeconds(message.attempts)
+  message.retry(delaySeconds ? { delaySeconds } : undefined)
+}
 
 export default {
   async scheduled(_event: ScheduledController, env: Env) {
@@ -45,7 +57,7 @@ export default {
           )
         } catch (error) {
           console.error("vendor review consumer failed", error)
-          message.retry()
+          retryLater(message)
           continue
         }
         // Best-effort immediate wakeup after committing the vendor verdict;
@@ -69,7 +81,12 @@ export default {
         )
         message.ack()
       } catch (error) {
-        console.error("security review consumer failed", error)
+        // A provider exception can contain credentials in its raw cause.
+        const transient = isReviewTransientError(error)
+        console.error(
+          "security review consumer failed",
+          transient ? error.detailText(message.attempts) : error,
+        )
         if (message.attempts >= REVIEW_MAX_ATTEMPTS) {
           // Last delivery: record the terminal failure (structured detail for
           // a transient one) so the listing stops waiting on a review that
@@ -82,7 +99,17 @@ export default {
           )
           message.ack()
         } else {
-          message.retry()
+          // A failure outside the model call also needs its lease extended.
+          if (!transient) {
+            await markReviewRetry(
+              env.DB,
+              message.body,
+              null,
+              attemptId,
+              message.attempts,
+            ).catch(() => undefined)
+          }
+          retryLater(message)
         }
       }
     }

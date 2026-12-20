@@ -18,14 +18,15 @@ import {
   type ReviewRetry,
   type ReviewView,
   reviewPollPath,
+  reviewRetryDelaySeconds,
   type SecurityReviewMessage,
 } from "./review-state"
 import {
   fetchReadme,
   findingsComment,
   isReviewTransientError,
-  parseFailureDetail,
   type PreviousApprovedRelease,
+  parseFailureDetail,
   type ReviewRuntime,
   reviewPublish,
   type SecurityFinding,
@@ -206,13 +207,19 @@ function parseReviewDetail(raw: string | null): {
 function retryView(
   errorText: string | null,
   status: string,
+  nextAttemptAt?: number | null,
 ): ReviewRetry | null {
   const detail = parseFailureDetail(errorText)
   if (!detail) return null
+  const final = status === "error"
   return {
     ...detail,
-    final: status === "error",
+    final,
     maxAttempts: REVIEW_MAX_ATTEMPTS,
+    retryAfterSeconds:
+      final || nextAttemptAt == null
+        ? null
+        : Math.max(0, Math.ceil((nextAttemptAt - Date.now()) / 1000)),
   }
 }
 
@@ -245,7 +252,7 @@ export function reviewViewFromRow(row: VersionRow): ReviewView {
     // A transient failure is only an error once it is terminal; while it is
     // being retried the row stays running and the detail rides `retry`.
     error: phase === "error" ? row.security_error : null,
-    retry: retryView(row.security_error, phase),
+    retry: retryView(row.security_error, phase, row.review_started_at),
   }
 }
 
@@ -537,7 +544,7 @@ export async function markReviewRunning(
 ): Promise<boolean> {
   const written = await db
     .prepare(
-      `UPDATE plugin_versions SET security_status = 'running', review_started_at = ?4, review_attempt = ?5, vendor_wait=NULL
+      `UPDATE plugin_versions SET security_status = 'running', review_started_at = ?4, review_attempt = ?5, vendor_wait=NULL, security_error=NULL
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?3
          AND security_status IN ('queued', 'running')
          AND (vendor_wait IS ?6 OR (?7>1 AND vendor_wait IS NULL))
@@ -633,16 +640,19 @@ export async function failSecurityReview(
 // A transient failure leaves the version 'running' (the listing stays
 // pending) and notes the failed attempt in security_error, so a poll can say
 // the review is being retried instead of reporting an opaque stall. Never
-// touches a row that already reached a verdict.
+// touches a row that already reached a verdict. Start the 20-minute lease at
+// the next scheduled delivery, or the expiry sweep (and a poll) would kill
+// the review during the 30- and 60-minute waits. A claim resets it to now.
 export async function markReviewRetry(
   db: D1Database,
   message: SecurityReviewMessage,
-  detailText: string,
+  detailText: string | null,
   attemptId: string | null = null,
+  attempt = 1,
 ): Promise<void> {
   await db
     .prepare(
-      `UPDATE plugin_versions SET security_error = ?4
+      `UPDATE plugin_versions SET security_error = ?4, review_started_at = ?6
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?3
          AND security_status IN ('queued', 'running') AND review_attempt IS ?5`,
     )
@@ -652,6 +662,7 @@ export async function markReviewRetry(
       message.enqueuedAt,
       detailText,
       attemptId,
+      Date.now() + (reviewRetryDelaySeconds(attempt) ?? 0) * 1000,
     )
     .run()
 }
@@ -756,6 +767,7 @@ export async function processSecurityReview(
         message,
         error.detailText(options.attempt ?? 1),
         attemptId,
+        options.attempt,
       ).catch(() => undefined)
     }
     throw error

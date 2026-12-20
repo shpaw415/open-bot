@@ -2628,13 +2628,143 @@ test("ob-plugin review names a terminal transient failure in one line", async ()
     )
     expect(result.code).toBe(1)
     expect(result.stderr.trim().split("\n")).toEqual([
-      "ob-plugin: security review failed after 3 attempt(s) — security pass: the model exhausted its token budget before a verdict (finish_reason=length) — trim the plugin payload files, skills, or manifest content, then republish a new version",
+      "ob-plugin: security review failed after 3 attempt(s) — security pass: the model exhausted its token budget before a verdict (finish_reason=length) — payloads beyond the review window publish as unreviewed (users are warned). For a reviewed publish, stay within 250,000 characters per file, 500,000 total and 250,000 for the manifest, then republish a new version",
     ])
     // The structured detail still rides the JSON for scripts.
     expect(JSON.parse(JSON.parse(result.stdout).security.error)).toEqual({
       ...EXHAUSTED_DETAIL,
       attempt: 3,
     })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// The reviewer itself being down (capacity, a timeout) says nothing about the
+// plugin, and the marketplace replays the review on a schedule: the CLI says
+// so, and when.
+function unavailableReview(detail: Record<string, unknown>, final = false) {
+  const security = {
+    ...SECURITY_QUIET,
+    status: final ? "error" : "running",
+    error: final ? JSON.stringify(detail) : null,
+    retry: { ...detail, final },
+  }
+  return JSON.stringify({
+    ...REVIEW_BASE,
+    status: security.status,
+    analyzedAt: final ? 3 : null,
+    security,
+  })
+}
+const OVERLOADED_DETAIL = {
+  pass: "review",
+  stage: "call",
+  reason: "overloaded",
+  finishReason: null,
+  contentChars: 0,
+  cause: "3040: Capacity temporarily exceeded",
+  maxAttempts: 6,
+}
+
+test("ob-plugin review says the reviewer is temporarily unavailable and when the next attempt is", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const cases: [number | undefined, string][] = [
+      [60, ", next attempt in 1 min"],
+      [900, ", next attempt in 15 min"],
+      [3600, ", next attempt in 1 h"],
+      [undefined, ""],
+    ]
+    for (const [seconds, wait] of cases) {
+      const bin = fakeCurl(
+        home,
+        unavailableReview({
+          ...OVERLOADED_DETAIL,
+          attempt: 2,
+          retryAfterSeconds: seconds ?? null,
+        }),
+      )
+      const result = await run(
+        home,
+        ["review", "price-scout", "--version", "0.1.0"],
+        bin,
+      )
+      expect(result.code).toBe(3)
+      expect(result.stderr.trim().split("\n")).toEqual([
+        `ob-plugin: reviewer temporarily unavailable — retried automatically${wait} (attempt 2 of 6 — the model service was overloaded [3040: Capacity temporarily exceeded]); poll again with: ob-plugin review price-scout --version 0.1.0`,
+      ])
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin review names each kind of reviewer outage and keeps the failure line for the last attempt", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    for (const [reason, text] of [
+      ["timeout", "the model call timed out"],
+      ["upstream", "the model service could not be reached"],
+      ["exception", "the model call raised an error"],
+    ]) {
+      const bin = fakeCurl(
+        home,
+        unavailableReview({
+          ...OVERLOADED_DETAIL,
+          cause: undefined,
+          reason,
+          attempt: 1,
+          retryAfterSeconds: 60,
+        }),
+      )
+      const result = await run(
+        home,
+        ["review", "price-scout", "--version", "0.1.0"],
+        bin,
+      )
+      expect(result.stderr).toContain(
+        `reviewer temporarily unavailable — retried automatically, next attempt in 1 min (attempt 1 of 6 — ${text}); poll`,
+      )
+    }
+    // Nothing is retried after the last attempt: that is a failure line.
+    const bin = fakeCurl(
+      home,
+      unavailableReview(
+        { ...OVERLOADED_DETAIL, attempt: 6, retryAfterSeconds: null },
+        true,
+      ),
+    )
+    const result = await run(
+      home,
+      ["review", "price-scout", "--version", "0.1.0"],
+      bin,
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "ob-plugin: security review failed after 6 attempt(s) — review: the model service was overloaded — republish to run the review again",
+    ])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin publish says the reviewer is unavailable once per attempt instead of a failure", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    const down = unavailableReview({
+      ...OVERLOADED_DETAIL,
+      attempt: 1,
+      retryAfterSeconds: 60,
+    })
+    const { result } = await runPublish(home, [down, down, REVIEW_PASSED])
+    expect(result.code).toBe(0)
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "ob-plugin: waiting for security review...",
+      "ob-plugin: reviewer temporarily unavailable — retried automatically, next attempt in 1 min (attempt 1 of 6 — the model service was overloaded [3040: Capacity temporarily exceeded]); poll again with: ob-plugin review price-scout --version 0.1.0",
+      "ob-plugin: security review passed — v0.1.0 is approved on the marketplace",
+    ])
+    expect(result.stderr).not.toContain("failed transiently")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -2848,6 +2978,12 @@ test("ob-plugin publish names a review that failed inline without a queue", asyn
     expect(result.stderr).not.toContain("waiting for security review")
     expect(result.stderr).toContain(
       "ob-plugin: security review failed after 3 attempt(s) — security pass: the model exhausted its token budget",
+    )
+    expect(result.stderr).toContain(
+      "payloads beyond the review window publish as unreviewed",
+    )
+    expect(result.stderr).toContain(
+      "250,000 characters per file, 500,000 total and 250,000 for the manifest",
     )
     expect(result.stderr).toContain(
       `a publish is what runs the review again — fix what it reported first, then: ob-plugin publish ${join(home, "plugins-create/price-scout")}`,

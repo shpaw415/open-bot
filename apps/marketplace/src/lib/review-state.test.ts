@@ -8,8 +8,10 @@ import {
   publishOwnerAllowed,
   publishShouldPoll,
   REVIEW_MAX_ATTEMPTS,
+  REVIEW_RETRY_DELAYS_SECONDS,
   reviewNoteKeys,
   reviewPending,
+  reviewRetryDelaySeconds,
   shouldQueueReview,
 } from "./review-state"
 
@@ -101,6 +103,19 @@ describe("security review queue", () => {
     expect(wrangler.match(/"max_retries"\s*:\s*(\d+)/)?.[1]).toBe(
       String(REVIEW_MAX_ATTEMPTS),
     )
+  })
+
+  test("a failed delivery waits longer each time and the last one waits for nothing", () => {
+    expect([...REVIEW_RETRY_DELAYS_SECONDS]).toEqual([60, 300, 900, 1800, 3600])
+    // One delivery more than there are waits: the last is the consumer's own.
+    expect(REVIEW_MAX_ATTEMPTS).toBe(REVIEW_RETRY_DELAYS_SECONDS.length + 1)
+    expect(REVIEW_MAX_ATTEMPTS).toBe(6)
+    const waits = Array.from({ length: REVIEW_MAX_ATTEMPTS }, (_, index) =>
+      reviewRetryDelaySeconds(index + 1),
+    )
+    expect(waits).toEqual([60, 300, 900, 1800, 3600, null])
+    expect(reviewRetryDelaySeconds(0)).toBeNull()
+    expect(reviewRetryDelaySeconds(REVIEW_MAX_ATTEMPTS + 1)).toBeNull()
   })
 
   test("a retried failure keeps the listing pending until a verdict lands", () => {
