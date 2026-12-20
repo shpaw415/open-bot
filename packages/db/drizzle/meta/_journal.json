@@ -323,6 +323,13 @@
       "when": 1797650000000,
       "tag": "0045_thread_screen_outcomes",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1797743650934,
+      "tag": "0046_desktop_frame_revision",
+      "breakpoints": true
     }
   ]
 }

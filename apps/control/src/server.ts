@@ -56,6 +56,8 @@ import {
   handleDelegations,
   isDelegationsPath,
 } from "./delegations"
+import { handleDeskFrame } from "./desk-frames"
+import { desktopModeEnabled } from "./desktop-lease"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
@@ -3444,6 +3446,7 @@ async function api(
       mustChangePassword: user.mustChangePassword,
       twoFactorEnabled: twoFactorEnabled(db, user.id),
       language: instanceLanguage(db),
+      desktopModeV1: desktopModeEnabled(),
       setup: setupMe(db, user),
       agentStepCap: desktop?.agentStepCap ?? null,
       agentStepCapDefault: DEFAULT_AGENT_STEP_CAP,
@@ -3600,8 +3603,36 @@ async function api(
       }),
     )
   }
-  if (url.pathname === "/api/pages/frame" && req.method === "POST") {
-    const body = await readJson(req)
+  const deskLifecycle = /^\/api\/desk-frames\/(renew|retire|embed)$/.test(
+    url.pathname,
+  )
+  if (
+    deskLifecycle ||
+    (url.pathname === "/api/pages/frame" && req.method === "POST")
+  ) {
+    if (req.method !== "POST") return json({ error: "not found" }, 404)
+    let body: Record<string, unknown>
+    try {
+      body = await readJson(req)
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      return json({ error: "invalid JSON body" }, 400)
+    }
+    if (!body || typeof body !== "object")
+      return json({ error: "bad request" }, 400)
+    if (deskLifecycle || Object.hasOwn(body, "desktop")) {
+      if (
+        user.disabled ||
+        req.headers.has("authorization") ||
+        csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+      )
+        return json({ error: "desktop frame unavailable" }, 403)
+      // A burst of mints must not starve existing frames of renewals/retirement.
+      const bucket = deskLifecycle ? url.pathname.split("/")[3] : "mint"
+      if (!allowPushRate(`desktop-frames:${bucket}:${user.id}`, 180, 60_000))
+        return json({ error: "too many requests" }, 429)
+      return handleDeskFrame(url, db, user, sha256(readCookie(req)), body)
+    }
     const pluginId = String(body.pluginId ?? "").trim()
     if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(pluginId)) {
       return json({ error: "bad plugin id" }, 400)
@@ -7231,6 +7262,7 @@ function publicUser(user: User, db: Db) {
   const selection = effectiveSelection(db, user)
   return {
     language: instanceLanguage(db),
+    desktopModeV1: desktopModeEnabled(),
     setup: setupMe(db, user),
     model: { providerID: selection.provider, modelID: selection.model },
     id: user.id,

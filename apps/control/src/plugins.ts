@@ -585,6 +585,7 @@ function publicInstalled(
   db: Db,
   row: {
     id: string
+    frameRevision?: string
     userId: string
     pluginId: string
     version: string
@@ -614,6 +615,7 @@ function publicInstalled(
   )
   return {
     id: row.id,
+    frameRevision: row.frameRevision,
     pluginId: row.pluginId,
     version: row.version,
     name: typeof manifest.name === "string" ? manifest.name : row.pluginId,

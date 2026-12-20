@@ -1,6 +1,7 @@
 import { describe, expect, mock, setSystemTime, test } from "bun:test"
 import vm from "node:vm"
 import type { InstalledPlugin, User } from "@open-bot/db"
+import { DesktopLease } from "./desktop-lease"
 import * as dockerModule from "./docker"
 import { HttpError, httpErrorResponse } from "./http-error"
 import {
@@ -2300,4 +2301,117 @@ describe("embedded plugin frame security and quotas", () => {
     revokeUserPluginPageAccess("u-rate")
     revokeUserPluginPageAccess("u-other")
   })
+})
+
+test("Desktop grants bootstrap one document, retire live streams and close only their own socket", async () => {
+  const previous = process.env.OPEN_BOT_DESKTOP_MODE
+  process.env.OPEN_BOT_DESKTOP_MODE = "1"
+  const original = globalThis.fetch
+  const binding = {
+    userId: "desk-user",
+    pluginId: "stock-pro",
+    revision: "r",
+    sessionHash: "h",
+  }
+  const db = {
+    desktopFrameAuthorized: () => true,
+    installedPlugin: () => ({
+      pluginId: "stock-pro",
+      enabled: true,
+      manifest: { dashboard: { pages: { entry: "server.ts" } } },
+    }),
+    getSetting: () => null,
+  } as never
+  const lease = new DesktopLease(db, binding)
+  const other = new DesktopLease(db, binding)
+  const mint = (grant: DesktopLease) =>
+    mintPageFrameToken(
+      binding.userId,
+      binding.pluginId,
+      "/",
+      Date.now(),
+      undefined,
+      false,
+      false,
+      undefined,
+      grant,
+    )
+  const a = mint(lease)
+  const b = mint(other)
+  registerPageTokenForTests(binding.userId, binding.pluginId, "page-token")
+  const closed: string[] = []
+  const unsubscribes: Array<() => void> = []
+  const server = {
+    upgrade: (
+      req: Request,
+      {
+        data,
+      }: {
+        data: { onOpen: (close: () => void) => boolean; onClose: () => void }
+      },
+    ) => {
+      unsubscribes.push(data.onClose)
+      return data.onOpen(() => closed.push(req.url))
+    },
+  } as never
+  let streamSignal: AbortSignal | null = null
+  globalThis.fetch = (async (
+    input: RequestInfo | URL,
+    options?: RequestInit,
+  ) => {
+    if (String(input).endsWith("/healthz")) return new Response("ok")
+    if (String(input).endsWith("/events")) {
+      streamSignal = options?.signal ?? null
+      return new Response("sample", {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    return new Response("<html><head></head></html>", {
+      headers: { "content-type": "text/html" },
+    })
+  }) as unknown as typeof fetch
+  function proxy(url: string, headers: Record<string, string>) {
+    const target = new URL(url, "https://host")
+    return proxyPluginPageFrame(
+      new Request(target, { headers }),
+      target,
+      db,
+      {} as never,
+      server,
+    )
+  }
+  try {
+    const proof = lease.proof!
+    expect(await (await proxy(a.frameUrl, {}))?.text()).not.toContain(proof)
+    const nav = { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate" }
+    const response = await proxy(a.frameUrl, nav)
+    expect(response?.status).toBe(200)
+    expect(response?.headers.get("content-security-policy")).toContain(
+      "sandbox",
+    )
+    expect(response?.headers.get("cache-control")).toBe("no-store")
+    const page = await response?.text()
+    expect(page).toContain(proof)
+    expect(page).not.toContain(lease.handle)
+    expect((await proxy(a.frameUrl, nav))?.status).toBe(401)
+    for (const grant of [a, b]) {
+      expect(
+        await proxy(grant.frameUrl, { upgrade: "websocket" }),
+      ).toBeUndefined()
+    }
+    expect((await proxy(a.frameUrl + "events", {}))?.status).toBe(200)
+    expect(streamSignal).toHaveProperty("aborted", false)
+    lease.retire()
+    expect(streamSignal).toHaveProperty("aborted", true)
+    expect(closed).toEqual([new URL(a.frameUrl, "https://host").href])
+    expect((await proxy(a.frameUrl, {}))?.status).toBe(401)
+    expect((await proxy(b.frameUrl, nav))?.status).toBe(200)
+  } finally {
+    for (const unsubscribe of unsubscribes) unsubscribe()
+    lease.retire()
+    other.retire()
+    globalThis.fetch = original
+    if (previous === undefined) delete process.env.OPEN_BOT_DESKTOP_MODE
+    else process.env.OPEN_BOT_DESKTOP_MODE = previous
+  }
 })

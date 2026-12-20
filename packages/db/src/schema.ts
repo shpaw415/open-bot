@@ -838,6 +838,7 @@ export const installedPlugins = sqliteTable(
     id: text("id").primaryKey(),
     userId: text("user_id").notNull(),
     pluginId: text("plugin_id").notNull(),
+    frameRevision: text("frame_revision").notNull().default(""),
     version: text("version").notNull(),
     manifest: text("manifest").notNull(),
     readme: text("readme"),

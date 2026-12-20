@@ -975,6 +975,7 @@ export type PluginAppliedLog = {
 export type InstalledPluginSource = "marketplace" | "local"
 
 export type InstalledPlugin = {
+  frameRevision?: string
   id: string
   userId: string
   pluginId: string
@@ -1073,6 +1074,7 @@ function mapInstalledPlugin(
   }
   return {
     id: row.id,
+    frameRevision: row.frameRevision,
     userId: row.userId,
     pluginId: row.pluginId,
     version: row.version,
@@ -5113,6 +5115,28 @@ export function openDatabase(path: string) {
           },
         })
         .run()
+    },
+    // Hot check for Desktop HTTP and socket traffic. Never parse the plugin
+    // payload or load credentials when validating a frame lease.
+    desktopFrameAuthorized(
+      userId: string,
+      sessionHash: string,
+      pluginId: string,
+      revision: string,
+      now: number,
+    ) {
+      return Boolean(
+        sqlite
+          .query(`
+        SELECT 1 FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        JOIN installed_plugins p ON p.user_id = u.id
+        WHERE s.token_hash = ? AND s.expires_at > ? AND u.id = ?
+          AND u.disabled = 0 AND u.must_change_password = 0
+          AND p.plugin_id = ? AND p.enabled = 1 AND p.frame_revision = ?
+      `)
+          .get(sessionHash, now, userId, pluginId, revision),
+      )
     },
     installedPlugins(userId: string) {
       return orm

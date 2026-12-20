@@ -9,6 +9,7 @@ import {
   pageLifecycle,
   serializeAppParams,
 } from "@open-bot/plugin-kit"
+import { DesktopLease } from "./desktop-lease"
 import { wakeDesktop } from "./desktop-wake"
 import { desktopPhase, endpoint, pluginSetupInFlight } from "./docker"
 import { names, pagesOrigin, publicOrigin, trustProxy, webDist } from "./env"
@@ -393,6 +394,7 @@ const RESERVED_OB_PARAMS = new Set([
   "obshare",
 ])
 type PageFrameGrant = {
+  lease?: DesktopLease
   passive: boolean
   embedded: boolean
   embedFrom?: string | null
@@ -407,7 +409,9 @@ type PageFrameGrant = {
   // identifier only — it never authorizes anything.
   contextId: string
 }
+type DesktopEmbed = { parent: DesktopLease; revision: string }
 type PageEmbedTicket = {
+  desktop?: DesktopEmbed
   userId: string
   pluginId: string
   rest: string
@@ -432,7 +436,9 @@ const pageFrameGrants = new Map<string, PageFrameGrant>()
 const pageEmbedTickets = new Map<string, PageEmbedTicket>()
 const embedMintWindows = new Map<string, number[]>()
 
-function evictGrantMap<T extends { userId: string; expiresAt: number }>(
+function evictGrantMap<
+  T extends { userId: string; expiresAt: number; lease?: DesktopLease },
+>(
   map: Map<string, T>,
   userId: string,
   perUserMax: number,
@@ -440,7 +446,10 @@ function evictGrantMap<T extends { userId: string; expiresAt: number }>(
   now: number,
 ) {
   for (const [key, entry] of [...map]) {
-    if (entry.expiresAt <= now) map.delete(key)
+    if (entry.expiresAt <= now) {
+      entry.lease?.retire(true)
+      map.delete(key)
+    }
   }
   const userKeys: string[] = []
   for (const [key, entry] of map) {
@@ -449,6 +458,7 @@ function evictGrantMap<T extends { userId: string; expiresAt: number }>(
   while (userKeys.length >= perUserMax) {
     const oldest = userKeys.shift()
     if (!oldest) break
+    map.get(oldest)?.lease?.retire()
     map.delete(oldest)
   }
   while (map.size >= globalMax) {
@@ -470,6 +480,7 @@ function evictGrantMap<T extends { userId: string; expiresAt: number }>(
       }
     }
     if (!victimKey) break
+    map.get(victimKey)?.lease?.retire()
     map.delete(victimKey)
   }
 }
@@ -613,7 +624,10 @@ export function closePluginPageSockets(
 // for a user (on logout, disable, forced password reset, or deletion).
 export function revokeUserPluginPageAccess(userId: string) {
   for (const [token, grant] of [...pageFrameGrants]) {
-    if (grant.userId === userId) pageFrameGrants.delete(token)
+    if (grant.userId === userId) {
+      grant.lease?.retire()
+      pageFrameGrants.delete(token)
+    }
   }
   for (const [ticket, entry] of [...pageEmbedTickets]) {
     if (entry.userId === userId) pageEmbedTickets.delete(ticket)
@@ -2197,6 +2211,7 @@ export function clearPluginPageState() {
   noAdopt.clear()
   awakeSince.clear()
   pageLocks.clear()
+  for (const grant of pageFrameGrants.values()) grant.lease?.retire()
   pageFrameGrants.clear()
   activePageSockets.clear()
 }
@@ -2647,6 +2662,7 @@ export function mintPageEmbedTicket(
     paramsJson?: string | null
     theme?: "light" | "dark" | null
     fromPluginId?: string | null
+    desktop?: DesktopEmbed
     tabId?: string
     now?: number
   } = {},
@@ -2679,6 +2695,7 @@ export function mintPageEmbedTicket(
   ).toString("base64url")
   const expiresAt = now + PAGE_EMBED_TTL_MS
   pageEmbedTickets.set(ticket, {
+    desktop: options.desktop,
     userId,
     pluginId,
     rest: rest.startsWith("/") ? rest : `/${rest}`,
@@ -2739,6 +2756,24 @@ export function redeemPluginPageEmbed(
   ) {
     return new Response("plugin page not found", { status: 404, headers: noCors })
   }
+  const binding = entry.desktop
+  if (
+    binding &&
+    (!binding.parent.valid(now) || row.frameRevision !== binding.revision)
+  ) {
+    return new Response("unauthorized", { status: 401, headers: noCors })
+  }
+  const child = binding
+    ? new DesktopLease(
+        db,
+        {
+          ...binding.parent.binding,
+          pluginId: entry.pluginId,
+          revision: binding.revision,
+        },
+        binding.parent,
+      )
+    : undefined
   const cleanRestPath = entry.rest.split(/[?#]/)[0] || "/"
   const minted = mintPageFrameToken(
     entry.userId,
@@ -2753,7 +2788,12 @@ export function redeemPluginPageEmbed(
       embedTab: entry.tabId,
       embedPath: cleanRestPath,
     },
+    child,
   )
+  // Capacity eviction during mint can invalidate the parent.
+  if (child && !child.valid(now)) {
+    return new Response("unauthorized", { status: 401, headers: noCors })
+  }
   const base = "http://frame.local"
   const target = new URL(
     withFrameQuery(minted.frameUrl, entry.lang, null),
@@ -2795,6 +2835,7 @@ export function mintPageFrameToken(
     embedTab?: string
     embedPath?: string
   },
+  lease?: DesktopLease,
 ) {
   evictGrantMap(
     pageFrameGrants,
@@ -2808,7 +2849,9 @@ export function mintPageFrameToken(
   ).toString("base64url")
   const contextId =
     validFrameContextId(requestedContextId) ?? newFrameContextId()
+  let deadline = now + PAGE_FRAME_TTL_MS
   pageFrameGrants.set(token, {
+    ...(lease ? { lease } : {}),
     passive,
     embedded,
     ...(embedded
@@ -2820,13 +2863,32 @@ export function mintPageFrameToken(
       : {}),
     userId,
     pluginId,
-    expiresAt: now + PAGE_FRAME_TTL_MS,
+    get expiresAt() {
+      return lease?.expiresAt ?? deadline
+    },
+    set expiresAt(next) {
+      deadline = next
+    },
     contextId,
   })
+  if (lease) {
+    if (lease.abort.signal.aborted) pageFrameGrants.delete(token)
+    else
+      lease.abort.signal.addEventListener(
+        "abort",
+        () => {
+          pageFrameGrants.delete(token)
+          for (const [ticket, entry] of pageEmbedTickets) {
+            if (entry.desktop?.parent === lease) pageEmbedTickets.delete(ticket)
+          }
+        },
+        { once: true },
+      )
+  }
   return {
     token,
     contextId,
-    expiresAt: now + PAGE_FRAME_TTL_MS,
+    expiresAt: lease?.expiresAt ?? deadline,
     frameUrl: pageFrameUrl(token, rest),
     isolated: Boolean(pagesOrigin()),
   }
@@ -2834,6 +2896,7 @@ export function mintPageFrameToken(
 
 export function touchPageFrameToken(token: string, now = Date.now()) {
   const grant = pageFrameGrants.get(token)
+  if (grant?.lease) return grant.lease.valid(now) ? grant : null
   if (!grant || grant.expiresAt <= now) {
     pageFrameGrants.delete(token)
     return null
@@ -2924,9 +2987,8 @@ export async function proxyPluginPageFrame(
   } = {},
 ): Promise<Response | undefined> {
   const parsed = parsePageFramePath(url.pathname)
-  const isEmbedded = parsed
-    ? Boolean(pageFrameGrants.get(parsed.token)?.embedded)
-    : false
+  const current = parsed && pageFrameGrants.get(parsed.token)
+  const isEmbedded = Boolean(current?.embedded || current?.lease)
   try {
     const res = await proxyPluginPageFrameInner(
       req,
@@ -2986,20 +3048,24 @@ async function proxyPluginPageFrameInner(
       new Response("plugin page not found", { status: 404 }),
     )
   }
+  const lease = grant.lease
+  const unauthorized = () =>
+    pageFrameCors(req, new Response("unauthorized", { status: 401 }))
   let state = pageStateFor(grant.userId, grant.pluginId)
   if (!state || !(await healthy(grant.userId, grant.pluginId, state.port))) {
+    if (lease && !lease.valid()) return unauthorized()
     // Never enter the wake path after a phase probe: sleep can race the probe.
     if (grant.passive || req.method === "HEAD") {
       if ((await desktopPhase(grant.userId)) !== "running")
         return pageFrameCors(req, new Response(null, { status: 503 }))
     } else await wakeDesktopForPage(db, grant.userId)
+    if (lease && !lease.valid()) return unauthorized()
     try {
-      // A document holds only briefly and is then told the server is
-      // starting (a notice that reloads itself); the page's own fetches
-      // wait like every other request.
+      // Avoid intermediate navigations while the Desktop bridge awaits
+      // its one-use handshake. Classic keeps its brief warming screen.
       await ensurePluginPageServer(grant.userId, row, hub, {
         waitMs: isPageNavigation(req)
-          ? (options.navHoldMs ?? PAGE_NAV_HOLD_MS)
+          ? (options.navHoldMs ?? (lease ? 60_000 : PAGE_NAV_HOLD_MS))
           : (options.requestWaitMs ?? PAGE_REQUEST_WAIT_MS),
       })
     } catch (error) {
@@ -3025,6 +3091,7 @@ async function proxyPluginPageFrameInner(
   }
   touchPluginPageActivity(grant.userId, grant.pluginId)
   const base = await endpoint(grant.userId, "opencode", state.port)
+  if (lease && !lease.valid()) return unauthorized()
   if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
     if (!canAcceptPluginPageSocket(grant.userId, grant.pluginId)) {
       return pageFrameCors(
@@ -3056,6 +3123,7 @@ async function proxyPluginPageFrameInner(
     }
     let reg: RegisteredPluginPageSocket | null = null
     const grantValid = () => {
+      if (lease && !lease.valid()) return false
       const currentGrant = pageFrameGrants.get(parsed.token)
       if (!currentGrant || currentGrant.expiresAt <= Date.now()) {
         pageFrameGrants.delete(parsed.token)
@@ -3069,6 +3137,7 @@ async function proxyPluginPageFrameInner(
           current.ownerToken === expectedOwner,
       )
     }
+    let onRetire: (() => void) | undefined
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
@@ -3081,10 +3150,17 @@ async function proxyPluginPageFrameInner(
         upstream: null,
         queue: [],
         onOpen: (close) => {
+          if (lease && !lease.valid()) return false
           reg = registerPluginPageSocket(grant.userId, grant.pluginId, close, {
             surface: "dashboard",
             isAlive: grantValid,
           })
+          if (lease && reg) {
+            onRetire = () => close(1008, "frame retired")
+            lease.abort.signal.addEventListener("abort", onRetire, {
+              once: true,
+            })
+          }
           return reg !== null
         },
         onActivity: () => {
@@ -3103,6 +3179,8 @@ async function proxyPluginPageFrameInner(
           return true
         },
         onClose: () => {
+          if (onRetire)
+            lease?.abort.signal.removeEventListener("abort", onRetire)
           reg?.unregister()
           reg = null
         },
@@ -3151,9 +3229,10 @@ async function proxyPluginPageFrameInner(
     timedOut = true
     headerAbort.abort()
   }, headerTimeoutMs)
-  const signal = req.signal
-    ? AbortSignal.any([headerAbort.signal, req.signal])
-    : headerAbort.signal
+  const signals = [headerAbort.signal]
+  if (req.signal) signals.push(req.signal)
+  if (lease) signals.push(lease.abort.signal)
+  const signal = AbortSignal.any(signals)
   let upstream: Response
   try {
     upstream = await fetch(dest, {
@@ -3175,6 +3254,10 @@ async function proxyPluginPageFrameInner(
   } finally {
     clearTimeout(headerTimer)
   }
+  if (lease && !lease.valid()) {
+    void upstream.body?.cancel().catch(() => {})
+    return unauthorized()
+  }
   if (head) {
     void upstream.body?.cancel().catch(() => {})
     const headers = new Headers(upstream.headers)
@@ -3195,6 +3278,24 @@ async function proxyPluginPageFrameInner(
       }),
     )
   }
+  // The proof never travels to the page server or an asset fetch. Only
+  // the initial HTML iframe navigation may bootstrap the Desktop port.
+  let desktopProof: string | undefined
+  if (
+    lease &&
+    !grant.embedded &&
+    isPageNavigation(req) &&
+    req.headers.get("sec-fetch-dest") === "iframe" &&
+    upstream.status === 200 &&
+    /^text\/html(?:;|$)/i.test(upstream.headers.get("content-type") ?? "")
+  ) {
+    desktopProof = lease.proof
+    lease.proof = undefined
+    if (!desktopProof) {
+      void upstream.body?.cancel().catch(() => {})
+      return unauthorized()
+    }
+  }
   let rewritten: Response
   try {
     rewritten = await rewritePageBody(
@@ -3204,8 +3305,9 @@ async function proxyPluginPageFrameInner(
       // SSO cookies ride the page's fetches (see FRAME_STORAGE_SHIM). Embedded
       // frames use the storage-only variant so clipboard/media/geo/MIDI shims
       // can never post to an untrusted embedding plugin.
-      grant.embedded ? "embedded" : true,
-      pluginFrameBridge({
+      grant.embedded ? "embedded" : lease ? "desktop" : true,
+      lease && !grant.embedded && !desktopProof ? "" : pluginFrameBridge({
+        desktopProof,
         db: !grant.embedded && pluginDeclaresDatabase(row.manifest),
         embedded: grant.embedded,
         embedFrom: grant.embedFrom,
@@ -3222,6 +3324,16 @@ async function proxyPluginPageFrameInner(
       req,
       new Response("page server error", { status: 502 }),
     )
+  }
+  if (lease) {
+    if (!lease.valid()) {
+      void rewritten.body?.cancel().catch(() => {})
+      return unauthorized()
+    }
+    // A streamed response can still have immutable upstream headers.
+    rewritten = new Response(rewritten.body, rewritten)
+    rewritten.headers.set("cache-control", "no-store")
+    rewritten.headers.set("referrer-policy", "no-referrer")
   }
   return pageFrameCors(req, rewritten)
 }
