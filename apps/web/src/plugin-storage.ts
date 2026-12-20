@@ -1,9 +1,12 @@
+export type DesktopWindowId = `desk:${string}`
+export type WindowId = 1 | 2 | DesktopWindowId
 type Binding = {
   identity: string
   pluginId: string
   installId?: string
   thread: string | null
-  windowId?: 1 | 2
+  windowId?: WindowId
+  desktop?: { revision: string; tab: string }
 }
 
 export type StorageMessage = {
@@ -36,7 +39,7 @@ function full(): never {
 
 // postMessage accepts more than JSON. Bound expansion before stringify: even
 // a small structured clone can contain an exponentially repeated subtree.
-function validateValue(value: unknown) {
+export function validateValue(value: unknown) {
   let remaining = MAX_VALUE
   const ancestors = new Set<object>()
   function visit(node: unknown, depth: number) {
@@ -86,7 +89,14 @@ export function pluginStorage(
 
   // One atomic setItem per mutation. All threads share the persistent budget;
   // all logical windows share the tab's session budget.
-  const bucket = `ob-plugin-storage:${JSON.stringify([identity, pluginId, installId])}`
+  const desktop = binding.desktop
+  if (desktop && (!desktop.revision || !desktop.tab ||
+      typeof binding.windowId !== "string" || !binding.windowId.startsWith("desk:")))
+    throw new PluginStorageError("storage_unavailable", "Missing desktop binding")
+  const bucket = desktop && scope === "window"
+    ? desktopPartition(identity, binding.windowId as DesktopWindowId,
+        ["storage", pluginId, installId, desktop.revision, desktop.tab])
+    : `ob-plugin-storage:${JSON.stringify([identity, pluginId, installId])}`
   const partition = scope === "thread" ? binding.thread : scope === "window" ? binding.windowId ?? 1 : null
   const prefix = JSON.stringify([scope, partition]) + ":"
   try {
@@ -115,5 +125,36 @@ export function pluginStorage(
     if (error instanceof SyntaxError) invalid("Invalid storage data")
     if (error instanceof Error && error.name === "QuotaExceededError") full()
     throw new PluginStorageError("storage_unavailable", "Browser storage unavailable")
+  }
+}
+
+const DESKTOP_PREFIX = "ob-desk-data:v1:"
+
+export function desktopPartition(account: string, id: DesktopWindowId, scope: string[]) {
+  return DESKTOP_PREFIX + JSON.stringify([account, id, ...scope])
+}
+
+/** Only the host can remove a complete partition. No prefix matching on user IDs. */
+export function clearDesktopStorage(account: string, windowId?: DesktopWindowId) {
+  removePartitions(account, id => !windowId || id === windowId)
+}
+
+/** Call only after a complete, authoritative catalog and layout load. */
+export function sweepDesktopStorage(account: string, keep: ReadonlySet<string>) {
+  removePartitions(account, id => !keep.has(id))
+}
+
+function removePartitions(account: string, shouldRemove: (id: string) => boolean) {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i)
+      if (!key?.startsWith(DESKTOP_PREFIX)) continue
+      let tuple: unknown
+      try { tuple = JSON.parse(key.slice(DESKTOP_PREFIX.length)) } catch { continue }
+      if (Array.isArray(tuple) && tuple[0] === account && shouldRemove(tuple[1]))
+        sessionStorage.removeItem(key)
+    }
+  } catch {
+    // Session storage can be disabled. The old instance ID is never reallocated.
   }
 }
