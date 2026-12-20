@@ -1855,6 +1855,25 @@ if (boot.db && !isEmbedded) {
   );
 }
 if (!isEmbedded) {
+  function aiCall(op, input) {
+    return call("ai-request", { op: op, opts: input }, 305000);
+  }
+  api.ai = {
+    models: function () { return aiCall("models").then(function(r){ return r.data; }); },
+    select: function (f) { return api.ai.models().then(function(models) {
+      var found = models.find(function(m) {
+        return m.kind === (f.kind || "chat") && (!f.execution || m.execution === f.execution) &&
+          (f.requires || []).every(function(k){ return m.capabilities[k] === true; });
+      });
+      if (!found) throw new Error("No compatible AI grant");
+      return found;
+    }); },
+    chat: function(input){ return aiCall("chat/completions",input); },
+    responses: function(input){ return aiCall("responses",input); },
+    embed: function(input){ return aiCall("embeddings",input); },
+    media: function(kind,input){ return aiCall(({image:"images",video:"videos",model3d:"models3d"})[kind]+"/generations",input); },
+    usage: function(){ return aiCall("usage").then(function(r){ return r.data; }); }
+  };
   api.packDb = {
     list: function () {
       return call("pack-db-list", {});

@@ -11,6 +11,9 @@ MANIFEST_FILE="open-bot.plugin.json"
 usage() {
   cat >&2 <<'EOF'
 Usage:
+  ob-plugin new NAME --template provider-http|provider-adapter|provider-agent
+  ob-plugin provider validate|discover|test|simulate DIR
+                                      inspect declared models or test approved fixtures offline
   ob-plugin new NAME                 scaffold a plugin project in ~/plugins-create/NAME
                                      (also adds it to the dashboard project list, plugins group)
   ob-plugin validate DIR [--json]    validate DIR/open-bot.plugin.json; the last line is the
@@ -945,6 +948,17 @@ interaction() {
 }
 
 case "$cmd" in
+  provider)
+    [ $# -eq 2 ] && [ -f "$2/$MANIFEST_FILE" ] || { usage; exit 2; }
+    case "$1" in
+      validate) exec "$0" validate "$2" ;;
+      test|simulate) exec "$0" council test "$2" ;;
+      discover)
+        jq -e '[.providers[]|{id,kind,protocol,models:[.models[]?.id],discovery}]' "$2/$MANIFEST_FILE"
+        echo "For live discovery, authorize the destination in Config → Providers and choose Discover models." >&2 ;;
+      *) usage; exit 2 ;;
+    esac
+    ;;
   presence)
     [ $# -eq 1 ] || { usage; exit 2; }
     interaction "$(jq -cn --arg pluginId "$1" '{op:"presence",pluginId:$pluginId}')"
@@ -1176,8 +1190,11 @@ case "$cmd" in
       printf '%s\n' "$out" | jq -e --arg action "$caction" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))'
     fi
     ;;
-  new)
-    [ $# -eq 1 ] || { usage; exit 2; }
+  init|new)
+    template=""
+    if [ $# -eq 3 ] && [ "$2" = --template ]; then
+      case "$3" in provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
+    elif [ $# -ne 1 ]; then usage; exit 2; fi
     name="$1"
     if ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{1,62}$'; then
       echo "ob-plugin: NAME must be 2-63 lowercase letters, digits, hyphens" >&2
@@ -1205,6 +1222,42 @@ case "$cmd" in
     schema="/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json"
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
+    if [ -n "$template" ]; then
+      cp -R "/opt/open-bot/templates/$template/." "$stage/"
+      jq --arg id "$name" --arg author "$author_hint" --arg repo "$repo_hint" --arg schema "$schema" '
+        .id=$id | .name=$id | .version="0.1.0" | .author=$author | .repo=$repo | ."$schema"=$schema | .category="ai-connectors"
+        | if .id and .providers[0].runtime then .providers |= map(.execution="sandbox") else . end
+      ' "$stage/$MANIFEST_FILE" > "$stage/new.json"
+      mv "$stage/new.json" "$stage/$MANIFEST_FILE"
+      if [ "$template" = provider-agent ]; then
+        cat > "$stage/CONFIG.md" <<'EOF'
+# Offline agent connectors
+
+Ask the operator to preinstall trusted runtimes and configure the matching OPEN_BOT_PLUGIN_RUNTIMES object on control. Replace the sample executable paths with actual programs in the operator image. Both entries run in disposable containers without desktop files, logins or networking.
+
+```json
+{"desktop-agent":{"protocol":"acp","execution":"sandbox","argv":["/usr/local/bin/example-agent","acp"]},"desktop-writer":{"protocol":"cli","execution":"sandbox","argv":["/usr/local/bin/example-writer","--stdin"]}}
+```
+
+CLI programs read one JSON line containing model and messages, print plain text and exit. ACP programs use a new session. In Config → Providers review the command, authorize and test. If unavailable, verify the exact registry slug, execution and protocol.
+EOF
+      fi
+      if [ "$template" = provider-adapter ]; then
+        sed -i 's|../../packages/plugin-kit/src/connector|./connector|' "$stage/adapter.ts"
+      else
+        cat > "$stage/smoke.test.ts" <<'EOF'
+import { expect, test } from "bun:test"
+import manifest from "./open-bot.plugin.json"
+test("provider catalog", () => {
+  expect(manifest.providers.length).toBeGreaterThan(0)
+  for (const provider of manifest.providers) {
+    const row: {models?:unknown[]; discovery?:{path:string}}=provider
+    expect(row.models?.length || row.discovery?.path).toBeTruthy()
+  }
+})
+EOF
+      fi
+    else
     jq -n --arg id "$name" --arg author "$author_hint" --arg repo "$repo_hint" --arg schema "$schema" \
       '{
         "$schema": $schema,
@@ -1643,6 +1696,7 @@ language selector.
 
 - The most likely failure and its fix.
 EOF
+    fi
     mkdir -p "$CREATE_ROOT"
     mv "$stage" "$dir"
     trap - EXIT

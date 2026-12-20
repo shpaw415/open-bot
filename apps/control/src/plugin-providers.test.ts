@@ -179,6 +179,13 @@ test("adapter consent binds the installed source, even on same-version reinstall
     expect(reply).toEndWith("data: [DONE]\n\n")
     expect(calls).toHaveLength(2)
     expect(calls[1]).toEqual(chat)
+    // Revoke after entering the offline adapter but before it produces its
+    // upstream request. The original destination consent remains valid.
+    let granted = true
+    const delayed = inferenceChat(db, user, id, chat, signal, request, "chat/completions", () => granted)
+    granted = false
+    expect((await delayed).status).toBe(502)
+    expect(calls).toHaveLength(2)
   }
   install(source + "\n// new revision")
   expect((await rows())[0].authorized).toBe(false)

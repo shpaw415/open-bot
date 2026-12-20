@@ -30,6 +30,11 @@ export type ChatMessage = {
 }
 
 export type ChatRequest = {
+  signal?: AbortSignal
+  maxTokens?: number
+  temperature?: number
+  topP?: number
+  stop?: string | string[]
   model: AiModel
   messages: ChatMessage[]
   stream: boolean
@@ -43,6 +48,7 @@ export type ChatResponse =
   | { json: unknown }
 
 export type EmbedRequest = {
+  signal?: AbortSignal
   model: EmbeddingModel
   input: string | string[]
 }
@@ -139,7 +145,7 @@ export function createOpenAiCompatibleApi(api: OpenAICompatibleApi): AiApi {
   const chatPath = api.chatPath ?? "/chat/completions"
   const embedPath = api.embedPath ?? "/embeddings"
 
-  async function post(path: string, body: unknown, timeoutMs: number) {
+  async function post(path: string, body: unknown, timeoutMs: number, signal?: AbortSignal) {
     const response = await fetch(joinUrl(baseURL, path), {
       method: "POST",
       headers: {
@@ -148,7 +154,7 @@ export function createOpenAiCompatibleApi(api: OpenAICompatibleApi): AiApi {
         ...headers,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     })
     if (!response.ok) {
       throw new AiError(response.status, await response.text())
@@ -162,11 +168,12 @@ export function createOpenAiCompatibleApi(api: OpenAICompatibleApi): AiApi {
       messages: req.messages,
       stream: req.stream,
       tools: req.tools,
+      max_tokens:req.maxTokens,temperature:req.temperature,top_p:req.topP,stop:req.stop,
       tool_choice: req.toolChoice,
       reasoning_effort: req.reasoningEffort,
     })
     const send = (body: Record<string, unknown>) =>
-      post(chatPath, body, req.stream ? 600_000 : 120_000)
+      post(chatPath, body, req.stream ? 600_000 : 120_000,req.signal)
     let response: Response
     try {
       response = await send(
@@ -193,7 +200,7 @@ export function createOpenAiCompatibleApi(api: OpenAICompatibleApi): AiApi {
       const response = await post(
         embedPath,
         { model: req.model.id, input: req.input },
-        60_000,
+        60_000,req.signal,
       )
       const json = (await response.json()) as {
         data?: { index?: number; embedding?: number[] }[]

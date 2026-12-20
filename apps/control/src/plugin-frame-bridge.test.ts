@@ -245,6 +245,7 @@ type ThreadContext = {
 }
 type Scope = "user" | "session" | "thread" | "window"
 type Api = {
+  ai: NonNullable<OpenBot["ai"]>
   voice: {
     start(opts: object): Promise<{
       on(type: string, fn: (data?: unknown) => void): () => void
@@ -2174,4 +2175,12 @@ test("desktop SDK accepts only its private port, including self-only window comm
   } finally {
     port.close()
   }
+})
+
+test("the injected SDK lists models through the parent bridge", async () => {
+  const { api, posted, reply } = run(SEARCH, false)
+  const pending = api.ai.models()
+  expect(posted.at(-1)).toMatchObject({ type: "ai-request", op: "models" })
+  reply("ai-request", { data: [] })
+  expect(await pending).toEqual([])
 })

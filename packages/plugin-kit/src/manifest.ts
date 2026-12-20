@@ -789,7 +789,9 @@ export function messagePermissionSummary(messages: MessagePermissions) {
 
 export type PluginUiControlPermission = false | "read" | "act"
 
+export type AiPermission = "models" | "chat" | "embeddings" | "media" | "sandbox" | "desktop" | "usage"
 export type PluginPermissions = {
+  ai?: AiPermission[]
   voice?: boolean
   uiControl?: PluginUiControlPermission
   messages?: MessagePermissions
@@ -810,7 +812,7 @@ export type PluginProviderModel = {
   dimension?: number
   context?: number
   output?: number
-  capabilities?: { tools?: boolean; vision?: boolean; reasoning?: boolean }
+  capabilities?: { tools?: boolean; vision?: boolean; reasoning?: boolean; structuredOutput?: boolean }
 }
 
 const sdkProtocols = ["openai-compatible", "anthropic-messages", "openai-responses"] as const
@@ -837,20 +839,21 @@ export type ChatAdapter = {
 type HttpDestination = {
   runtime?: never
   baseUrl: string
-  auth: { type: "none" } | { type: "api-key"; vault: string }
+  auth: { type: "none" } | { type: "api-key"; vault: string; header?: string; oauth?: string }
 }
 
 type HttpProvider = HttpDestination & (
   | { protocol: "adapter"; entry: string; models: PluginProviderModel[]; discovery?: never }
-  | { protocol: typeof sdkProtocols[number]; entry?: never; models?: PluginProviderModel[]; discovery?: { path: "/models" } }
+  | { protocol: typeof sdkProtocols[number]; entry?: never; models?: PluginProviderModel[]; discovery?: { path: string; list?: string; id?: string } }
 )
 
 type RuntimeProvider = {
   protocol: "acp" | "cli"
   runtime: string
+  execution?: "sandbox" | "desktop"
   auth: { type: "none"; vault?: never }
   models: Array<Omit<PluginProviderModel, "capabilities"> & {
-    capabilities?: { tools?: false; vision?: false; reasoning?: false }
+    capabilities?: { tools?: false; vision?: false; reasoning?: false; structuredOutput?: false }
   }>
   baseUrl?: never
   entry?: never
@@ -1016,6 +1019,8 @@ function strArray(value: unknown, max: number): string[] | null {
 
 export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   const summary: string[] = []
+  if (manifest.permissions?.ai?.length)
+    summary.push("AI connector access requested (" + manifest.permissions.ai.join(", ") + "). Each model needs a separate grant in Config → Providers. Desktop agents may read or change your files.")
   for (const p of manifest.providers ?? []) {
     if (p.kind !== "chat") {
       const { path, input } = services[p.kind]
@@ -1024,15 +1029,19 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
       continue
     }
     if (p.protocol === "acp" || p.protocol === "cli") {
+      if (p.execution === "sandbox") {
+        summary.push(`Chat provider ${p.id}: sends conversation text to the operator's offline runtime ${p.runtime} in a disposable sandbox. Authorize separately in Config → Providers.`)
+        continue
+      }
       summary.push(`Chat provider ${p.id}: sends conversation text to the operator-configured ${p.protocol} runtime ${p.runtime}. A fresh process runs each turn as agent inside your desktop, with your existing login, access to desktop files and network access. Authorize separately in Config → Providers and reauthorize if the runtime or protocol changes.`)
       continue
     }
     if (p.protocol === "adapter") {
-      const auth = p.auth.type === "api-key" ? `adds the isolated Bearer key (${p.auth.vault})` : "uses no key"
+      const auth = p.auth.type === "api-key" ? `adds the isolated ${p.auth.header ?? "Bearer"} key (${p.auth.oauth ?? p.auth.vault})` : "uses no key"
       summary.push(`Chat provider ${p.id}: adapter ${p.entry} can read and change conversations, tool results and replies in an isolated Docker container without network access. The broker ${auth} and sends requests to POST ${p.baseUrl}. Authorize separately in Config → Providers and reauthorize if the protocol changes.`)
       continue
     }
-    summary.push(`Chat provider ${p.id}: sends conversations and tool results to ${p.baseUrl} via ${p.protocol} (${p.auth.type === "api-key" ? `isolated key: ${p.auth.vault}` : "no key"}${p.discovery ? ", model discovery" : ""}). Authorize separately in Config → Providers and reauthorize if the protocol changes.`)
+    summary.push(`Chat provider ${p.id}: sends conversations and tool results to ${p.baseUrl} via ${p.protocol} (${p.auth.type === "api-key" ? `isolated key: ${p.auth.vault}${p.auth.oauth ? " · OAuth "+p.auth.oauth : p.auth.header ? " · "+p.auth.header : ""}` : "no key"}${p.discovery ? ", model discovery" : ""}). Authorize separately in Config → Providers and reauthorize if the protocol changes.`)
   }
   const perms: PluginPermissions & { skills?: boolean; personas?: boolean } =
     manifest.permissions ?? {}
@@ -1384,7 +1393,12 @@ export function validPluginProviders(value: unknown): value is PluginProvider[] 
     seen.add(p.id)
     if (!isRecord(p.auth) || !(p.auth.type === "none" && p.auth.vault === undefined ||
       p.auth.type === "api-key" && typeof p.auth.vault === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(p.auth.vault))) return false
+    if (p.auth.header !== undefined && (p.kind !== "chat" || p.auth.type !== "api-key" || typeof p.auth.header !== "string" ||
+        !/^x-[a-z0-9-]{1,40}-key$/.test(p.auth.header) || p.auth.oauth !== undefined)) return false
+    if (p.auth.oauth !== undefined && (p.kind !== "chat" || p.auth.type !== "api-key" || typeof p.auth.oauth !== "string" ||
+        !SLUG_PATTERN.test(p.auth.oauth) || p.protocol === "anthropic-messages")) return false
     const runtime = p.protocol === "acp" || p.protocol === "cli"
+    if (p.execution !== undefined && (!runtime || typeof p.execution !== "string" || !["sandbox","desktop"].includes(p.execution))) return false
     if (runtime) {
       if (typeof p.runtime !== "string" || !SLUG_PATTERN.test(p.runtime) || Object.hasOwn(Object.prototype, p.runtime) ||
         p.auth.type !== "none" || p.baseUrl !== undefined || p.discovery !== undefined || unknownManifestFields({ providers: [p] }).length) return false
@@ -1397,7 +1411,10 @@ export function validPluginProviders(value: unknown): value is PluginProvider[] 
     if (p.protocol === "adapter") {
       if (typeof p.entry !== "string" || !FILE_NAME_PATTERN.test(p.entry) || !p.entry.endsWith(".ts") || p.discovery !== undefined) return false
     } else if (p.entry !== undefined) return false
-    if (p.discovery !== undefined && (!isRecord(p.discovery) || p.discovery.path !== "/models")) return false
+    if (p.discovery !== undefined && (!isRecord(p.discovery) || typeof p.discovery.path !== "string" ||
+        !/^\/[a-zA-Z0-9_-]{1,64}$/.test(p.discovery.path) ||
+        [p.discovery.id,p.discovery.list].some(k => k !== undefined && (typeof k !== "string" ||
+          !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(k) || Object.hasOwn(Object.prototype, k))))) return false
     const models = p.models === undefined ? [] : p.models
     if (!Array.isArray(models) || models.length > 128 || (!models.length && !p.discovery)) return false
     const ids = new Set<string>()
@@ -1542,6 +1559,10 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   const permissions = input.permissions ?? {}
+  const ai = isRecord(permissions) ? permissions.ai : undefined
+  if (ai !== undefined && (!Array.isArray(ai) || !ai.length || new Set(ai).size !== ai.length ||
+      ai.some(v => !["models","chat","embeddings","media","sandbox","desktop","usage"].includes(v))))
+    issues.push({ path: "permissions.ai", message: "Use unique AI scopes: models, chat, embeddings, media, sandbox, desktop, usage" })
   for (const key of ["presence", "modals", "voice"]) {
     if (isRecord(permissions) && permissions[key] !== undefined && typeof permissions[key] !== "boolean")
       issues.push({ path: `permissions.${key}`, message: "Expected a boolean" })
@@ -2710,7 +2731,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   if (input.providers !== undefined && !validPluginProviders(input.providers))
-    issues.push({ path: "providers", message: `Use unique provider IDs. HTTP requires public HTTPS baseUrl, api-key or none auth and no runtime. Services (${Object.keys(services).join(", ")}) require openai-compatible, no entry or discovery and 1–128 static models with id and optional name; only embedding requires dimension (integer 1–65536). Chat (${chatProtocols.join(", ")}) requires models or /models discovery. Adapters require a .ts entry and static models without discovery. ACP/CLI require a lowercase runtime slug, none auth and static text-only models without baseUrl, entry or discovery.` })
+    issues.push({ path: "providers", message: `Use unique provider IDs. HTTP requires public HTTPS baseUrl, api-key or none auth and no runtime. Services (${Object.keys(services).join(", ")}) require openai-compatible, no entry or discovery and 1–128 static models with id and optional name; only embedding requires dimension (integer 1–65536). Chat (${chatProtocols.join(", ")}) requires models or single-segment discovery. Adapters require a .ts entry and static models without discovery. ACP/CLI require a lowercase runtime slug, none auth and static text-only models without baseUrl, entry or discovery.` })
   else if (input.providers) {
     for (const [i, provider] of input.providers.entries()) {
       if (provider.protocol !== "adapter") continue
@@ -2740,6 +2761,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     }),
     pricing,
     permissions: {
+      ...(Array.isArray(ai) && { ai }),
       vaultRead: vaultRead ?? [],
       vaultCreate: vaultCreate ?? [],
       desktopTools: isRecord(permissions) && permissions.desktopTools === true,

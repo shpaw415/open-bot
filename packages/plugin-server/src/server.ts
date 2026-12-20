@@ -94,9 +94,11 @@ export type PluginWsHub = {
   size(topic?: string): number
 }
 
+import { aiClient, type PluginAi } from "./ai"
 export type PluginRuntime = {
   readonly pluginId: string | null
   readonly db: PluginDbClient
+  readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly openbot: OpenBotInteractionsClient
   readonly config: PluginConfigStore
@@ -220,6 +222,7 @@ export type PluginHandler = {
   close(): Promise<void>
   readonly openbot: OpenBotInteractionsClient
   readonly db: PluginDbClient
+  readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly config: PluginConfigStore
   readonly hub: PluginWsHub
@@ -512,9 +515,11 @@ export async function createPluginHandler(
   })
   const hub = createWsHub()
 
+  const ai=aiClient(env.OPEN_BOT_CONTROL_URL,tokens.pageToken,ac.signal,runtimeEnv.fetchImpl)
   const runtime: PluginRuntime = {
     pluginId,
     db,
+    ai,
     packDb,
     openbot,
     config,
@@ -616,6 +621,7 @@ export async function createPluginHandler(
     const thread = parseThreadHeaders(req.headers)
     return {
       ...runtime,
+      ai:aiClient(env.OPEN_BOT_CONTROL_URL,isOwner?tokens.pageToken:"",reqSignal,runtimeEnv.fetchImpl),
       req,
       url,
       params,
@@ -980,6 +986,7 @@ export async function createPluginHandler(
     close,
     openbot,
     db,
+    ai,
     packDb,
     config,
     hub,

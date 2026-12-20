@@ -310,6 +310,7 @@ export async function managedChat(
   db: Db,
   user: { id: string; role: string },
   body: Record<string, unknown>,
+  signal?: AbortSignal,
 ) {
   const key = managedKey(db, user.id)
   const team = getTeamConfig(db)
@@ -323,5 +324,5 @@ export async function managedChat(
   )
     return Response.json({ error: "Open-bot AI unavailable" }, { status: 403 })
   return managedRequest(key, user.id, "chat/completions",
-    { ...body, model: String(body.model).slice(5) }, AbortSignal.timeout(300000))
+    { ...body, model: String(body.model).slice(5) }, signal ?? AbortSignal.timeout(300000))
 }

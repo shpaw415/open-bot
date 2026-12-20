@@ -34,6 +34,7 @@ const labels: Record<string, string> = {
   devtools: "Dev tools",
   "3d": "3D",
   ai: "AI",
+  "ai-connectors": "AI Connectors",
   ci: "CI/CD",
 }
 function categoryLabel(slug: string) {

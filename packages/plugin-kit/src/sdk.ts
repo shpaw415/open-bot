@@ -680,7 +680,27 @@ export type OpenBotUiControl = {
   release(): Promise<Record<string, unknown>>
 }
 
+export type AiModelInfo = {
+  id: string
+  execution: "inference" | "sandbox" | "desktop"
+  kind: string
+  capabilities: Record<string, boolean>
+  limits: { context?: number; output?: number; dimension?: number }
+}
+export type AiSelection = { kind?: string; requires?: string[]; execution?: AiModelInfo["execution"] }
+export type AiRequest = { model: string; [key: string]: unknown }
+export interface PluginAi {
+  models(): Promise<AiModelInfo[]>
+  select(filter: AiSelection): Promise<AiModelInfo>
+  chat(input: AiRequest): Promise<{choices: {message: {content: string | null; tool_calls?: unknown}}[]}>
+  responses(input: AiRequest): Promise<{output: unknown[]}>
+  embed(input: AiRequest): Promise<{data: {embedding:number[] | string}[]}>
+  media(kind: "image" | "video" | "model3d", input: AiRequest): Promise<{data: {b64_json:string}[]}>
+  usage(): Promise<{model:string;calls:number;tokens:number}[]>
+}
+
 export interface OpenBot {
+  ai?: PluginAi
   readonly apiVersion: string
   /** Await system.info() first for capabilities advertised by the host. */
   supports(name: string): boolean

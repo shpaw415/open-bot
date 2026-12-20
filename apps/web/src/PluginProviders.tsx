@@ -20,6 +20,7 @@ type Provider = {
   path?: string
   id: string; plugin: string; name: string; baseUrl: string; vault: string | null
   protocol?: "openai-compatible" | "anthropic-messages" | "openai-responses" | "adapter" | "cli" | "acp"
+  sandbox?: boolean; image?:string; header?:string; discoveryPath?:string; oauth?:string; issuer?:string; scope?:string
   runtime?: string
   argv?: string[]
   staleGrant?: boolean
@@ -107,6 +108,7 @@ export function PluginProviderCard({p, fr, update}: {p: Provider; fr: boolean; u
   const [key, setKey] = useState("")
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
+  const [pair,setPair]=useState<{url:string;code?:string;state:string}>()
   const protocol = p.protocol ?? "openai-compatible"
   const protocolLabel = {
     acp: "Agent Client Protocol (ACP)",
@@ -116,13 +118,13 @@ export function PluginProviderCard({p, fr, update}: {p: Provider; fr: boolean; u
     "openai-responses": "OpenAI Responses",
     adapter: fr ? "Adaptateur TypeScript" : "TypeScript adapter",
   }[protocol]
-  async function send(request: PoolAction | "refresh" | "authorize" | "select" | "discover" | "test" | "revoke") {
+  async function send(request: PoolAction | "refresh" | "authorize" | "select" | "discover" | "test" | "revoke" | "oauth-start" | "oauth-finish") {
     const action = typeof request === "string" ? request : request.action
     setBusy(true)
     setMessage("")
     try {
       const payload = typeof request !== "string" ? request : {
-        action, model:action === "select" ? model : undefined, key: action === "authorize" && p.vault ? key.trim() : undefined,
+        action, state:action==="oauth-finish"?pair?.state:undefined, model:action === "select" ? model : undefined, key: action === "authorize" && p.vault ? key.trim() : undefined,
       }
       const response = await fetch(endpoint, action === "refresh" ? {cache:"no-store"} : {
         method: "POST", headers: {"Content-Type":"application/json", "X-Open-Bot-Provider":"1"},
@@ -130,6 +132,8 @@ export function PluginProviderCard({p, fr, update}: {p: Provider; fr: boolean; u
       })
       if (!response.ok) throw Error()
       const result = await response.json()
+      if (action==="oauth-start") {setPair(result);return}
+      if (action==="oauth-finish" || action==="revoke") setPair(undefined)
       update(result.providers,result.selections,action === "refresh")
       if (action === "authorize" || action === "revoke") setKey("")
       if (result.syncPending) {
@@ -145,6 +149,7 @@ export function PluginProviderCard({p, fr, update}: {p: Provider; fr: boolean; u
     <strong>{p.name} · {fr ? "Extension :" : "Plugin:"} {p.plugin}</strong>
     <p><code dir="ltr">{p.baseUrl}{p.path}</code> · {p.authorized ? (fr ? "Autorisé" : "Authorized") : (fr ? "Non autorisé" : "Not authorized")}</p>
     <p>{fr ? "Protocole :" : "Protocol:"} {protocolLabel}</p>
+    {(p.header || p.discoveryPath || p.image) && <p>{[p.header,p.discoveryPath,p.image].filter(Boolean).join(" · ")}</p>}
     {p.runtime && p.argv && <p><code dir="ltr">{JSON.stringify(p.argv)}</code></p>}
     {protocol === "adapter" && <p>
       <code>{p.entry} · SHA-256 {p.digest?.slice(0, 12)}</code><br />
@@ -153,7 +158,7 @@ export function PluginProviderCard({p, fr, update}: {p: Provider; fr: boolean; u
     <details><summary>{p.models.length} {fr ? "modèles" : "models"}</summary>{p.models.join(", ")}</details>
     {p.locked ? <p>{fr ? "Verrouillé par l’équipe" : "Team locked"}</p> : <>
       {!p.enabled ? <p>{fr ? "Extension désactivée" : "Plugin disabled"}</p> : <>
-        {service ? <p>{fr ? "Données envoyées après sélection du modèle : " : "Sent after selecting a model: "}{labels[service][Number(fr)]}</p> : p.runtime ? <p>{p.argv
+        {service ? <p>{fr ? "Données envoyées après sélection du modèle : " : "Sent after selecting a model: "}{labels[service][Number(fr)]}</p> : p.sandbox ? <p>{fr?"Chaque tour utilise un conteneur temporaire hors ligne, sans accès au bureau.":"Each turn uses a disposable offline container without desktop access."}</p> : p.runtime ? <p>{p.argv
           ? (fr ? "Cette commande reçoit le texte de la conversation et s’exécute à chaque tour avec accès à vos fichiers, au réseau et à votre session sur le bureau." : "This command receives the conversation text and runs each turn with access to desktop files, the network and your desktop login.")
           : (fr ? "Demandez à votre administrateur de configurer ce programme." : "Ask your administrator to configure this runtime.")}</p>
           : <p>{fr ? "Autoriser le bureau et ses agents à transmettre les conversations, pièces jointes et résultats des outils à cette adresse." : "Allow your desktop and agents to send conversations, attachments and tool results to this address."}</p>}
@@ -161,8 +166,14 @@ export function PluginProviderCard({p, fr, update}: {p: Provider; fr: boolean; u
         {!service && <p>{fr ? "Le test envoie « Hi » et peut être facturé." : "Testing sends “Hi” and may incur charges."}
           {protocol === "openai-responses" && (fr ? " La réponse peut utiliser jusqu’à 16 jetons de sortie." : " The response can use up to 16 output tokens.")}
         </p>}
-        {p.vault && <TextField type="password" autoComplete="new-password" value={key} label={`${fr ? "Clé API dédiée" : "Dedicated API key"} · ${p.vault}`} onChange={e => setKey((e.target as HTMLInputElement).value)} />}
-        {(!p.authorized || p.vault) && <Button disabled={busy || (!!p.vault && !key.trim())} onClick={() => send("authorize")}>
+        {p.oauth && <div>
+          <p>OAuth · {p.oauth} · {p.issuer ?? (fr?"Configuration manquante":"Missing operator configuration")} · {p.scope}</p>
+          <Button disabled={!p.issuer || busy} onClick={()=>send("oauth-start")}>{fr?"Démarrer la connexion":"Start sign-in"}</Button>
+          {pair && <p><a target="_blank" rel="noopener noreferrer" href={pair.url}>{fr?"Se connecter":"Sign in"}</a> <code>{pair.code}</code>
+            <Button disabled={busy} onClick={()=>send("oauth-finish")}>{fr?"Terminer la connexion":"Finish sign-in"}</Button></p>}
+        </div>}
+        {!p.oauth && p.vault && <TextField type="password" autoComplete="new-password" value={key} label={`${fr ? "Clé API dédiée" : "Dedicated API key"} · ${p.vault}`} onChange={e => setKey((e.target as HTMLInputElement).value)} />}
+        {!p.oauth && (!p.authorized || p.vault) && <Button disabled={busy || (!!p.vault && !key.trim())} onClick={() => send("authorize")}>
           {p.runtime ? (fr ? "Autoriser la commande" : "Authorize command") : p.authorized ? (fr ? "Remplacer la clé principale" : "Replace primary key") : (fr ? "Autoriser cette adresse" : "Authorize destination")}
         </Button>}
         {p.authorized && p.vault && p.pool && <PoolControls pool={p.pool} fr={fr} busy={busy} send={send} />}

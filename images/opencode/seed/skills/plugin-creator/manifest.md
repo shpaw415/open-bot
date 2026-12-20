@@ -10,6 +10,8 @@ The scaffold writes `open-bot.plugin.json` for you; edit it in place. Unknown fi
 
 ## Field discipline
 
+For AI providers or `permissions.ai` load `ai-connectors.md` first. Supplying and consuming models require separate consent.
+
 - **`id` / `name` / `description` / `category`**: `id` is the permanent slug (`2–63` chars, cannot be `"frame"`, matches folder and repo). `category` is required; `description` is one sentence for search results. See `reference/manifest-advanced.md` for all length/count caps and optional `tags`.
 - **`author` / `repo`**: `ob-plugin new` fills `author` from the user's marketplace account name (falling back to their GitHub username) and `repo` from their GitHub account. Never leave `"open-bot agent"` or `OWNER/<slug>` in a published manifest — set `author` to the creator's username (or organization name when intentional).
 - **`version`**: semver (`1.0.0`) for stable, a short tag (`beta-1`) while iterating on the dev channel. The git release tag is `v<version>` and must match at publish time.

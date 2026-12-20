@@ -2,6 +2,25 @@
 // Must contain zero relative ("./") and zero "@open-bot/plugin-kit" imports.
 import type { ServerWebSocket } from "bun"
 
+export type AiModelInfo = {
+  id: string
+  execution: "inference" | "sandbox" | "desktop"
+  kind: string
+  capabilities: Record<string, boolean>
+  limits: { context?: number; output?: number; dimension?: number }
+}
+export type AiSelection = { kind?: string; requires?: string[]; execution?: AiModelInfo["execution"] }
+export type AiRequest = { model: string; [key: string]: unknown }
+export interface PluginAi {
+  models(): Promise<AiModelInfo[]>
+  select(filter: AiSelection): Promise<AiModelInfo>
+  chat(input: AiRequest): Promise<{choices: {message: {content: string | null; tool_calls?: unknown}}[]}>
+  responses(input: AiRequest): Promise<{output: unknown[]}>
+  embed(input: AiRequest): Promise<{data: {embedding:number[] | string}[]}>
+  media(kind: "image" | "video" | "model3d", input: AiRequest): Promise<{data: {b64_json:string}[]}>
+  usage(): Promise<{model:string;calls:number;tokens:number}[]>
+}
+
 export type DbValue = null | boolean | number | bigint | string | Uint8Array
 
 export type PluginHookEvent =
@@ -487,6 +506,7 @@ export type PluginWsHub = {
 export type PluginRuntime = {
   readonly pluginId: string | null
   readonly db: PluginDbClient
+  readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly openbot: OpenBotInteractionsClient
   readonly config: PluginConfigStore
@@ -590,6 +610,7 @@ export type PluginHandler = {
   close(): Promise<void>
   readonly openbot: OpenBotInteractionsClient
   readonly db: PluginDbClient
+  readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly config: PluginConfigStore
   readonly hub: PluginWsHub

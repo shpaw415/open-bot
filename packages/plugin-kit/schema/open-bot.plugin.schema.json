@@ -144,6 +144,10 @@
             }
           }
         },{
+          "if":{"properties":{"kind":{"const":"chat"}}},
+          "then":{"if":{"properties":{"protocol":{"const":"anthropic-messages"}}},"then":{"properties":{"auth":{"not":{"required":["oauth"]}}}}},
+          "else":{"properties":{"auth":{"not":{"anyOf":[{"required":["header"]},{"required":["oauth"]}]}}}}
+        },{
           "if":{"properties":{"kind":{"const":"embedding"}}},
           "then":{"properties":{"models":{"items":{"required":["dimension"]}}}},
           "else":{"properties":{"models":{"items":{"not":{"required":["dimension"]}}}}}
@@ -156,12 +160,12 @@
           "properties":{
             "auth":{"const":{"type":"none"}},
             "models":{"items":{"properties":{"capabilities":{"properties":{
-              "tools":{"const":false},"vision":{"const":false},"reasoning":{"const":false}
+              "tools":{"const":false},"vision":{"const":false},"reasoning":{"const":false},"structuredOutput":{"const":false}
             }}}}}
           }
         },
         "else":{
-          "required":["baseUrl"],"not":{"required":["runtime"]},
+          "required":["baseUrl"],"not":{"anyOf":[{"required":["runtime"]},{"required":["execution"]}]},
           "if":{"properties":{"protocol":{"const":"adapter"}}},
           "then":{"required":["entry","models"],"not":{"required":["discovery"]}},
           "else":{"not":{"required":["entry"]}}
@@ -170,15 +174,16 @@
           "id":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,31}$"},
           "name":{"type":"string","minLength":1,"maxLength":80,"pattern":"^[^{}\\\\\\x00-\\x1f]+$"},
           "kind":{"enum":["chat","image","video","model3d","tts","stt","embedding"]}, "protocol":{"enum":["openai-compatible","anthropic-messages","openai-responses","adapter","acp","cli"]},
+          "execution":{"enum":["sandbox","desktop"]},
           "runtime":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,63}$","not":{"const":"constructor"},"description":"ACP/CLI only: operator-configured desktop runtime slug, never a command or path."},
           "entry":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,60}\\.ts$","description":"Adapter only: non-vendored files[].name with exec: false. Export a self-contained ChatAdapter as default. The broker POSTs to baseUrl exactly."},
           "baseUrl":{"type":"string","maxLength":512,"pattern":"^https://(?:[a-z0-9-]+\\.)+[a-z]{2,63}(?:/[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*)*/?$"},
           "auth":{
-            "type":"object","additionalProperties":false,"required":["type"],
-            "properties":{"type":{"enum":["api-key","none"]},"vault":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,63}$"}},
-            "if":{"properties":{"type":{"const":"api-key"}}},"then":{"required":["vault"]},"else":{"not":{"required":["vault"]}}
+            "type":"object","additionalProperties":false,"required":["type"],"not":{"required":["header","oauth"]},
+            "properties":{"type":{"enum":["api-key","none"]},"header":{"type":"string","pattern":"^x-[a-z0-9-]{1,40}-key$"},"oauth":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,63}$"},"vault":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,63}$"}},
+            "if":{"properties":{"type":{"const":"api-key"}}},"then":{"required":["vault"]},"else":{"not":{"anyOf":[{"required":["vault"]},{"required":["oauth"]},{"required":["header"]}]}}
           },
-          "discovery":{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"const":"/models"}}},
+          "discovery":{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string","pattern":"^/[a-zA-Z0-9_-]{1,64}$"},"list":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"},"id":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"}}},
           "models":{"type":"array","maxItems":128,"items":{
             "type":"object","additionalProperties":false,"required":["id"],
             "properties":{
@@ -188,7 +193,7 @@
               "dimension":{"type":"integer","minimum":1,"maximum":65536},
               "output":{"type":"integer","minimum":1,"maximum":10000000},
               "capabilities":{"type":"object","additionalProperties":false,"properties":{
-                "tools":{"type":"boolean"},"vision":{"type":"boolean"},"reasoning":{"type":"boolean"}
+                "tools":{"type":"boolean"},"vision":{"type":"boolean"},"reasoning":{"type":"boolean"},"structuredOutput":{"type":"boolean"}
               }}
             }
           }}
@@ -199,6 +204,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "ai": {"type":"array","uniqueItems":true,"minItems":1,"maxItems":7,"items":{"enum":["models","chat","embeddings","media","sandbox","desktop","usage"]}},
         "vaultRead": {
           "type": "array",
           "maxItems": 32,

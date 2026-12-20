@@ -42,7 +42,8 @@ export async function providerAddress(host: string, lookup: (host: string) => Pr
 // inherit proxy, curlrc or tracing settings. Secrets and prompts ride stdin.
 export async function providerRequest(base: string, key: string, body: object | null,
   probe: boolean, current: () => boolean, signal: AbortSignal,
-  protocol: PluginProvider["protocol"] = "openai-compatible") {
+  protocol: PluginProvider["protocol"] = "openai-compatible",
+  options?: { header?: string; discovery?: string }) {
   if (protocol === "cli" || protocol === "acp") throw Error("Desktop runtime required")
   const host = new URL(base).hostname
   const ip = await providerAddress(host)
@@ -54,7 +55,9 @@ export async function providerRequest(base: string, key: string, body: object | 
   // A separate header descriptor keeps the key off argv and avoids curl's
   // config line length limit on large image prompts.
   const anthropic = protocol === "anthropic-messages"
-  const header = anthropic ? "x-api-key: " : "Authorization: Bearer "
+  if (options?.header && !/^x-[a-z0-9-]{1,40}-key$/.test(options.header)) throw Error()
+  if (options?.discovery && !/^\/[a-zA-Z0-9_-]{1,64}$/.test(options.discovery)) throw Error()
+  const header = options?.header ? options.header + ": " : anthropic ? "x-api-key: " : "Authorization: Bearer "
   const input = `${key ? header + key : ""}\n`
   const proc = Bun.spawn(["sh", "-c", `IFS= read -r header || exit 1
 if [ -n "$header" ]; then
@@ -67,7 +70,7 @@ exec curl -q "$@"`, "provider", "-sNi", "--http1.1", "--noproxy", "*",
     "--resolve", `${host}:443:${ip}`, "--proto", "=https", "-H", "Expect:",
     "-H", `Content-Type: ${type}`, ...(body ? ["--data-binary", "@-"] : []),
     ...(anthropic ? ["-H", "anthropic-version: 2023-06-01"] : []),
-    protocol === "adapter" ? base : base + "/" + (body ? wires[protocol].path : "models")], {
+    protocol === "adapter" ? base : base + (body ? "/" + wires[protocol].path : options?.discovery ?? "/models")], {
     env: { PATH: process.env.PATH }, stdin: new Blob([input,data]), stdout: "pipe", stderr: "ignore",
   })
   const kill = () => proc.kill()
