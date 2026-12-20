@@ -512,10 +512,14 @@ export type LifecycleEvents = {
   contextChanged: (context: OpenBotContext) => void
 }
 
+export type SnapPlacement = "left" | "right" | "nw" | "ne" | "sw" | "se"
 export type WindowState = Readonly<{
   active: boolean
   split: boolean
   visible: boolean
+  mode?: "desktop" | "classic"
+  minimized?: boolean
+  placement?: "free" | "maximized" | SnapPlacement
 }>
 
 export type ThemeToken =
@@ -709,6 +713,12 @@ export interface OpenBot {
     open(tab: string, options?: { path?: string; params?: AppLaunchParams }): Promise<true>
     focus(): Promise<true>
     maximize(): Promise<true>
+    /** Desktop only. Check supports("window.minimize") etc. before calling. */
+    minimize(): Promise<true>
+    snap(placement: SnapPlacement): Promise<true>
+    setDirty(dirty: boolean): Promise<true>
+    /** Change this instance's subtitle. Pass null to clear it. */
+    setTitle(title: string | null): Promise<true>
     close(): Promise<true>
     save(value: JsonValue): Promise<true>
     restore<T extends JsonValue = JsonValue>(): Promise<T | null>

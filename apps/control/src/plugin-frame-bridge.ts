@@ -38,6 +38,7 @@ import {
   INTENT_OFFERS_MAX,
   PLUGIN_API_VERSION,
 } from "@open-bot/plugin-kit"
+import { DESKTOP_DEVICE_SHIM } from "./plugin-frame-proxy"
 import type { ResolvedThreadContext } from "./viking-projects"
 
 export const THREAD_HEADER = "x-open-bot-thread"
@@ -179,6 +180,13 @@ export function applyResolvedThreadProjectHeaders(
 const SCRIPT = `(function(){
 "use strict";
 var boot = window.__openBotBoot || {};
+var deskPort = null;
+// DESKTOP_BOOT
+function sendParent(message, ports) {
+  if (deskPort) deskPort.postMessage(message, ports || []);
+  else if (ports) parent.postMessage(message, "*", ports);
+  else parent.postMessage(message, "*");
+}
 var query = new URLSearchParams(location.search);
 var isEmbedded = boot.embedded === true || query.get("obembed") === "1";
 var pluginId = query.get("obplugin") || "";
@@ -371,7 +379,7 @@ function say(message) {
   }
   message.source = "open-bot-frame";
   try {
-    parent.postMessage(message, "*");
+    sendParent(message);
   } catch (error) {
     if (error?.name === "DataCloneError") {
       return failure(message.type.startsWith("storage-") ? "storage_invalid" : "invalid_request", "request cannot be cloned");
@@ -400,6 +408,7 @@ var localCapabilities = isEmbedded
       "apps.onOpen",
       "tours", "tours.offer", "tours.feature", "tours.register", "tours.simulate",
     ];
+if (deskPort) localCapabilities = localCapabilities.filter(function (name) { return !name.startsWith("tours"); });
 if (boot.db && !isEmbedded) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
 var hostCapabilities = new Set([
   "floating", "floating.expand", "floating.collapse", "floating.resize", "floating.hide",
@@ -414,6 +423,7 @@ var hostCapabilities = new Set([
   "pane", "pane.navigate", "pane.close", "pane.setWidth",
   "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
   "agent", "agent.request", "resources", "resources.pickFile", "resources.pickFolder", "resources.share", "resources.drag",
+  "window.minimize", "window.snap", "window.setTitle", "window.setDirty",
   "window.open", "window.focus", "window.maximize", "window.close", "window.save", "window.restore", "window.status",
 ]);
 var capabilities = new Set(localCapabilities);
@@ -531,8 +541,8 @@ async function voiceCall(op, opts) {
     function request() {
       if (closed) return;
       try {
-        parent.postMessage({ source: "open-bot-frame", type: "ob-voice", op: op, opts: opts,
-          frame: voiceFrame, id: crypto.getRandomValues(new Uint32Array(4)).join("-") }, "*", [channel.port2]);
+        sendParent({ source: "open-bot-frame", type: "ob-voice", op: op, opts: opts,
+          frame: voiceFrame, id: crypto.getRandomValues(new Uint32Array(4)).join("-") }, [channel.port2]);
       } catch (_) { finish("invalid_request"); }
     }
     // The parent retires the previous document on iframe load. Post after
@@ -570,14 +580,14 @@ function uiApiCall(op, params) {
     function send() {
       if (done) return;
       try {
-        parent.postMessage({
+        sendParent({
           source: "open-bot-frame",
           type: "ob-ui-api",
           op: op,
           params: params || {},
           frame: voiceFrame,
           id: crypto.getRandomValues(new Uint32Array(4)).join("-"),
-        }, "*", [channel.port2]);
+        }, [channel.port2]);
       } catch (_) {
         done = true;
         clearTimeout(timer);
@@ -740,9 +750,9 @@ function storageCall(verb, scope, key, value) {
     key: key, value: value, scope: scope ?? "user", thread: context.thread?.id ?? null,
   });
 }
-window.addEventListener("message", function (event) {
+(deskPort || window).addEventListener("message", function (event) {
   var data = event.data;
-  if (event.source !== parent || !data || data.source !== "open-bot-shell") return;
+  if ((!deskPort && event.source !== parent) || !data || data.source !== "open-bot-shell") return;
   // An embedded app's parent is another plugin, not the dashboard shell.
   // Only theme updates and launch-param deliveries are accepted from it.
   if (isEmbedded && data.type !== "ob-theme" && data.type !== "ob-params") return;
@@ -1088,7 +1098,7 @@ function runVisitCallback(visit){
 }
 window.addEventListener('pagehide',function(){closeVisit();closeInspect();});
 window.addEventListener('message',function(event){
-  if(isEmbedded)return;
+  if(isEmbedded||deskPort)return;
   var d=event.data;
   if(event.source!==parent||!d||d.source!=='open-bot-shell'||d.type!=='ob-tour-inspect'||typeof d.token!=='string'||!d.token)return;
   if(!d.active){if(activeInspect&&activeInspect.token===d.token)closeInspect();return;}
@@ -1128,7 +1138,7 @@ window.addEventListener('message',function(event){
   window.addEventListener('click',pick,{capture:true,signal:signal});
 });
 window.addEventListener('message',function(event){
-  if(isEmbedded)return;
+  if(isEmbedded||deskPort)return;
   var d=event.data;
   if(event.source!==parent||!d||d.source!=='open-bot-shell'||d.type!=='ob-tour-watch')return;
   if(d.stop){if(activeVisit && activeVisit.token===d.token)closeVisit();return;}
@@ -1352,6 +1362,10 @@ var api = {
     },
     focus: function () { return call("pane-focus", {}); },
     maximize: function () { return call("pane-maximize", {}); },
+    minimize: function () { return call("pane-minimize", {}); },
+    snap: function (placement) { return call("pane-snap", { placement: placement }); },
+    setTitle: function (title) { return call("pane-title", { title: title }); },
+    setDirty: function (dirty) { return call("pane-dirty", { dirty: dirty }); },
     close: function () { return call("pane-close", {}); },
     save: function (value) { return call("pane-save", { value: value, thread: context.thread && context.thread.id }); },
     restore: function () { return call("pane-restore", {thread: context.thread && context.thread.id}); },
@@ -1485,7 +1499,7 @@ var api = {
         payload.params = cleanParams;
       }
       var chooser = !payload.app && !payload.pluginId && !payload.tab && !!payload.extension;
-      return call("apps-open", payload, chooser ? 180000 : CALL_TIMEOUT_MS);
+      return call("apps-open", payload, chooser || deskPort ? 180000 : CALL_TIMEOUT_MS);
     },
     embed: async function (options) {
       if (!options || typeof options !== "object" || Array.isArray(options)) throw failure("invalid_request");
@@ -1512,7 +1526,7 @@ var api = {
         if (!cleanParams) throw failure("invalid_request", "Expected plain JSON params up to " + APP_PARAMS_MAX + " bytes");
         payload.params = cleanParams;
       }
-      return call("apps-embed", payload);
+      return call("apps-embed", payload, deskPort ? 180000 : CALL_TIMEOUT_MS);
     },
     onOpen: function (listener) {
       if (typeof listener !== "function") throw failure("invalid_request", "Expected a listener");
@@ -1949,6 +1963,7 @@ say({ type: "ob-ready" });
  */
 export function pluginFrameBridge(options: {
   db: boolean
+  desktopProof?: string
   embedded?: boolean
   embedFrom?: string | null
   embedTab?: string
@@ -1974,6 +1989,20 @@ export function pluginFrameBridge(options: {
   // Never inject the nav-dom frame agent into an embedded child app: it posts
   // a MessageChannel port to window.parent, which for an embedded app is an
   // untrusted embedding plugin rather than the dashboard shell.
+  if (options.desktopProof && !options.embedded) {
+    // Remove the one-use bootstrap proof from the document before page scripts
+    // run. The only wildcard message transfers a fresh port to the real parent.
+    const proof = JSON.stringify(options.desktopProof).replace(/</g, "\\u003c")
+    const body = SCRIPT.replace("// DESKTOP_BOOT", () => `
+if (document.currentScript) document.currentScript.remove();
+var deskChannel = new MessageChannel();
+deskPort = deskChannel.port1;
+parent.postMessage({ type: "ob-desk-connect", proof: ${proof} }, "*", [deskChannel.port2]);
+deskPort.start();
+(function(){${DESKTOP_DEVICE_SHIM}})();
+`)
+    return `${boot}<script data-cfasync="false">${body}</script>`
+  }
   const body = options.embedded ? SCRIPT : `${SCRIPT};\n${NAV_DOM_FRAME_IIFE}`
   return `${boot}<script data-cfasync="false">${body}</script>`
 }
