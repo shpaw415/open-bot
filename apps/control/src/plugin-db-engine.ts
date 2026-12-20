@@ -188,6 +188,41 @@ export function sharedPluginDbSchema(
 // Count committed writes, not log sequence numbers (baselines consume those).
 const RECEIPT_MAX = 4096
 
+export type ReceiptResult =
+  | { status: "replayed" | "inserted"; receipt: string; seq: number }
+  | { status: "missing" | "conflict"; seq: number }
+
+// Reject lone surrogates and NUL before SQLite can change the stored text.
+export function orderId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    byteLength(value) <= 1024 &&
+    !/[\uD800-\uDFFF]/u.test(value) &&
+    !value.includes("\0")
+  )
+}
+
+// The initial orders.v1 effect has a fixed row projection.
+export function receiptTable(table: PluginDbTable) {
+  const columns = table.columns
+  if (
+    table.indexes?.length ||
+    columns.some((c) => c.unique || c.default !== undefined) ||
+    columns.length !== 4 ||
+    pluginDbPkColumns(table).join(",") !== "receipt"
+  )
+    return false
+  return ["receipt", "fingerprint", "id", "amount"].every((name) =>
+    columns.some(
+      (c) =>
+        c.name === name &&
+        c.type === (name === "amount" ? "integer" : "text") &&
+        (name === "receipt" || c.notNull),
+    ),
+  )
+}
+
 export class PluginDbEngine {
   private readonly tables = new Map<string, PluginDbTable>()
 
@@ -402,6 +437,67 @@ export class PluginDbEngine {
     )`)
   }
 
+  // Only the host receipt adapter uses this operation. The durable key and
+  // original input fingerprint live with the business row, beyond log compaction
+  // and eviction of ordinary operation IDs. No guest SQL or generic opId enters.
+  receipt(args: Record<string, unknown>): ReceiptResult {
+    const { table, receipt, fingerprint, row } = args
+    const spec = typeof table === "string" ? this.tables.get(table) : undefined
+    if (
+      !spec ||
+      !receiptTable(spec) ||
+      typeof receipt !== "string" ||
+      !/^[0-9a-f]{64}$/.test(receipt) ||
+      typeof fingerprint !== "string" ||
+      !/^[0-9a-f]{64}$/.test(fingerprint)
+    )
+      throw new DbEngineError("plugin_db_request", "Invalid receipt request")
+    const name = quoteDbIdent(spec.name)
+    this.db.exec(row === undefined ? "BEGIN" : "BEGIN IMMEDIATE")
+    try {
+      const previous = this.db
+        .prepare(`SELECT fingerprint FROM ${name} WHERE receipt=?`)
+        .get(receipt) as { fingerprint: string } | null
+      if (previous || row === undefined) {
+        const seq = this.cursor()
+        this.db.exec("COMMIT")
+        if (!previous) return { status: "missing", seq }
+        return previous.fingerprint === fingerprint
+          ? { status: "replayed", receipt, seq }
+          : { status: "conflict", seq }
+      }
+      if (
+        !row ||
+        typeof row !== "object" ||
+        Array.isArray(row) ||
+        Object.keys(row).length !== 2 ||
+        !("id" in row) ||
+        !orderId(row.id) ||
+        !("amount" in row) ||
+        typeof row.amount !== "number" ||
+        !Number.isSafeInteger(row.amount) ||
+        row.amount < 1
+      )
+        throw new DbEngineError("plugin_db_request", "Invalid receipt row")
+      this.db
+        .prepare(
+          `INSERT INTO ${name}(receipt,fingerprint,id,amount) VALUES(?,?,?,?)`,
+        )
+        .run(receipt, fingerprint, row.id, row.amount)
+      const { seq } = this.appendLog(
+        "worker",
+        `worker-${crypto.randomUUID()}`,
+        [],
+      )
+      this.db.exec("COMMIT")
+      this.compactIfNeeded()
+      return { status: "inserted", receipt, seq }
+    } catch (error) {
+      if (this.db.inTransaction) this.db.exec("ROLLBACK")
+      return failSql(error)
+    }
+  }
+
   /** Run one write atomically, or return its retained acknowledgement. */
   write(
     actor: string,
@@ -446,23 +542,9 @@ export class PluginDbEngine {
         statement.run(...(stmts[index]?.params ?? []))
         results.push(this.statementEffect(before, kinds[index] === "insert"))
       }
-      const changes = this.collectChanges()
-      this.db.exec('DELETE FROM "_ob_pending"')
-      const result = JSON.stringify(results)
-      const { lastInsertRowid } = this.db
-        .prepare(
-          'INSERT INTO "_ob_log"("op_id","actor","changes","result","at") VALUES (?, ?, ?, ?, ?)',
-        )
-        .run(opId, actor, JSON.stringify(changes), result, Date.now())
-      this.db
-        .prepare(
-          "INSERT INTO _ob_receipts (seq, op_id, result) VALUES (?, ?, ?)",
-        )
-        .run(lastInsertRowid, opId, result)
-      this.pruneReceipts()
+      const { seq, changes } = this.appendLog(actor, opId, results)
       this.db.exec("COMMIT")
       if (options.compact !== false) this.compactIfNeeded()
-      const seq = Number(lastInsertRowid)
       return { seq, results, changes, duplicate: false }
     } catch (error) {
       try {
@@ -472,6 +554,22 @@ export class PluginDbEngine {
       }
       return failSql(error)
     }
+  }
+
+  private appendLog(actor: string, opId: string, results: DbStatementResult[]) {
+    const changes = this.collectChanges()
+    this.db.exec('DELETE FROM "_ob_pending"')
+    const result = JSON.stringify(results)
+    const { lastInsertRowid } = this.db
+      .prepare(
+        'INSERT INTO "_ob_log"("op_id","actor","changes","result","at") VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(opId, actor, JSON.stringify(changes), result, Date.now())
+    this.db
+      .prepare("INSERT INTO _ob_receipts (seq, op_id, result) VALUES (?, ?, ?)")
+      .run(lastInsertRowid, opId, result)
+    this.pruneReceipts()
+    return { seq: Number(lastInsertRowid), changes }
   }
 
   private prepareWrite(stmts: DbStatement[]) {

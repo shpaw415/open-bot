@@ -31,6 +31,8 @@ test("0047 preserves existing installs, revisions and applied logs across migrat
       DROP TRIGGER worker_user_remove;
       DROP TRIGGER worker_user_disabled;
       DROP TRIGGER worker_replaced;
+      DROP TRIGGER worker_ledger_user_remove;
+      DROP TABLE worker_ledgers;
       DROP TABLE worker_grants;
       DROP TABLE worker_deployments;
       DROP TABLE worker_bundles;

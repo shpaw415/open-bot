@@ -123,7 +123,10 @@ async function handle(request: Request) {
       )
       value = state()
     } else if (method === "state") value = state()
-    else if (method === "push") value = push(args)
+    else if (method === "receipt") {
+      if (!engine) throw new DbEngineError("plugin_db_request", "not opened")
+      value = engine.receipt(args)
+    } else if (method === "push") value = push(args)
     else if (method === "write") {
       if (!engine) throw new DbEngineError("plugin_db_request", "not opened")
       const actor = typeof args.actor === "string" && args.actor.trim()

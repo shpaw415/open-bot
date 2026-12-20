@@ -1,5 +1,6 @@
 import type { Db } from "@open-bot/db"
 import { personalMutation } from "../pack-state"
+import { reapWorkerLedgers } from "../plugin-db"
 import { startInstall } from "../plugin-install-receipts"
 import { withPluginPageUpdate } from "../plugin-pages"
 import { pluginInstallPolicy } from "../plugins"
@@ -18,13 +19,28 @@ type Decision = {
   parent: string | null
   ownerConfirmed: true
 }
-type Binding = { user: string; plugin: string; revision: string }
-type Live = { revoke: () => Promise<void> }
+export type Binding = { user: string; plugin: string; revision: string }
+type Live = {
+  revoke: () => Promise<void>
+  invoke: (
+    plugin: string,
+    value: unknown,
+    signal: AbortSignal,
+    authorize?: () => void,
+  ) => Promise<unknown>
+}
 
-export function deploymentService(db: Db, image: string, instance: string) {
+export function deploymentService(
+  db: Db,
+  image: string,
+  instance: string,
+  processes: 1 | 4 = 4,
+) {
   // The lifecycle owner holds the instance lease. All probes and serving
   // groups share this pool and one startup reconciliation before first use.
-  const pool = workerPool(instance, image)
+  // One account can admit sixteen orders, including a cold burst at one slot.
+  const pool = workerPool(instance, image, { processes, perSlot: 16 })
+  const changes = new Set<(user: string, plugin: string) => void>()
   let startup: Promise<void> | undefined
   function ready() {
     startup ??= reapOrphans(instance).catch((error) => {
@@ -74,6 +90,7 @@ export function deploymentService(db: Db, image: string, instance: string) {
       () =>
         withPluginPageUpdate(user, plugin, async () => {
           const result = db.atomic(commit)
+          for (const cancel of changes) cancel(user, plugin)
           const ownerKey = key(user, plugin)
           // After commit the revision fence already blocks the old group.
           // A failed container removal must not turn success into a failed receipt.
@@ -228,10 +245,16 @@ export function deploymentService(db: Db, image: string, instance: string) {
         await handle.revoke()
         for (const k of keys) if (open.get(k) === connection) open.delete(k)
       },
-      async invoke(plugin: string, value: unknown, signal: AbortSignal) {
+      async invoke(
+        plugin: string,
+        value: unknown,
+        signal: AbortSignal,
+        authorize?: () => void,
+      ) {
         await ready()
         check()
-        const result = await handle.invoke(plugin, value, signal)
+        authorize?.()
+        const result = await handle.invoke(plugin, value, signal, authorize)
         check()
         return result
       },
@@ -241,8 +264,25 @@ export function deploymentService(db: Db, image: string, instance: string) {
   }
 
   return {
+    image,
+    onChange(cancel: (user: string, plugin: string) => void) {
+      changes.add(cancel)
+      return () => changes.delete(cancel)
+    },
     activate,
     connect,
+    dispatch(
+      binding: Binding,
+      input: unknown,
+      signal: AbortSignal,
+      authorize: () => void,
+    ) {
+      const { user, plugin, revision } = binding
+      current(user, plugin, revision)
+      const target = open.get(key(user, plugin))
+      if (!target) throw unavailable()
+      return target.invoke(plugin, input, signal, authorize)
+    },
     cleanupPending: (user: string, plugin: string) =>
       cleanupFailures.has(key(user, plugin)),
     stage: (
@@ -345,11 +385,22 @@ export function deploymentService(db: Db, image: string, instance: string) {
         user,
         plugin,
         () => {
-          current(user, plugin, revision)
-          return db.deleteInstalledPlugin(user, plugin)
+          const row = current(user, plugin, revision)
+          const removed = db.deleteInstalledPlugin(user, plugin)
+          return { removed, id: row.id }
         },
         true,
-      )
+      ).then(async ({ removed, id }) => {
+        if (removed) {
+          try {
+            if ((await reapWorkerLedgers(db)).includes(id))
+              cleanupFailures.add(key(user, plugin))
+          } catch {
+            cleanupFailures.add(key(user, plugin))
+          }
+        }
+        return removed
+      })
     },
     shutdown: () => pool.shutdown(),
   }

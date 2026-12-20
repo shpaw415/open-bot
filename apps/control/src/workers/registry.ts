@@ -1,0 +1,194 @@
+import type { Db } from "@open-bot/db"
+import {
+  type PluginDatabase,
+  validatePluginDatabase,
+} from "@open-bot/plugin-kit"
+import {
+  workerDescriptor,
+  workerMethodMatches,
+} from "@open-bot/plugin-kit/worker"
+import { receiptTable } from "../plugin-db-engine"
+import { unavailable } from "./placement"
+import { verifyBundle } from "./stage"
+
+export type Endpoint = { plugin: string; revision: string }
+export type Selection = {
+  user: string
+  consumer: Endpoint
+  provider: Endpoint
+  binding: string
+  operation: string
+  ownerConfirmed: true
+}
+type Descriptor = ReturnType<typeof workerDescriptor>
+type Loaded = Endpoint & {
+  installation: string
+  authority: string
+  descriptor: Descriptor
+  spec?: PluginDatabase
+}
+
+function contract(source: Loaded, target: Loaded) {
+  const route = source.descriptor.routes[0]
+  const service = target.descriptor.services[0]
+  const spec = target.spec
+  const issues: Parameters<typeof validatePluginDatabase>[2] = []
+  if (
+    source.installation === target.installation ||
+    !route ||
+    !service ||
+    service.effect !== "database.receipt" ||
+    !workerMethodMatches(route.target, service) ||
+    !workerMethodMatches(service, {
+      interface: "orders.v1",
+      name: "record",
+      request: { id: "string", amount: "integer" },
+      response: { receipt: "string" },
+    }) ||
+    !spec ||
+    !validatePluginDatabase(spec, "dashboard.database", issues) ||
+    issues.length ||
+    spec.tables.length !== 1 ||
+    spec.tables[0].name !== service.table ||
+    !receiptTable(spec.tables[0])
+  )
+    throw unavailable()
+  return { route, service, spec }
+}
+
+// Control-only registry. Expose only compatible same-account choices. Install
+// identity, schema, effect, table and version are derived from verified code.
+export function workerRegistry(db: Db, image: string) {
+  function load(user: string, endpoint: Endpoint): Loaded {
+    const { plugin, revision } = endpoint
+    const row = db.installedPlugin(user, plugin)
+    if (
+      !row?.enabled ||
+      !revision ||
+      row.frameRevision !== revision ||
+      !row.applied.worker
+    )
+      throw unavailable()
+    const d = db.workers.deployment(row.id)
+    if (
+      !d?.authority ||
+      !db.workers.authorized(user, plugin, revision, d.authority)
+    )
+      throw unavailable()
+    const bundle = db.workers.bundle(user, plugin, "active")
+    if (
+      !bundle ||
+      d.bundleId !== bundle.id ||
+      row.applied.worker.digest !== bundle.digest
+    )
+      throw unavailable()
+    const { manifest } = verifyBundle(
+      bundle.payload,
+      bundle.digest,
+      user,
+      plugin,
+      image,
+    )
+    if (!manifest.worker) throw unavailable()
+    return {
+      plugin,
+      revision,
+      installation: row.id,
+      authority: d.authority,
+      descriptor: workerDescriptor(manifest.worker),
+      spec: manifest.dashboard?.database,
+    }
+  }
+  function discover(user: string, consumer: Endpoint) {
+    const source = load(user, consumer)
+    return db.installedPlugins(user).flatMap((row) => {
+      if (!row.enabled || !row.frameRevision || !row.applied.worker) return []
+      const provider = { plugin: row.pluginId, revision: row.frameRevision }
+      try {
+        const { route, service } = contract(source, load(user, provider))
+        return [
+          {
+            provider,
+            binding: route.binding,
+            operation: route.operation,
+            interface: service.interface,
+            effect: service.effect,
+          },
+        ]
+      } catch {
+        return []
+      }
+    })
+  }
+  function bind(choice: Selection) {
+    if (choice.ownerConfirmed !== true) throw unavailable()
+    const { user, binding, operation } = choice
+    const source = load(user, choice.consumer)
+    const target = load(user, choice.provider)
+    const { route, service } = contract(source, target)
+    if (binding !== route.binding || operation !== route.operation)
+      throw unavailable()
+    const prior = db.workers.grant(
+      user,
+      source.installation,
+      binding,
+      operation,
+    )
+    const id = db.workers.bind(
+      user,
+      {
+        consumer: source.installation,
+        consumerRevision: source.revision,
+        provider: target.installation,
+        providerRevision: target.revision,
+        binding,
+        operation,
+      },
+      service.table,
+    )
+    return { id, previous: prior?.grantId }
+  }
+  function resolve(user: string, consumer: Endpoint, path: string) {
+    const source = load(user, consumer)
+    const trigger = source.descriptor.routes[0]
+    if (!trigger || trigger.path !== path || trigger.method !== "POST")
+      throw unavailable()
+    const grant = () =>
+      db.workers.grant(
+        user,
+        source.installation,
+        trigger.binding,
+        trigger.operation,
+      )
+    const g = grant()
+    if (!g || g.consumerRevision !== source.revision) throw unavailable()
+    const grantId = g.grantId
+    const target = load(user, {
+      plugin: g.providerPlugin,
+      revision: g.providerRevision,
+    })
+    if (target.installation !== g.provider) throw unavailable()
+    const { route, service, spec } = contract(source, target)
+    function check() {
+      if (
+        grant()?.grantId !== grantId ||
+        !db.workers.authorized(
+          user,
+          source.plugin,
+          source.revision,
+          source.authority,
+        ) ||
+        !db.workers.authorized(
+          user,
+          target.plugin,
+          target.revision,
+          target.authority,
+        )
+      )
+        throw unavailable()
+    }
+    check()
+    return { source, target, route, service, spec, grantId, check }
+  }
+  return { discover, bind, resolve }
+}

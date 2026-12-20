@@ -38,6 +38,7 @@ type Job = {
   slot: number
   body: unknown
   deadline: number
+  authorize?: () => void
   finish: (result?: Proposal) => void
 }
 
@@ -88,6 +89,12 @@ export function workerPool(
       await runner.ready
       if (g.runner !== runner || performance.now() >= job.deadline)
         throw unavailable()
+      // A single revoked service grant must not evict unrelated callers.
+      try {
+        job.authorize?.()
+      } catch {
+        return job.finish()
+      }
       g.beforeDispatch?.()
       g.starting = false
       const result = await runner.invoke(slot, job.body)
@@ -174,6 +181,7 @@ export function workerPool(
     slot: number,
     input: unknown,
     signal: AbortSignal,
+    authorize?: () => void,
   ) {
     return new Promise<Proposal>((resolve, reject) => {
       const same = jobs.filter((j) => j.group === group)
@@ -196,6 +204,7 @@ export function workerPool(
         slot,
         body,
         finish,
+        authorize,
         deadline: performance.now() + limits.deadlineMs,
       }
       function cancel() {
@@ -274,12 +283,18 @@ export function workerPool(
           if (!group.runner.alive) return "failed"
           return group.starting ? "starting" : "running"
         },
-        invoke: (installation: string, input: unknown, signal: AbortSignal) =>
+        invoke: (
+          installation: string,
+          input: unknown,
+          signal: AbortSignal,
+          authorize?: () => void,
+        ) =>
           enqueue(
             group,
             plan.slots.findIndex((s) => s.installation === installation),
             input,
             signal,
+            authorize,
           ),
         revoke: () => revoke(group),
       }

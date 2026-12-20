@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
+import { workerGrantStore } from "./worker-grants"
 import type { workerBundles, workerDeployments } from "./schema"
 
 type Bundle = typeof workerBundles.$inferSelect
@@ -42,6 +43,7 @@ export function workerStore(sql: Database) {
     ])
   }
   return {
+    ...workerGrantStore(sql),
     bundle,
     deployment,
     pause,

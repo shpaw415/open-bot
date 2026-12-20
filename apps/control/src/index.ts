@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { type AiConfigInput, defineAi } from "@open-bot/ai"
 import { openDatabase } from "@open-bot/db"
+import { reapWorkerLedgers } from "./plugin-db"
 import { applyPendingRestore, startBackupScheduler } from "./backup"
 import { startCronScheduler } from "./cron"
 import {
@@ -107,6 +108,7 @@ const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
 db.workers.recover()
+if ((await reapWorkerLedgers(db)).length) console.warn("Worker ledger cleanup pending")
 // A first sign-in may happen long after an invitation was accepted.
 if (!db.getSetting('guided_tours_since')) db.setSetting('guided_tours_since',String(Date.now()))
 ensureTeamVikingOverlay(db)

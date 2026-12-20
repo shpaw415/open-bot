@@ -1,0 +1,224 @@
+import type { Db } from "@open-bot/db"
+import { matchesWorkerValue } from "@open-bot/plugin-kit/worker"
+import type { EventHub } from "../events"
+import { HttpError, RetryableError } from "../http-error"
+import { workerLedger } from "../plugin-db"
+import { orderId, type ReceiptResult } from "../plugin-db-engine"
+import type { deploymentService } from "./deployments"
+import { digest, unavailable } from "./placement"
+import { type Endpoint, type Selection, workerRegistry } from "./registry"
+
+// Only authenticated host ingress may construct a trigger. No guest request,
+// token or HTTP headers are forwarded between services.
+type Trigger = {
+  user: string
+  consumer: Endpoint
+  path: string
+  eventId: string
+  input: unknown
+}
+type Dispatch = Pick<
+  ReturnType<typeof deploymentService>,
+  "image" | "dispatch" | "onChange"
+>
+const busy = () =>
+  new RetryableError(503, "Worker unavailable", "worker_unavailable", 1)
+const invalid = () => new HttpError(400, "Invalid order event", "worker_input")
+const conflict = () =>
+  new HttpError(409, "Event input changed", "worker_conflict")
+
+function answer(result: ReceiptResult) {
+  if (result.status === "conflict") throw conflict()
+  if (!("receipt" in result)) throw unavailable()
+  return { receipt: result.receipt }
+}
+
+export function workerBroker(
+  db: Db,
+  runtime: Dispatch,
+  hub: Pick<EventHub, "emit">,
+) {
+  const registry = workerRegistry(db, runtime.image)
+  const pending = new Set<{
+    user: string
+    grant: string
+    abort: AbortController
+  }>()
+  function cancel(grant: string) {
+    for (const job of pending) if (job.grant === grant) job.abort.abort()
+  }
+  async function execute(
+    request: Trigger,
+    signal: AbortSignal,
+    lookup: boolean,
+    timeoutMs: number,
+  ) {
+    const { user, consumer, path, eventId, input } = request
+    const deadline = performance.now() + timeoutMs
+    if (
+      signal.aborted ||
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs <= 0 ||
+      timeoutMs > 10000 ||
+      pending.size >= 64 ||
+      [...pending].filter((job) => job.user === user).length >= 16
+    )
+      throw busy()
+    const { source, target, route, service, spec, grantId, check } =
+      registry.resolve(user, consumer, path)
+    if (
+      typeof eventId !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(eventId) ||
+      !matchesWorkerValue(route.target.request, input) ||
+      !orderId(input.id) ||
+      typeof input.amount !== "number" ||
+      input.amount < 1
+    )
+      throw invalid()
+    const order = structuredClone(input)
+    const receipt = digest(
+      JSON.stringify([
+        user,
+        source.installation,
+        route.method,
+        route.path,
+        eventId,
+      ]),
+    )
+    const fingerprint = digest(JSON.stringify([order.id, order.amount]))
+    const job = { user, grant: grantId, abort: new AbortController() }
+    const combined = AbortSignal.any([signal, job.abort.signal])
+    const timer = setTimeout(
+      () => job.abort.abort(),
+      Math.max(0, deadline - performance.now()),
+    )
+    pending.add(job)
+    const unsubscribe = runtime.onChange((account, plugin) => {
+      if (
+        account === user &&
+        (plugin === source.plugin || plugin === target.plugin)
+      )
+        job.abort.abort()
+    })
+    const authorize = () => {
+      if (
+        combined.aborted ||
+        performance.now() >= deadline ||
+        !pending.has(job)
+      )
+        throw unavailable()
+      check()
+    }
+    async function run() {
+      const store = workerLedger(
+        db,
+        hub,
+        user,
+        {
+          plugin: target.plugin,
+          installation: target.installation,
+          spec,
+          table: service.table,
+        },
+        authorize,
+      )
+      // A lost acknowledgement can be recovered without dispatching either
+      // handler again. The write transaction repeats this comparison for races.
+      const found = await store(receipt, fingerprint)
+      authorize()
+      if (lookup)
+        return found.status === "missing"
+          ? { cursor: found.seq }
+          : { ...answer(found), cursor: found.seq }
+      if (found.status !== "missing")
+        return { ...answer(found), cursor: found.seq }
+      // One private hop and one terminal effect. The first slot is released
+      // before acquiring the second. Neither action can delegate recursively.
+      const dispatch = async (endpoint: Endpoint, value: unknown) => {
+        authorize()
+        const action = await runtime.dispatch(
+          { user, plugin: endpoint.plugin, revision: endpoint.revision },
+          value,
+          combined,
+          authorize,
+        )
+        authorize()
+        if (!action || typeof action !== "object" || Array.isArray(action))
+          throw unavailable()
+        return action as Record<string, unknown>
+      }
+      const call = await dispatch(source, order)
+      if (
+        Object.keys(call).length !== 3 ||
+        call.binding !== route.binding ||
+        call.operation !== route.operation ||
+        !matchesWorkerValue(service.request, call.input)
+      )
+        throw unavailable()
+      const effect = await dispatch(target, call.input)
+      if (
+        Object.keys(effect).length !== 2 ||
+        effect.effect !== service.effect ||
+        !matchesWorkerValue(service.request, effect.row)
+      )
+        throw unavailable()
+      const outcome = await store(receipt, fingerprint, effect.row)
+      authorize()
+      const result = answer(outcome)
+      if (!matchesWorkerValue(service.response, result)) throw unavailable()
+      return { ...result, cursor: outcome.seq }
+    }
+    const stopped = Promise.withResolvers<never>()
+    const onAbort = () => stopped.reject(busy())
+    combined.addEventListener("abort", onAbort, { once: true })
+    try {
+      // The caller can leave before a queued DB operation settles. Keep
+      // charging capacity until that operation has really left the queue.
+      const work = run().finally(() => {
+        unsubscribe()
+        pending.delete(job)
+      })
+      return await Promise.race([work, stopped.promise])
+    } finally {
+      combined.removeEventListener("abort", onAbort)
+      clearTimeout(timer)
+    }
+  }
+  async function invoke(
+    request: Trigger,
+    signal: AbortSignal,
+    lookup: boolean,
+    timeoutMs: number,
+  ) {
+    try {
+      return await execute(request, signal, lookup, timeoutMs)
+    } catch (error) {
+      if (
+        error instanceof HttpError &&
+        (error.code === "worker_input" || error.code === "worker_conflict")
+      )
+        throw error
+      throw busy()
+    }
+  }
+  return {
+    discover: registry.discover,
+    bind(choice: Selection) {
+      const { id, previous } = registry.bind(choice)
+      if (previous) cancel(previous)
+      return id
+    },
+    revoke(user: string, id: string) {
+      const removed = db.workers.revokeGrant(user, id)
+      if (removed) cancel(id)
+      return removed
+    },
+    async deliver(request: Trigger, signal: AbortSignal, timeoutMs = 10000) {
+      const result = await invoke(request, signal, false, timeoutMs)
+      if (!("receipt" in result)) throw busy()
+      return { receipt: result.receipt }
+    },
+    lookup: (request: Trigger, signal: AbortSignal, timeoutMs = 10000) =>
+      invoke(request, signal, true, timeoutMs),
+  }
+}

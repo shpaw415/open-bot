@@ -241,3 +241,25 @@ test("a revoked grant is checked again before queued work reaches the runner", a
   expect(calls).toEqual([1])
   await pool.shutdown()
 })
+
+test("one stale invocation cannot dispatch or retire other callers in its group", async () => {
+  const { pool, calls, started, stopped, blocked } = harness()
+  const gate = Promise.withResolvers<void>()
+  blocked.set(1, gate.promise)
+  const group = pool.register(fixture())
+  const first = run(group, 1)
+  const stale = group
+    .invoke("ledger", { id: 2 }, signal, () => {
+      throw Error("binding changed")
+    })
+    .catch(() => null)
+  const next = run(group, 3)
+  gate.resolve()
+  await first
+  expect(await stale).toBeNull()
+  await next
+  expect(calls).toEqual([1, 3])
+  expect(started).toHaveLength(1)
+  expect(stopped).toHaveLength(0)
+  await pool.shutdown()
+})

@@ -50,6 +50,11 @@
               "primaryKey": true
             },
             {
+              "name": "fingerprint",
+              "type": "text",
+              "notNull": true
+            },
+            {
               "name": "id",
               "type": "text",
               "notNull": true

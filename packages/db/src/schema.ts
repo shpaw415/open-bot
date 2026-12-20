@@ -1098,6 +1098,7 @@ export const workerDeployments = sqliteTable("worker_deployments", {
 export const workerGrants = sqliteTable(
   "worker_grants",
   {
+    grantId: text("grant_id").notNull().default(""),
     consumer: text("consumer").notNull(),
     consumerRevision: text("consumer_revision").notNull(),
     provider: text("provider").notNull(),
@@ -1109,3 +1110,10 @@ export const workerGrants = sqliteTable(
     primaryKey({ columns: [table.consumer, table.binding, table.operation] }),
   ],
 )
+
+// Each reservation covers a full private DB ceiling, independent of grants.
+export const workerLedgers = sqliteTable("worker_ledgers", {
+  installation: text("installation").primaryKey(),
+  userId: text("user_id").notNull(),
+  tableName: text("table_name").notNull(),
+})

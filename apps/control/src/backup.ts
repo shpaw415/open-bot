@@ -25,6 +25,8 @@ import {
 } from "./backup-crypto"
 import {
   checkFile,
+  checkLedgerInventory,
+  checkControlLedgers,
   checkSqlite,
   installPlugins,
   type PluginSnapshot,
@@ -1761,6 +1763,7 @@ export function restoreControlDbSnapshot(
       : raw
     writeFileSync(tmp, gunzipBounded(gz), { mode: 0o600 })
     checkSqlite(tmp)
+    checkControlLedgers(tmp)
     rmSync(shared, { recursive: true, force: true })
     if (stage) renameSync(stage, shared)
     renameSync(tmp, target)
@@ -1791,6 +1794,7 @@ export function applyPendingRestore(dir = dataDir): boolean {
   const restore = join(dir, "open-bot.sqlite.restore")
   if (!existsSync(restore)) return false
   pauseWorkerSnapshot(restore)
+  checkControlLedgers(restore, dir === dataDir ? undefined : join(dir, "plugin-db"))
   const live = join(dir, "open-bot.sqlite")
   // Clear stale .pre-restore sidecars so old WAL/SHM never pair with a new DB copy.
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -2159,6 +2163,7 @@ export async function restoreUserVolumes(
   const stage = stagePlugins(dir, entry.pluginDbs, userId, passphrase)
   async function restore() {
     if (!stage && !volumes.length) return []
+    if (stage) checkLedgerInventory(stage, userId, join(dataDir, "open-bot.sqlite"))
     await beforeRestore?.()
     const restored: string[] = []
     for (const { volume, file, bytes, sha256 } of volumes) {

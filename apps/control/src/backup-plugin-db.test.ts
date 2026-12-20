@@ -137,3 +137,33 @@ test("shared snapshots are verified and applied only at control restart", () => 
     after.close()
   `)
 })
+
+test("private restore refuses a removed Worker ledger before mutating volumes", () => {
+  fixture(`
+    await push(1)
+    const {workerLedgerId}=await import("./plugin-db")
+    const {checkControlLedgers}=await import("./backup-plugin-db")
+    const control=dir+"/open-bot.sqlite"
+    const sql=new Database(control)
+    sql.exec("CREATE TABLE worker_ledgers (installation TEXT PRIMARY KEY,user_id TEXT)")
+    const ledger=pluginDatabasePath(user,workerLedgerId("ledger"))
+    const dbFile=new Database(ledger)
+    dbFile.exec("CREATE TABLE orders(receipt TEXT PRIMARY KEY)")
+    dbFile.close()
+    assert.throws(()=>checkControlLedgers(control),/ledger inventory changed/)
+    sql.run("INSERT INTO worker_ledgers VALUES('ledger',?)",[user])
+    checkControlLedgers(control)
+    await createBackup(opts)
+    const {unlinkSync}=await import("node:fs")
+    unlinkSync(ledger)
+    await restoreUserVolumes(id,user)
+    assert.ok(existsSync(ledger))
+    unlinkSync(ledger)
+    sql.exec("DELETE FROM worker_ledgers")
+    sql.close()
+    let stopped=false
+    await assert.rejects(restoreUserVolumes(id,user,async()=>{stopped=true}),/ledger inventory changed/)
+    assert.equal(stopped,false)
+    assert.equal(existsSync(ledger),false)
+  `)
+})
