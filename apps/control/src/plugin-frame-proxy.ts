@@ -299,6 +299,40 @@ export function stripDirectPageHeaders(response: Response): Response {
   )
 }
 
+// Cache policy of a public /hooks answer. The surface sits on the dashboard
+// origin, behind whatever proxy puts the instance on the internet, and that
+// proxy must never store one: an opaque 404 answered before a reinstall
+// would be replayed after it (#416, #417), a signed download would keep
+// being served past its expiry, and a cold start's first answer would stand
+// in for the plugin's (#403). The plugin's own Cache-Control is the
+// plugin's to set on a success — on any other status it is replaced, since
+// a redirect or an error stored for its stated lifetime outlives the fact
+// it described. The body is passed through untouched: streams, SSE and
+// downloads keep flowing.
+const PUBLIC_HOOKS_NO_STORE = "no-store"
+
+export function applyPublicHooksCachePolicy(response: Response): Response {
+  const headers = new Headers(response.headers)
+  const pluginPolicy = headers.get("cache-control")
+  const success = response.status >= 200 && response.status < 300
+  headers.set(
+    "cache-control",
+    success && pluginPolicy
+      ? pluginPolicy
+      : pluginPolicy
+        ? PUBLIC_HOOKS_NO_STORE
+        : `private, ${PUBLIC_HOOKS_NO_STORE}`,
+  )
+  return new Response(
+    isNullBodyStatus(response.status) ? null : response.body,
+    {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    },
+  )
+}
+
 async function readBoundedBytes(
   upstream: Response,
   limit: number,

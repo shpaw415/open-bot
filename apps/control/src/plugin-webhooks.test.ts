@@ -500,4 +500,262 @@ describe("plugin webhooks", () => {
       upstream.stop(true)
     }
   })
+
+  test("every refusal the control plane answers on /hooks is uncacheable (#416, #417, #403)", async () => {
+    clearWebhookState()
+    const allowed = install({
+      userId: USER_ID,
+      pluginId: "stock-pro",
+      manifest: {
+        dashboard: {
+          pages: { entry: "server.js", public: true, publicRoutes: ["/share/*"] },
+        },
+      } as unknown as Record<string, unknown>,
+    })
+    const disabledOwner = install({ userId: "u-off", pluginId: "off-pro" })
+    const noDesktop = install({ userId: "u-gone", pluginId: "gone-pro" })
+    const rows = [allowed, disabledOwner, noDesktop]
+    const db = {
+      installedPlugin: (userId: string, pluginId: string) =>
+        rows.find((row) => row.userId === userId && row.pluginId === pluginId) ??
+        null,
+      installedPluginsByPluginId: (pluginId: string) =>
+        rows.filter((row) => row.pluginId === pluginId),
+      userById: (id: string) =>
+        id === "u-off" ? { id, disabled: true } : { id, disabled: false },
+      desktop: (userId: string) => (userId === "u-gone" ? null : { userId }),
+    } as unknown as Db
+    const server = { upgrade: () => false } as never
+    // A proxy in front of the instance stores whatever carries no policy
+    // and replays it: an opaque 404 answered before a reinstall outlived
+    // the reinstall. Each answer below is the control plane's own, and
+    // each must say so.
+    const refusal = async (path: string) => {
+      const url = new URL(`http://control.test${path}`)
+      const res = await handlePluginWebhook(request(path), url, db, server)
+      expect(res, path).toBeDefined()
+      expect(res?.headers.get("cache-control"), path).toBe("no-store")
+      return res as Response
+    }
+    // Not a hook path, an unknown install, a disabled owner, a desktop
+    // that is gone: all one plain 404.
+    expect((await refusal("/hooks/")).status).toBe(404)
+    expect((await refusal(`/hooks/${USER_ID}/nope`)).status).toBe(404)
+    expect((await refusal("/hooks/off-pro")).status).toBe(404)
+    expect((await refusal("/hooks/gone-pro")).status).toBe(404)
+    // A private path behind the allowlist, in both forms.
+    expect(
+      (await refusal(`/hooks/${USER_ID}/stock-pro/admin/settings`)).status,
+    ).toBe(404)
+    expect((await refusal("/hooks/stock-pro/admin/settings")).status).toBe(404)
+    // The deprecated legacy form resolves by plugin id alone: a second
+    // public install of the same id is what makes it ambiguous.
+    rows.push(install({ userId: "u2", pluginId: "stock-pro" }))
+    const ambiguous = await refusal("/hooks/stock-pro/share/live")
+    expect(ambiguous.status).toBe(409)
+    expect(await ambiguous.json()).toMatchObject({ code: "webhook_ambiguous" })
+    for (let i = 0; i < 30; i++) webhookRetryAfter(USER_ID, "stock-pro")
+    const throttled = await refusal(`/hooks/${USER_ID}/stock-pro/share/live`)
+    expect(throttled.status).toBe(429)
+    expect(throttled.headers.get("retry-after")).toMatch(/^\d+$/)
+    expect(await throttled.json()).toMatchObject({ code: "webhook_throttled" })
+    clearWebhookState()
+  })
+
+  test("the deprecation wrapper keeps the cache policy it wraps", () => {
+    const flagged = withSecretDeprecation(
+      new Response("ok", {
+        headers: { "cache-control": "private, no-store" },
+      }),
+    )
+    expect(flagged.headers.get("deprecation")).toBe("true")
+    expect(flagged.headers.get("cache-control")).toBe("private, no-store")
+  })
+})
+
+// The page server of these tests: one Bun server whose every answer is
+// decided by the test, recording the method it was asked with.
+function pageServer(answer: () => Response | Promise<Response>) {
+  const seen: { method: string; path: string }[] = []
+  const upstream = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      seen.push({ method: req.method, path: new URL(req.url).pathname })
+      return answer()
+    },
+  })
+  return {
+    port: upstream.port ?? 0,
+    seen,
+    stop: () => upstream.stop(true),
+  }
+}
+
+describe("public /hooks cache policy", () => {
+  const row = install({ userId: USER_ID, pluginId: "stock-pro" })
+  const parsed = {
+    kind: "user",
+    userId: USER_ID,
+    pluginId: "stock-pro",
+    rest: "/api/ping",
+  } as const
+  const url = new URL(`http://control.test/hooks/${USER_ID}/stock-pro/api/ping`)
+  const send = (server: { port: number }, init?: RequestInit) =>
+    forwardToPlugin(
+      new Request(url.toString(), init),
+      url,
+      row,
+      parsed,
+      { port: server.port, token: "page-tok" },
+      init?.body as BodyInit | undefined,
+      async () => `http://127.0.0.1:${server.port}`,
+    )
+
+  test("a success without a policy is private, no-store; the plugin's own policy is kept on a 2xx", async () => {
+    const bare = pageServer(() => new Response("pong"))
+    try {
+      const res = await send(bare)
+      expect(res.status).toBe(200)
+      expect(res.headers.get("cache-control")).toBe("private, no-store")
+      expect(await res.text()).toBe("pong")
+    } finally {
+      bare.stop()
+    }
+    const cached = pageServer(
+      () =>
+        new Response("asset", {
+          headers: { "cache-control": "public, max-age=3600" },
+        }),
+    )
+    try {
+      const res = await send(cached)
+      expect(res.status).toBe(200)
+      expect(res.headers.get("cache-control")).toBe("public, max-age=3600")
+    } finally {
+      cached.stop()
+    }
+  })
+
+  test("the plugin's policy is replaced by no-store on any status but a 2xx", async () => {
+    const cases: [number, Response, string | null][] = [
+      [
+        404,
+        new Response("no such thing", {
+          status: 404,
+          headers: { "cache-control": "public, max-age=3600" },
+        }),
+        "no-store",
+      ],
+      [
+        302,
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: "/elsewhere",
+            "cache-control": "public, max-age=60",
+          },
+        }),
+        "no-store",
+      ],
+      // A null-body success is still a success: its policy is the plugin's.
+      [
+        204,
+        new Response(null, {
+          status: 204,
+          headers: { "cache-control": "max-age=60" },
+        }),
+        "max-age=60",
+      ],
+      [
+        500,
+        new Response("boom", {
+          status: 500,
+          headers: { "cache-control": "public, max-age=600" },
+        }),
+        "no-store",
+      ],
+      [503, new Response("starting", { status: 503 }), "private, no-store"],
+    ]
+    for (const [status, answer, policy] of cases) {
+      const server = pageServer(() => answer)
+      try {
+        const res = await send(server)
+        expect(res.status, String(status)).toBe(status)
+        expect(res.headers.get("cache-control"), String(status)).toBe(policy)
+        // A redirect is still the plugin's redirect, only uncacheable.
+        if (status === 302) {
+          expect(res.headers.get("location")).toBe("/elsewhere")
+          expect(await res.text()).toBe("")
+        } else if (status === 204) {
+          expect(res.body).toBeNull()
+        } else {
+          await res.text()
+        }
+      } finally {
+        server.stop()
+      }
+    }
+  })
+
+  test("the method is forwarded as it came — a GET is a GET", async () => {
+    const server = pageServer(() => new Response("ok"))
+    try {
+      await (await send(server)).text()
+      const posted = await send(server, {
+        method: "POST",
+        body: "payload",
+        headers: { "content-type": "text/plain" },
+      })
+      await posted.text()
+      expect(server.seen).toEqual([
+        { method: "GET", path: "/api/ping" },
+        { method: "POST", path: "/api/ping" },
+      ])
+    } finally {
+      server.stop()
+    }
+  })
+
+  test("a streamed answer is not buffered", async () => {
+    let finished = false
+    let chunk = 0
+    const server = pageServer(() => {
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (chunk === 3) {
+            controller.close()
+            finished = true
+            return
+          }
+          controller.enqueue(new TextEncoder().encode(`data: ${chunk++}\n\n`))
+          await new Promise((resolve) => setTimeout(resolve, 60))
+        },
+      })
+      return new Response(stream, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    })
+    try {
+      const res = await send(server)
+      expect(res.headers.get("content-type")).toBe("text/event-stream")
+      expect(res.headers.get("cache-control")).toBe("private, no-store")
+      const reader = res.body?.getReader()
+      expect(reader).toBeDefined()
+      const decoder = new TextDecoder()
+      // The first event is read while the server is still producing.
+      const first = await reader?.read()
+      expect(decoder.decode(first?.value)).toBe("data: 0\n\n")
+      expect(finished).toBe(false)
+      let rest = ""
+      for (;;) {
+        const next = await reader?.read()
+        if (next?.done) break
+        rest += decoder.decode(next?.value)
+      }
+      expect(rest).toBe("data: 1\n\ndata: 2\n\n")
+      expect(finished).toBe(true)
+    } finally {
+      server.stop()
+    }
+  })
 })

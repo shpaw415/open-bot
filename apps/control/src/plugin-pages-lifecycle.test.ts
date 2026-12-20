@@ -738,6 +738,9 @@ describe("page-server answers while starting", () => {
     expect(fetched?.status).toBe(503)
     expect(fetched?.headers.get("content-type")).toContain("application/json")
     expect(fetched?.headers.get("retry-after")).toBe("2")
+    // A cold start's answer is this request's, not a resource: a proxy in
+    // front of the instance must not store it and replay it (#403).
+    expect(fetched?.headers.get("cache-control")).toBe("no-store")
     expect(await fetched?.json()).toMatchObject({
       code: "plugin_page_starting",
       retryable: true,
@@ -831,6 +834,26 @@ describe("page-server answers while starting", () => {
       new HttpError(502, "did not come up", "plugin_page"),
     )
     expect(plain.headers.get("retry-after")).toBeNull()
+  })
+
+  // A cold start answers through httpErrorResponse on every surface, the
+  // public /hooks included, where a proxy may sit in front of the instance
+  // and replay whatever carries no policy (#403). Every answer of a start
+  // that did not finish is uncacheable; a retryable one keeps its hint.
+  test("every cold-start answer is no-store, and a retryable one keeps retry-after", () => {
+    const answers: [unknown, string | null][] = [
+      [new RetryableError(503, "starting", "plugin_page_starting", 2), "2"],
+      [new RetryableError(503, "backing off", "plugin_page_backoff", 9), "9"],
+      [new HttpError(502, "desktop is asleep", "plugin_page_desktop"), null],
+      [new HttpError(502, "did not come up", "plugin_page"), null],
+      [new HttpError(502, "warming", "plugin_page_warming"), null],
+      [new HttpError(502, "loopback", "plugin_page_loopback"), null],
+    ]
+    for (const [error, retryAfter] of answers) {
+      const res = httpErrorResponse(error)
+      expect(res.headers.get("cache-control"), String(error)).toBe("no-store")
+      expect(res.headers.get("retry-after"), String(error)).toBe(retryAfter)
+    }
   })
 })
 

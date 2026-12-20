@@ -6,7 +6,10 @@ import { endpoint } from "./docker"
 import { readBoundedBytes } from "./body-limit"
 import { HttpError } from "./http-error"
 import { THREAD_HEADERS } from "./plugin-frame-bridge"
-import { stripDirectPageHeaders } from "./plugin-frame-proxy"
+import {
+  applyPublicHooksCachePolicy,
+  stripDirectPageHeaders,
+} from "./plugin-frame-proxy"
 import {
   canAcceptPluginPageSocket,
   ensurePluginPageServer,
@@ -39,6 +42,16 @@ const USER_ID_PATTERN =
 const SECRET_HEADER = "x-open-bot-webhook-secret"
 const ASYNC_PARAM = "ob_async"
 export const WEBHOOK_SECRET_MAX_LENGTH = 128
+
+// Every answer the control plane produces on /hooks carries this. A reverse
+// proxy in front of the instance with a common `proxy_cache_valid any`
+// template stores whatever has no policy: an opaque 404 answered before a
+// reinstall was replayed after it while the route worked internally (#416,
+// #417), and the first answer of a cold start could stand in for every
+// later one (#403). The errors raised on the way out (a start still
+// booting, a body too large) answer through httpErrorResponse, which sets
+// the same header.
+const NEVER_STORED = { "cache-control": "no-store" }
 
 export type ParsedWebhookPath =
   | { kind: "user"; userId: string; pluginId: string; rest: string }
@@ -281,12 +294,13 @@ export async function forwardToPlugin(
   // and wildcard CORS headers (plus stale content-encoding/length from Bun
   // fetch decompression) so a public plugin cannot plant dashboard cookies or
   // accidentally open cross-origin LAN/VPN browser access (#395).
-  return stripDirectPageHeaders(upstream)
+  return applyPublicHooksCachePolicy(stripDirectPageHeaders(upstream))
 }
 
 // Entry point wired in server.ts ahead of /api/ dispatch. No cookie auth —
 // the URL is public; a secret is checked only when the install set one.
-// Lookup failures answer a plain 404 so the surface leaks nothing.
+// Lookup failures answer a plain 404 so the surface leaks nothing. Every
+// answer here is the control plane's own, so each is uncacheable.
 export async function handlePluginWebhook(
   req: Request,
   url: URL,
@@ -294,7 +308,8 @@ export async function handlePluginWebhook(
   server: UpgradeServer,
 ): Promise<Response | undefined> {
   const parsed = parseWebhookPath(url.pathname)
-  if (!parsed) return new Response("not found", { status: 404 })
+  if (!parsed)
+    return new Response("not found", { status: 404, headers: NEVER_STORED })
   const secret = webhookSecret(req, url)
   const deprecate = (res: Response) =>
     secretCameFromQuery(req, url) ? withSecretDeprecation(res) : res
@@ -303,7 +318,7 @@ export async function handlePluginWebhook(
       ? resolveUserWebhookTarget(db, parsed.userId, parsed.pluginId, secret)
       : resolveWebhookTarget(db, parsed.pluginId, secret)
   if (target.kind === "not_found") {
-    return new Response("not found", { status: 404 })
+    return new Response("not found", { status: 404, headers: NEVER_STORED })
   }
   if (target.kind === "ambiguous") {
     return Response.json(
@@ -311,13 +326,13 @@ export async function handlePluginWebhook(
         error: "this plugin id is ambiguous on this instance — set a secret",
         code: "webhook_ambiguous",
       },
-      { status: 409 },
+      { status: 409, headers: NEVER_STORED },
     )
   }
   const row = target.row
   const user = db.userById(row.userId)
   if (!user || user.disabled || !db.desktop(row.userId)) {
-    return new Response("not found", { status: 404 })
+    return new Response("not found", { status: 404, headers: NEVER_STORED })
   }
   // Manifest allowlist: a private path is indistinguishable from a missing
   // endpoint, and is rejected before throttle/wake so probing private
@@ -325,13 +340,16 @@ export async function handlePluginWebhook(
   const publicRoutes = (row.manifest as PluginManifest).dashboard?.pages
     ?.publicRoutes
   if (!publicRouteAllowed(publicRoutes, parsed.rest)) {
-    return new Response("not found", { status: 404 })
+    return new Response("not found", { status: 404, headers: NEVER_STORED })
   }
   const retry = webhookRetryAfter(row.userId, row.pluginId)
   if (retry) {
     return Response.json(
       { error: "too many webhook requests", code: "webhook_throttled" },
-      { status: 429, headers: { "retry-after": String(retry) } },
+      {
+        status: 429,
+        headers: { ...NEVER_STORED, "retry-after": String(retry) },
+      },
     )
   }
   await wakeDesktop(db, row.userId)
@@ -349,7 +367,10 @@ export async function handlePluginWebhook(
   }
   if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
     if (!canAcceptPluginPageSocket(row.userId, row.pluginId, "public")) {
-      return new Response("too many websockets", { status: 429 })
+      return new Response("too many websockets", {
+        status: 429,
+        headers: NEVER_STORED,
+      })
     }
     const base = await endpoint(row.userId, "opencode", state.port)
     const query = new URLSearchParams(url.searchParams)
@@ -397,7 +418,9 @@ export async function handlePluginWebhook(
         },
       },
     })
-    return ok ? undefined : new Response("upgrade failed", { status: 400 })
+    return ok
+      ? undefined
+      : new Response("upgrade failed", { status: 400, headers: NEVER_STORED })
   }
   // Buffered up front: the 202 path responds before delivery, and Bun would
   // cancel an unread request body once the response is sent.
@@ -405,7 +428,10 @@ export async function handlePluginWebhook(
   if (url.searchParams.get(ASYNC_PARAM) === "1") {
     void forwardToPlugin(req, url, row, parsed, state, body).catch(() => {})
     return deprecate(
-      Response.json({ ok: true, accepted: true }, { status: 202 }),
+      Response.json(
+        { ok: true, accepted: true },
+        { status: 202, headers: NEVER_STORED },
+      ),
     )
   }
   return deprecate(await forwardToPlugin(req, url, row, parsed, state, body))

@@ -2630,6 +2630,45 @@ describe("webhook endpoint routes", () => {
     ).toBe(400)
   })
 
+  test("endpoint/verify: the page route's principals, typed refusals, and no secret in the answer (#416)", async () => {
+    const ask = (id: string, agent = true) => {
+      const r = route(`/api/plugins/installed/${id}/endpoint/verify`, "GET")
+      return handlePlugins(r.req, r.url, db, user(), hub, undefined, agent)
+    }
+    // Not the generic "not found": the CLI reads that as an older plane.
+    const missing = await ask("unknown")
+    expect(missing?.status).toBe(404)
+    expect(await missing?.json()).toEqual({ error: "unknown is not installed" })
+
+    webhookRow("plain-pro", { public: false })
+    expect((await ask("plain-pro"))?.status).toBe(400)
+
+    webhookRow("hook-pro")
+    db.setInstalledPluginWebhookToken("a", "hook-pro", "s3cret-hook")
+    delete process.env.OPEN_BOT_PUBLIC_URL
+    // The dashboard (session) and the agent token both reach it.
+    for (const agent of [true, false]) {
+      const res = await ask("hook-pro", agent)
+      expect(res?.status).toBe(200)
+      const text = await res!.text()
+      expect(text).not.toContain("s3cret-hook")
+      expect(JSON.parse(text)).toMatchObject({
+        pluginId: "hook-pro",
+        publicOrigin: "",
+        route: "/",
+        public: null,
+        ok: false,
+      })
+    }
+    const post = route("/api/plugins/installed/hook-pro/endpoint/verify", "POST")
+    // A read: any other method is not this route's.
+    expect(
+      (
+        await handlePlugins(post.req, post.url, db, user(), hub, undefined, true)
+      )?.status,
+    ).not.toBe(200)
+  })
+
   test("instance public origin: admin sets and clears it, webhooks prefer it over the env", async () => {
     webhookRow("hook-pro")
     process.env.OPEN_BOT_PUBLIC_URL = "https://env.test/"

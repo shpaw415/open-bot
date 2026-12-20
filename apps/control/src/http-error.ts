@@ -27,6 +27,14 @@ export class RetryableError extends HttpError {
   }
 }
 
+// A refusal is never stored by an intermediary. A reverse proxy in front of
+// the instance with a common `proxy_cache_valid any` template would otherwise
+// keep an opaque 404 answered before a reinstall and replay it after (#416,
+// #417), keep serving a signed download past its expiry, or replay a cold
+// start's first answer (#403) — every answer here describes this request
+// against the instance as it is now, not a resource.
+const NEVER_STORED = { "cache-control": "no-store" }
+
 export function httpErrorResponse(error: unknown) {
   if (error instanceof HttpError) {
     const retryable = error instanceof RetryableError
@@ -39,15 +47,16 @@ export function httpErrorResponse(error: unknown) {
       },
       {
         status: error.status,
-        ...(retryable
-          ? { headers: { "retry-after": String(error.retryAfter) } }
-          : {}),
+        headers: {
+          ...NEVER_STORED,
+          ...(retryable ? { "retry-after": String(error.retryAfter) } : {}),
+        },
       },
     )
   }
   console.error(error)
   return Response.json(
     { error: "request failed", code: "internal" },
-    { status: 500 },
+    { status: 500, headers: NEVER_STORED },
   )
 }

@@ -1757,11 +1757,15 @@ export function createServer(
         if (url.pathname.startsWith("/hooks/")) {
           // Public plugin endpoint: delivery may block on a cold desktop
           // wake; no idle timeout, the handler enforces its own upstream
-          // deadline (headers only — streams run after).
+          // deadline (headers only — streams run after). Nothing answered
+          // here may be stored by a proxy in front of the instance.
           holdOpen()
           return (
             (await handlePluginWebhook(req, url, db, server)) ??
-            new Response("not found", { status: 404 })
+            new Response("not found", {
+              status: 404,
+              headers: { "cache-control": "no-store" },
+            })
           )
         }
         if (url.pathname.startsWith("/api/pages/_frame/")) {
