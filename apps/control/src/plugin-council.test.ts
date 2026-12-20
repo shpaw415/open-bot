@@ -1475,6 +1475,12 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
       path,
     })) as { approvedAt?: number }
     expect(finished.approvedAt).toBeNumber()
+    expect(finished).toMatchObject({
+      diagnostics: expect.arrayContaining([expect.objectContaining({
+        role: "Directive", status: "approved", normalized: 1, blockerCount: 0,
+        recommendations: ["suggestion: no personal information found"],
+      })]),
+    })
     expect(systems.size).toBe(5)
     const history = await pluginCouncil(db, user, { action: "history", path })
     expect(JSON.stringify(history)).toContain(

@@ -161,6 +161,48 @@ afterEach(() => {
   mock.restore()
 })
 
+test("#421 a first-contact mismatch stays personal and can still be removed", async () => {
+  await applyPluginInstall(db, member, entry())
+  grant([{ ...pin, version: "2.0.0" }])
+  await sync()
+  expect(receipt(db, member.id)).toMatchObject({
+    state: "failed", error: expect.stringContaining("versions differ"),
+  })
+  expect(packHold(db, member.id, pin.id)).toBeNull()
+  expect((await call("DELETE", path))?.ok).toBe(true)
+  expect(db.installedPlugin(member.id, pin.id)).toBeNull()
+})
+
+test("#421 ordinary reconciliation retries an older build's failed adopted pin update", async () => {
+  await applyPluginInstall(db, member, entry())
+  grant([pin])
+  await sync()
+  expect(managedPlugin(db, member.id, pin.id)?.personalEnabled).toBe(true)
+  const next = { ...pin, version: "2.0.0" }
+  const c = catalog(db)
+  const pack = c.packs[0]!
+  pack.draft.plugins = [next]
+  pack.live = 2
+  pack.history.push({ content: pack.draft, actor: "admin", at: 2 })
+  db.setSetting(catalogKey, JSON.stringify(c))
+  // The failed receipt already targets revision 2. No new publish, forced
+  // sync, manual uninstall or change to the user's preference is needed.
+  db.setSetting(`pack_sync:${member.id}`, JSON.stringify({
+    ...receipt(db, member.id), target: "ops@2", state: "failed",
+    error: "the versions differ",
+  }))
+  expect((await call("DELETE", path))?.status).toBe(409)
+  const listing = structuredClone(approved())
+  listing.plugin.version = listing.manifest.version = next.version
+  listing.versions[0]!.version = next.version
+  spyOn(plugins, "fetchDetail").mockResolvedValue(listing)
+  await reconcile(db, catalog(db), member.id, false, true)
+  expect(receipt(db, member.id)).toMatchObject({ state: "synced", applied: "ops@2" })
+  expect(db.installedPlugin(member.id, pin.id)?.version).toBe(next.version)
+  expect(packHold(db, member.id, pin.id)).toBe("held")
+  expect(managedPlugin(db, member.id, pin.id)?.personalEnabled).toBe(true)
+})
+
 test("the install of a removed pack can be removed before the sync that retires it has run", async () => {
   grant([pin])
   await sync()

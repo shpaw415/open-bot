@@ -486,7 +486,7 @@ describe("plugin webhooks", () => {
         },
         { port: upstream.port ?? 0, token: "page-tok" },
         undefined,
-        async () => `http://127.0.0.1:${upstream.port}`,
+        `http://127.0.0.1:${upstream.port}`,
       )
       expect(res.status).toBe(200)
       expect(res.headers.get("access-control-allow-origin")).toBeNull()
@@ -608,7 +608,7 @@ describe("public /hooks cache policy", () => {
       parsed,
       { port: server.port, token: "page-tok" },
       init?.body as BodyInit | undefined,
-      async () => `http://127.0.0.1:${server.port}`,
+      `http://127.0.0.1:${server.port}`,
     )
 
   test("a success without a policy is private, no-store; the plugin's own policy is kept on a 2xx", async () => {

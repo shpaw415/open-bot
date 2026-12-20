@@ -182,25 +182,8 @@ export async function verifyPluginEndpoint(
     }
   }
 
-  // The control plane's own request runs first, so a cold start — a wake, a
-  // page-server boot — is paid there, and the public request measures a
-  // warm server: the two statuses then differ only by what sits between.
-  let internal: EndpointVerify["internal"] = null
-  if (route === null) {
-    notes.push(
-      'publicRoutes lists no exact route, so no route was requested — verify asks for the first exact entry ("/api/info"); ask for a wildcard route by hand with curl -i on the endpoint URL followed by the path',
-    )
-  } else {
-    const hit = input.internal ?? ((path) => internalPluginHit(db, row, path))
-    const answer = await within(timeouts.route, hit(route))
-    if (answer?.value) internal = { status: answer.value.status }
-    else {
-      notes.push(
-        `the control plane's own request for ${route} did not answer within ${seconds(timeouts.route)} — the desktop may be waking or the page server starting; run verify again`,
-      )
-    }
-  }
-
+  // A local probe would wake the desktop and hide a public cold-start
+  // failure (#403). Preserve the first response, including a retryable 503.
   let publicHit: EndpointVerify["public"] = null
   if (route !== null && publicOrigin) {
     if (row.webhookToken) {
@@ -226,10 +209,40 @@ export async function verifyPluginEndpoint(
     }
   }
 
-  if (internal && publicHit) {
-    if (internal.status !== publicHit.status) {
+  let internal: EndpointVerify["internal"] = null
+  if (route === null) {
+    notes.push(
+      'publicRoutes lists no exact route, so no route was requested — verify asks for the first exact entry ("/api/info"); ask for a wildcard route by hand with curl -i on the endpoint URL followed by the path',
+    )
+  } else {
+    const hit = input.internal ?? ((path) => internalPluginHit(db, row, path))
+    const answer = await within(timeouts.route, hit(route))
+    if (answer?.value) internal = { status: answer.value.status }
+    else {
       notes.push(
-        `the public origin answers ${publicHit.status} where this control plane answers ${internal.status} — check whether a proxy is storing or rewriting /hooks answers: disable its cache for /hooks/ (at least for non-2xx answers), keep one control plane behind it, purge it, then verify again`,
+        `the control plane's own request for ${route} did not answer within ${seconds(timeouts.route)} — the desktop may be waking or the page server starting; run verify again`,
+      )
+    }
+  }
+
+  if (
+    route &&
+    manifest.dashboard?.pages?.publicRoutes?.some((r) => r.endsWith("/*"))
+  ) {
+    notes.push(
+      "Only the exact route was tested. Check wildcard downloads separately with fresh links. Keep signatures out of logs.",
+    )
+  }
+  if (internal && publicHit) {
+    if (publicHit.status === 503 || internal.status === 503) {
+      notes.push(
+        publicHit.status === internal.status
+          ? "both paths answer 503. Check startup readiness and Retry-After before repeating the check."
+          : `The public request ran first and answered ${publicHit.status}. The control plane then answered ${internal.status}. Check startup readiness and compare again when warm.`,
+      )
+    } else if (internal.status !== publicHit.status) {
+      notes.push(
+        `the public origin answers ${publicHit.status} where this control plane answers ${internal.status}. The public request ran first. Compare again when warm and check whether a proxy is storing or rewriting /hooks answers or routing to another instance.`,
       )
     } else if (internal.status >= 400) {
       notes.push(

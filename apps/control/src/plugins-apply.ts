@@ -70,6 +70,7 @@ import {
   removePluginPageLog,
   restartPluginPageServer,
   stopPluginPageServer,
+  withPluginPageUpdate,
 } from "./plugin-pages"
 import { discardSnapshot } from "./plugin-revision"
 import { flushPendingSkills, type SkillScopeTarget } from "./skills-routes"
@@ -553,7 +554,12 @@ export async function applyPluginInstall(
   return options[packSync] ? run() : personalMutation(db, user.id, entry.manifest.id, run)
 }
 
-async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, options: PluginInstallOptions): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
+async function replacePluginPayload(
+  db: Db,
+  user: User,
+  entry: MarketplaceEntry,
+  options: PluginInstallOptions,
+) {
   const { manifest } = entry
   const progress = options.progress
   const existing = db.installedPlugin(user.id, manifest.id)
@@ -1137,6 +1143,15 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
   reconcilePluginNames(db, user.id)
   if (previous?.review && previous.review.snapshot !== options.review?.snapshot)
     await discardSnapshot(user.id, previous.review.snapshot)
+  return { wasPageRunning, existing }
+}
+
+async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, options: PluginInstallOptions): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
+  const { manifest } = entry
+  const progress = options.progress
+  const { wasPageRunning, existing } = await withPluginPageUpdate(
+    user.id, manifest.id, () => replacePluginPayload(db, user, entry, options),
+  )
   // Lazy lifecycle: installs never boot the page server — the first
   // dashboard/webhook request does. Only a server that was already running
   // (sampled before the stop above) restarts here so an upgrade picks up its
