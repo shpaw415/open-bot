@@ -1,0 +1,178 @@
+import { expect, expectTypeOf, test } from "bun:test"
+import intake from "../../../examples/workers/intake/open-bot.plugin.json"
+import ledger from "../../../examples/workers/ledger/open-bot.plugin.json"
+import type { PluginManifest } from "./manifest"
+import {
+  parsePluginManifest,
+  pluginPermissionSummary,
+  validatePluginManifest,
+} from "./manifest"
+import { unknownManifestFields } from "./unknown-fields"
+import {
+  matchesWorkerValue,
+  type WorkerBindings,
+  type WorkerShape,
+  type WorkerValue,
+  workerDescriptor,
+  workerMethodMatches,
+} from "./worker"
+
+const check = (value: unknown) =>
+  parsePluginManifest(JSON.stringify(value), "author")
+test("both Worker contracts round-trip only for authoring", () => {
+  for (const fixture of [intake, ledger]) {
+    const parsed = check(fixture)
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+    expect(check(parsed.manifest)).toEqual(parsed)
+    expect<unknown>(parsed.manifest.worker).toEqual(fixture.worker)
+    expect(validatePluginManifest(fixture).ok).toBe(false)
+    expect(parsePluginManifest(JSON.stringify(parsed.manifest)).ok).toBe(false)
+    const summary = pluginPermissionSummary(parsed.manifest).join(" ")
+    expect(summary).toContain("orders.v1")
+    expect(summary).toContain(
+      fixture === intake ? "POST /orders" : "database.receipt",
+    )
+    expect(summary).not.toContain("into the desktop")
+    expect(summary).not.toContain("browser")
+  }
+})
+test("Worker contracts reject mixed privileges, unavailable bindings and unsafe entries", () => {
+  const w = intake.worker,
+    file = intake.files[0],
+    route = w.triggers[0],
+    imp = w.imports[0]
+  for (const patch of [
+    { compatibility: undefined },
+    { compatibility: { minApiVersion: "1.1.0" } },
+    { compatibility: { minApiVersion: "1.3.0" } },
+    { permissions: { voice: true } },
+    { setup: { commands: ["true"] } },
+    { dashboard: { pages: { entry: file.name } } },
+    { dashboard: { tabs: [] } },
+    { opencode: {} },
+    { cron: [] },
+    { files: [] },
+    { files: [{ ...file, exec: true }] },
+    { files: [{ ...file, exec: undefined }] },
+    { files: [{ ...file, vendored: {} }] },
+    { files: [file, { ...file, name: "other.ts", source: "other.ts" }] },
+    ...[
+      null,
+      {},
+      { entry: "worker.ts" },
+      { ...w, entry: "missing.ts" },
+      { ...w, imports: [imp, imp] },
+      { ...w, imports: [] },
+      {
+        ...w,
+        imports: [{ ...imp, methods: [...imp.methods, ...imp.methods] }],
+      },
+      { ...w, triggers: [route, route] },
+      ...[
+        { binding: "MAIL" },
+        { operation: "read" },
+        { method: "GET" },
+        { path: "/../orders" },
+        { kind: "socket" },
+      ].map((p) => ({ ...w, triggers: [{ ...route, ...p }] })),
+    ].map((worker) => ({ worker })),
+  ])
+    expect(check({ ...intake, ...patch }).ok, JSON.stringify(patch)).toBe(false)
+})
+test("the receipt effect requires its own database and strict method schemas", () => {
+  const service = ledger.worker.exports[0],
+    method = service.methods[0]
+  const withMethod = (patch: object) => ({
+    ...ledger,
+    worker: {
+      ...ledger.worker,
+      exports: [{ ...service, methods: [{ ...method, ...patch }] }],
+    },
+  })
+  expect(check({ ...ledger, dashboard: undefined }).ok).toBe(false)
+  expect(
+    check({ ...ledger, worker: undefined, compatibility: undefined }).ok,
+  ).toBe(false)
+  for (const patch of [
+    { effect: "shell" },
+    { table: "other" },
+    { name: "constructor" },
+    { request: { id: "any" } },
+    { response: {} },
+    { request: { constructor: "string" } },
+    {
+      request: Object.fromEntries(
+        Array.from({ length: 17 }, (_, i) => [`a${i}`, "string"]),
+      ),
+    },
+    { sql: "select 1" },
+  ])
+    expect(check(withMethod(patch)).ok, JSON.stringify(patch)).toBe(false)
+  expect(
+    unknownManifestFields(withMethod({ sql: "x" })).map((i) => i.path),
+  ).toEqual(["worker.exports[0].methods[0].sql"])
+})
+
+test("the two descriptors agree on the wire contract, with no implicit widening", () => {
+  const describe = (value: unknown) => {
+    const parsed = check(value)
+    if (!parsed.ok || !parsed.manifest.worker) throw Error("invalid fixture")
+    return workerDescriptor(parsed.manifest.worker)
+  }
+  const target = describe(intake).routes[0].target
+  const service = describe(ledger).services[0]
+  expect(workerMethodMatches(target, service)).toBe(true)
+  for (const patch of [
+    { name: "other" },
+    { interface: "orders.v2" },
+    { request: { id: "string" } as const },
+    { response: { ok: "boolean" } as const },
+  ]) {
+    expect(workerMethodMatches(target, { ...service, ...patch })).toBe(false)
+  }
+  const valid = { id: "a", amount: 1 }
+  expect(matchesWorkerValue(target.request, valid)).toBe(true)
+  for (const input of [
+    null,
+    [],
+    {},
+    { id: "x" },
+    { ...valid, extra: true },
+    { ...valid, amount: 1.1 },
+    { ...valid, amount: 2 ** 53 },
+    { ...valid, id: "é".repeat(513) },
+  ])
+    expect(matchesWorkerValue(target.request, input)).toBe(false)
+  const imports = [
+    {
+      binding: "LEDGER",
+      interface: "orders.v1",
+      methods: [
+        {
+          name: "record",
+          request: { id: "string", amount: "integer" },
+          response: { receipt: "string" },
+        },
+      ],
+    },
+  ] as const
+  type Env = WorkerBindings<typeof imports>
+  expectTypeOf<Parameters<Env["LEDGER"]["record"]>[0]>().toEqualTypeOf<{
+    readonly id: string
+    readonly amount: number
+  }>()
+  expectTypeOf<WorkerValue<WorkerShape>[string]>().toEqualTypeOf<
+    string | number | boolean
+  >()
+})
+
+test("unvalidated marketplace data cannot hide desktop permissions", () => {
+  const raw = {
+    ...intake,
+    worker: { triggers: [{}] },
+    setup: { commands: ["true"] },
+  } as unknown as PluginManifest
+  const summary = pluginPermissionSummary(raw).join(" ")
+  expect(summary).toContain("disabled")
+  expect(summary).toContain("shell command")
+})

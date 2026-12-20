@@ -1,5 +1,9 @@
 # open-bot
 
+## Worker contracts, static preview only
+
+See [the implementation plan](docs/open-bot-workers-plan.md) and [order examples](examples/workers/README.md). The running plugin API remains 1.1.0. Only explicit authoring checks accept 1.2.0 Worker contracts. Keep install, boot replay, pack and marketplace paths closed. Run `bun test packages/plugin-kit/src apps/control/src/worker-contract.test.ts scripts/{plugin-dev,ob-plugin,ob-plugin-dev}.test.ts` and `bun run typecheck`. Control and plugin-kit ship together via `bun run update`. Refresh the desktop CLI, schema and seed with `bun run images && bun run update`. No migration or runtime image is required for this stage.
+
 ## Provider sign-in from another device (2026-12-20)
 
 Config → Providers prefers device and headless methods in the catalog and CLI menus. Codex uses `login --device-auth`. For loopback OAuth, `desktopLoginLinks` in `apps/control/src/login-urls.ts` identifies the original sign-in link printed by the active login. Only a user click starts the temporary browser in `apps/control/src/login-browser.ts`. It shares the CLI’s network namespace, uses a fresh profile and display, and runs without desktop volumes or CDP. Its viewer closes with the login, with a ten-minute container timeout. Keep device approval and hosted paste-code flows on the user’s own device. Run `TEST_LOGIN_DOCKER=1 bun test apps/control/src/login-*.test.ts apps/control/src/cli-bridge/providers.test.ts apps/web/src/providers-cli.render.test.tsx`. Control and web ship together with `bun run update`. No migration.

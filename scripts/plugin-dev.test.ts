@@ -1150,3 +1150,44 @@ describe("#398 SSE idleTimeout and heartbeats", () => {
     }
   }, { timeout: 25_000 })
 })
+
+test("Worker test validates frozen source and service bindings without executing the module", () => {
+  const dir = join(cwd, "worker")
+  cpSync(join(import.meta.dir, "../examples/workers/intake"), dir, {
+    recursive: true,
+  })
+  const entry = join(dir, "worker.ts")
+  const ran = join(cwd, "worker-ran")
+  function check(ok: boolean, cmd = "test") {
+    const result = Bun.spawnSync([process.execPath, cli, cmd, dir], { cwd })
+    expect(result.exitCode, result.stdout.toString()).toBe(ok ? 0 : 1)
+    expect(existsSync(ran)).toBe(false)
+    return JSON.parse(result.stdout.toString())
+  }
+  const marker = `await Bun.write(${JSON.stringify(ran)},"ran");`
+  writeFileSync(entry, marker + "export default function handler(){}")
+  expect(check(true)).toMatchObject({
+    mode: "worker",
+    deployment: "disabled",
+    descriptor: { routes: [{ path: "/orders", target: { name: "record" } }] },
+  })
+  expect(check(false, "dev").error).toContain("disabled")
+  for (const code of [
+    "export default ;",
+    "export default 1",
+    "export default class {}",
+    "export const a = 1",
+    'import "./other.ts"; export default function run(){}',
+    "export default ()=>import(path)",
+    'export default ()=>require("x")',
+  ]) {
+    writeFileSync(entry, marker + code)
+    check(false)
+  }
+  rmSync(entry)
+  expect(check(false).error).toContain("worker.entry")
+  cpSync(join(import.meta.dir, "../examples/workers/ledger"), dir, {
+    recursive: true,
+  })
+  expect(check(true).descriptor.services[0].effect).toBe("database.receipt")
+}, 20000)

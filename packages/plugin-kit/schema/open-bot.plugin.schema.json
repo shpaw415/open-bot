@@ -26,7 +26,59 @@
     "repo",
     "category"
   ],
+  "allOf": [{
+    "if": { "required": ["worker"] },
+    "then": {
+      "required": ["compatibility", "files"],
+      "propertyNames": { "enum": ["$schema","id","name","description","version","author","repo","category","tags","compatibility","worker","files","dashboard"] },
+      "properties": {
+        "compatibility": { "properties": { "minApiVersion": { "const": "1.2.0" } } },
+        "files": { "minItems": 1, "maxItems": 1, "items": {
+          "required": ["exec"], "properties": { "exec": { "const": false } }, "not": { "required": ["vendored"] }
+        } },
+        "dashboard": { "required": ["database"], "propertyNames": { "const": "database" } }
+      },
+      "if": { "properties": { "worker": { "required": ["exports"] } } },
+      "then": { "required": ["dashboard"] },
+      "else": { "not": { "required": ["dashboard"] } }
+    }
+  }],
   "properties": {
+    "worker": {
+      "description": "Static preview only. A single offline module with no desktop contributions. Deployment and publishing are disabled.",
+      "type": "object", "additionalProperties": false, "required": ["entry"],
+      "oneOf": [
+        { "required": ["imports","triggers"], "not": { "required": ["exports"] } },
+        { "required": ["exports"], "not": { "anyOf": [{ "required": ["imports"] },{ "required": ["triggers"] }] } }
+      ],
+      "properties": {
+        "entry": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,60}\\.(js|ts)$" },
+        "imports": { "type": "array", "minItems": 1, "maxItems": 8, "items": {
+          "type": "object", "additionalProperties": false, "required": ["binding","interface","methods"],
+          "properties": {
+            "binding": { "$ref": "#/$defs/workerBinding" },
+            "interface": { "$ref": "#/$defs/workerInterface" },
+            "methods": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/workerMethod" } }
+          }
+        } },
+        "exports": { "type": "array", "minItems": 1, "maxItems": 8, "items": {
+          "type": "object", "additionalProperties": false, "required": ["interface","methods"],
+          "properties": {
+            "interface": { "$ref": "#/$defs/workerInterface" },
+            "methods": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/workerExport" } }
+          }
+        } },
+        "triggers": { "type": "array", "minItems": 1, "maxItems": 8, "items": {
+          "type": "object", "additionalProperties": false, "required": ["kind","method","path","binding","operation"],
+          "properties": {
+            "kind": { "const": "webhook" }, "method": { "const": "POST" },
+            "path": { "type": "string", "pattern": "^/[a-z][a-z0-9-]{0,62}$" },
+            "binding": { "$ref": "#/$defs/workerBinding" },
+            "operation": { "$ref": "#/$defs/workerName" }
+          }
+        } }
+      }
+    },
     "$schema": {
       "type": "string",
       "description": "Optional pointer to this schema file, e.g. /home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json"
@@ -956,7 +1008,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["tables"],
-          "description": "A synced SQLite database for the plugin's own data: the control plane keeps the server copy, every dashboard frame mirrors it in the browser's SQLite, and the page server reads and writes it too. Tables are declared here; writes are INSERT/UPDATE/DELETE transactions on the server copy and every mirror replays the rows they produce. Needs dashboard.pages.",
+          "description": "A synced SQLite database for the plugin's own data: the control plane keeps the server copy, every dashboard frame mirrors it in the browser's SQLite, and the page server reads and writes it too. Tables are declared here; writes are INSERT/UPDATE/DELETE transactions on the server copy and every mirror replays the rows they produce. Requires a page server or a Worker receipt provider. Worker data stays in control.",
           "properties": {
             "tables": {
               "type": "array",
@@ -1193,6 +1245,32 @@
     }
   },
   "$defs": {
+    "workerInterface": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}\\.v[1-9][0-9]{0,3}$" },
+    "workerBinding": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,31}$" },
+    "workerName": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]{0,31}$" },
+    "workerShape": {
+      "type": "object", "minProperties": 1, "maxProperties": 16,
+      "propertyNames": { "$ref": "#/$defs/workerName" },
+      "additionalProperties": { "enum": ["string","integer","boolean"] }
+    },
+    "workerMethod": {
+      "type": "object", "additionalProperties": false, "required": ["name","request","response"],
+      "properties": {
+        "name": { "$ref": "#/$defs/workerName" },
+        "request": { "$ref": "#/$defs/workerShape" },
+        "response": { "$ref": "#/$defs/workerShape" }
+      }
+    },
+    "workerExport": {
+      "type": "object", "additionalProperties": false, "required": ["name","request","response","effect","table"],
+      "properties": {
+        "name": { "$ref": "#/$defs/workerName" },
+        "request": { "$ref": "#/$defs/workerShape" },
+        "response": { "$ref": "#/$defs/workerShape" },
+        "effect": { "const": "database.receipt" },
+        "table": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$" }
+      }
+    },
     "tourTargetName": {
       "type": "string",
       "maxLength": 128,

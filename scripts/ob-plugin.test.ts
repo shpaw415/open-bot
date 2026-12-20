@@ -4525,3 +4525,39 @@ test("ob-plugin handles unreviewed plugins across search, info, review, install,
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("Worker publish stops before Git, release uploads or marketplace calls", async () => {
+  const home = mkdtempSync(join(tmpdir(), "worker-publish-"))
+  try {
+    const bin = fakeCurl(home, '{"ok":true}')
+    for (const cmd of ["git", "gh", "bun"]) {
+      writeFileSync(join(bin, cmd), '#!/bin/sh\ntouch "$HOME/ran"\nexit 1\n', {
+        mode: 0o755,
+      })
+    }
+    writeFileSync(
+      join(home, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "worker-test",
+        version: "0.1.0",
+        repo: "example/test",
+        worker: {},
+        dashboard: { pages: { ui: "index.html" } },
+      }),
+    )
+    writeFileSync(join(home, "index.html"), "<html></html>")
+    for (const flags of [[], ["--dev", "--yes"], ["--attach-asset"]]) {
+      const result = await run(home, ["publish", home, ...flags], bin)
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain("Worker publishing is disabled")
+      expect(existsSync(join(home, "curl.args"))).toBe(false)
+    }
+    await run(home, ["validate", home], bin)
+    expect(
+      JSON.parse(readFileSync(join(home, "curl.body"), "utf8")).purpose,
+    ).toBe("author")
+    expect(existsSync(join(home, "ran"))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

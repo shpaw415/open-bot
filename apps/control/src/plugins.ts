@@ -3842,7 +3842,10 @@ export function handlePlugins(
       if (!body || typeof body !== "object" || Array.isArray(body))
         return json({ error: "invalid json" }, 400)
       const request = body as Record<string, unknown>
-      const result = parsePluginManifest(JSON.stringify(request.manifest ?? {}))
+      const result = parsePluginManifest(
+        JSON.stringify(request.manifest ?? {}),
+        request.purpose === "author" ? "author" : "install",
+      )
       if (!result.ok) {
         return json({ ok: false, issues: result.issues }, 400)
       }

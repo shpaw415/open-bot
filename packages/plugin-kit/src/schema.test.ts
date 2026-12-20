@@ -478,3 +478,31 @@ describe("plugin schema", () => {
     ).toContain('"server.ts"')
   })
 })
+
+test("Worker fields, routes and limits mirror the static SDK contract", async () => {
+  const kit = await import("./worker")
+  const props = schema.properties.worker.properties
+  const defs = schema.$defs
+  expect(props.entry.pattern).toBe(kit.WORKER_ENTRY.source)
+  expect(props.triggers.items.properties.path.pattern).toBe(
+    source(kit.WORKER_PATH.source),
+  )
+  expect(defs.workerInterface.pattern).toBe(kit.WORKER_INTERFACE.source)
+  expect(defs.workerBinding.pattern).toBe(kit.WORKER_BINDING.source)
+  expect(defs.workerName.pattern).toBe(kit.WORKER_NAME.source)
+  expect(defs.workerShape.maxProperties).toBe(kit.WORKER_FIELDS_MAX)
+  for (const list of [
+    props.imports,
+    props.exports,
+    props.triggers,
+    props.imports.items.properties.methods,
+    props.exports.items.properties.methods,
+  ]) {
+    expect(list.minItems).toBe(1)
+    expect(list.maxItems).toBe(kit.WORKER_ITEMS_MAX)
+  }
+  expect(
+    schema.allOf[0].then.properties.compatibility.properties.minApiVersion
+      .const,
+  ).toBe(kit.WORKER_API_VERSION)
+})

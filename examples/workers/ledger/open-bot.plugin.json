@@ -1,0 +1,67 @@
+{
+  "id": "order-ledger",
+  "name": "Order ledger",
+  "version": "0.1.0",
+  "description": "Worker contract example for order ledger.",
+  "author": "Open Bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": {
+    "minApiVersion": "1.2.0"
+  },
+  "files": [
+    {
+      "name": "worker.ts",
+      "source": "worker.ts",
+      "exec": false
+    }
+  ],
+  "worker": {
+    "entry": "worker.ts",
+    "exports": [
+      {
+        "interface": "orders.v1",
+        "methods": [
+          {
+            "name": "record",
+            "request": {
+              "id": "string",
+              "amount": "integer"
+            },
+            "response": {
+              "receipt": "string"
+            },
+            "effect": "database.receipt",
+            "table": "orders"
+          }
+        ]
+      }
+    ]
+  },
+  "dashboard": {
+    "database": {
+      "tables": [
+        {
+          "name": "orders",
+          "columns": [
+            {
+              "name": "receipt",
+              "type": "text",
+              "primaryKey": true
+            },
+            {
+              "name": "id",
+              "type": "text",
+              "notNull": true
+            },
+            {
+              "name": "amount",
+              "type": "integer",
+              "notNull": true
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

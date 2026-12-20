@@ -13,6 +13,10 @@ Run `ob-plugin validate ~/plugins-create/NAME`. Read the final line and exit cod
 
 Check `ob-plugin vendored find TEXT`, `ob-plugin vendored list --status approved` or `ob-plugin vendored info NAME@VERSION`. `ob-plugin validate` never requests approval. First publish waits for a shared review, or request one early with `ob-plugin vendored request NAME@VERSION --path FILE`. An approved file can be reused only with identical bytes, package version and path.
 
+## Worker authoring preview
+
+For a manifest with `worker`, validation checks the proposed plugin API 1.2.0 contract. After the normal council review, run `ob-plugin test DIR` for the static module and route report. A valid result only confirms authoring checks. Stop there. Worker preview servers, council test execution, installation and publication are disabled.
+
 ## Doctor
 
 Doctor runs plugin code. Follow [review.md](../plugin-creator/review.md) and [testing](../plugin-creator/testing.md) first. Publishing requires the manifest to be on GitHub at the matching release tag. Plain `ob-plugin publish DIR` registers the existing tag. Only `--dev` performs the git steps for you.

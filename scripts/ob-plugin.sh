@@ -933,7 +933,8 @@ shift
 
 review_check() {
   review_path=$(realpath -e -- "$1") || exit 1
-  review_body=$(jq -cn --arg path "$review_path" '{action:"check",path:$path}')
+  review_body=$(jq -cn --arg path "$review_path" --arg purpose "${2:-install}" \
+    '{action:"check",path:$path} + (if $purpose == "author" then {purpose:"author"} else {} end)')
   review_result=$(request POST /api/plugins/council "$review_body" 60) || exit 1
   fail_on_error "$review_result"
   if ! printf '%s' "$review_result" | jq -e '.approved == true and (.revision | test("^[0-9a-f]{64}$"))' >/dev/null; then
@@ -1031,8 +1032,15 @@ case "$cmd" in
       [ "$2" -ge 1 ] && [ "$2" -le 65535 ] || { usage; exit 2; }
     fi
     # Check before the helper can compile anything. Edits require a fresh review and launch.
-    review_check "$dir"
+    if [ "$cmd" = test ]; then review_check "$dir" author; else review_check "$dir"; fi
     revision=$(printf '%s' "$review_result" | jq -er '.revision') || exit 1
+    if [ "$cmd" = test ]; then
+      # Never load checkout bunfig, preloads or .env during static inspection.
+      cd /
+      exec bun --install=disable --no-env-file --config=/opt/open-bot/empty-bunfig.toml \
+        --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json \
+        /opt/open-bot/plugin-dev.js test "$review_path" --frozen --revision "$revision"
+    fi
     exec bun /opt/open-bot/plugin-dev.js "$cmd" "$review_path" "$@" --frozen --revision "$revision"
     ;;
   conflicts|overrides)
@@ -1084,7 +1092,7 @@ case "$cmd" in
       *) usage; exit 2 ;;
     esac
     if [ "$caction" = check ]; then
-      review_check "$2"
+      review_check "$2" author
       printf '%s\n' "$review_result"
     else
       cdir="$2"
@@ -1772,7 +1780,7 @@ EOF
       # manifest check needed and far less than the default 300s.
       vendored_requests
       body=$(jq -n --slurpfile m "$file" --slurpfile v "$work/vendored.request" \
-        '{manifest: $m[0]} + (if $v[0] == [] then {} else {vendored: $v[0],includeApprovals:true} end)')
+        '{manifest: $m[0]} + (if ($m[0] | has("worker")) then {purpose:"author"} else {} end) + (if $v[0] == [] then {} else {vendored: $v[0],includeApprovals:true} end)')
       unverified_reason=""
       if request POST /api/plugins/validate "$body" 45 > "$work/validate.json"; then
         if jq -e 'type == "object" and .ok == true' "$work/validate.json" >/dev/null 2>&1; then
@@ -1816,7 +1824,9 @@ EOF
     # plane at install). Skipped, as a warning, when bun is missing.
     # The scan already read the ui entry (it shapes the budget table); when
     # the manifest is not an object there is nothing to build anyway.
-    if [ -n "$ui_entry" ]; then
+    if jq -e 'type == "object" and has("worker")' "$file" >/dev/null 2>&1; then
+      add_warning "Worker contracts are for static review only. Installation and publishing are disabled."
+    elif [ -n "$ui_entry" ]; then
       if ! command -v bun >/dev/null 2>&1; then
         add_warning "bun not found — the dashboard UI build check was skipped (the $UI_BUNDLE_CAP_BYTES-byte bundle cap is unverified)"
       elif [ ! -f "$dir/$ui_entry" ]; then
@@ -1968,6 +1978,10 @@ EOF
     [ -n "$dir" ] || { usage; exit 2; }
     file="$dir/$MANIFEST_FILE"
     [ -f "$file" ] || { echo "ob-plugin: missing $file" >&2; exit 2; }
+    if jq -e 'type == "object" and has("worker")' "$file" >/dev/null 2>&1; then
+      echo "ob-plugin: Worker publishing is disabled. Use ob-plugin test for static review." >&2
+      exit 1
+    fi
     plugin_id=$(jq -r '.id // empty' "$file")
     version=$(jq -r '.version // empty' "$file")
     repo=$(jq -r '.repo // empty' "$file")

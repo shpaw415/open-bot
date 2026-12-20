@@ -1,0 +1,170 @@
+// Authoring contract only. Neither a route nor an import is a grant.
+
+export const WORKER_API_VERSION = "1.2.0"
+export const WORKER_FIELDS_MAX = 16
+export const WORKER_ITEMS_MAX = 8
+export const WORKER_STRING_BYTES = 1024
+export const WORKER_ENTRY = /^[a-z0-9][a-z0-9._-]{0,60}\.(js|ts)$/
+export const WORKER_BINDING = /^[A-Z][A-Z0-9_]{0,31}$/
+export const WORKER_INTERFACE = /^[a-z][a-z0-9-]{0,31}\.v[1-9][0-9]{0,3}$/
+export const WORKER_NAME = /^[a-z][a-zA-Z0-9_]{0,31}$/
+export const WORKER_PATH = /^\/[a-z][a-z0-9-]{0,62}$/
+
+export type WorkerShape = Record<string, "string" | "integer" | "boolean">
+export type WorkerValue<S extends WorkerShape> = {
+  [K in keyof S]: { string: string; integer: number; boolean: boolean }[S[K]]
+}
+export type WorkerMethod = {
+  name: string
+  request: WorkerShape
+  response: WorkerShape
+}
+export type WorkerExport = WorkerMethod & {
+  effect: "database.receipt"
+  table: string
+}
+export type WorkerImport = {
+  binding: string
+  interface: string
+  methods: readonly WorkerMethod[]
+}
+export type WorkerService = { interface: string; methods: WorkerExport[] }
+export type WorkerTrigger = {
+  kind: "webhook"
+  method: "POST"
+  path: string
+  binding: string
+  operation: string
+}
+export type PluginWorker = {
+  entry: string
+  imports?: WorkerImport[]
+  triggers?: WorkerTrigger[]
+  exports?: WorkerService[]
+}
+
+// A handler returns one proposed action. Control supplies its identity and
+// checks the selected method and arguments before doing anything.
+export type WorkerCall<
+  T,
+  B extends string = string,
+  M extends string = string,
+> = {
+  binding: B
+  operation: M
+  input: T
+}
+export type WorkerReceipt<T> = { effect: "database.receipt"; row: T }
+export type WorkerProvider<T> = { receipt(row: T): WorkerReceipt<T> }
+export type WorkerBindings<I extends readonly WorkerImport[]> = {
+  [Service in I[number] as Service["binding"]]: {
+    [M in Service["methods"][number] as M["name"]]: (
+      input: WorkerValue<M["request"]>,
+    ) => WorkerCall<WorkerValue<M["request"]>, Service["binding"], M["name"]>
+  }
+}
+
+function record(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+}
+export function isWorkerShape(v: unknown): v is WorkerShape {
+  if (!record(v)) return false
+  const fields = Object.entries(v)
+  return (
+    fields.length > 0 &&
+    fields.length <= WORKER_FIELDS_MAX &&
+    fields.every(
+      ([key, type]) =>
+        WORKER_NAME.test(key) &&
+        !Object.hasOwn(Object.prototype, key) &&
+        (type === "string" || type === "integer" || type === "boolean"),
+    )
+  )
+}
+
+export function matchesWorkerValue<S extends WorkerShape>(
+  schema: S,
+  input: unknown,
+): input is WorkerValue<S> {
+  if (
+    !record(input) ||
+    !isWorkerShape(schema) ||
+    Object.keys(input).length !== Object.keys(schema).length
+  )
+    return false
+  return Object.entries(schema).every(([name, type]) => {
+    if (!Object.hasOwn(input, name)) return false
+    const value = input[name]
+    if (type === "integer") return Number.isSafeInteger(value)
+    if (type === "boolean") return typeof value === "boolean"
+    return (
+      typeof value === "string" &&
+      value.length <= WORKER_STRING_BYTES &&
+      new TextEncoder().encode(value).length <= WORKER_STRING_BYTES
+    )
+  })
+}
+
+// Bind by exact version, operation and closed wire shapes, independent of field order.
+// This establishes compatibility only. An owner must grant the specific binding.
+export function workerMethodMatches(
+  requested: WorkerMethod & { interface: string },
+  provided: WorkerMethod & { interface: string },
+): boolean {
+  function same(a: WorkerShape, b: WorkerShape) {
+    return (
+      Object.keys(a).length === Object.keys(b).length &&
+      Object.entries(a).every(
+        ([key, type]) => Object.hasOwn(b, key) && b[key] === type,
+      )
+    )
+  }
+  return (
+    requested.interface === provided.interface &&
+    requested.name === provided.name &&
+    same(requested.request, provided.request) &&
+    same(requested.response, provided.response)
+  )
+}
+
+export function workerDescriptor(worker: PluginWorker) {
+  const imports = (worker.imports ?? []).flatMap((service) =>
+    service.methods.map((method) => ({
+      binding: service.binding,
+      interface: service.interface,
+      ...method,
+    })),
+  )
+  const routes = (worker.triggers ?? []).map((trigger) => {
+    const target = imports.find(
+      (m) => m.binding === trigger.binding && m.name === trigger.operation,
+    )
+    if (!target) throw new Error("Unresolved Worker trigger")
+    return { ...trigger, target }
+  })
+  const services = (worker.exports ?? []).flatMap((service) =>
+    service.methods.map((method) => ({
+      interface: service.interface,
+      ...method,
+    })),
+  )
+  return { entry: worker.entry, routes, imports, services }
+}
+
+export function workerPermissionSummary(worker: PluginWorker): string[] {
+  const { routes, imports, services } = workerDescriptor(worker)
+  return [
+    "Worker preview only. Deployment is disabled.",
+    ...routes.map(
+      (r) =>
+        `Authenticated ${r.method} ${r.path} → ${r.binding}.${r.operation}`,
+    ),
+    ...imports.map(
+      (m) =>
+        `Requests ${m.interface}.${m.name} via ${m.binding} (requires a separate grant)`,
+    ),
+    ...services.map(
+      (m) => `Provides ${m.interface}.${m.name} with ${m.effect} on ${m.table}`,
+    ),
+  ]
+}

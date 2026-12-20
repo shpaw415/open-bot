@@ -535,14 +535,21 @@ function inlineToolFiles(manifest: PluginManifest): PluginToolFile[] {
   }))
 }
 
-// Creates personas, cron jobs, skills, vault entries, desktop tools, and
-// OpenCode extensions declared by the manifest, and records what it created
-// so uninstall can reverse every piece.
+function assertDesktopPlugin(manifest: PluginManifest) {
+  // A marketplace detail may bypass local parsing, even without a version floor.
+  if (Object.hasOwn(manifest, "worker"))
+    throw new HttpError(400, "Worker installation is disabled", "worker_disabled")
+}
+
 export function assertPluginCompatible(manifest: PluginManifest) {
+  assertDesktopPlugin(manifest)
   const issue = pluginCompatibilityIssue(manifest.compatibility)
   if (issue) throw new HttpError(400, issue.message, "plugin_api_incompatible")
 }
 
+// Creates personas, cron jobs, skills, vault entries, desktop tools, and
+// OpenCode extensions declared by the manifest, and records what it created
+// so uninstall can reverse every piece.
 export async function applyPluginInstall(
   db: Db,
   user: User,
@@ -1356,6 +1363,7 @@ export async function retryPluginSetup(
   row: InstalledPlugin,
 ): Promise<PluginAppliedLog["init"]> {
   const manifest = row.manifest as PluginManifest
+  assertDesktopPlugin(manifest)
   const commands = manifest.setup?.commands ?? []
   if (commands.length === 0) {
     throw new Error("this plugin declares no setup commands")
@@ -1412,6 +1420,7 @@ export async function setPluginEnabled(
   enable: boolean,
   authority?: typeof packSync,
 ): Promise<InstalledPlugin> {
+  if (enable) assertDesktopPlugin(row.manifest as PluginManifest)
   const run = () => togglePlugin(db, user, row, enable)
   return authority === packSync ? run() : personalMutation(db, user.id, row.pluginId, run)
 }
@@ -1671,6 +1680,7 @@ export async function reapplyPluginConfig(
   row: InstalledPlugin,
 ) {
   const manifest = row.manifest as PluginManifest
+  if (Object.hasOwn(manifest, "worker")) return
   const saved: Record<string, string> = {}
   for (const setting of db.pluginSettings(user.id, row.pluginId)) {
     saved[setting.key] = setting.value
@@ -1867,6 +1877,7 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
   for (const row of db.installedPlugins(userId)) {
     if (!row.enabled) continue
     const manifest = row.manifest as PluginManifest
+    if (Object.hasOwn(manifest, "worker")) continue
     const commands = manifest.setup?.commands ?? []
     if (commands.length > 0) {
       try {

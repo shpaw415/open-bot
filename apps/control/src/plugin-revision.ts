@@ -1,4 +1,5 @@
 import {
+  type ManifestPurpose,
   type PluginManifest,
   parsePluginManifest,
   readTarStream,
@@ -92,8 +93,9 @@ export async function pluginRevision(
   userId: string,
   path: string,
   freeze = false,
+  purpose: ManifestPurpose = "install",
 ) {
-  const loaded = await readLocalPluginManifest(userId, path)
+  const loaded = await readLocalPluginManifest(userId, path, purpose)
   if (
     !/^\/home\/agent\/plugins-create\/[a-z0-9][a-z0-9-]{1,62}$/.test(
       loaded.path,
@@ -104,7 +106,7 @@ export async function pluginRevision(
       "Review a checkout in ~/plugins-create/<slug>",
       "review_path",
     )
-  return checkoutRevision(userId, loaded, freeze)
+  return checkoutRevision(userId, loaded, freeze, purpose)
 }
 
 // Dashboard reinstalls may also come from legacy paths outside plugins-create.
@@ -112,6 +114,7 @@ export async function checkoutRevision(
   userId: string,
   loaded: Awaited<ReturnType<typeof readLocalPluginManifest>>,
   freeze = false,
+  purpose: ManifestPurpose = "install",
 ) {
   if (
     snapshotRoot.startsWith(`${loaded.path}/`) ||
@@ -141,7 +144,7 @@ export async function checkoutRevision(
     string | null,
     string,
   ]
-  const parsed = parsePluginManifest(raw ?? "")
+  const parsed = parsePluginManifest(raw ?? "", purpose)
   const files = new Map(rows)
   if (
     !parsed.ok ||
