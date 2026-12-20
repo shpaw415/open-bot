@@ -114,6 +114,45 @@ test("single Bun bundle boots safely, enforces production sandbox, and only acce
   expect(requests).toHaveLength(0)
 })
 
+test("the simulator advertises no intent capability and names why apps.request fails", async () => {
+  const { send, replies } = simulate(devShell(options))
+  await send({ type: "ob-ready" })
+  const caps = (
+    replies.find(
+      (r) => (r as { type?: string }).type === "ob-capabilities",
+    ) as { capabilities: string[] }
+  ).capabilities
+  for (const name of [
+    "apps.request",
+    "apps.handle",
+    "apps.listIntents",
+    "apps.intents.v2",
+  ])
+    expect(caps).not.toContain(name)
+  // What it does implement stays advertised.
+  for (const name of [
+    "apps",
+    "apps.list",
+    "apps.open",
+    "apps.embed",
+    "apps.render",
+  ])
+    expect(caps).toContain(name)
+  for (const type of ["apps-request", "apps-list-intents"]) {
+    await send({ type, id: type })
+    expect(replies.at(-1)).toMatchObject({
+      id: type,
+      ok: false,
+      error: {
+        code: "apps_unavailable",
+        message: expect.stringContaining(
+          "no peer app; open a second app in a split view in the installed dashboard",
+        ),
+      },
+    })
+  }
+})
+
 test("storage uses host thread, DB receives raw message and notifies after write", async () => {
   const { send, requests, replies, el } = simulate(devShell(options))
   el("thread").value = "dev-b"

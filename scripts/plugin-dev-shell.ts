@@ -334,10 +334,6 @@ function host(cfg: {
       "window.restore",
       "window.status",
       "apps",
-      "apps.handle",
-      "apps.intents.v2",
-      "apps.listIntents",
-      "apps.request",
       "apps.list",
       "apps.open",
       "apps.embed",
@@ -397,6 +393,9 @@ function host(cfg: {
     }
     send("ob-capabilities", { type: "ob-capabilities", capabilities: names })
   }
+
+  const NO_PEER_APP =
+    "The local simulator has no peer app; open a second app in a split view in the installed dashboard"
 
   const fail = (code: string, message: string) => ({
     ok: false as const,
@@ -537,11 +536,12 @@ function host(cfg: {
         queueMicrotask(reload)
         return { ok: true as const }
       }
-      case "apps-list-intents": {
-        return { ok: true as const, value: [] }
-      }
+      // The simulator hosts one app and has no peers, so it neither
+      // advertises nor implements the intent capabilities (apps.request,
+      // apps.handle, apps.listIntents, apps.intents.v2).
+      case "apps-list-intents":
       case "apps-request": {
-        return fail("apps_unavailable", "No peer split-view intent receiver in single-plugin simulator")
+        return fail("apps_unavailable", NO_PEER_APP)
       }
       case "apps-list": {
         const filter =

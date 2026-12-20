@@ -996,4 +996,30 @@ describe("docs drift", () => {
     expect(review).toContain("@open-bot/plugin-server")
     expect(review).toContain("non-credentialed wildcard CORS")
   })
+
+  test("the hand-off card says intents need a peer, the simulator has none, and lists the file-handlers route (#404)", () => {
+    const card = readFileSync(
+      seedSkill("plugin-creator/apps-handoff.md"),
+      "utf8",
+    )
+    const reference = readFileSync(seedSkill(pluginPagesRef), "utf8")
+    const simulator = readFileSync(
+      join(repoRoot, "scripts/plugin-dev-shell.ts"),
+      "utf8",
+    )
+    expect(card).toContain("split view of the same account")
+    expect(card).toContain("has no peers by design")
+    expect(card).toContain("apps.open({ extension")
+    expect(card).toContain("the user picks")
+    expect(card).toContain("GET /api/plugins/file-handlers[?ext=csv]")
+    expect(card).toContain('"handlers": [{ "pluginId"')
+    expect(reference).toContain("GET /api/plugins/file-handlers[?ext=csv]")
+    // The message the card quotes is the one the simulator answers with.
+    expect(card).toContain(
+      "open a second app in a split view in the installed dashboard",
+    )
+    expect(simulator).toContain(
+      "open a second app in a split view in the installed dashboard",
+    )
+  })
 })
