@@ -1,18 +1,19 @@
 ---
 name: plugin
-description: Create, publish, install, and maintain OpenBot plugins. Use when a task needs a capability the desktop does not have, when the user asks about plugins or the marketplace or wants one installed, configured, updated, paused or removed, or when a message starts with [cron: and mentions a plugin guard.
+description: "Find, install and maintain OpenBot plugins, including Desktop Mode apps. Use when a task needs a capability or involves the marketplace, plugin creation, publishing, setup, updates, removal or a [cron: …] plugin guard."
 ---
 
 # Plugins
 
-Plugins extend what you can do: skills, personalities, scheduled jobs, desktop tools, dashboard tabs, chat action buttons (a page opened beside the conversation, with the plugin's own synced database), chat composer features, vault keys, and OpenCode extensions. They live on the open-bot plugin marketplace. Use the `ob-plugin` CLI — `ob-plugin` alone prints every command.
+Plugins add skills, personalities, scheduled jobs, desktop tools, dashboard tabs, chat actions, composer features, vault keys and OpenCode extensions. Run `ob-plugin` to list commands.
 
-This skill is the operator's manual — finding, installing, using, publishing and maintaining plugins — and the index of the reference. Building one is the `plugin-creator` skill's job.
+Use this manual to operate plugins. Use `plugin-creator` to build them.
 
 | You need | Read |
 | --- | --- |
 | To build a plugin: shape, scaffold, manifest, testing, review, publish | the `plugin-creator` skill (a lean index and one card per surface — `pages-theme.md`, `payloads.md`, `panels.md`, `review.md`…) |
 | A manifest field or limit a card does not cover: cron `run` modes, hooks, permissions, `opencode.*`, setup commands, tools/files, configs | `reference/manifest-fields.md` |
+| Desktop Mode windows and multiple copies | `~/.config/opencode/skills/plugin-creator/desktop-mode.md` |
 | Dashboard pages, file viewers, `@mentions`, chat actions or the synced database | `reference/dashboard-pages.md` |
 | To find, install, configure, update, pause or remove plugins, or report a problem | *Using plugins*, below |
 | To publish, stage a dev tag, read a review, or run a plugin's guard cron | below |

@@ -2,6 +2,10 @@
 
 Read only when using `dashboard.modals[]`, `dashboard.floating[]`, `openbot.voice`, `openbot.ui`, `openbot.agent.*`, `openbot.images`, `openbot.vault`, `dashboard.tours[]` constraints, or public webhook/mention rules.
 
+## Desktop Mode
+
+On `/desk`, use the host window controls in `../desktop-mode.md`. Plugin frames there lack `modal.open`, floating and FAB controls, `user.presence` and `ui.*`. Check each feature after discovery. Keep essential actions reachable inside the app. Offer Classic for features that require it. Host consent dialogs remain user-controlled.
+
 ## Modals (`dashboard.modals[]`, max 8)
 
 Requires `permissions.modals: true` + `dashboard.pages.entry`.

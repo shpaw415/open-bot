@@ -12,6 +12,7 @@ const CARDS = [
   "server.md",
   "pages-theme.md",
   "panels.md",
+  "desktop-mode.md",
   "apps-handoff.md",
   "payloads.md",
   "testing.md",
@@ -33,6 +34,19 @@ describe("plugin-creator seed skill", () => {
       expect(index).toContain(card)
       expect(existsSync(join(skillDir, card))).toBe(true)
     }
+  })
+
+  test("agents discover Desktop Mode from the catalog and related workflows", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const agents = read("../../AGENTS.md")
+    expect(agents).toMatch(/- `plugin-creator` — .*Desktop Mode/)
+    expect(agents).toContain("plugin-creator/desktop-mode.md")
+    for (const file of ["pages-theme.md", "panels.md", "apps-handoff.md", "testing.md",
+      "../plugin/SKILL.md", "../stress-test/SKILL.md"]) {
+      expect(read(file)).toContain("desktop-mode.md")
+    }
+    expect(read("../intent/SKILL.md")).toContain("visible Desktop Mode windows")
+    expect(read("../ui-control/SKILL.md")).toContain("/desk")
   })
 
   test("the persona instruction names this skill", () => {

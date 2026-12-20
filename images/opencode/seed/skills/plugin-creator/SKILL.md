@@ -1,6 +1,6 @@
 ---
 name: plugin-creator
-description: Playbook and capability router for creating, extending, or publishing OpenBot plugins under ~/plugins-create/<slug>. Load SKILL.md first, then fetch only the cards/skills for the requested features.
+description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>, including Desktop Mode app windows. Start with SKILL.md, write DIRECTIVE.md and load only relevant cards.
 ---
 
 # Plugin creator
@@ -22,6 +22,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **Custom AI / media / embedding providers** (`providers[]` — HTTP, adapter, ACP/CLI) | `reference/manifest-advanced.md` |
 | **Read-only dashboard cards & external embeds** (`kind: "page"` cards, `kind: "iframe"`) | `pages-theme.md` |
 | **Interactive dashboard app & page server** (`kind: "app"`, `@open-bot/plugin-server`, WS/SSE, theme) | `server.md` + `pages-theme.md` (+ `reference/server-testing-api.md` for extra exports/env/harness) |
+| **Desktop Mode** (`/desk`), multiple app windows, `openbot.window`, snap, minimize, dirty edits, titles and recovery | `desktop-mode.md` (+ `apps-handoff.md` for choosing a receiver) |
 | **Chat action buttons, badges, thread context & thread images** (`dashboard.actions`, `window.openbot`) | `panels.md` |
 | **Synced SQLite DB, Team Pack sharing, pack-level DBs & live listeners** (`dashboard.database`, `resources.databases[]`, `packDb`, `onChange`) | `panels.md` + `reference/databases-sync.md` (+ `db` / `pack` / `team` skill when configuring or querying pack DBs) |
 | **Cross-plugin "Open with…", launching & inline iframe embedding** (`dashboard.tabs[].extensions`, `openbot.apps`) | `apps-handoff.md` |
