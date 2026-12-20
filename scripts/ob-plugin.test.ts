@@ -4561,3 +4561,55 @@ test("Worker publish stops before Git, release uploads or marketplace calls", as
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("Worker doctor validates as an author and status discloses no credentials", async () => {
+  const home = mkdtempSync(join(tmpdir(), "worker-doctor-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        ok: true,
+        permissions: ["Authenticated POST /orders → LEDGER.record"],
+      }),
+    )
+    const dir = join(import.meta.dir, "../examples/workers/intake")
+    const result = await run(home, ["doctor", dir], bin)
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("Static Worker check only")
+    expect(result.stdout).toContain("LEDGER.record")
+    expect(
+      JSON.parse(readFileSync(join(home, "curl.body"), "utf8")).purpose,
+    ).toBe("author")
+    fakeCurl(
+      home,
+      JSON.stringify({
+        plugins: [
+          {
+            pluginId: "order-intake",
+            version: "1",
+            enabled: true,
+            manifest: { worker: { entry: "worker.ts" } },
+            workerStatus: {
+              route: "POST /orders",
+              permission: "LEDGER.record",
+              granted: false,
+            },
+            secret: "PRIVATE",
+            endpointDigest: "PRIVATE",
+          },
+        ],
+      }),
+    )
+    const status = await run(home, ["status", "order-intake"], bin)
+    expect(status.code).toBe(0)
+    expect(status.stdout).toContain(
+      "POST /orders · LEDGER.record · owner grant required",
+    )
+    expect(status.stdout).not.toContain("PRIVATE")
+    expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
+      "/api/plugins/installed",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

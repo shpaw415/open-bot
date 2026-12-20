@@ -99,26 +99,41 @@ export function workerRegistry(db: Db, image: string) {
       spec: manifest.dashboard?.database,
     }
   }
-  function discover(user: string, consumer: Endpoint) {
-    const source = load(user, consumer)
-    return db.installedPlugins(user).flatMap((row) => {
+  // One synchronous dashboard snapshot can match many intakes. Parse each
+  // verified provider just once. Binding and dispatch always reload authority.
+  function discovery(user: string) {
+    const services = db.installedPlugins(user).flatMap((row) => {
       if (!row.enabled || !row.frameRevision || !row.applied.worker) return []
       const provider = { plugin: row.pluginId, revision: row.frameRevision }
       try {
-        const { route, service } = contract(source, load(user, provider))
-        return [
-          {
-            provider,
-            binding: route.binding,
-            operation: route.operation,
-            interface: service.interface,
-            effect: service.effect,
-          },
-        ]
+        const target = load(user, provider)
+        return target.descriptor.services.length ? [{ provider, target }] : []
       } catch {
         return []
       }
     })
+    return (consumer: Endpoint) => {
+      const source = load(user, consumer)
+      return services.flatMap(({ provider, target }) => {
+        try {
+          const { route, service } = contract(source, target)
+          return [
+            {
+              provider,
+              binding: route.binding,
+              operation: route.operation,
+              interface: service.interface,
+              effect: service.effect,
+            },
+          ]
+        } catch {
+          return []
+        }
+      })
+    }
+  }
+  function discover(user: string, consumer: Endpoint) {
+    return discovery(user)(consumer)
   }
   function bind(choice: Selection) {
     if (choice.ownerConfirmed !== true) throw unavailable()
@@ -190,5 +205,5 @@ export function workerRegistry(db: Db, image: string) {
     check()
     return { source, target, route, service, spec, grantId, check }
   }
-  return { discover, bind, resolve }
+  return { discover, discovery, bind, resolve }
 }

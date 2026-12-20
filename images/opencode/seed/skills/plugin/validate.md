@@ -15,11 +15,11 @@ Check `ob-plugin vendored find TEXT`, `ob-plugin vendored list --status approved
 
 ## Worker authoring preview
 
-For a manifest with `worker`, validation checks the proposed plugin API 1.2.0 contract. After the normal council review, run `ob-plugin test DIR` for the static module and route report. A valid result only confirms authoring checks. Stop there. Worker preview servers, council test execution, installation and publication are disabled.
+For a manifest with `worker`, `ob-plugin validate DIR` and `ob-plugin doctor DIR` run static author checks for the proposed plugin API 1.2.0 contract. After council review, `ob-plugin test DIR` checks the frozen module and lists routes and required grants. Only the operator runs the separate isolated Supabase harness. `ob-plugin status ID` reads installed status without credentials. The owner manages grants and secrets in Config → Endpoints. Never send an order as a probe or request a secret. Ordinary Worker installation, publishing and live preview remain disabled.
 
 ## Doctor
 
-Doctor runs plugin code. Follow [review.md](../plugin-creator/review.md) and [testing](../plugin-creator/testing.md) first. Publishing requires the manifest to be on GitHub at the matching release tag. Plain `ob-plugin publish DIR` registers the existing tag. Only `--dev` performs the git steps for you.
+For desktop plugins, doctor runs plugin code. Follow [review.md](../plugin-creator/review.md) and [testing](../plugin-creator/testing.md) first. Publishing requires the manifest to be on GitHub at the matching release tag. Plain `ob-plugin publish DIR` registers the existing tag. Only `--dev` performs the git steps for you.
 
 Run `ob-plugin doctor ~/plugins-create/NAME`. Check its final line for `ready: …` or `not ready: N problem(s)`.
 

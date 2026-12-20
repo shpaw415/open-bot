@@ -22,3 +22,23 @@ The [isolated adapter pilot](../../images/worker/README.md) runs these exact fix
 - Desktop features, pages, other permissions, sockets and object namespaces are unavailable in these manifests. The [implementation plan](../../docs/open-bot-workers-plan.md) describes subsequent stages.
 
 On an updated authoring desktop, use `ob-plugin validate DIR` and follow the normal council review before `ob-plugin test DIR`. The latter checks the approved revision. Live preview, execution via `ob-plugin council test`, installation and publishing remain disabled for Workers.
+
+## Order walkthrough
+
+The Stage 5 harness exercises both example directories against an isolated control listener and a disposable SQLite ledger. Use a Linux amd64 host with Bun, the workspace dependencies and Docker. Run the two static checks above first. For an explicit sandbox run, build the pinned adapter from the repository root and use the resulting local image ID.
+
+```sh
+export TEST_WORKER_IMAGE="$(docker build --platform linux/amd64 --network none -q images/worker)"
+TEST_WORKER_DOCKER=1 bun test apps/control/src/workers/http.test.ts
+bun test apps/web/src/worker-panel.render.test.tsx
+```
+
+The listener tests supply the reviewed fixtures and simulate the trusted TLS proxy. They exercise the following flow once in a shared Supabase process and once in dedicated processes. The dashboard tests use simulated responses. The normal server keeps the pilot closed.
+
+1. In the pilot, the admin owner opens Config → Plugins and confirms both staged versions. A frozen bundle can activate while Linux sleeps. Reading a checkout during authoring requires a running desktop.
+2. In Config → Endpoints, create the intake secret first. Save it privately when displayed. Changing a credential changes the revision and retires the old grant and placement.
+3. Authorize the intake’s `LEDGER.record` binding to the displayed ledger revision. Approve sharing only for trusted code, or select a dedicated process for each plugin.
+4. An external sender uses the exact displayed HTTPS URL, `POST`, `Content-Type: application/json`, `X-Open-Bot-Worker-Secret` and a stable `X-Open-Bot-Event-Id`. The test order is `{"id":"sample","amount":2}`. A successful response contains only the receipt. Retrying with the same ID and order returns that receipt. Changing the amount under the same ID returns 409.
+5. Choose **View receipts** to check the commit time without resending anything. Revoke access to stop new deliveries. Close the endpoint to invalidate its credential. A shared process restart affects both displayed members.
+
+See the [listener boundary](../../images/worker/README.md#authenticated-order-pilot) for limits and recovery.

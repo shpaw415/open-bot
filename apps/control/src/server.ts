@@ -234,6 +234,7 @@ import {
   pluginPrefix,
 } from "./plugin-providers"
 import { pluginSecretsFor } from "./plugin-secret-store"
+import { isWorkerPath, missingWorker, workerHttp, type WorkerPilot } from "./workers/http"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
 import { handlePluginStacks, isPluginStacksPath } from "./plugin-stacks"
@@ -1676,10 +1677,12 @@ export function createServer(
   options: {
     port?: number
     idleTimeout?: number
+    workerPilot?: WorkerPilot
     uiControl?: UiControlHub
     uiControlSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"]
   } = {},
 ) {
+  const workers = options.workerPilot && workerHttp(db, hub, options.workerPilot)
   bindInferenceHub(db, hub)
   const uiControl = options.uiControl ?? new UiControlHub()
   const unregisterUiControl = registerUiControlHub(uiControl)
@@ -1697,6 +1700,14 @@ export function createServer(
     maxRequestBodySize: LARGE_ROUTE_BODY_MAX,
     async fetch(rawReq, server) {
       const url = new URL(rawReq.url)
+      // A closed or missing Worker must terminate here, before page, auth
+      // redirect, desktop or WebSocket dispatch. Workers bound their own body.
+      if (isWorkerPath(rawReq, url, !!workers)) {
+        if (!workers) return missingWorker()
+        return workers(rawReq, url, server.requestIP(rawReq)?.address, () =>
+          userFrom(rawReq, db),
+        )
+      }
       const bodyLimit = routeBodyLimitBytes(url.pathname)
       if (
         rawReq.method !== "GET" &&

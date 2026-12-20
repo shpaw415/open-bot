@@ -410,6 +410,8 @@ type WorkerBuild = {
     revision: string
     descriptor: ReturnType<typeof workerDescriptor>
     deployment: "disabled"
+    execution: "static"
+    requiresOwnerGrant: string[]
   }
 }
 
@@ -436,13 +438,16 @@ function buildPlugin(
     checkWorkerModule(file.source, bytes)
     if (dashboard?.database)
       PluginDbEngine.open(":memory:", dashboard.database).close()
+    const descriptor = workerDescriptor(manifest.worker)
     return {
       kind: "worker",
       manifest,
       report: {
         ok: true, mode: "worker", pluginId, revision,
-        descriptor: workerDescriptor(manifest.worker),
+        descriptor,
         deployment: "disabled",
+        execution: "static",
+        requiresOwnerGrant: descriptor.imports.map((m) => `${m.binding}.${m.name}`),
       },
     }
   }

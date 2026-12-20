@@ -489,6 +489,18 @@ export class PluginDbEngine {
         `worker-${crypto.randomUUID()}`,
         [],
       )
+      // Keep a small, durable owner projection independent of log compaction.
+      if (typeof args.source === "string") {
+        this.db.exec(
+          "CREATE TABLE IF NOT EXISTS _ob_worker_deliveries (seq INTEGER PRIMARY KEY, source TEXT NOT NULL, receipt TEXT NOT NULL, at INTEGER NOT NULL)",
+        )
+        this.db
+          .prepare("INSERT INTO _ob_worker_deliveries VALUES(?,?,?,?)")
+          .run(seq, args.source, receipt, Date.now())
+        this.db.exec(
+          "DELETE FROM _ob_worker_deliveries WHERE seq <= (SELECT seq FROM _ob_worker_deliveries ORDER BY seq DESC LIMIT 1 OFFSET 100)",
+        )
+      }
       this.db.exec("COMMIT")
       this.compactIfNeeded()
       return { status: "inserted", receipt, seq }
@@ -496,6 +508,24 @@ export class PluginDbEngine {
       if (this.db.inTransaction) this.db.exec("ROLLBACK")
       return failSql(error)
     }
+  }
+
+  deliveries(source: unknown) {
+    if (
+      typeof source !== "string" ||
+      !this.db
+        .query(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_ob_worker_deliveries'",
+        )
+        .get()
+    )
+      return []
+    return this.db
+      .query<{ receipt: string; at: number | bigint }, [string]>(
+        "SELECT receipt,at FROM _ob_worker_deliveries WHERE source=? ORDER BY seq DESC LIMIT 20",
+      )
+      .all(source)
+      .map(({ receipt, at }) => ({ receipt, at: Number(at) }))
   }
 
   /** Run one write atomically, or return its retained acknowledgement. */

@@ -938,7 +938,11 @@ export type PluginCompatTestReceipt = {
 }
 
 export type PluginAppliedLog = {
-  worker?: { digest: string; revision: string }
+  worker?: {
+    digest: string
+    revision: string
+    trigger?: { path: string; binding: string; operation: string }
+  }
   review?: { snapshot: string; revision: string }
   artifact?: {
     sha256: string

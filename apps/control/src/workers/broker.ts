@@ -16,6 +16,7 @@ type Trigger = {
   path: string
   eventId: string
   input: unknown
+  ingressCheck?: () => void
 }
 type Dispatch = Pick<
   ReturnType<typeof deploymentService>,
@@ -107,10 +108,11 @@ export function workerBroker(
         !pending.has(job)
       )
         throw unavailable()
+      request.ingressCheck?.()
       check()
     }
     async function run() {
-      const store = workerLedger(
+      const ledger = workerLedger(
         db,
         hub,
         user,
@@ -124,7 +126,11 @@ export function workerBroker(
       )
       // A lost acknowledgement can be recovered without dispatching either
       // handler again. The write transaction repeats this comparison for races.
-      const found = await store(receipt, fingerprint)
+      const found = await ledger.store(
+        source.installation,
+        receipt,
+        fingerprint,
+      )
       authorize()
       if (lookup)
         return found.status === "missing"
@@ -162,7 +168,12 @@ export function workerBroker(
         !matchesWorkerValue(service.request, effect.row)
       )
         throw unavailable()
-      const outcome = await store(receipt, fingerprint, effect.row)
+      const outcome = await ledger.store(
+        source.installation,
+        receipt,
+        fingerprint,
+        effect.row,
+      )
       authorize()
       const result = answer(outcome)
       if (!matchesWorkerValue(service.response, result)) throw unavailable()
@@ -203,6 +214,37 @@ export function workerBroker(
   }
   return {
     discover: registry.discover,
+    discovery: registry.discovery,
+    // Capture authority before reading an untrusted, possibly slow body.
+    pin(user: string, consumer: Endpoint, path: string) {
+      return registry.resolve(user, consumer, path).check
+    },
+    async deliveries(
+      user: string,
+      consumer: Endpoint,
+      path: string,
+      grant: string,
+      ownerCheck: () => void,
+    ) {
+      const { source, target, spec, service, grantId, check } =
+        registry.resolve(user, consumer, path)
+      if (grantId !== grant) throw unavailable()
+      return workerLedger(
+        db,
+        hub,
+        user,
+        {
+          plugin: target.plugin,
+          installation: target.installation,
+          spec,
+          table: service.table,
+        },
+        () => {
+          ownerCheck()
+          check()
+        },
+      ).deliveries(source.installation)
+    },
     bind(choice: Selection) {
       const { id, previous } = registry.bind(choice)
       if (previous) cancel(previous)

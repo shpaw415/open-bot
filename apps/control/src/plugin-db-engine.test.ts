@@ -805,3 +805,39 @@ test("the SQLite page limit stops new orders while earlier receipts remain reada
     engine.close()
   }
 })
+
+test("delivery history shows only the intake's latest committed receipts and survives compaction", async () => {
+  const { default: ledger } = await import(
+    "../../../examples/workers/ledger/open-bot.plugin.json"
+  )
+  const engine = PluginDbEngine.open(
+    ":memory:",
+    ledger.dashboard.database as PluginDatabase,
+  )
+  try {
+    const order = (source: string, n: number) => ({
+      source,
+      table: "orders",
+      receipt: n.toString(16).padStart(64, "0"),
+      fingerprint: "a".repeat(64),
+      row: { id: "private", amount: 42 },
+    })
+    expect(engine.deliveries("quiet")).toEqual([])
+    engine.receipt(order("quiet", 0))
+    for (let i = 1; i < 25; i++) engine.receipt(order("busy", i))
+    engine.compact()
+    expect(engine.deliveries("busy")).toHaveLength(20)
+    expect(engine.deliveries("quiet")).toEqual([
+      { receipt: order("quiet", 0).receipt, at: expect.any(Number) },
+    ])
+    for (let i = 25; i <= 100; i++) engine.receipt(order("busy", i))
+    expect(engine.deliveries("quiet")).toEqual([])
+    expect(engine.receipt(order("quiet", 0)).status).toBe("replayed")
+    expect(engine.deliveries("quiet")).toEqual([])
+    expect(engine.deliveries("busy")[0].receipt).toBe(
+      order("busy", 100).receipt,
+    )
+  } finally {
+    engine.close()
+  }
+})

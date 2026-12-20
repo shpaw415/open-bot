@@ -134,6 +134,7 @@ export type InstalledPluginInfo = {
   settings?: Record<string, string>
   updateAvailable?: string | null
   manifest: {
+    worker?: {entry:string}
     configs?: {
       key: string
       label: string

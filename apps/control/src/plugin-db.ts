@@ -626,17 +626,31 @@ export function workerLedger(
     packBinding,
     check,
   )
-  return async (receipt: string, fingerprint: string, row?: unknown) => {
-    access.check()
-    const result = await call<ReceiptResult>(access, "receipt", {
-      table,
-      receipt,
-      fingerprint,
-      row,
-    })
-    if (result.status === "inserted")
-      access.changed(hub, result.seq, [table], "worker")
-    return result
+  return {
+    deliveries(source: string) {
+      access.check()
+      return call<{ receipt: string; at: number }[]>(access, "deliveries", {
+        source,
+      })
+    },
+    async store(
+      source: string,
+      receipt: string,
+      fingerprint: string,
+      row?: unknown,
+    ) {
+      access.check()
+      const result = await call<ReceiptResult>(access, "receipt", {
+        source,
+        table,
+        receipt,
+        fingerprint,
+        row,
+      })
+      if (result.status === "inserted")
+        access.changed(hub, result.seq, [table], "worker")
+      return result
+    },
   }
 }
 

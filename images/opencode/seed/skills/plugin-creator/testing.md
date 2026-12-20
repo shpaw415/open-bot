@@ -2,6 +2,10 @@
 
 Run the ladder in order and stop at the first failure. Each rung is an order of magnitude more expensive than the one before — a manifest typo caught by rung 1 must never reach the browser rung. Never tell the user a plugin is ready until every rung for its surfaces passes — especially the live dashboard landing and request-loop check.
 
+## Worker pilot
+
+For a Worker-only checkout, use `ob-plugin validate DIR` and `ob-plugin doctor DIR` for static author checks. Obtain council approval before `ob-plugin test DIR`. Review the reported routes and required grants. A static pass never executes a handler. The host operator can separately run the isolated Supabase tests in `examples/workers/README.md` from the Open Bot repository. Reading the checkout needs a running desktop. Serving a staged Worker does not. Use `ob-plugin status ID` for installed status. Leave secret issuance, placement and grants to the owner in Config → Endpoints. Never send a live order as a test or request the credential. Skip desktop preview and publishing for Workers.
+
 ## The ladder
 
 1. **Source review first** (`review.md`): Security, Good practices, UI/UX for any dashboard or textbox buttons/renderers, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.

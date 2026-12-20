@@ -45,6 +45,13 @@ export function workerStore(sql: Database) {
   return {
     ...workerGrantStore(sql),
     bundle,
+    candidates(user: string) {
+      return sql
+        .query<{ plugin: string }, [string, number]>(
+          "SELECT plugin_id AS plugin FROM worker_bundles WHERE user_id=? AND phase='staged' AND created_at>=? ORDER BY plugin_id",
+        )
+        .all(user, Date.now() - 86400000)
+    },
     deployment,
     pause,
     // Recheck only indexed identity and authorization metadata on hot calls.

@@ -3,6 +3,7 @@ import {
   bodyLimitResponse,
   LARGE_ROUTE_BODY_MAX,
   limitRequestBody,
+  readBoundedBytes,
   routeBodyLimitBytes,
   VIKING_TEMP_UPLOAD_PATH,
 } from "./body-limit"
@@ -95,4 +96,30 @@ describe("OpenViking route body limits", () => {
       server.stop(true)
     }
   })
+})
+
+test("an aborted body read cancels a stalled stream instead of accepting a prefix", async () => {
+  const stop = new AbortController()
+  let cancelled = false
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{}"))
+      },
+      cancel() {
+        cancelled = true
+      },
+    }),
+  )
+  const read = readBoundedBytes(
+    response,
+    8192,
+    undefined,
+    undefined,
+    stop.signal,
+  )
+  await Promise.resolve()
+  stop.abort()
+  await expect(read).rejects.toThrow()
+  expect(cancelled).toBe(true)
 })

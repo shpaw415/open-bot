@@ -1,3 +1,4 @@
+import { WorkerPanel } from "./WorkerPanel"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -754,8 +755,8 @@ function InstalledTable({
                               ? "Aucune mise à jour disponible."
                               : "No available updates."
                             : fr
-                              ? "Aucune extension installée pour le moment."
-                              : "Nothing installed yet."}
+                              ? "Aucune extension de bureau installée."
+                              : "No desktop plugins installed."}
                     </Typography>
                     {!error && totalCount === 0 && !updates && onBrowseCatalog ? (
                       <Button
@@ -1691,7 +1692,7 @@ function PluginManager({
   )
 
   const {
-    plugins,
+    plugins: allPlugins,
     policy,
     autoUpdate,
     publicOrigin,
@@ -1701,6 +1702,10 @@ function PluginManager({
     error: pluginsError,
     refresh,
   } = usePlugins()
+  const plugins = useMemo(
+    () => allPlugins.filter((plugin) => !plugin.manifest?.worker),
+    [allPlugins],
+  )
   const installation = usePluginInstall(account, refresh, fr)
   const installPanelRef = useRef<HTMLDivElement>(null)
   const catalogTopRef = useRef<HTMLDivElement>(null)
@@ -2401,7 +2406,7 @@ function PluginManager({
         idPrefix={tabsId}
         section={section}
         onSelect={selectSection}
-        installedCount={plugins.length}
+        installedCount={allPlugins.length}
         updatesCount={available.length}
         countsReady={pluginsStatus === "ready"}
         fr={fr}
@@ -2588,6 +2593,7 @@ function PluginManager({
 
           {section === "installed" || updates ? (
             <>
+              {!updates && isAdmin && <WorkerPanel fr={fr} plugins onInstalled={refresh} />}
               {!updates && (
                 <FloatingPreferences account={account} plugins={plugins} />
               )}
@@ -2663,7 +2669,9 @@ function PluginManager({
               )}
               <Stack direction="row" alignItems="center" spacing={1}>
                 <Typography variant="subtitle2">
-                  {copy.tabs[section]} (
+                  {updates || plugins.length === allPlugins.length
+                    ? copy.tabs[section]
+                    : fr ? "Extensions de bureau" : "Desktop plugins"} (
                   {installedActive
                     ? copy.filteredOfTotal(filteredInstalled.length, total)
                     : total}

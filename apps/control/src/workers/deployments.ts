@@ -21,6 +21,9 @@ type Decision = {
 }
 export type Binding = { user: string; plugin: string; revision: string }
 type Live = {
+  id: string
+  members: Binding[]
+  health: () => string
   revoke: () => Promise<void>
   invoke: (
     plugin: string,
@@ -105,7 +108,7 @@ export function deploymentService(
     )
   }
 
-  function activate(decision: Decision) {
+  function activate(decision: Decision, authorize?: () => void) {
     const {
       user,
       plugin,
@@ -115,6 +118,7 @@ export function deploymentService(
       digest: expected,
     } = decision
     return change(user, plugin, () => {
+      authorize?.()
       const { bundle, snapshot } = release(user, plugin, "staged")
       const old = db.installedPlugin(user, plugin)
       if (
@@ -154,8 +158,21 @@ export function deploymentService(
       })
       db.setInstalledPluginEnabled(user, plugin, true)
       db.setInstalledPluginWebhookToken(user, plugin, null)
+      const trigger = snapshot.manifest.worker?.triggers?.[0]
       db.setInstalledPluginApplied(user, plugin, {
-        worker: { digest: expected, revision: snapshot.revision },
+        worker: {
+          digest: expected,
+          revision: snapshot.revision,
+          ...(trigger
+            ? {
+                trigger: {
+                  path: trigger.path,
+                  binding: trigger.binding,
+                  operation: trigger.operation,
+                },
+              }
+            : {}),
+        },
         personaIds: [],
         cronJobIds: [],
         skills: [],
@@ -240,6 +257,9 @@ export function deploymentService(
     const handle = pool.register(placement, check)
     const keys = bindings.map((b) => key(b.user, b.plugin))
     const connection = {
+      id: crypto.randomUUID(),
+      members: bindings,
+      health: handle.health,
       async revoke() {
         retired = true
         await handle.revoke()
@@ -271,6 +291,30 @@ export function deploymentService(
     },
     activate,
     connect,
+    placement({ user, plugin, revision }: Binding) {
+      const active = open.get(key(user, plugin))
+      if (
+        !active?.members.some(
+          (m) => m.plugin === plugin && m.revision === revision,
+        )
+      )
+        return
+      return {
+        id: active.id,
+        peers: active.members
+          .filter((m) => m.plugin !== plugin)
+          .map((m) => m.plugin),
+        health: active.health(),
+      }
+    },
+    async disconnect({ user, plugin, revision }: Binding) {
+      current(user, plugin, revision)
+      const active = open.get(key(user, plugin))
+      if (!active) throw unavailable()
+      for (const member of active.members)
+        for (const cancel of changes) cancel(member.user, member.plugin)
+      await active.revoke()
+    },
     dispatch(
       binding: Binding,
       input: unknown,
@@ -313,7 +357,7 @@ export function deploymentService(
       ),
     placementKey: (bindings: Binding[], group?: string) =>
       prepare(roster(bindings, group), image).key,
-    install(operationId: string, decision: Decision) {
+    install(operationId: string, decision: Decision, authorize?: () => void) {
       const fixed = structuredClone(decision)
       return startInstall(
         db,
@@ -324,7 +368,7 @@ export function deploymentService(
           if (pluginInstallPolicy(db) === "manual" && !fixed.ownerConfirmed)
             throw unavailable()
           progress("activating_worker")
-          const row = await activate(fixed)
+          const row = await activate(fixed, authorize)
           return Response.json({
             plugin: {
               pluginId: row.pluginId,
@@ -339,21 +383,19 @@ export function deploymentService(
         },
       )
     },
-    disable({ user, plugin, revision }: Binding) {
+    disable({ user, plugin, revision }: Binding, authorize?: () => void) {
       return change(user, plugin, () => {
+        authorize?.()
         current(user, plugin, revision)
         return db.setInstalledPluginEnabled(user, plugin, false)
       })
     },
-    resume({
-      user,
-      plugin,
-      id,
-      parent,
-      digest: expected,
-      ownerConfirmed,
-    }: Decision) {
+    resume(
+      { user, plugin, id, parent, digest: expected, ownerConfirmed }: Decision,
+      authorize?: () => void,
+    ) {
       return change(user, plugin, () => {
+        authorize?.()
         if (!parent || !ownerConfirmed) throw unavailable()
         const row = current(user, plugin, parent)
         const { bundle } = release(user, plugin, "active")
@@ -374,8 +416,13 @@ export function deploymentService(
         return next
       })
     },
-    rotate({ user, plugin, revision }: Binding, endpointDigest: string | null) {
+    rotate(
+      { user, plugin, revision }: Binding,
+      endpointDigest: string | null,
+      authorize?: () => void,
+    ) {
       return change(user, plugin, () => {
+        authorize?.()
         const row = current(user, plugin, revision)
         return db.workers.rotate(row.id, revision, endpointDigest)
       })

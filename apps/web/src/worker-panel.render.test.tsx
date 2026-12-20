@@ -1,0 +1,224 @@
+import { expect, test } from "bun:test"
+import { act } from "react"
+import { Endpoints } from "./Endpoints"
+import { PluginsProvider } from "./plugin-ui"
+import { setupReactDom } from "./test-support/react-dom"
+import { WorkerPanel } from "./WorkerPanel"
+
+const dom = setupReactDom()
+const original = globalThis.fetch
+const provider = { plugin: "order-ledger", revision: "2" }
+const target = { plugin: "order-intake", revision: "1" }
+const item = {
+  ...target,
+  name: "Order intake",
+  version: "1",
+  enabled: true,
+  digest: "a".repeat(64),
+  placement: { id: "group-1", peers: [provider.plugin], health: "asleep" },
+  route: {
+    path: "/worker-hooks/v1/alice/order-intake/orders",
+    secured: true,
+    binding: "LEDGER",
+    operation: "record",
+    providers: [provider],
+    grant: { provider, id: "grant-1" },
+  },
+}
+
+async function mount(
+  overview: unknown,
+  run: (
+    el: HTMLDivElement,
+    click: (label: string) => Promise<void>,
+    requests: string[],
+  ) => Promise<void>,
+  fr = false,
+  refusal?: "rejected" | "ambiguous",
+) {
+  const { createRoot } = await dom
+  const el = document.createElement("div")
+  document.body.appendChild(el)
+  const root = createRoot(el)
+  const socket = globalThis.WebSocket
+  globalThis.WebSocket = class extends EventTarget {
+    close() {}
+  } as unknown as typeof WebSocket
+  const confirm = window.confirm
+  const requests: string[] = []
+  globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    requests.push(path)
+    if (path === "/api/pages")
+      return Response.json({
+        pages: [],
+        desktop: "sleeping",
+        pagesOrigin: true,
+      })
+    if (path === "/api/plugins/installed") return Response.json({ plugins: [] })
+    if (path !== "/api/worker-pilot") return Response.json({}, { status: 404 })
+    if (!init?.body) return Response.json(overview)
+    const body = JSON.parse(String(init.body))
+    requests.push(JSON.stringify(body))
+    switch (body.action.op) {
+      case "receipts":
+        return Response.json({
+          deliveries: [{ receipt: "test-receipt", at: Date.now() }],
+        })
+      case "rotate":
+        return Response.json({ secret: "disclosed-once" })
+      case "activate":
+        if (refusal === "rejected")
+          return Response.json({ error: "stale" }, { status: 409 })
+        if (refusal === "ambiguous") throw Error("lost reply")
+        return Response.json({ state: "running" })
+      case "progress":
+        return Response.json({ state: "completed" })
+      default:
+        return Response.json({})
+    }
+  }) as typeof fetch
+  window.confirm = () => true
+  try {
+    await act(async () =>
+      root.render(
+        fr ? (
+          <WorkerPanel plugins fr />
+        ) : (
+          <PluginsProvider active identity="alice">
+            <Endpoints />
+          </PluginsProvider>
+        ),
+      ),
+    )
+    await act(async () => {
+      await Bun.sleep(30)
+    })
+    await run(
+      el,
+      async (label) => {
+        const btn = Array.from(el.querySelectorAll("button")).find(
+          (b) => b.textContent?.trim() === label,
+        )
+        if (!btn) throw Error(`No button ${label}`)
+        await act(async () => {
+          btn.click()
+          await Bun.sleep(label === "Activer la version vérifiée" ? 260 : 20)
+        })
+      },
+      requests,
+    )
+    expect(requests.filter((s) => s.startsWith("/worker-hooks/"))).toEqual([])
+  } finally {
+    await act(async () => root.unmount())
+    el.remove()
+    globalThis.WebSocket = socket
+    window.confirm = confirm
+    globalThis.fetch = original
+  }
+}
+
+test("Worker-only account can inspect receipts and safely rotate without a page server or order probe", async () => {
+  await mount(
+    { installed: [item], staged: [] },
+    async (el, click, requests) => {
+      expect(el.textContent).toContain(
+        "No plugins expose a public page endpoint",
+      )
+      expect(requests.filter((r) => r === "/api/worker-pilot")).toHaveLength(1)
+      expect(el.textContent).toContain("Shared with order-ledger")
+      expect(el.textContent).toContain("Idle")
+      expect(
+        el.querySelector('[data-ob-ui-protected="true"]')?.textContent,
+      ).toContain(item.route.path)
+      await click("View receipts")
+      expect(el.textContent).toContain("test-receipt")
+      window.confirm = () => false
+      await click("Rotate secret")
+      expect(requests.some((r) => r.includes('"rotate"'))).toBeFalse()
+      window.confirm = () => true
+      await click("Rotate secret")
+      expect(requests).toContain(
+        JSON.stringify({
+          confirmed: true,
+          action: { op: "rotate", target, connection: "group-1" },
+        }),
+      )
+      expect(
+        el.querySelector<HTMLInputElement>("[data-ob-secret] input")?.value,
+      ).toBe("disclosed-once")
+      await click("Dismiss")
+      expect(el.querySelector("[data-ob-secret]")).toBeNull()
+      await click("Revoke access")
+      expect(requests).toContain(
+        JSON.stringify({
+          confirmed: true,
+          action: { op: "revoke", target, grant: "grant-1" },
+        }),
+      )
+    },
+  )
+})
+
+test("French deployment approval uses a distinct activation receipt and shows a Worker empty state", async () => {
+  await mount(
+    {
+      installed: [],
+      staged: [
+        {
+          plugin: "order-intake",
+          version: "2",
+          digest: "reviewed",
+          id: "frozen",
+          parent: null,
+        },
+      ],
+    },
+    async (el, click, requests) => {
+      expect(el.textContent).toContain("Aucun Worker installé")
+      await click("Activer la version vérifiée")
+      const commands = requests
+        .filter((s) => s.startsWith("{"))
+        .map((s) => JSON.parse(s).action)
+      expect(commands.map((c) => c.op)).toEqual(["activate", "progress"])
+      expect(commands[1].operationId).toBe(commands[0].operationId)
+      expect(commands[0].candidate.id).toBe("frozen")
+    },
+    true,
+  )
+})
+
+for (const outcome of ["rejected", "ambiguous"] as const)
+  test(`activation recovery when the response is ${outcome}`, async () => {
+    await mount(
+      {
+        installed: [],
+        staged: [
+          {
+            plugin: "order-intake",
+            version: "2",
+            digest: "reviewed",
+            id: "frozen",
+            parent: null,
+          },
+        ],
+      },
+      async (el, click, requests) => {
+        await click("Activer la version vérifiée")
+        expect(el.textContent?.includes("Vérifier l’état")).toBe(
+          outcome === "ambiguous",
+        )
+        await click(outcome === "ambiguous" ? "Vérifier l’état" : "Actualiser")
+        const commands = requests
+          .filter((s) => s.startsWith("{"))
+          .map((s) => JSON.parse(s).action)
+        expect(commands.filter((c) => c.op === "activate")).toHaveLength(1)
+        if (outcome === "ambiguous")
+          expect(commands[1].operationId).toBe(commands[0].operationId)
+        expect(el.textContent).not.toContain("Activation en cours")
+        expect(el.textContent).toContain("Activer la version vérifiée")
+      },
+      true,
+      outcome,
+    )
+  })

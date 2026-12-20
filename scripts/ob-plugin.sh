@@ -48,6 +48,7 @@ Usage:
    ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
    ob-plugin dev DIR [--port N]       preview the approved revision (requires a UI or page server)
+   ob-plugin status ID                read installed status and Worker grant requirements without credentials
    ob-plugin test DIR                 static build report on the frozen, council-approved revision
                                       without running server.ts; no UI or page server returns
                                       mode "none" with a skipped reason (exit 0)
@@ -1825,7 +1826,7 @@ EOF
     # The scan already read the ui entry (it shapes the budget table); when
     # the manifest is not an object there is nothing to build anyway.
     if jq -e 'type == "object" and has("worker")' "$file" >/dev/null 2>&1; then
-      add_warning "Worker contracts are for static review only. Installation and publishing are disabled."
+      add_warning "Static Worker check only. Use ob-plugin test DIR after council review. Only the host operator runs an isolated sandbox. Owner approval is required for access."
     elif [ -n "$ui_entry" ]; then
       if ! command -v bun >/dev/null 2>&1; then
         add_warning "bun not found — the dashboard UI build check was skipped (the $UI_BUNDLE_CAP_BYTES-byte bundle cap is unverified)"
@@ -2372,6 +2373,11 @@ EOF
     [ $# -eq 1 ] || { usage; exit 2; }
     dir="$1"
     file="$dir/$MANIFEST_FILE"
+    # Local Workers have no marketplace or dashboard build. Use the same
+    # author validation and payload checks, without executing the module.
+    if [ -f "$file" ] && jq -e 'type=="object" and has("worker")' "$file" >/dev/null 2>&1; then
+      exec sh "$0" validate "$dir"
+    fi
     [ -f "$file" ] || { echo "ob-plugin: missing $file" >&2; exit 2; }
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
@@ -2908,6 +2914,21 @@ EOF
     init_warn "$out"
     mcp_warn "$out"
     warnings_warn "$out"
+    ;;
+  status)
+    [ $# -eq 1 ] || { usage; exit 2; }
+    out=$(request GET /api/plugins/installed)
+    fail_on_error "$out"
+    printf '%s' "$out" | jq -er --arg id "$1" '
+      first(.plugins[] | select(.pluginId == $id)) // error("plugin is not installed") |
+      "\(.pluginId) v\(.version) · \(if .enabled then "enabled" else "paused" end)",
+      (if .manifest.worker then
+        "Worker · no desktop wake",
+        (if .workerStatus then
+          "\(.workerStatus.route) · \(.workerStatus.permission) · \(if .workerStatus.granted then "granted" else "owner grant required" end)"
+        else empty end),
+        "Owner checks placement and credentials in Config → Endpoints."
+      else empty end)'
     ;;
   list)
     out=$(request GET /api/plugins/installed)

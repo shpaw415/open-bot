@@ -137,7 +137,7 @@ const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
   skills: "Packs d’instructions supplémentaires pour l’assistant.",
   plugins: "Extensions installées, marketplace et politique d’installation.",
   mcp: "Serveurs MCP auxquels l’assistant se connecte.",
-  endpoints: "URL publiques qui joignent les pages des extensions.",
+  endpoints: "Points d’accès des Workers et pages publiques des extensions.",
   backup: "Instantanés et restauration de cette instance.",
   hardware: "Disque, mémoire et processeur de l’environnement.",
   processes: "Processus de fond lancés par l’assistant — suivi et arrêt.",
@@ -712,7 +712,7 @@ function renderSection(
     case "mcp":
       return <McpView />
     case "endpoints":
-      return <Endpoints />
+      return <Endpoints fr={me.language === "fr"} />
     case "hardware":
       return <Hardware />
     case "processes":
@@ -745,7 +745,7 @@ const aliases: Record<AnyConfigTab, string> = {
   voice: "speech voice microphone stt tts audio",
   nav: "system1 clef jev browser navigation",
   plugins: "plugins marketplace update mises à jour",
-  endpoints: "webhook url endpoints",
+  endpoints: "webhook url endpoints worker supabase",
   hardware: "hardware cpu ram disk storage",
   processes: "processes tasks logs",
   security: "watchdog security protection",

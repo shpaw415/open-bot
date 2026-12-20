@@ -605,6 +605,14 @@ function publicInstalled(
   names = composerNames(db, row.userId),
 ) {
   const shortcuts = names.filter((item) => item.pluginId === row.pluginId)
+  // The desktop CLI can diagnose a missing grant without owner access.
+  // Never include the deployment, grant identity or credential digest here.
+  const trigger = row.applied?.worker?.trigger
+  const workerStatus = trigger && {
+    route: `POST ${trigger.path}`,
+    permission: `${trigger.binding}.${trigger.operation}`,
+    granted: !!db.workers.grant(row.userId, row.id, trigger.binding, trigger.operation),
+  }
   const manifest = row.manifest as PluginManifest
   const hold = packHold(db, row.userId, row.pluginId)
   const setupCommands = Array.isArray(manifest.setup?.commands)
@@ -628,7 +636,10 @@ function publicInstalled(
     // A pack provides this install now, or a removed pack left it here.
     managed: hold === "held",
     packReleased: hold === "released",
-    permissions: pluginPermissionSummary(manifest),
+    ...(workerStatus ? { workerStatus } : {}),
+    permissions: row.applied?.worker
+      ? ["Worker · owner-managed access"]
+      : pluginPermissionSummary(manifest),
     setupCommands,
     init: row.applied?.init ?? null,
     usesPluginServer: pluginUsesServerFramework(row),

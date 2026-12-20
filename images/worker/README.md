@@ -1,6 +1,6 @@
 # Supabase adapter pilot
 
-Stage 2 runs the [order examples](../../examples/workers/README.md) in an isolated test harness on Linux amd64. Only the tests and benchmark start a runner. Nothing listens on the host. Control still refuses Worker installation, grants, production execution and desktop fallback.
+Stage 2 runs the [order examples](../../examples/workers/README.md) in an isolated test harness on Linux amd64. Only the tests and benchmark start a runner. The Stage 5 tests use a temporary loopback listener. Normal control startup still refuses Worker installation, grants, production execution and desktop fallback.
 
 ## Run the checks
 
@@ -42,3 +42,12 @@ Stage 4 adds [migration 0048](../../packages/db/drizzle/0048_worker_grants.sql).
 5. Back up the control database and private user databases together. On a fresh host, restore control first and then each matching private backup before resuming. Control restore refuses a snapshot that would orphan a live ledger. Private restore refuses an unreserved ledger or the loss of an existing one. Keep the additive migration on downgrade. The running server still exposes no Worker endpoint or grant controls.
 
 Keep the pilot stopped between staging a control restore and restarting control. If a new ledger appears in that interval, startup reports `Worker ledger inventory changed` before swapping any data. With control stopped, move the pending `open-bot.sqlite.restore` and its staged shared and media directories aside together. Restart against the untouched live database and select a matching backup. Preserve the private ledger files.
+
+## Authenticated order pilot
+
+[The listener tests](../../apps/control/src/workers/http.test.ts) opt in through `createServer` with one deployment service, one admin owner, an exact HTTPS origin and a trusted proxy IP. Only the isolated harness supplies this option. Normal startup leaves both Worker routes closed until Stage 6 verification. The tests simulate proxy headers on loopback. They do not provision TLS or publish a public service. See the [order walkthrough](../../examples/workers/README.md#order-walkthrough).
+
+- The proxy must overwrite `Host`, `X-Forwarded-Proto` and `X-Original-URI` from the trusted connection and original request target. It must preserve the original target before any decoding or path normalization, reject ambiguous targets, enforce per-client limits and keep credentials out of logs. The listener compares the target with the exact canonical path. Query strings, upgrades, alternate credentials and async mode are refused.
+- The host reserves `POST /worker-hooks/v1/{owner}/{plugin}/orders`. Send a JSON order up to 8 KiB and give each event an ID of 1–128 ASCII characters starting with a letter or digit. Following characters can also include dots, hyphens, underscores and colons. Use the two dedicated headers in the walkthrough. Body reading has five seconds within the ten-second delivery budget. The isolated owner has separate limits of 120 authenticated delivery attempts and 120 management calls per minute. An authorized request can return 429 or 503 with a retry delay. Preserve the original event ID and body if a result is uncertain.
+- Management at `/api/worker-pilot` requires the owner session and same-origin mutation checks. It consumes previously reviewed and operator-staged artifacts. Activation uses the install journal. If the response is lost, check the activation ID before starting another install. Refresh and restage a candidate if its parent changed. After a control restart, approve process placement again. After a revision change, reauthorize the affected binding.
+- **View receipts** reads up to 20 commit timestamps and receipt IDs for the current intake from the provider’s latest 100 inserts. A quiet intake can have an empty recent view while its business rows still exist. This bounded history is created with the next insert. Earlier orders remain deduplicated. No control database migration is needed.
