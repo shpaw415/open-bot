@@ -266,31 +266,36 @@ function rowPath(home: string, id: string) {
   return join(home, ".open-bot", "processes", `${id}.json`)
 }
 
+async function restartUnderJob(dir: string, id: string) {
+  // Let the job print its phase, then take the whole group down the way a
+  // container restart does (SIGKILL: the runner cannot land its marker)
+  // and mark the row as belonging to an earlier boot.
+  await Bun.sleep(700)
+  const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
+    pid: number
+    pgid: number
+    boot?: string
+    argv: string[]
+  }
+  expect(row.boot).toMatch(/^[0-9]+$/)
+  try {
+    process.kill(-row.pgid, "SIGKILL")
+  } catch {
+    process.kill(row.pid, "SIGKILL")
+  }
+  writeFileSync(
+    rowPath(dir, id),
+    JSON.stringify({ ...row, boot: `${row.boot}0` }),
+  )
+  return row
+}
+
 test("a job killed by a desktop restart leaves a tombstone and never reads as success (#291)", async () => {
   const dir = home()
   try {
     const id = await start(dir, "campaign", "echo phase-2; sleep 60")
-    // Let the job print its phase, then take the whole group down the way a
-    // container restart does (SIGKILL: the runner cannot land its marker)
-    // and mark the row as belonging to an earlier boot.
-    await Bun.sleep(700)
-    const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
-      pid: number
-      pgid: number
-      boot?: string
-      argv: string[]
-    }
-    expect(row.boot).toMatch(/^[0-9]+$/)
+    const row = await restartUnderJob(dir, id)
     expect(row.argv).toEqual(["sh", "-c", "echo phase-2; sleep 60"])
-    try {
-      process.kill(-row.pgid, "SIGKILL")
-    } catch {
-      process.kill(row.pid, "SIGKILL")
-    }
-    writeFileSync(
-      rowPath(dir, id),
-      JSON.stringify({ ...row, boot: `${row.boot}0` }),
-    )
     // No verb has swept yet: `lost` finds the tombstone on its own (it used
     // to depend on a `list` having run first).
     const lostFirst = JSON.parse((await run(dir, ["lost", "--json"])).stdout)
@@ -380,21 +385,7 @@ test("the tombstone never depends on which verb runs first (#291)", async () => 
     const dir = home()
     try {
       const id = await start(dir, "first", "echo phase-9; sleep 60")
-      await Bun.sleep(700)
-      const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
-        pid: number
-        pgid: number
-        boot?: string
-      }
-      try {
-        process.kill(-row.pgid, "SIGKILL")
-      } catch {
-        process.kill(row.pid, "SIGKILL")
-      }
-      writeFileSync(
-        rowPath(dir, id),
-        JSON.stringify({ ...row, boot: `${row.boot}0` }),
-      )
+      await restartUnderJob(dir, id)
       const takesId = verb === "wait" || verb === "stop" || verb === "kill"
       const first = await run(dir, takesId ? [verb, id] : [verb])
       expect(first.code).toBe(0)
@@ -774,3 +765,402 @@ test("log answers a log whose end holds no newline, with its readable end", asyn
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// `start --env KEY=VALUE` (#392): the job gets the variables without a
+// wrapper script, a value is never split, expanded or printed back, and
+// `relaunch` replays them.
+const ENV_DIR = (home: string) => join(home, ".open-bot", "processes")
+
+function envLog(home: string, id: string) {
+  return readFileSync(join(ENV_DIR(home), "logs", `${id}.log`), "utf8")
+}
+
+test("start --env requires a command after -- before it creates a log", async () => {
+  const dir = home()
+  try {
+    for (const flags of [[], ["--name", "missing"]]) {
+      for (const command of [[], ["EXTRA=value"]]) {
+        const result = await run(dir, [
+          "start",
+          ...flags,
+          "--env",
+          "MODE=test",
+          "--env=PORT=8080",
+          "--",
+          ...command,
+        ])
+        expect(result.code).toBe(1)
+        expect(result.stderr.startsWith("usage: ob-process start")).toBe(true)
+        expect(existsSync(join(ENV_DIR(dir), "logs"))).toBe(false)
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the command alone gets --env, even for the runner's own names and PATH", async () => {
+  const dir = home()
+  try {
+    const result = await run(dir, [
+      "start",
+      "--env=marker=one",
+      "--env=job_id=two",
+      "--env=job_name=three",
+      "--env=rc=four",
+      "--env=PATH=/missing",
+      "--",
+      "/bin/sh",
+      "-c",
+      'echo "$marker $job_id $job_name $rc $PATH"; /bin/sleep 1; exit 23',
+    ])
+    expect(result.code).toBe(0)
+    const { id } = JSON.parse(result.stdout)
+    const waited = await run(dir, ["wait", id, "--timeout", "10"])
+    expect(envLog(dir, id)).toBe("one two three four /missing\n")
+    expect(JSON.parse(waited.stdout)).toMatchObject({ id, exitCode: 23 })
+    const marker = JSON.parse(readFileSync(finishedPath(dir, id), "utf8"))
+    expect(marker).toMatchObject({ id, exitCode: 23, estimated: false })
+    expect(marker.finishedAt).toBeGreaterThan(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 15_000)
+
+test("start keeps --env output in the log on immediate exit", async () => {
+  const dir = home()
+  try {
+    const result = await run(dir, [
+      "start",
+      "--env=LABEL=private-output",
+      "--",
+      "sh",
+      "-c",
+      'echo "$LABEL"; exit 3',
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("status 3")
+    expect(result.stderr).not.toContain("private-output")
+    const id = result.stderr.match(/ob-process log (p-[0-9a-f]+)/)?.[1]
+    expect(envLog(dir, id ?? "")).toBe("private-output\n")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("restart keeps --env for relaunch without quoting the job's output in diagnostics", async () => {
+  const dir = home()
+  try {
+    const started = await run(dir, [
+      "start",
+      "--env=LABEL=private-phase",
+      "--",
+      "sh",
+      "-c",
+      'echo "$LABEL"; [ "$OB_TEST_RELAUNCH_FAIL" = yes ] && exit 4; sleep 60',
+    ])
+    expect(started.code).toBe(0)
+    const { id } = JSON.parse(started.stdout)
+    await restartUnderJob(dir, id)
+    expect(envLog(dir, id)).toBe("private-phase\n")
+    const lost = await run(dir, ["lost", "--json"])
+    expect(JSON.parse(lost.stdout)).toMatchObject([{ id, lastPhase: null }])
+    const marker = JSON.parse(readFileSync(finishedPath(dir, id), "utf8"))
+    expect(marker).toMatchObject({
+      killedBy: "desktop_restart",
+      env: { LABEL: "private-phase" },
+      lastPhase: null,
+    })
+    // A marker already on disk may still contain a log line.
+    writeFileSync(
+      finishedPath(dir, id),
+      JSON.stringify({ ...marker, lastPhase: "private-phase" }),
+    )
+    const history = await run(dir, ["history", "--json"])
+    expect(JSON.parse(history.stdout)[0]).toMatchObject({
+      id,
+      envNames: ["LABEL"],
+    })
+    const failed = await run(dir, ["relaunch", id], {
+      OB_TEST_RELAUNCH_FAIL: "yes",
+    })
+    expect(JSON.parse(failed.stdout)).toMatchObject({ code: "start_failed" })
+    for (const result of [
+      lost,
+      history,
+      failed,
+      await run(dir, ["lost"]),
+      await run(dir, ["lost", "--json"]),
+      await run(dir, ["wait", id]),
+    ]) {
+      expect(result.stdout + result.stderr).not.toContain("private-phase")
+    }
+    const relaunched = await run(dir, ["relaunch", id])
+    expect(relaunched.code).toBe(0)
+    const next = JSON.parse(relaunched.stdout)
+    try {
+      expect(next.relaunchOf).toBe(id)
+      expect(envLog(dir, next.id)).toBe("private-phase\n")
+    } finally {
+      await run(dir, ["stop", next.id])
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("start --env hands the job its variables, byte for byte, and prints none of them", async () => {
+  const dir = home()
+  try {
+    const hostile = "a b  $HOME `id` 'q' \"d\" * ; =x\\n"
+    const result = await run(dir, [
+      "start",
+      "--name",
+      "withenv",
+      "--env",
+      "PLAIN=one",
+      "--env",
+      `HOSTILE=${hostile}`,
+      "--env=EQ=a=b",
+      "--env",
+      "EMPTY=",
+      "--",
+      "sh",
+      "-c",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template
+      'printf "[%s][%s][%s][%s][%s]" "$PLAIN" "$HOSTILE" "$EQ" "$EMPTY" "${OB_RELAUNCH_OF:-unset}"; sleep 1',
+    ])
+    expect(result.code).toBe(0)
+    expect(result.stdout).not.toContain("one")
+    expect(result.stdout).not.toContain("HOSTILE")
+    const id = (JSON.parse(result.stdout) as { id: string }).id
+    // the command shown is the command alone, never the assignments
+    const marker = JSON.parse(
+      readFileSync(join(ENV_DIR(dir), `${id}.json`), "utf8"),
+    ) as {
+      cmd: string
+      argv: string[]
+      env: Record<string, string>
+    }
+    expect(marker.argv.slice(0, 2)).toEqual(["sh", "-c"])
+    expect(marker.cmd.startsWith("sh -c printf")).toBe(true)
+    expect(marker.env).toEqual({
+      PLAIN: "one",
+      HOSTILE: hostile,
+      EQ: "a=b",
+      EMPTY: "",
+    })
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, id)).toBe(`[one][${hostile}][a=b][][unset]`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("a live job's listing and the lost list never print its --env values", async () => {
+  const dir = home()
+  try {
+    const result = await run(dir, [
+      "start",
+      "--env",
+      "API_TOKEN=s3cr3t-value",
+      "--",
+      "sleep",
+      "60",
+    ])
+    expect(result.code).toBe(0)
+    const id = (JSON.parse(result.stdout) as { id: string }).id
+    for (const args of [["list"], ["list", "--json"], ["lost", "--json"]]) {
+      const listed = await run(dir, args)
+      expect(listed.code).toBe(0)
+      expect(listed.stdout + listed.stderr).not.toContain("s3cr3t-value")
+      expect(listed.stdout + listed.stderr).not.toContain("API_TOKEN")
+    }
+    expect(JSON.parse((await run(dir, ["list", "--json"])).stdout)[0].cmd).toBe(
+      "sleep 60",
+    )
+    expect((await run(dir, ["stop", id])).code).toBe(0)
+    // the finished record keeps the values for `relaunch`, but history only
+    // names the variables
+    const history = await run(dir, ["history", "--json"])
+    expect(history.stdout).not.toContain("s3cr3t-value")
+    expect(JSON.parse(history.stdout)[0]).toMatchObject({
+      id,
+      envNames: ["API_TOKEN"],
+    })
+    expect(JSON.parse(history.stdout)[0].env).toBeUndefined()
+    const text = await run(dir, ["history"])
+    expect(text.stdout).not.toContain("s3cr3t-value")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("start refuses a bad --env entry before it launches anything", async () => {
+  const dir = home()
+  try {
+    const cases: [string[], RegExp][] = [
+      [["--env", "NOEQUALS"], /bad --env entry 1: expected KEY=VALUE/],
+      [["--env", "1BAD=x"], /bad --env key in entry 1: "1BAD"/],
+      [["--env", "BA-D=x"], /bad --env key in entry 1: "BA-D"/],
+      [["--env", "=x"], /bad --env key in entry 1: ""/],
+      [["--env", "OB_PREVIEW_SESSION=x"], /OB_PREVIEW_SESSION is reserved/],
+      [["--env=OB_SCREEN_SESSION=x"], /OB_SCREEN_SESSION is reserved/],
+      [["--env", "OB_RELAUNCH_OF=p-1"], /OB_RELAUNCH_OF is reserved/],
+      [["--env", "OB_SESSION=x"], /OB_SESSION is reserved/],
+      [["--env", `BIG=${"x".repeat(8193)}`], /bad --env value for BIG: 8193/],
+      [["--env", "A=1", "--env", "NOEQ"], /bad --env entry 2/],
+    ]
+    for (const [flags, message] of cases) {
+      const result = await run(dir, [
+        "start",
+        ...flags,
+        "--",
+        "sh",
+        "-c",
+        "echo started > started.txt; sleep 30",
+      ])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toMatch(message)
+      expect(result.stdout).toBe("")
+    }
+    // the value is never echoed back
+    const secret = await run(dir, [
+      "start",
+      "--env",
+      "OB_SESSION=hunter2-secret",
+      "--",
+      "sleep",
+      "30",
+    ])
+    expect(secret.stderr).not.toContain("hunter2-secret")
+    // too many entries
+    const many = Array.from({ length: 65 }, (_, i) => ["--env", `K${i}=v`])
+    const flooded = await run(dir, [
+      "start",
+      ...many.flat(),
+      "--",
+      "sleep",
+      "30",
+    ])
+    expect(flooded.code).toBe(1)
+    expect(flooded.stderr).toContain("too many --env entries: the most is 64")
+    // a missing value after the flag is a usage error
+    expect((await run(dir, ["start", "--env"])).code).toBe(1)
+    // nothing was registered for any of them
+    expect(existsSync(join(ENV_DIR(dir), "logs"))).toBe(false)
+    expect(JSON.parse((await run(dir, ["list", "--json"])).stdout)).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test("64 entries and an 8 KiB value are accepted", async () => {
+  const dir = home()
+  try {
+    const flags = Array.from({ length: 64 }, (_, i) => [
+      "--env",
+      i === 0 ? `K0=${"y".repeat(8192)}` : `K${i}=v${i}`,
+    ])
+    const result = await run(dir, [
+      "start",
+      ...flags.flat(),
+      "--",
+      "sh",
+      "-c",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template
+      'printf "%s:%s:%s" "${#K0}" "$K1" "$K63"; sleep 1',
+    ])
+    expect(result.code).toBe(0)
+    const id = (JSON.parse(result.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, id)).toBe("8192:v1:v63")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("relaunch replays --env after completion and stop, and refuses an unreadable record", async () => {
+  const dir = home()
+  try {
+    const started = await run(dir, [
+      "start",
+      "--env",
+      "GREETING=hello world $HOME",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s" "$GREETING"; sleep 1',
+    ])
+    const id = (JSON.parse(started.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    const rerun = await run(dir, ["relaunch", id])
+    expect(rerun.code).toBe(0)
+    const rerunId = (JSON.parse(rerun.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", rerunId, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, rerunId)).toBe("hello world $HOME")
+    // the new job keeps its own environment for the next relaunch
+    const again = await run(dir, ["relaunch", rerunId])
+    expect(again.code).toBe(0)
+    const againId = (JSON.parse(again.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", againId, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, againId)).toBe("hello world $HOME")
+
+    // stopped by hand
+    const held = await run(dir, [
+      "start",
+      "--env",
+      "MODE=held",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s" "$MODE"; sleep 60',
+    ])
+    const heldId = (JSON.parse(held.stdout) as { id: string }).id
+    expect((await run(dir, ["stop", heldId])).code).toBe(0)
+    const heldAgain = await run(dir, ["relaunch", heldId])
+    expect(heldAgain.code).toBe(0)
+    const heldAgainId = (JSON.parse(heldAgain.stdout) as { id: string }).id
+    await Bun.sleep(1200)
+    expect(envLog(dir, heldAgainId)).toBe("held")
+    expect((await run(dir, ["stop", heldAgainId])).code).toBe(0)
+
+    // a record whose environment is unreadable is refused, never run with
+    // part of it missing
+    const broken = await run(dir, [
+      "start",
+      "--env",
+      "A=1",
+      "--",
+      "sh",
+      "-c",
+      "sleep 1",
+    ])
+    const brokenId = (JSON.parse(broken.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", brokenId, "--timeout", "10"])).code).toBe(0)
+    const marker = JSON.parse(readFileSync(finishedPath(dir, brokenId), "utf8"))
+    marker.env = { A: 1 }
+    writeFileSync(finishedPath(dir, brokenId), JSON.stringify(marker))
+    const refused = await run(dir, ["relaunch", brokenId])
+    expect(refused.code).not.toBe(0)
+    expect(JSON.parse(refused.stdout || refused.stderr)).toMatchObject({
+      code: "no_launch_record",
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test("a job started without --env keeps no env in its record", async () => {
+  const dir = home()
+  try {
+    const id = await start(dir, "plain", "sleep 1")
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    const marker = JSON.parse(readFileSync(finishedPath(dir, id), "utf8"))
+    expect(marker.env).toBeUndefined()
+    const row = JSON.parse((await run(dir, ["history", "--json"])).stdout)[0]
+    expect(row.envNames).toBeUndefined()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)

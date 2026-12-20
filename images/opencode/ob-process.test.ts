@@ -14,11 +14,23 @@ const script = readFileSync(scriptPath, "utf8")
 
 test("usage covers every subcommand", () => {
   expect(script).toContain(
-    "ob-process start [--name NAME] [--session SESSION] -- CMD [ARG...]",
+    "ob-process start [--name NAME] [--session SESSION] [--env KEY=VALUE]... -- CMD [ARG...]",
   )
   expect(script).toContain("ob-process list [--json]")
   expect(script).toContain("ob-process log ID [--tail N]")
   expect(script).toContain("ob-process kill ID")
+})
+
+test("the processes skill keeps credentials out of --env", () => {
+  const skill = readFileSync(
+    join(import.meta.dir, "seed/skills/processes/SKILL.md"),
+    "utf8",
+  )
+  expect(skill).toContain("--env PORT=")
+  expect(skill).not.toContain("API_TOKEN")
+  expect(skill).toContain("same user")
+  expect(skill).toContain("ob-api-key")
+  expect(skill).toContain("stdin")
 })
 
 test("screen and agent infrastructure is refused", () => {

@@ -6,7 +6,7 @@
 set -eu
 
 usage() {
-  echo "usage: ob-process start [--name NAME] [--session SESSION] -- CMD [ARG...]" >&2
+  echo "usage: ob-process start [--name NAME] [--session SESSION] [--env KEY=VALUE]... -- CMD [ARG...]" >&2
   echo "       ob-process list [--json]" >&2
   echo "       ob-process log ID [--tail N]" >&2
   echo "       ob-process wait ID [--timeout SEC]   block for a registered job's exit status (cap 1800)" >&2
@@ -22,6 +22,19 @@ REG="${HOME:-/home/agent}/.open-bot/processes"
 
 # Screen and agent-runtime infrastructure is never a managed process.
 REFUSED="opencode Xvfb x11vnc websockify ttyd vncdo screen-heal ob-tab-sweep"
+
+# Names a job's --env may not set (#392). ob-preview and the screen
+# scripts tell a session's own processes by the first two, read back from
+# /proc/<pid>/environ by exact value, so a job started with either would
+# be killed by another session's cleanup. The relaunch tag is read back by
+# `start` from its own environment (and is already kept out of a job's),
+# and the session is the name the registry writes receive theirs under.
+RESERVED_ENV="OB_PREVIEW_SESSION OB_SCREEN_SESSION OB_RELAUNCH_OF OB_SESSION"
+# A job's --env assignments: at most this many entries, none with a value
+# past this many bytes. The registry row and the finished record keep them
+# all, and `relaunch` replays them on one command line.
+ENV_MAX=64
+ENV_VALUE_MAX=8192
 
 refused() {
   check=$1
@@ -47,6 +60,44 @@ validate_session() {
   [ "${#1}" -le 128 ] || return 1
 }
 
+# One --env assignment (#392), checked before anything is started: a bad
+# entry is a usage error that names the entry, and no job is launched. The
+# value is never printed back — it may be something the caller should not
+# have put on a command line at all.
+check_env() {
+  assignment=$1
+  if [ "$env_n" -ge "$ENV_MAX" ]; then
+    echo "too many --env entries: the most is $ENV_MAX" >&2
+    return 1
+  fi
+  case "$assignment" in
+    *=*) ;;
+    *)
+      echo "bad --env entry $((env_n + 1)): expected KEY=VALUE" >&2
+      return 1
+      ;;
+  esac
+  key=${assignment%%=*}
+  case "$key" in
+    "" | [!A-Za-z_]* | *[!A-Za-z0-9_]*)
+      echo "bad --env key in entry $((env_n + 1)): \"$key\" — a letter or an underscore, then letters, digits and underscores" >&2
+      return 1
+      ;;
+  esac
+  for reserved in $RESERVED_ENV; do
+    if [ "$key" = "$reserved" ]; then
+      echo "--env $key is reserved: ob-preview, the screen scripts and ob-process itself tell a session's own processes and a job's relaunch by these names — pick another name" >&2
+      return 1
+    fi
+  done
+  size=$(printf '%s' "${assignment#*=}" | wc -c | tr -d ' ')
+  if [ "$size" -gt "$ENV_VALUE_MAX" ]; then
+    echo "bad --env value for $key: $size bytes, the most is $ENV_VALUE_MAX" >&2
+    return 1
+  fi
+  return 0
+}
+
 validate_id() {
   case "$1" in
     p-*[!0-9a-f]* | "") usage ;;
@@ -68,7 +119,7 @@ reg = os.environ["REG"]
 RETENTION_S = 7 * 86400
 # A test seam only: the sweep's "now", in seconds.
 NOW = int(os.environ.get("OB_PROCESS_NOW") or time.time())
-LAUNCH_KEYS = ("session", "cmd", "argv", "cwd", "log")
+LAUNCH_KEYS = ("session", "cmd", "argv", "cwd", "log", "env")
 
 
 def read_json(path):
@@ -211,7 +262,9 @@ for path in sorted(glob.glob(os.path.join(reg, "*.json"))):
             # not read as success. A row written before the marker existed
             # carries no boot and retires as an ordinary exit.
             marker["killedBy"] = "desktop_restart"
-            marker["lastPhase"] = last_phase(log_path)
+            # A job can echo any part of a --env value, even across lines.
+            # Keep its output in the log, out of notices and listings.
+            marker["lastPhase"] = None if row.get("env") else last_phase(log_path)
         write_json(marker_path, marker)
     else:
         # The runner's own marker carries no launch record: merge it, so
@@ -232,6 +285,7 @@ if [ "${1:-}" = "start" ]; then
   shift
   name=""
   session=""
+  env_n=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --name)
@@ -252,6 +306,23 @@ if [ "${1:-}" = "start" ]; then
         session=${1#--session=}
         shift
         ;;
+      --env | --env=*)
+        # The assignment is turned to the back of the parameters, behind
+        # the command still to be read, and stays a parameter of its own
+        # until the spawn below: no value is ever split into words.
+        if [ "$1" = "--env" ]; then
+          [ "$#" -ge 2 ] || usage
+          assignment=$2
+          skip=2
+        else
+          assignment=${1#--env=}
+          skip=1
+        fi
+        check_env "$assignment" || exit 1
+        set -- "$@" "$assignment"
+        shift "$skip"
+        env_n=$((env_n + 1))
+        ;;
       --)
         shift
         break
@@ -261,7 +332,13 @@ if [ "${1:-}" = "start" ]; then
         ;;
     esac
   done
-  [ "$#" -ge 1 ] || usage
+  # The trailing assignments are not a command. Even after --, env
+  # consumes a command containing = as another assignment and, with no
+  # command left, would print the entire environment to the job log.
+  [ "$#" -gt "$env_n" ] || usage
+  if [ "$env_n" -gt 0 ]; then
+    case "$1" in "" | *=*) usage ;; esac
+  fi
   # A relative path binary resolves against this cwd, which the detached
   # process inherits. Fail fast with the cwd named instead of an instant
   # background death that only shows up as "module not found" in the log.
@@ -312,21 +389,37 @@ if [ "${1:-}" = "start" ]; then
   # leader, so pgid-based kill/stop still reach the whole group.
   # env -u keeps OB_RELAUNCH_OF (the tag `relaunch` passes to this verb)
   # out of the job's own environment.
-  setsid env -u OB_RELAUNCH_OF sh -c '
-    marker=$1; job_id=$2; job_name=$3
-    shift 3
-    # Catch TERM so a group-wide stop that the child handles still lets this
-    # runner observe and record the child'\''s real exit status (#245); an
-    # escalating KILL is uncatchable and leaves the marker to `stop`.
-    trap ":" TERM
-    rc=0
-    "$@" || rc=$?
-    printf "{\"id\":\"%s\",\"name\":\"%s\",\"exitCode\":%s,\"signal\":\"\",\"finishedAt\":%s,\"estimated\":false}\n" \
-      "$job_id" "$job_name" "$rc" "$(date +%s)" > "$marker" 2>/dev/null || true
-    exit "$rc"
-  ' ob-process-runner "$REG/finished/$id.json" "$id" "$name" \
-    "$@" >>"$log" 2>&1 </dev/null &
-  pid=$!
+  # Only the command gets --env. The runner needs its own PATH for date,
+  # and its bookkeeping variables must never overwrite the job's values.
+  # Rotate the command behind the assignments here so the registry still
+  # sees the original parameters. Each value stays a single argument.
+  spawn_runner() {
+    if [ "$env_n" -gt 0 ]; then
+      i=$#
+      while [ "$i" -gt "$env_n" ]; do
+        set -- "$@" "$1"
+        shift
+        i=$((i - 1))
+      done
+      set -- env -- "$@"
+    fi
+    setsid env -u OB_RELAUNCH_OF sh -c '
+      marker=$1; job_id=$2; job_name=$3
+      shift 3
+      # Catch TERM so a group-wide stop that the child handles still lets this
+      # runner observe and record the child'\''s real exit status (#245); an
+      # escalating KILL is uncatchable and leaves the marker to `stop`.
+      trap ":" TERM
+      rc=0
+      "$@" || rc=$?
+      printf "{\"id\":\"%s\",\"name\":\"%s\",\"exitCode\":%s,\"signal\":\"\",\"finishedAt\":%s,\"estimated\":false}\n" \
+        "$job_id" "$job_name" "$rc" "$(date +%s)" > "$marker" 2>/dev/null || true
+      exit "$rc"
+    ' ob-process-runner "$REG/finished/$id.json" "$id" "$name" \
+      "$@" >>"$log" 2>&1 </dev/null &
+    pid=$!
+  }
+  spawn_runner "$@"
   sleep 0.5
   if ! kill -0 "$pid" 2>/dev/null; then
     # Keep the log and name the id: `ob-process log ID` reads the retained
@@ -334,8 +427,13 @@ if [ "${1:-}" = "start" ]; then
     # (#76 — the old message dropped both and deleted the log).
     exit_status=unknown
     if wait "$pid" 2>/dev/null; then exit_status=0; else exit_status=$?; fi
-    echo "the process id $id exited immediately (status $exit_status, cwd $(pwd -P)). Full log: $log (read it with: ob-process log $id). Last log lines:" >&2
-    tail -n 5 "$log" >&2 || true
+    echo "the process id $id exited immediately (status $exit_status, cwd $(pwd -P)). Full log: $log (read it with: ob-process log $id)." >&2
+    # relaunch also forwards this diagnostic. An explicit log read is
+    # the only way to see output that might include the job's --env.
+    if [ "$env_n" -eq 0 ]; then
+      echo "Last log lines:" >&2
+      tail -n 5 "$log" >&2 || true
+    fi
     exit 1
   fi
   # pgrp (field 5) and starttime (field 22) come from /proc; the stored
@@ -356,12 +454,22 @@ if [ "${1:-}" = "start" ]; then
   esac
 
   # The exact argv is kept beside the display string so `relaunch` re-runs the
-  # same command, quotes included.
+  # same command, quotes included. The --env assignments follow the command
+  # in the parameters (their count comes first): they are kept as the job's
+  # `env`, so `relaunch` re-applies them too.
   REG="$REG" OB_ID="$id" OB_NAME="$name" OB_SESSION="$session" \
-    OB_PID="$pid" OB_PGRP="$pgrp" OB_STARTTICKS="$start_ticks" OB_CMD="$*" \
+    OB_PID="$pid" OB_PGRP="$pgrp" OB_STARTTICKS="$start_ticks" \
     OB_BOOT="$boot" OB_RELAUNCH_OF="${OB_RELAUNCH_OF:-}" \
-    OB_LOG="$log" OB_CWD="$(pwd -P)" python3 - "$@" <<'PY'
+    OB_LOG="$log" OB_CWD="$(pwd -P)" python3 - "$env_n" "$@" <<'PY'
 import json, os, sys, time
+
+args = sys.argv[2:]
+env_n = int(sys.argv[1])
+argv = args[: len(args) - env_n]
+env = {}
+for assignment in args[len(args) - env_n :]:
+    key, _, value = assignment.partition("=")
+    env[key] = value
 row = {
     "id": os.environ["OB_ID"],
     "name": os.environ["OB_NAME"],
@@ -369,12 +477,16 @@ row = {
     "pid": int(os.environ["OB_PID"]),
     "pgid": int(os.environ["OB_PGRP"]),
     "startTime": int(os.environ["OB_STARTTICKS"]),
-    "cmd": os.environ["OB_CMD"][:256],
-    "argv": sys.argv[1:],
+    "cmd": " ".join(argv)[:256],
+    "argv": argv,
     "startedAt": int(time.time() * 1000),
     "cwd": os.environ["OB_CWD"],
     "log": os.environ["OB_LOG"],
 }
+if env:
+    # Only the registry row and the finished record hold the values: no
+    # listing prints them (#392).
+    row["env"] = env
 if os.environ.get("OB_BOOT"):
     row["boot"] = os.environ["OB_BOOT"]
 if os.environ.get("OB_RELAUNCH_OF"):
@@ -615,7 +727,7 @@ def write_marker(job_id, job_name, exit_code, sig, estimated=True, row=None):
     # job afterwards.
     launch = {
         k: row[k]
-        for k in ("session", "cmd", "argv", "cwd", "log")
+        for k in ("session", "cmd", "argv", "cwd", "log", "env")
         if isinstance(row, dict) and row.get(k) is not None
     }
     try:
@@ -847,7 +959,7 @@ if marker is not None:
             {
                 "state": "lost",
                 "killedBy": marker["killedBy"],
-                "lastPhase": marker.get("lastPhase"),
+                "lastPhase": None if marker.get("env") else marker.get("lastPhase"),
                 "relaunch": f"ob-process relaunch {job_id}",
             },
         )
@@ -911,7 +1023,7 @@ if marker is None:
                     "estimated": True,
                     **{
                         k: row[k]
-                        for k in ("session", "cmd", "argv", "cwd", "log")
+                        for k in ("session", "cmd", "argv", "cwd", "log", "env")
                         if row.get(k) is not None
                     },
                 },
@@ -979,7 +1091,7 @@ def keep_launch(marker):
         return marker
     missing = {
         k: row[k]
-        for k in ("session", "cmd", "argv", "cwd", "log")
+        for k in ("session", "cmd", "argv", "cwd", "log", "env")
         if row.get(k) is not None and marker.get(k) is None
     }
     if not missing:
@@ -1250,6 +1362,14 @@ rows.sort(key=lambda r: int(r.get("finishedAt") or 0), reverse=True)
 rows = rows[:limit]
 
 if os.environ.get("OB_JSON") == "1":
+    # A marker holds the job's --env assignments, values included (#392):
+    # `history` names the variables and never prints what they hold.
+    for row in rows:
+        env = row.pop("env", None)
+        if env and "lastPhase" in row:
+            row["lastPhase"] = None
+        if isinstance(env, dict):
+            row["envNames"] = sorted(str(key) for key in env)
     print(json.dumps(rows))
 else:
     print(f"{'ID':<12} {'NAME':<18} {'EXIT':>6} {'FINISHED':>10}  SIGNAL")
@@ -1352,7 +1472,7 @@ out = [
         "cmd": row.get("cmd", ""),
         "cwd": row.get("cwd", ""),
         "finishedAt": row.get("finishedAt"),
-        "lastPhase": row.get("lastPhase"),
+        "lastPhase": None if row.get("env") else row.get("lastPhase"),
         "relaunch": f"ob-process relaunch {row.get('id')}",
     }
     for row in rows
@@ -1481,6 +1601,21 @@ name = marker.get("name") or "relaunched"
 cwd = marker.get("cwd") or os.getcwd()
 if not os.path.isdir(cwd):
     refuse("cwd_missing", f"the job's working directory no longer exists: {cwd}")
+# The job's --env assignments ride the launch record too (#392), replayed
+# for `start`, which checks each again. A record whose environment cannot
+# be read as one is refused, never run with part of it missing.
+env = marker.get("env")
+if env is None:
+    env = {}
+if not isinstance(env, dict) or not all(
+    isinstance(key, str) and isinstance(value, str) for key, value in env.items()
+):
+    refuse(
+        "no_launch_record",
+        f"the launch record for {job_id} holds an environment that cannot be "
+        "read — start it again with ob-process start",
+    )
+replay = [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
 proc = subprocess.run(
     [
         "sh",
@@ -1490,6 +1625,7 @@ proc = subprocess.run(
         name,
         "--session",
         marker.get("session") or "unknown",
+        *replay,
         "--",
         *argv,
     ],

@@ -12,6 +12,7 @@ uptime — and stop them.
 ```sh
 ob-process start --name webapp --session SESSION -- npm run dev
 ob-process start --name watch --session SESSION -- make watch
+ob-process start --name api --session SESSION --env PORT=8080 --env NODE_ENV=development -- bun server.ts
 ob-process list
 ob-process list --json
 ob-process log p-1a2b3c4d --tail 100
@@ -40,6 +41,24 @@ ob-process kill p-1a2b3c4d
   --session SESSION` lists them. A job started without it belongs to no
   thread: it can be counted, never collected — `ob-process lost` lists it,
   no notice does.
+- `--env KEY=VALUE` (repeatable, also `--env=KEY=VALUE`) gives the job its
+  own environment variables — no wrapper script that exports them and then
+  `exec`s the command. The value is passed as is (spaces, quotes, `$`, `*`,
+  `=` and an empty value included — never split or expanded by the shell).
+  A bad entry is refused before anything starts, naming the entry (never
+  its value): no `=`, a key that is not letters, digits and underscores
+  (not starting with a digit), more than 64 entries, a value over 8192
+  bytes, or a reserved name (`OB_PREVIEW_SESSION`, `OB_SCREEN_SESSION`,
+  `OB_RELAUNCH_OF`, `OB_SESSION` — other sessions' cleanup and `relaunch`
+  read those). With `--env`, the command name cannot contain `=`.
+- Use `--env` for configuration only. The same user can read the values
+  on disk in the registry and finished records. For secrets, have the
+  job fetch a key with `ob-api-key <provider>` and pipe it to the tool's
+  stdin inside the job. The runner reads stdin from `/dev/null`.
+  Never print keys or put them in arguments.
+- `list`, `lost` and `history` omit the assignments. `history --json` gives
+  `envNames`. For jobs with `--env`, restart notices omit the last log
+  line and startup errors point to the log without quoting its contents.
 - The command's output is captured to a log. Read it with
   `ob-process log ID --tail N` while the job runs and after it dies — the
   log survives the process.
@@ -58,9 +77,10 @@ ob-process kill p-1a2b3c4d
   the job owns files or sockets that need an orderly close.
 - A desktop restart kills every job. Afterwards `ob-process lost
   [--session SESSION] [--json]` lists the jobs that died with it and that
-  nobody has relaunched — each with its last known log phase and no exit
-  status — and `ob-process relaunch ID` re-runs one as a NEW job from its
-  exact stored command, in its original directory, recording `relaunchOf`.
+  nobody has relaunched, with no exit status and a last log phase when
+  available. `ob-process relaunch ID` re-runs the exact command as a NEW
+  job in its original directory with the same `--env` assignments and
+  records `relaunchOf`. Other variables come from the current environment.
   `relaunch` also re-runs a job that finished, was stopped or was killed
   (exit 0 when it did); a job already relaunched is refused with
   `already_relaunched` unless you pass `--force`. Its refusals are typed:
