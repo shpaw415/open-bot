@@ -150,3 +150,194 @@ printf '%s\\n' '{"id":"pack 1","plugins":[{"id":"weather","current":"1.0.0","lat
     rmSync(fx.dir, { recursive: true, force: true })
   }
 })
+
+// A control plane for `ob-pack update` that answers each call in turn: the
+// catalog read, then the preview (or a refusal when `refuse` exists), then an
+// apply. Every call's arguments and body are kept, numbered.
+function updatePlane() {
+  const dir = mkdtempSync(join(tmpdir(), "ob-pack-update-"))
+  const bin = join(dir, "bin")
+  Bun.spawnSync(["mkdir", "-p", bin])
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/usr/bin/env bash
+n=$(( $(cat "${dir}/count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "${dir}/count"
+printf '%s\\n' "$@" > "${dir}/args.$n"
+: > "${dir}/body.$n"
+for arg in "$@"; do
+  [ "$arg" = "@-" ] && cat > "${dir}/body.$n"
+done
+if [ "$n" = 2 ] && [ -e "${dir}/refuse" ]; then
+  printf '%s\\n' '{"error":"Preview the change and confirm the exact operation with ob-ask","code":"team_pack"}'
+  exit 22
+fi
+if [ "$n" = 2 ] && [ -e "${dir}/apply" ]; then
+  printf '%s\\n' '{"changed":"p1","version":12,"users":[]}'
+  exit 0
+fi
+case "$n" in
+  1) printf '%s\\n' '{"version":11,"admin":true,"packs":[{"id":"p1","name":"Ops"}]}' ;;
+  2) printf '%s\\n' '{"context":"Team Packs update · Ops · weather: 1.0.0 → 2.0.0 · publish · 9f","update":{"plugin":"weather","from":"1.0.0","to":"2.0.0","publish":true},"targets":["*"],"members":null,"version":11}' ;;
+  *) printf '%s\\n' '{"changed":"p1","version":12,"users":[]}' ;;
+esac
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+  const read = (name: string) => {
+    try {
+      return readFileSync(join(dir, name), "utf8")
+    } catch {
+      return null
+    }
+  }
+  return {
+    bin,
+    get calls() {
+      return Number(read("count") ?? "0")
+    },
+    args: (n: number) => (read(`args.${n}`) ?? "").trim().split("\n"),
+    body: (n: number) => {
+      const text = read(`body.${n}`)
+      return text ? JSON.parse(text) : null
+    },
+    reset: () => {
+      for (const name of [
+        "count",
+        "refuse",
+        "apply",
+        "args.1",
+        "args.2",
+        "args.3",
+        "body.1",
+        "body.2",
+        "body.3",
+      ])
+        rmSync(join(dir, name), { force: true })
+    },
+    refuse: () => writeFileSync(join(dir, "refuse"), "1"),
+    apply: () => writeFileSync(join(dir, "apply"), "1"),
+    done: () => rmSync(dir, { recursive: true, force: true }),
+  }
+}
+
+test("ob-pack update previews by default with the catalog's own version, and applies only with an approval", () => {
+  const fx = updatePlane()
+  try {
+    // Preview: the catalog is read for its version, then the move is asked
+    // about and nothing is written.
+    const preview = runPack(["update", "p1", "weather"], fx.bin)
+    expect(preview.code, preview.stderr).toBe(0)
+    expect(fx.calls).toBe(2)
+    expect(fx.args(1).at(-1)).toBe("http://127.0.0.1:9/api/team-packs")
+    expect(fx.body(1)).toBeNull()
+    expect(fx.args(2)).toEqual(
+      expect.arrayContaining(["--data-binary", "@-"]),
+    )
+    expect(fx.args(2).at(-1)).toBe("http://127.0.0.1:9/api/team-packs")
+    expect(fx.body(2)).toEqual({
+      op: "update",
+      id: "p1",
+      plugin: "weather",
+      target: "latest",
+      publish: true,
+      version: 11,
+      preview: true,
+    })
+    expect(JSON.parse(preview.stdout)).toMatchObject({
+      context:
+        "Team Packs update · Ops · weather: 1.0.0 → 2.0.0 · publish · 9f",
+      update: { plugin: "weather", from: "1.0.0", to: "2.0.0", publish: true },
+    })
+    expect(preview.stderr).toContain("nothing was changed")
+    expect(preview.stderr).toContain("ob-ask confirm --session SESSION")
+    expect(preview.stderr).toContain(
+      "ob-pack update p1 weather --to latest QUESTION_ID",
+    )
+
+    // The options ride the request and the ready-to-run command.
+    fx.reset()
+    const options = runPack(
+      [
+        "update",
+        "p1",
+        "weather",
+        "--to",
+        "1.1.0",
+        "--draft-only",
+        "--trial",
+        "g1",
+      ],
+      fx.bin,
+    )
+    expect(options.code, options.stderr).toBe(0)
+    expect(fx.body(2)).toEqual({
+      op: "update",
+      id: "p1",
+      plugin: "weather",
+      target: "1.1.0",
+      publish: false,
+      trial: "g1",
+      version: 11,
+      preview: true,
+    })
+    expect(options.stderr).toContain(
+      "ob-pack update p1 weather --to 1.1.0 --draft-only --trial g1 QUESTION_ID",
+    )
+
+    // Apply: the version is read again, and the approval replaces the preview.
+    fx.reset()
+    fx.apply()
+    const applied = runPack(["update", "p1", "weather", "q-123"], fx.bin)
+    expect(applied.code, applied.stderr).toBe(0)
+    expect(fx.body(2)).toEqual({
+      op: "update",
+      id: "p1",
+      plugin: "weather",
+      target: "latest",
+      publish: true,
+      version: 11,
+      approval: "q-123",
+    })
+    expect(JSON.parse(applied.stdout)).toEqual({
+      changed: "p1",
+      version: 12,
+      users: [],
+    })
+    expect(applied.stderr).not.toContain("ob-ask confirm")
+
+    // A refusal is printed as the control plane wrote it, and nothing else
+    // is claimed — for a preview as for an apply.
+    for (const args of [
+      ["update", "p1", "weather"],
+      ["update", "p1", "weather", "nope"],
+    ]) {
+      fx.reset()
+      fx.refuse()
+      const refused = runPack(args, fx.bin)
+      expect(refused.code, args.join(" ")).toBe(1)
+      expect(JSON.parse(refused.stdout)).toEqual({
+        error: "Preview the change and confirm the exact operation with ob-ask",
+        code: "team_pack",
+      })
+      expect(refused.stderr).not.toContain("ob-ask confirm")
+    }
+
+    // Usage errors call nothing.
+    for (const args of [
+      ["update"],
+      ["update", "p1"],
+      ["update", "p1", "weather", "--to"],
+      ["update", "p1", "weather", "--to", ""],
+      ["update", "p1", "weather", "--nope"],
+      ["update", "p1", "weather", "q-1", "q-2"],
+    ]) {
+      fx.reset()
+      const usage = runPack(args, fx.bin)
+      expect(usage.code, args.join(" ")).toBe(2)
+      expect(fx.calls, args.join(" ")).toBe(0)
+    }
+  } finally {
+    fx.done()
+  }
+})

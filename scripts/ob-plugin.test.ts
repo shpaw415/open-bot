@@ -557,6 +557,106 @@ test("an HTML error page fails with a digest instead of being echoed", async () 
   }
 })
 
+test("a team pack's install is named, and updating it from a desktop is refused with the way to the pack", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-pack-"))
+  try {
+    const install = (over: Record<string, unknown>) => ({
+      pluginId: "plugin",
+      version: "1.0.0",
+      name: "Plugin",
+      description: "Demo",
+      source: "marketplace",
+      enabled: true,
+      manifest: {},
+      ...over,
+    })
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        plugins: [
+          // A pack provides this one: its version is the pack's.
+          install({ pluginId: "held", name: "Held", managed: true }),
+          install({ pluginId: "mine", name: "Mine", version: "2.0.0" }),
+          // A removed pack left this one behind.
+          install({
+            pluginId: "gone",
+            name: "Gone",
+            enabled: false,
+            packReleased: true,
+          }),
+        ],
+        configured: false,
+        policy: "manual",
+      }),
+    )
+    const listed = await run(home, ["list"], bin)
+    expect(listed.code, listed.stderr).toBe(0)
+    expect(listed.stdout).toContain("held v1.0.0 (team pack)")
+    expect(listed.stdout).toContain("gone v1.0.0 (disabled) (pack removed)")
+    expect(listed.stdout).not.toContain("mine v2.0.0 (team pack)")
+    expect(listed.stdout).not.toContain("mine v2.0.0 (pack removed)")
+
+    // `ob-plugin outdated` does not read as "all up to date" for it.
+    const outdated = await run(home, ["outdated"], bin)
+    expect(outdated.code, outdated.stderr).toBe(0)
+    expect(outdated.stdout).toContain("all installed plugins are up to date")
+    expect(outdated.stderr).toContain(
+      "1 installed plugin(s) come from a team pack",
+    )
+    expect(outdated.stderr).toContain("ob-pack update <pack ID> <plugin>")
+
+    // Updating it — the newest, or a pinned version — installs nothing and
+    // names where the update happens.
+    for (const args of [
+      ["update", "held"],
+      ["update", "held", "2.0.0"],
+    ]) {
+      const refused = await run(home, args, bin)
+      expect(refused.code, args.join(" ")).toBe(1)
+      expect(refused.stdout, args.join(" ")).toBe("")
+      expect(refused.stderr).toContain(
+        "held is managed by a team pack: its version is the pack's",
+      )
+      expect(refused.stderr).toContain(
+        "ob-pack update <pack ID> held moves it for every recipient",
+      )
+      expect(refused.stderr).toContain(
+        "anywhere else: ask a team administrator to update it from the pack",
+      )
+    }
+    // Only the installed list was read; no install was sent.
+    expect(existsSync(join(home, "curl.body"))).toBe(false)
+    expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
+      "/api/plugins/installed",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("a pinned update needs no installed list: an unreadable one is left to the install to report", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-nolist-"))
+  try {
+    // A control plane that answers nothing useful for the installed list.
+    const bin = fakeCurl(home, '{"error":"not found","code":"not_found"}')
+    // Without a version the list is what names the newest: its failure is
+    // the command's, and nothing is installed.
+    const newest = await run(home, ["update", "mine"], bin)
+    expect(newest.code).toBe(1)
+    expect(newest.stderr).toContain("ob-plugin: not found")
+    expect(existsSync(join(home, "curl.body"))).toBe(false)
+    // With a version pinned, the install is sent all the same, and whatever
+    // the control plane refuses there is reported as before.
+    const pinned = await run(home, ["update", "mine", "2.0.0"], bin)
+    expect(pinned.code).toBe(1)
+    expect(readFileSync(join(home, "curl.body"), "utf8")).toContain(
+      '"version": "2.0.0"',
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin new ships smoke.test.ts, the config-guide reviewer note, and the app tab kind", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-new-"))
   try {

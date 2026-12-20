@@ -830,10 +830,21 @@ describe("docs drift", () => {
     // What `ob-plugin list` marks, and the pause / retry commands.
     for (const marker of [
       "(disabled)",
+      "(team pack)",
+      "(pack removed)",
       "(setup failed — ob-plugin setup ",
       "(skill sync warning — re-run the install)",
     ])
       cites(cliSource, marker)
+    // An install a team pack provides is updated from the pack, and the CLI
+    // says so instead of answering "up to date" or reinstalling over it.
+    cites(cliSource, "is managed by a team pack: its version is the pack's")
+    cites(
+      cliSource,
+      "ob-pack update <pack ID> $plugin_id moves it for every recipient",
+    )
+    cites(pluginSkill, "ob-pack update <pack> <id>")
+    cites(pluginSkill, "never by reinstalling here")
     cites(pluginSkill, "`ob-plugin setup <id>` re-runs it")
     cites(pluginSkill, "ob-plugin disable weather-pro")
     // Disable is deep and reversible, and stops the page server; the chat's

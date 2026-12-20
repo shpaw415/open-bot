@@ -2771,7 +2771,7 @@ EOF
   list)
     out=$(request GET /api/plugins/installed)
     fail_on_error "$out"
-    printf '%s' "$out" | jq -r '.plugins[] | "- \(.pluginId) v\(.version)\(if .updateAvailable then " -> v\(.updateAvailable) available" else "" end)\(if .source == "local" then " (local)" else "" end)\(if .enabled then "" else " (disabled)" end)\(if .init and .init.ok == false then " (setup failed — ob-plugin setup \(.pluginId))" else "" end)\(if ((.warnings // []) | length) > 0 then " (skill sync warning — re-run the install)" else "" end) \(.name) — \(.description)"'
+    printf '%s' "$out" | jq -r '.plugins[] | "- \(.pluginId) v\(.version)\(if .updateAvailable then " -> v\(.updateAvailable) available" else "" end)\(if .source == "local" then " (local)" else "" end)\(if .enabled then "" else " (disabled)" end)\(if .managed then " (team pack)" else "" end)\(if .packReleased then " (pack removed)" else "" end)\(if .init and .init.ok == false then " (setup failed — ob-plugin setup \(.pluginId))" else "" end)\(if ((.warnings // []) | length) > 0 then " (skill sync warning — re-run the install)" else "" end) \(.name) — \(.description)"'
     ;;
   outdated)
     out=$(request GET /api/plugins/installed)
@@ -2782,13 +2782,38 @@ EOF
     else
       printf '%s' "$out" | jq -r '.plugins[] | select(.updateAvailable) | "- \(.pluginId): v\(.version) -> v\(.updateAvailable)"'
     fi
+    # An install a team pack provides is not compared here: the pack decides
+    # its version, and the marketplace is asked from the pack.
+    held=$(printf '%s' "$out" | jq '[.plugins[] | select(.managed)] | length')
+    if [ "$held" -gt 0 ]; then
+      echo "ob-plugin: $held installed plugin(s) come from a team pack and are updated from the pack, for every recipient at once (ob-pack releases <pack ID>, then ob-pack update <pack ID> <plugin> on an administrator desktop; the pack skill)" >&2
+    fi
     ;;
   update)
     [ $# -ge 1 ] || { usage; exit 2; }
     plugin_id="$1"
     target="${2:-}"
+    # The installed list, for the two things this verb reads off it: whether a
+    # team pack provides the plugin, and the newest version when none is
+    # pinned. A pinned version needs neither: an unreadable list is then left
+    # to the install request to report, as it always did.
+    out=$(request GET /api/plugins/installed) || out=""
+    if [ -n "$out" ] && ! printf '%s' "$out" | jq -e '(.plugins | type) == "array"' >/dev/null 2>&1; then
+      [ -n "$target" ] || fail_on_error "$out"
+      out=""
+    fi
+    # An install a team pack provides is the pack's: no desktop changes it in
+    # place, not even with a version pinned here. The pack moves it, and every
+    # recipient follows at their sync.
+    held=$(printf '%s' "$out" | jq -r --arg id "$plugin_id" '(.plugins // [])[] | select(.pluginId == $id) | if .managed then "team pack" else empty end')
+    if [ "$held" = "team pack" ]; then
+      echo "ob-plugin: $plugin_id is managed by a team pack: its version is the pack's, and no desktop changes it in place" >&2
+      echo "  on an administrator desktop: ob-pack update <pack ID> $plugin_id moves it for every recipient (the pack skill; ob-pack list names the packs)" >&2
+      echo "  anywhere else: ask a team administrator to update it from the pack" >&2
+      exit 1
+    fi
     if [ -z "$target" ]; then
-      out=$(request GET /api/plugins/installed)
+      [ -n "$out" ] || out=$(request GET /api/plugins/installed)
       fail_on_error "$out"
       target=$(printf '%s' "$out" | jq -r --arg id "$plugin_id" '.plugins[] | select(.pluginId == $id) | .updateAvailable // empty')
       if [ -z "$target" ]; then
