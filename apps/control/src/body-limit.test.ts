@@ -7,6 +7,8 @@ import {
   VIKING_TEMP_UPLOAD_PATH,
 } from "./body-limit"
 
+import { createServer } from "./server"
+
 const MIB = 1024 * 1024
 
 describe("OpenViking route body limits", () => {
@@ -24,6 +26,30 @@ describe("OpenViking route body limits", () => {
     expect(routeBodyLimitBytes("/viking/api/v1/resources/temp_upload/x")).toBe(
       32 * MIB,
     )
+  })
+
+  test("the control plane names the multipart limit before gateway dispatch", async () => {
+    const server = createServer(
+      {} as never,
+      {} as never,
+      "127.0.0.1",
+      {} as never,
+      { port: 0 },
+    )
+    try {
+      // Call the real handler directly to exercise the application refusal
+      // without Bun rejecting the oversized upload before dispatch.
+      const refused = await server.fetch(
+        new Request(new URL(VIKING_TEMP_UPLOAD_PATH, server.url), {
+          method: "POST",
+          headers: { "content-length": String(LARGE_ROUTE_BODY_MAX + 1) },
+        }),
+      )
+      expect(refused.status).toBe(413)
+      expect((await refused.json()).error).toContain("140 MiB")
+    } finally {
+      server.stop(true)
+    }
   })
 
   test("35 MiB reaches the upload route, a body past the tier is refused with 413", async () => {
@@ -59,10 +85,6 @@ describe("OpenViking route body limits", () => {
       })
       // Bun can reject this before dispatch with an empty 413.
       expect(over.status).toBe(413)
-      const refused = bodyLimitResponse(limit)
-      expect(refused.status).toBe(413)
-      expect((await refused.json()).error).toContain("140 MiB")
-
       const other = await fetch(`${base}/viking/api/v1/resources`, {
         method: "POST",
         body: new Uint8Array(35 * MIB),

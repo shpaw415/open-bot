@@ -1018,5 +1018,4 @@ describe("docs drift", () => {
     expect(review).toContain("@open-bot/plugin-server")
     expect(review).toContain("non-credentialed wildcard CORS")
   })
-
 })
