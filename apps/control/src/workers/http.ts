@@ -4,6 +4,7 @@ import { csrfErrorForCookieMutation } from "../backup-api"
 import { readBoundedBytes } from "../body-limit"
 import type { EventHub } from "../events"
 import { HttpError } from "../http-error"
+import { workerAudit } from "./audit"
 import { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
 import { workerOwner } from "./owner"
@@ -12,6 +13,7 @@ import { digest, unavailable } from "./placement"
 // Only an isolated listener may opt in before the release verification stage.
 // The trusted TLS proxy must replace forwarded headers and retain the Host.
 export type WorkerPilot = {
+  audit?: ReturnType<typeof workerAudit>
   owner: string
   origin: string
   proxyIp: string
@@ -98,16 +100,18 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
     !proxyIp
   )
     throw unavailable()
+  const audit = pilot.audit ?? workerAudit()
   const broker = workerBroker(db, service, hub)
   const dashboard = workerOwner(db, service, broker, owner)
   const admit = rate(120),
     manage = rate(120)
   const eligible = (u?: User | null) =>
+    !service.stopped.aborted &&
     u?.id === owner &&
     u.role === "admin" &&
     !u.disabled &&
     !u.mustChangePassword
-  return async (
+  const handle = async (
     req: Request,
     url: URL,
     peer: string | undefined,
@@ -223,4 +227,8 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         : reply(503, { error: "unavailable" }, { "retry-after": "1" })
     }
   }
+  return (...args: Parameters<typeof handle>) =>
+    audit.record(args[1].pathname === "/api/worker-pilot", () =>
+      handle(...args),
+    )
 }

@@ -7,7 +7,7 @@ Stage 2 runs the [order examples](../../examples/workers/README.md) in an isolat
 Use a local Docker daemon and Bun with the repository dependencies installed. From the root of the checkout, build the image once. Docker may need registry access to obtain the two base images pinned in the [Dockerfile](Dockerfile). Each invocation uses the local image ID with pulls disabled. Keep the output from a build you trust. Never use a tag or let a manifest or caller select the image.
 
 ```sh
-export TEST_WORKER_IMAGE="$(docker build --platform linux/amd64 --network none -q images/worker)"
+export TEST_WORKER_IMAGE="$(bun run images --worker)"
 TEST_WORKER_DOCKER=1 bun test apps/control/src/workers apps/control/src/worker-contract.test.ts
 bun scripts/bench-worker.ts
 ```
@@ -51,3 +51,27 @@ Keep the pilot stopped between staging a control restore and restarting control.
 - The host reserves `POST /worker-hooks/v1/{owner}/{plugin}/orders`. Send a JSON order up to 8 KiB and give each event an ID of 1–128 ASCII characters starting with a letter or digit. Following characters can also include dots, hyphens, underscores and colons. Use the two dedicated headers in the walkthrough. Body reading has five seconds within the ten-second delivery budget. The isolated owner has separate limits of 120 authenticated delivery attempts and 120 management calls per minute. An authorized request can return 429 or 503 with a retry delay. Preserve the original event ID and body if a result is uncertain.
 - Management at `/api/worker-pilot` requires the owner session and same-origin mutation checks. It consumes previously reviewed and operator-staged artifacts. Activation uses the install journal. If the response is lost, check the activation ID before starting another install. Refresh and restage a candidate if its parent changed. After a control restart, approve process placement again. After a revision change, reauthorize the affected binding.
 - **View receipts** reads up to 20 commit timestamps and receipt IDs for the current intake from the provider’s latest 100 inserts. A quiet intake can have an empty recent view while its business rows still exist. This bounded history is created with the next insert. Earlier orders remain deduplicated. No control database migration is needed.
+
+## Release verification
+
+**The pilot is isolated.** Setup and Compose default `OPEN_BOT_WORKERS`, `OPEN_BOT_DURABLE_OBJECTS` and `OPEN_BOT_WEBSOCKETS` to zero. A value of `1` records a request. Objects depend on Workers and WebSockets depend on both. Control warns when Workers are requested and keeps production routes closed. The normal updater still builds just control. The separate build above creates a local runner image without starting a daemon.
+
+Use a dedicated Linux amd64 host with a local systemd Docker daemon, cgroup v2 and enough free space for disposable desktop volumes. Use a trusted checkout. Cache `open-bot-opencode:local`, `open-bot-computer:local` and `ghcr.io/volcengine/openviking:latest` before starting. Resolve the Worker image ID as shown above. The verifier creates temporary accounts, volumes, databases, private networks and local model stubs. The desktop needs an available port 8787 on its temporary bridge gateway. It uses an external shared OpenViking container on that network. No live model account, production proxy or deployment is required.
+
+```sh
+bun run typecheck
+bun test
+bun --no-env-file scripts/verify-workers.ts
+bun --no-env-file scripts/verify-workers.ts --benchmark
+```
+
+- The [verifier](../../scripts/verify-workers.ts) runs Docker tests explicitly, then the [physical desktop check](../../scripts/worker-no-wake.test.ts) with both computers running and again after stopping them. It compares container IDs, state, start and finish timestamps and last activity. A separate temporary control database uses the same disposable user ID. The check installs login and online hooks in its second pass. Spies fail on lifecycle dispatch, start, touch, wake, page launch or desktop execution. Sixteen concurrent deliveries must return one receipt. Reopening without a process placement must recover it. The broker suite checks the business and change rows.
+- The timing command runs the [desktop benchmark](../../scripts/bench-worker-desktop.ts) before the [order benchmark](../../scripts/bench-worker-orders.test.ts). Run on a quiet host. Save stdout with the image IDs. The command returns a failure for incomplete samples, failed orders, unexpected desktop calls or a missed [performance gate](../../scripts/worker-gates.ts). Benchmark success alone cannot authorize rollout. The optional `WORKER_SMOKE=1` setting applies only when running the order test directly. Never compare tails from a smoke run.
+- Run `node scripts/verify-worker-panel.cjs` with Playwright on `NODE_PATH` and an installed Chromium on `CHROMIUM_EXECUTABLE_PATH`. It builds the real panel, intercepts all requests and tests touch controls at 360 pixels and keyboard rotation and dismissal with synthetic data.
+- Each listener retains the latest 256 completed attempts in memory. The host can supply a [workerAudit](../../apps/control/src/workers/audit.ts) and inspect `recent()`. Entries contain a random invocation ID, time, trigger, allowlisted owner operation when applicable, hashed deployment and grant references when known, number of handler hops, cumulative runner queue wait and HTTP status. Order data, credentials, raw event IDs and guest messages stay outside the history. A successful activation submission has its own durable operation receipt.
+
+### Stop or downgrade
+
+Stop accepting HTTP and call `service.shutdown()` before releasing the exclusive instance lease. This cancels queued and active authorization and retains the approvals needed for recovery. A controller restart requires a fresh placement decision. To stop sharing, disconnect the group, then approve dedicated placements individually.
+
+Before running an older binary, call `service.rollback()` under the same lease. It closes admission, removes grants and staging, clears endpoint digests and authority, disables Worker installs, invalidates their revisions and removes runners with the exact instance label. Keep the database migrations, code versions and private ledger. If cleanup fails, keep ingress closed and reconcile the instance before continuing. Re-enable each reviewed version explicitly and issue fresh credentials, grants and placements. The [rollback test](../../apps/control/src/workers/broker.test.ts) exercises receipt replay after quarantine. There is no live production pilot or downgrade command in this build.

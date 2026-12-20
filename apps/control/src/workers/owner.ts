@@ -9,6 +9,7 @@ import type {
   WorkerStatus,
 } from "../../../../packages/plugin-kit/src/worker-pilot"
 import { installReceipt } from "../plugin-install-receipts"
+import { auditBinding, auditOwner } from "./audit"
 import type { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
 import { digest, unavailable } from "./placement"
@@ -178,6 +179,7 @@ export function workerOwner(
   }
   async function command(action: WorkerCommand, check: () => void) {
     check()
+    auditOwner(action.op)
     if (action.op === "progress") {
       exact(action, "op operationId")
       return progress(action.operationId)
@@ -201,6 +203,7 @@ export function workerOwner(
         !/^[a-f0-9-]{36}$/.test(action.operationId)
       )
         throw unavailable()
+      auditOwner(action.op, c.digest)
       const res = service.install(
         action.operationId,
         { user, ...c, ownerConfirmed: true },
@@ -228,6 +231,7 @@ export function workerOwner(
       exact(action, action.connection ? "connection op target" : "op target")
       const checked = () => {
         check()
+        auditOwner(action.op, identity.revision)
         if (service.placement(identity)?.id !== action.connection)
           throw unavailable()
       }
@@ -249,6 +253,7 @@ export function workerOwner(
     const current = status(action.target.plugin)
     if (!same(current, action.target)) throw unavailable()
     const target = ref(current)
+    auditOwner(action.op, target.revision)
     const route = current.route
     switch (action.op) {
       case "bind":
@@ -274,6 +279,7 @@ export function workerOwner(
       case "share": {
         const grant = route?.grant
         if (!grant || grant.id !== action.grant) throw unavailable()
+        auditBinding(target.revision, grant.provider.revision, grant.id)
         if (action.op === "share") {
           exact(action, "grant op provider target")
           exact(action.provider, "plugin revision")

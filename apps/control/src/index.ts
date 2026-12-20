@@ -36,6 +36,7 @@ import {
   maxDesktops,
   names,
   port,
+  workerFeatureRequests,
 } from "./env"
 import { EventHub } from "./events"
 import { sessionBusyTracker } from "./session-busy"
@@ -107,6 +108,8 @@ if (!loaded.default) {
 const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+if (workerFeatureRequests().workers)
+  console.warn("Worker pilot requested. Production ingress stays disabled pending release verification.")
 db.workers.recover()
 if ((await reapWorkerLedgers(db)).length) console.warn("Worker ledger cleanup pending")
 // A first sign-in may happen long after an invitation was accepted.

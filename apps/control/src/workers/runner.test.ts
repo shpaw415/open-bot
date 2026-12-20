@@ -214,3 +214,41 @@ dockerTest(
   },
   30000,
 )
+
+dockerTest(
+  "a shared guest above its memory budget cannot commit and a peer can run after retirement",
+  async () => {
+    const name = instance()
+    const pool = workerPool(name, image)
+    const pressure = member(
+      "pressure",
+      `
+      export default async function pressure(order,env) {
+        const pages=[]
+        for (let i=0;i<96;i++) {
+          pages.push(new Uint8Array(1024*1024).fill(i))
+          await new Promise(resolve => setTimeout(resolve, 5))
+        }
+        return env.receipt({id:order.id,amount:pages.length})
+      }
+    `,
+    )
+    const pair = approved(pressure, member("ledger"))
+    try {
+      const group = pool.register(pair)
+      await expect(group.invoke("pressure", input, signal)).rejects.toThrow(
+        "Worker unavailable",
+      )
+      await group.revoke()
+      const next = pool.register(pair)
+      expect(await next.invoke("ledger", input, signal)).toEqual({
+        effect: "database.receipt",
+        row: input,
+      })
+    } finally {
+      await pool.shutdown()
+    }
+    expect(containers(name)).toEqual([])
+  },
+  30000,
+)

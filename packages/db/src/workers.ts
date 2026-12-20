@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { workerGrantStore } from "./worker-grants"
 import type { workerBundles, workerDeployments } from "./schema"
+import { workerGrantStore } from "./worker-grants"
 
 type Bundle = typeof workerBundles.$inferSelect
 type Deployment = typeof workerDeployments.$inferSelect
@@ -11,6 +11,15 @@ const limits = { installation: 8 * 1024 ** 2, instance: 128 * 1024 ** 2 }
 const hash = (payload: string) =>
   createHash("sha256").update(payload).digest("hex")
 const changed = () => new Error("Worker deployment changed")
+
+// One transaction for both an offline backup and a live downgrade. Preserve
+// approved code, ledger reservations and receipts, never pending approvals.
+function quarantine(sql: Database) {
+  sql.exec(`DELETE FROM worker_grants;
+    DELETE FROM worker_bundles WHERE phase='staged';
+    UPDATE worker_deployments SET authority=NULL, endpoint_digest=NULL;
+    UPDATE installed_plugins SET enabled=0, frame_revision=lower(hex(randomblob(16))) WHERE id IN (SELECT installation_id FROM worker_deployments);`)
+}
 
 export function workerStore(sql: Database) {
   function bundle(user: string, plugin: string, phase: Bundle["phase"]) {
@@ -44,6 +53,7 @@ export function workerStore(sql: Database) {
   }
   return {
     ...workerGrantStore(sql),
+    quarantine: () => sql.transaction(() => quarantine(sql)).immediate(),
     bundle,
     candidates(user: string) {
       return sql
@@ -238,10 +248,7 @@ export function pauseWorkerSnapshot(path: string) {
           .iterate())
           if (hash(b.payload) !== b.digest)
             throw Error("Corrupt Worker snapshot")
-        sql.exec(`DELETE FROM worker_grants;
-        DELETE FROM worker_bundles WHERE phase='staged';
-        UPDATE worker_deployments SET authority=NULL, endpoint_digest=NULL;
-        UPDATE installed_plugins SET enabled=0, frame_revision=lower(hex(randomblob(16))) WHERE id IN (SELECT installation_id FROM worker_deployments);`)
+        quarantine(sql)
       })
       .immediate()
   } finally {

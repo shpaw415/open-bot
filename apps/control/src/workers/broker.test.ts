@@ -13,6 +13,7 @@ import {
   workerLedgerId,
 } from "../plugin-db"
 import { workerBroker } from "./broker"
+import { deploymentService } from "./deployments"
 import {
   fixture,
   image,
@@ -46,6 +47,7 @@ async function pilot(fake: Fake | null = ok, processes?: 1 | 4) {
       ? {
           image,
           onChange: service.onChange,
+          stopped: service.stopped,
           async dispatch(endpoint, value) {
             calls.push(endpoint.plugin)
             return fake(endpoint.plugin, value)
@@ -506,3 +508,118 @@ test("the original deadline expires while intake runs and fences its late propos
     await p.close()
   }
 })
+
+test("shutdown cancels an in-flight provider, closes replay and preserves approvals for restart", async () => {
+  const pending = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const p = await pilot(async (plugin, value) => {
+    if (plugin === "order-ledger" && (value as typeof input).id === "pending") {
+      started.resolve()
+      await pending.promise
+    }
+    return ok(plugin, value)
+  })
+  try {
+    const { request, choice, intake, path } = await p.install(user)
+    const grant = p.broker.bind(choice)
+    await p.broker.deliver(request, signal)
+    const next = p.broker.deliver(
+      { ...request, input: { ...input, id: "pending" }, eventId: "new" },
+      signal,
+    )
+    await started.promise
+    const stopping = p.service.shutdown()
+    await expect(next).rejects.toMatchObject({ status: 503 })
+    await stopping
+    pending.resolve()
+    await expect(p.broker.deliver(request, signal)).rejects.toMatchObject({
+      status: 503,
+    })
+    expect(() => p.broker.bind(choice)).toThrow()
+    expect(() => p.broker.revoke(user, grant)).toThrow()
+    expect(
+      p.db.workers.grant(user, intake.id, "LEDGER", "record")?.grantId,
+    ).toBe(grant)
+    expect(counts(path)).toEqual({ rows: 1, log: 1 })
+    expect(p.notices).toHaveLength(1)
+  } finally {
+    pending.resolve()
+    await p.close()
+  }
+})
+
+test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
+  "rollback quarantines deployed code and retires the shared runner while retaining receipts",
+  async () => {
+    const p = await pilot(null)
+    try {
+      const { choice, intake, ledger, request, path } = await p.install(user)
+      const revision = await p.service.rotate(
+        { user, ...choice.consumer },
+        "a".repeat(64),
+      )
+      const consumer = { ...choice.consumer, revision }
+      const grant = p.broker.bind({ ...choice, consumer })
+      const bindings = [consumer, choice.provider].map((b) => ({ user, ...b }))
+      const group = p.service.connect(
+        bindings,
+        p.service.placementKey(bindings, "orders"),
+        "orders",
+      )
+      const original = await p.broker.deliver({ ...request, consumer }, signal)
+      expect(group.health()).toBe("running")
+      const { plugin } = fixture(p.db).stage()
+      await p.service.rollback()
+      expect(group.health()).toBe("revoked")
+      expect(p.db.workers.bundle(user, plugin, "staged")).toBeNull()
+      expect(p.db.workers.grant(user, intake.id, "LEDGER", "record")).toBeNull()
+      const next = deploymentService(
+        p.db,
+        image,
+        `restart-${crypto.randomUUID()}`,
+      )
+      try {
+        const restored = []
+        for (const row of [intake, ledger]) {
+          const plugin = row.pluginId
+          const paused = required(p.db.installedPlugin(user, plugin))
+          expect(paused.enabled).toBe(false)
+          expect(paused.localPath).toBeNull()
+          expect(paused.manifest.files).toBeUndefined()
+          expect(p.db.workers.deployment(row.id)).toMatchObject({
+            authority: null,
+            endpointDigest: null,
+          })
+          const bundle = required(p.db.workers.bundle(user, plugin, "active"))
+          const resumed = await next.resume({
+            user,
+            plugin,
+            id: bundle.id,
+            digest: bundle.digest,
+            parent: required(paused.frameRevision),
+            ownerConfirmed: true,
+          })
+          restored.push({ plugin, revision: required(resumed.frameRevision) })
+        }
+        const broker = workerBroker(p.db, next, p.hub)
+        const approved = {
+          ...choice,
+          consumer: restored[0],
+          provider: restored[1],
+        }
+        expect(() => broker.bind({ ...choice, consumer })).toThrow()
+        expect(broker.bind(approved)).not.toBe(grant)
+        // Even without a new process placement the durable receipt must replay.
+        expect(
+          await broker.deliver({ ...request, consumer: restored[0] }, signal),
+        ).toEqual(original)
+        expect(counts(path)).toEqual({ rows: 1, log: 1 })
+      } finally {
+        await next.shutdown()
+      }
+    } finally {
+      await p.close()
+    }
+  },
+  30000,
+)

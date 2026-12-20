@@ -4,6 +4,7 @@ import type { EventHub } from "../events"
 import { HttpError, RetryableError } from "../http-error"
 import { workerLedger } from "../plugin-db"
 import { orderId, type ReceiptResult } from "../plugin-db-engine"
+import { auditBinding, auditDispatch } from "./audit"
 import type { deploymentService } from "./deployments"
 import { digest, unavailable } from "./placement"
 import { type Endpoint, type Selection, workerRegistry } from "./registry"
@@ -20,7 +21,7 @@ type Trigger = {
 }
 type Dispatch = Pick<
   ReturnType<typeof deploymentService>,
-  "image" | "dispatch" | "onChange"
+  "image" | "dispatch" | "onChange" | "stopped"
 >
 const busy = () =>
   new RetryableError(503, "Worker unavailable", "worker_unavailable", 1)
@@ -57,6 +58,7 @@ export function workerBroker(
     const { user, consumer, path, eventId, input } = request
     const deadline = performance.now() + timeoutMs
     if (
+      runtime.stopped.aborted ||
       signal.aborted ||
       !Number.isFinite(timeoutMs) ||
       timeoutMs <= 0 ||
@@ -76,6 +78,7 @@ export function workerBroker(
       input.amount < 1
     )
       throw invalid()
+    auditBinding(source.revision, target.revision, grantId)
     const order = structuredClone(input)
     const receipt = digest(
       JSON.stringify([
@@ -88,7 +91,11 @@ export function workerBroker(
     )
     const fingerprint = digest(JSON.stringify([order.id, order.amount]))
     const job = { user, grant: grantId, abort: new AbortController() }
-    const combined = AbortSignal.any([signal, job.abort.signal])
+    const combined = AbortSignal.any([
+      signal,
+      job.abort.signal,
+      runtime.stopped,
+    ])
     const timer = setTimeout(
       () => job.abort.abort(),
       Math.max(0, deadline - performance.now()),
@@ -142,6 +149,7 @@ export function workerBroker(
       // before acquiring the second. Neither action can delegate recursively.
       const dispatch = async (endpoint: Endpoint, value: unknown) => {
         authorize()
+        auditDispatch(endpoint === source ? 1 : 2)
         const action = await runtime.dispatch(
           { user, plugin: endpoint.plugin, revision: endpoint.revision },
           value,
@@ -217,6 +225,7 @@ export function workerBroker(
     discovery: registry.discovery,
     // Capture authority before reading an untrusted, possibly slow body.
     pin(user: string, consumer: Endpoint, path: string) {
+      runtime.stopped.throwIfAborted()
       return registry.resolve(user, consumer, path).check
     },
     async deliveries(
@@ -240,17 +249,21 @@ export function workerBroker(
           table: service.table,
         },
         () => {
+          runtime.stopped.throwIfAborted()
           ownerCheck()
           check()
         },
       ).deliveries(source.installation)
     },
     bind(choice: Selection) {
+      runtime.stopped.throwIfAborted()
       const { id, previous } = registry.bind(choice)
+      auditBinding(choice.consumer.revision, choice.provider.revision, id)
       if (previous) cancel(previous)
       return id
     },
     revoke(user: string, id: string) {
+      runtime.stopped.throwIfAborted()
       const removed = db.workers.revokeGrant(user, id)
       if (removed) cancel(id)
       return removed

@@ -32,6 +32,7 @@ import {
   parseSetupArgs,
   renderDeployEnv,
   resolvePromptValue,
+  type ServiceAnswers,
   stubAiSource,
   validatePublish,
   validateServices,
@@ -493,6 +494,8 @@ function printReview(answers: DeployAnswers) {
     ],
   ]
   if (answers.desktopMode) rows.push(["Desktop Mode", "enabled at /desk"])
+  if (answers.workers)
+    rows.push(["Worker pilot", "requested (production routes stay closed)"])
   if (answers.pagesOrigin) rows.push(["pages origin", answers.pagesOrigin])
   if (answers.pluginRuntimes)
     rows.push(["plugin runtimes", "set (desktop runtime registry)"])
@@ -657,7 +660,7 @@ async function collectServices(
   publicUrl: string,
   saved: Partial<DeployAnswers>,
   answered: Partial<DeployAnswers> = {},
-): Promise<ServiceAnswersShape> {
+): Promise<ServiceAnswers> {
   let marketplaceUrl = answered.marketplaceUrl ?? saved.marketplaceUrl ?? ""
   let marketplaceToken =
     answered.marketplaceToken ?? saved.marketplaceToken ?? ""
@@ -712,14 +715,37 @@ async function collectServices(
   let pluginRuntimes = answered.pluginRuntimes ?? saved.pluginRuntimes ?? ""
   let signInSites = answered.signInSites ?? saved.signInSites ?? ""
   let desktopMode = answered.desktopMode ?? saved.desktopMode ?? false
+  let workers = answered.workers ?? saved.workers ?? false
+  let durableObjects = answered.durableObjects ?? saved.durableObjects ?? false
+  let webSockets = answered.webSockets ?? saved.webSockets ?? false
   const hasAdvanced =
-    desktopMode || pagesOrigin !== "" || pluginRuntimes !== "" || signInSites !== ""
+    desktopMode ||
+    workers ||
+    pagesOrigin !== "" ||
+    pluginRuntimes !== "" ||
+    signInSites !== ""
   const configureAdvanced = await confirm(
-    "  Configure advanced options (Desktop Mode, Pages origin, plugin runtimes, sign-in adapters)?",
+    "  Configure advanced options (Desktop Mode, Workers, Pages origin, plugin runtimes, sign-in adapters)?",
     hasAdvanced,
   )
   if (configureAdvanced) {
-    desktopMode = await confirm("  Enable the optional Desktop Mode at /desk?", desktopMode)
+    desktopMode = await confirm(
+      "  Enable the optional Desktop Mode at /desk?",
+      desktopMode,
+    )
+    console.log(
+      "  Worker settings record operator requests only. Production routes stay closed.",
+    )
+    workers = await confirm("  Request the Worker pilot?", workers)
+    durableObjects =
+      workers &&
+      (await confirm(
+        "  Request Durable Objects when available?",
+        durableObjects,
+      ))
+    webSockets =
+      durableObjects &&
+      (await confirm("  Request Worker WebSockets when available?", webSockets))
     console.log(
       "  Pages origin is an optional https origin serving plugin app-tab frames.",
     )
@@ -732,6 +758,9 @@ async function collectServices(
     signInSites = await ask("Sign-in sites (Enter skips)", signInSites)
   } else {
     desktopMode = false
+    workers = false
+    durableObjects = false
+    webSockets = false
     pagesOrigin = ""
     pluginRuntimes = ""
     signInSites = ""
@@ -757,24 +786,15 @@ async function collectServices(
     pluginRuntimes,
     signInSites,
     desktopMode,
+    workers,
+    durableObjects,
+    webSockets,
     cookieSecure,
   }
   const errors = validateServices(next)
   if (errors.length === 0) return next
   for (const error of errors) console.log(`  error: ${error}`)
   return collectServices(publicUrl, saved, { ...answered, ...next })
-}
-
-type ServiceAnswersShape = {
-  marketplaceUrl: string
-  marketplaceToken: string
-  githubToken: string
-  githubRepo: string
-  pagesOrigin: string
-  pluginRuntimes: string
-  signInSites: string
-  desktopMode: boolean
-  cookieSecure: boolean
 }
 
 // Best-effort proof the marketplace answers before it is written to .env:

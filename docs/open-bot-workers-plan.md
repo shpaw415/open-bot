@@ -1,6 +1,6 @@
 # Open Bot Workers and website hosting implementation plan
 
-**Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Stage 2 runs trusted fixtures through an isolated adapter. Stage 3 adds persistent deployments and recovery to the internal pilot. Stage 4 connects trusted handlers through the broker and commits orders to SQLite. Stage 5 adds an isolated listener and owner controls. Production execution and rollout remain pending.
+**Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Stage 2 runs trusted fixtures through an isolated adapter. Stage 3 adds persistent deployments and recovery to the internal pilot. Stage 4 connects trusted handlers through the broker and commits orders to SQLite. Stage 5 adds an isolated listener and owner controls. Stage 6 verifies the HTTP pilot and adds shutdown and downgrade controls. Production execution and rollout remain pending.
 
 ## Outcome and decision
 
@@ -10,7 +10,7 @@ A [standalone website](#website-project-contract) can publish prebuilt files dir
 
 Start with **two trusted plugins in one Supabase process**. Order intake calls the ledger through Open Bot. Then add a **live room** whose clients stay connected while the entire Supabase container is stopped. The pilot is off by default, restricted to trusted local code on a personal instance. The choices below are proposed defaults. Existing Bun pages, public hooks, Classic, optional Desktop Mode, previews, lifecycle hooks and cron jobs keep their current behavior. In particular, `dashboard.pages.alwaysOn` still means while the desktop is running. No automatic porting or fallback to Linux. The no-wake promise covers Worker activity and website traffic. An unrelated login or online [hook](../apps/control/src/plugin-hooks.ts) may still start a desktop independently.
 
-**Stages 1–5 are available for review.** Run the [two static examples](../examples/workers/README.md) to inspect the proposed 1.2.0 contracts. The host stays on plugin API 1.1.0 and refuses deployment. Exercise the [adapter pilot](../images/worker/README.md) separately. Exercise [deployment recovery](../images/worker/README.md#deployment-recovery-pilot) with the same isolated harness. Run the [broker pilot](../images/worker/README.md#broker-and-sqlite-pilot) for real SQLite commits. Try the [authenticated order walkthrough](../examples/workers/README.md#order-walkthrough) before Stage 6 release verification. See the [delivery plan](#delivery-plan) and [release checklist](#pilot-release-checklist).
+**Stages 1–6 are available for review.** Run the [two static examples](../examples/workers/README.md) to inspect the proposed 1.2.0 contracts. The host stays on plugin API 1.1.0 and refuses deployment. Exercise the [adapter pilot](../images/worker/README.md) separately. Exercise [deployment recovery](../images/worker/README.md#deployment-recovery-pilot) with the same isolated harness. Run the [broker pilot](../images/worker/README.md#broker-and-sqlite-pilot) for real SQLite commits. Try the [authenticated order walkthrough](../examples/workers/README.md#order-walkthrough) and the [release verification commands](../images/worker/README.md#release-verification). See the [delivery plan](#delivery-plan) and [release checklist](#pilot-release-checklist).
 
 ### Runtime boundary
 
@@ -71,7 +71,7 @@ One earlier two-process run returned HTTP 503 after 60 commits and is excluded f
 
 In three local room trials a Bun gateway delivered ordered increments to two clients, answered heartbeats with the container removed and delivered the next increment after replacement. A repeated event returned its saved receipt without another worker call. The harness started the replacement explicitly. The gateway stayed alive. Automatic startup, control restart, authorization, alarms, multiple rooms and load remain unverified.
 
-**Integrated benchmarks are still required.** PR 6 includes real grants, broker and database processes, shared OpenViking, eviction and concurrent demand. PR 9 adds gateway memory, queues, fan-out, recovery and automatic runner startup. Count actual desktop wakes and touches in both.
+The [integrated HTTP benchmark](#integrated-http-pilot) adds real grants, broker and database processes, eviction and concurrent demand. The desktop leg uses shared OpenViking. PR 9 adds gateway memory, queues, fan-out, recovery and automatic runner startup. Count actual desktop wakes and touches in both.
 
 ### Adapter cost check
 
@@ -82,7 +82,34 @@ The [Stage 2 benchmark](../scripts/bench-worker.ts) ran the actual intake and le
 | 1 CPU | 318 / 539 ms | 98 / 105 ms | 42.5 MiB | 61.8 MiB |
 | 2 CPUs | 310 / 475 ms | 48 / 60 ms | 43.7 MiB | 61.7 MiB |
 
-Use a two-CPU cap for the adapter pilot. Median cumulative cgroup throttling per trial fell from 1,837 to 89 ms. A separate one-CPU run measured 116 ms warm p95. Memory covers the runner container including Bun, measured 250 ms after its last order. The previous PSS measurements use another accounting method. With ten cold observations p95 is the maximum. Keep the full PR 6 latency and memory gates pending.
+Use a two-CPU cap for the adapter pilot. Median cumulative cgroup throttling per trial fell from 1,837 to 89 ms. A separate one-CPU run measured 116 ms warm p95. Memory covers the runner container including Bun, measured 250 ms after its last order. The previous PSS measurements use another accounting method. With ten cold observations p95 is the maximum. Use the integrated results below for release comparisons.
+
+### Integrated HTTP pilot
+
+On 2026-12-20 the [Worker benchmark](../scripts/bench-worker-orders.test.ts) ran on the same Linux amd64 Docker host as the [desktop benchmark](../scripts/bench-worker-desktop.ts). Each Worker placement completed 20 cold and 100 warm trials. The order timings include loopback HTTP, authentication, grants, two fresh user isolates, broker dispatch and a disk-backed SQLite receipt. The single-handler baseline measures a ledger proposal through the adapter alone. The desktop served a minimal webhook ping after waking OpenCode and Computer with shared OpenViking already running. The workloads differ. Compare these paths as examples of what a caller waits for.
+
+Latency in milliseconds and memory in MiB are p50 / p95. Cold starts include cached-image container creation for Workers and restarting stopped containers for the desktop. Creating the desktop for the first time took 69.35 seconds separately.
+
+| Path | Cold | Warm | Idle PSS | Working set |
+|---|---:|---:|---:|---:|
+| Shared pair | 336.74 / 456.07 | 54.13 / 81.66 | 123.87 / 126.76 | 40.73 / 44.24 |
+| Dedicated pair | 439.84 / 612.14 | 54.93 / 71.40 | 156.60 / 164.05 | 74.90 / 80.94 |
+| Single proposal | 255.33 / 527.18 | 28.29 / 38.04 | 120.06 / 122.43 | 37.25 / 39.83 |
+| Desktop ping | 11,506 / 22,817 | 54 / 93 | 369 / 371 | 297 / 298 |
+
+The pair shared one runner or occupied two dedicated runners. Sharing saved 32.73 MiB of median idle PSS (21%). Samples cover all runner processes after a 250 ms pause, and the desktop after 12 seconds idle on three trials. Shared OpenViking used another 788 MiB PSS and 805 MiB working set independently. Control and its SQLite subprocess are excluded from runner memory. Working set subtracts inactive file cache from each container’s cgroup memory. PSS divides mapped pages among processes. Different accounting can put PSS above working set.
+
+| Additional observations (ms) | Shared pair | Dedicated pair |
+|---|---:|---:|
+| Eight simultaneous requests, p50 / p95 | 231 / 423 | 182 / 320 |
+| Total pool queue wait per request, p50 / p95 | 0.03 / 42.86 | 0.03 / 24.02 |
+| Idle eviction at a two-second test setting, p50 / p95 | 2,277 / 2,439 | 2,158 / 2,209 |
+| Reopen listener and storage in process, one order | 387 | 509 |
+| Fresh Bun process through first receipt, one order | 952 | 1,236 |
+
+The restart measurement includes copying the offline fixture, opening control, reapproving placement and starting the runner. The two-plugin paths reached depth two. All runners evicted to zero. The completed comparison had no denials or failed orders. Separate awake and sleeping tests observed zero unintended lifecycle dispatches, wakes, desktop starts, touches, page launches or desktop executions with and without login and online hooks. The tests used a simulated trusted proxy. They do not certify an external TLS deployment.
+
+**Release remains on hold.** The completed comparison met the proposed latency and memory gates. During an earlier overlapping run under heavy disk pressure a shared cold order returned 503, dedicated warm p95 reached 118 ms and Docker cleanup timed out in a smoke trial. One late-created container required removal. The controller now allows 60 seconds for Docker creation or removal while the order deadline remains ten seconds. Disk had over 410 GiB free. Two desktop wakes took more than 22 seconds during heavy I/O. Repeat on the target host under sustained load before enabling ingress. Keep the verified `oneshot` policy. The earlier `per_worker` measurements retained guest state and are excluded from these release gates.
 
 ## What runs where
 
@@ -213,6 +240,8 @@ Two disposable containers ran as a non-root user with a read-only root, read-onl
 - Extend `ob-plugin` validation, doctor, test, status and creator guidance. Clearly separate static checks from explicit sandbox runs. Show routes and missing permissions without revealing credentials. Ship both example plugins with a reproducible walkthrough.
 
 ### 6 · Pilot verification and release
+
+**Implemented for the isolated HTTP pilot.** See the [operator guide](../images/worker/README.md#release-verification) and [measurements](#integrated-http-pilot). The [release checklist](#pilot-release-checklist) remains mandatory. Keep normal installation and ingress disabled until the pressure failures are resolved and the production proxy and lifecycle integration have been verified.
 
 - Add a repeatable isolated verifier and a benchmark alongside [the existing desktop benchmark](../scripts/bench-desktop-boot.sh). Use disposable users, images already present, real Docker, stub providers and no live account data. Measure fresh container to first receipt, warm main service with a fresh user worker (pilot), optional worker reuse (test only), idle eviction, cold control restart and simultaneous demand separately. Test both the single-handler baseline and the two-plugin path.
 - Record p50/p95 first successful response, PSS and container working set, active and idle runners, denials, queue time, service call depth, blocked wakes and **actual desktop starts and touches**. Audit deployment, trigger, grants, invocation IDs and outcomes. Exclude secrets, raw payloads and guest-supplied log fields. Bound retention. Recheck results with the same two plugins sharing one process and running in two dedicated processes and a shared OpenViking installation.
@@ -368,7 +397,7 @@ bun test apps/control/src/plugin-pages.e2e.test.ts
 
 ### Rollout and rollback
 
-1. Add a default-off operator flag, proposed `OPEN_BOT_WORKERS`, to setup, Compose and control. Require explicit shared-group approval. Add separate default-off switches for Durable Objects and WebSockets. WebSockets require both Workers and Durable Objects. Provision the pinned runner separately through the image tooling. It is started on demand. Test [the updater's image selection](../scripts/update.ts) and [Docker build inputs](../deploy/Dockerfile) including any new workspace manifest. Keep the existing control image update path working.
+1. Setup, Compose and control record the default-off `OPEN_BOT_WORKERS`, `OPEN_BOT_DURABLE_OBJECTS` and `OPEN_BOT_WEBSOCKETS` requests. These do not open production traffic. Require explicit shared-group approval. WebSockets require both Workers and Durable Objects. Provision the pinned runner separately through the image tooling. It is started on demand. Test [the updater's image selection](../scripts/update.ts) and [Docker build inputs](../deploy/Dockerfile) including any new workspace manifest. Keep the existing control image update path working.
 2. Deploy the gated control, DB migration, web and plugin-kit together with `bun run update`. Refresh CLI and seed skills with `bun run images && bun run update` for the pilot. Confirm the runner image, sandbox capabilities and recovery checks before enabling one operator. Publish an operator guide and update project instructions with the actual commands and limitations. After PR 9, enable objects and then the gateway for the same test account. Verify automatic startup, ordered replay and revocation before expanding access.
 3. For rollback, close ingress, stop admission and alarm claims, close sockets with a reconnect signal, revoke handles and stop only owned runners. Retain versioned state, receipts, cursors and pending deliveries. To revert only sharing, retire the group and reapprove dedicated placements. Never silently regroup plugins. Verify no desktop fallback or wake. Keep the additive migration. Before running older binaries, quarantine incompatible installs so older boot replay cannot copy Worker code into desktops. Test that path before pilot rollout.
 4. Expand to other users only after the isolation gate and explicit grant UI pass. Update marketplace validation, artifact integrity checks, security/privacy review and listing disclosures before allowing publication. Release marketplace Pages and its review worker together, separately from instance updates. Even an approved listing cannot grant runtime privileges.

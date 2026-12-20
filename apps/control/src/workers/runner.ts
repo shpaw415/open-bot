@@ -20,7 +20,10 @@ async function docker(...args: string[]) {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "ignore",
-    timeout: 10000,
+    // A caller can expire before Docker finishes creating the container.
+    // Keep the pool slot charged and obtain its ID for cleanup independently
+    // of the ten-second request deadline.
+    timeout: args[0] === "create" || args[0] === "rm" ? 60000 : 10000,
     killSignal: "SIGKILL",
   })
   const output = await new Response(child.stdout).text()

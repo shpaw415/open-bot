@@ -36,6 +36,10 @@ services:
       # Optional distinct origin for plugin app iframes (same control plane).
       OPEN_BOT_PAGES_ORIGIN: ${OPEN_BOT_PAGES_ORIGIN:-}
       OPEN_BOT_DESKTOP_MODE: ${OPEN_BOT_DESKTOP_MODE:-0}
+      # Operator requests only. The isolated pilot stays closed on startup.
+      OPEN_BOT_WORKERS: ${OPEN_BOT_WORKERS:-0}
+      OPEN_BOT_DURABLE_OBJECTS: ${OPEN_BOT_DURABLE_OBJECTS:-0}
+      OPEN_BOT_WEBSOCKETS: ${OPEN_BOT_WEBSOCKETS:-0}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - open-bot-data:/data

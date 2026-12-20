@@ -263,3 +263,84 @@ test("one stale invocation cannot dispatch or retire other callers in its group"
   expect(stopped).toHaveLength(0)
   await pool.shutdown()
 })
+
+test("a request deadline fences a runner still being created and retains its slot until removal", async () => {
+  const ready = Promise.withResolvers<void>()
+  const retired = Promise.withResolvers<void>()
+  let launches = 0,
+    invocations = 0
+  const pool = workerPool(
+    "test",
+    image,
+    { processes: 1, deadlineMs: 50, backoffMs: 0 },
+    () => {
+      launches++
+      return {
+        ready: ready.promise,
+        alive: true,
+        async invoke() {
+          invocations++
+          throw Error("late dispatch")
+        },
+        async retire() {
+          await retired.promise
+        },
+      }
+    },
+  )
+  try {
+    const g = pool.register(fixture())
+    await expect(g.invoke("ledger", { id: 1 }, signal)).rejects.toThrow()
+    expect(g.health()).toBe("retiring")
+    ready.resolve()
+    await expect(g.invoke("ledger", { id: 1 }, signal)).rejects.toThrow()
+    expect(launches).toBe(1)
+    expect(invocations).toBe(0)
+  } finally {
+    ready.resolve()
+    retired.resolve()
+    await pool.shutdown()
+  }
+})
+
+test("late work after replacement cannot resolve a request under the same grants", async () => {
+  const first = Promise.withResolvers<unknown>(),
+    second = Promise.withResolvers<unknown>()
+  const arrived = Promise.withResolvers<void>()
+  let launches = 0
+  const pool = workerPool("test", image, { backoffMs: 0 }, () => {
+    const id = ++launches
+    return {
+      ready: Promise.resolve(),
+      alive: true,
+      async retire() {},
+      invoke() {
+        if (id === 1) {
+          arrived.resolve()
+          return first.promise
+        }
+        return second.promise
+      },
+    }
+  })
+  const plan = fixture()
+  const g = pool.register(plan)
+  try {
+    const abort = new AbortController()
+    const old = g.invoke("ledger", { id: 1 }, abort.signal)
+    await arrived.promise
+    abort.abort()
+    await expect(old).rejects.toThrow()
+    const pending = g.invoke("ledger", { id: 2 }, signal)
+    first.resolve({ effect: "database.receipt", row: { id: 1 } })
+    await Bun.sleep(5)
+    expect(launches).toBe(2)
+    second.resolve({ effect: "database.receipt", row: { id: 2 } })
+    expect(await pending).toEqual({
+      effect: "database.receipt",
+      row: { id: 2 },
+    })
+  } finally {
+    await pool.shutdown()
+  }
+})

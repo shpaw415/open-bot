@@ -1,3 +1,4 @@
+import { queued } from "./audit"
 import {
   type Placement,
   type Prepared,
@@ -39,6 +40,7 @@ type Job = {
   body: unknown
   deadline: number
   authorize?: () => void
+  dequeued: () => void
   finish: (result?: Proposal) => void
 }
 
@@ -170,6 +172,7 @@ export function workerPool(
       clearTimeout(g.idle)
       turns.set(account, ++turn)
       jobs.splice(jobs.indexOf(job), 1)
+      job.dequeued()
       active.add(job)
       g.running.add(slot)
       void run(job)
@@ -204,6 +207,7 @@ export function workerPool(
         slot,
         body,
         finish,
+        dequeued: queued(),
         authorize,
         deadline: performance.now() + limits.deadlineMs,
       }
@@ -221,6 +225,7 @@ export function workerPool(
         } else {
           const index = jobs.indexOf(job)
           if (index === -1) return
+          job.dequeued()
           jobs.splice(index, 1)
         }
         clearTimeout(timer)

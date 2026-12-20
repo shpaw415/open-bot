@@ -1,153 +1,20 @@
 import { expect, spyOn, test } from "bun:test"
 import { createConnection } from "node:net"
-import { join } from "node:path"
-import type {
-  WorkerOverview,
-  WorkerStatus,
-} from "../../../../packages/plugin-kit/src/worker-pilot"
-import * as docker from "../docker"
 import { serializePlugins } from "../pack-plugin-state"
 import { sha256 } from "../passwords"
-import {
-  pluginDbRoot,
-  setPluginDbRootForTests,
-  stopPluginDatabases,
-} from "../plugin-db"
-import * as pages from "../plugin-pages"
-import { createServer } from "../server"
-import { fixture, input, required, setup, user } from "./fixtures.test-support"
+import { stopPluginDatabases } from "../plugin-db"
+import { fixture, input, required, user } from "./fixtures.test-support"
 import { workerHttp } from "./http"
-
-const origin = "https://pilot.example.test"
-const management = "/api/worker-pilot"
-const path = "/worker-hooks/v1/alice/order-intake/orders"
-const cookie = "ob_session=owner"
-const headers = { host: "pilot.example.test", "x-forwarded-proto": "https" }
-const ref = (s: WorkerStatus) => ({ plugin: s.plugin, revision: s.revision })
-
-function harness(enabled = true) {
-  const { db, service, close, dir } = setup()
-  const previous = pluginDbRoot()
-  setPluginDbRootForTests(join(dir, "plugin-db"))
-  const spies = [
-    spyOn(db, "touchDesktop"),
-    spyOn(docker, "startDesktop").mockRejectedValue(
-      Error("unexpected desktop"),
-    ),
-    spyOn(docker, "opencodeExec").mockRejectedValue(Error("unexpected exec")),
-    spyOn(pages, "wakeDesktopForPage").mockRejectedValue(
-      Error("unexpected page"),
-    ),
-  ]
-  db.createUser({
-    ...required(db.userById(user)),
-    id: "bob",
-    email: "bob@invalid",
-  })
-  for (const [actor, token] of [
-    [user, "owner"],
-    ["bob", "other"],
-  ]) {
-    db.createSession({
-      id: token,
-      userId: actor,
-      tokenHash: sha256(token),
-      expiresAt: Date.now() + 60000,
-    })
-  }
-  const hub = new Proxy({}, { get: () => () => {} })
-  const server = createServer(db, {} as never, "127.0.0.1", hub as never, {
-    port: 0,
-    workerPilot: enabled
-      ? { owner: user, origin, proxyIp: "127.0.0.1", service }
-      : undefined,
-  })
-  const base = `http://127.0.0.1:${server.port}`
-  async function request(route: string, init: RequestInit = {}) {
-    const res = await fetch(base + route, {
-      ...init,
-      headers: { ...headers, "x-original-uri": route, ...init.headers },
-      redirect: "manual",
-    })
-    expect(res.headers.get("cache-control")).toBe("no-store")
-    return res
-  }
-  const post = (action: unknown, extra: Record<string, string> = {}) =>
-    request(management, {
-      method: "POST",
-      headers: { cookie, origin, "content-type": "application/json", ...extra },
-      body: JSON.stringify({ confirmed: true, action }),
-    })
-  async function run(action: unknown) {
-    const res = await post(action)
-    const value = await res.json()
-    expect(res.status, JSON.stringify(action)).toBe(200)
-    return value
-  }
-  async function state(): Promise<WorkerOverview> {
-    const res = await request(management, { headers: { cookie } })
-    expect(res.status).toBe(200)
-    return res.json()
-  }
-  async function activate() {
-    for (const kind of ["intake", "ledger"]) fixture(db, kind).stage()
-    const info = await state()
-    expect(info.staged.length).toBe(2)
-    for (const candidate of info.staged) {
-      const operationId = crypto.randomUUID()
-      expect(
-        (await run({ op: "activate", candidate, operationId })).state,
-      ).toBe("running")
-      let status = "running"
-      for (let i = 0; i < 30 && status === "running"; i++) {
-        status = (await run({ op: "progress", operationId })).state
-        if (status === "running") await Bun.sleep(5)
-      }
-      expect(status).toBe("completed")
-    }
-    return intake()
-  }
-  const intake = async () =>
-    required((await state()).installed.find((s) => s.route))
-  const send = (
-    secret: string,
-    order: unknown = input,
-    route = path,
-    extra: Record<string, string> = {},
-  ) =>
-    request(route, {
-      method: "POST",
-      body: JSON.stringify(order),
-      headers: {
-        "content-type": "application/json",
-        "x-open-bot-worker-secret": secret,
-        "x-open-bot-event-id": "event-1",
-        ...extra,
-      },
-    })
-  async function cleanup() {
-    server.stop(true)
-    stopPluginDatabases()
-    setPluginDbRootForTests(previous)
-    const calls = spies.map((s) => s.mock.calls.length)
-    for (const spy of spies) spy.mockRestore()
-    await close()
-    expect(calls).toEqual([0, 0, 0, 0])
-  }
-  return {
-    request,
-    post,
-    run,
-    state,
-    intake,
-    activate,
-    send,
-    db,
-    cleanup,
-    service,
-    port: server.port,
-  }
-}
+import {
+  cookie,
+  harness,
+  headers,
+  management,
+  origin,
+  otherCookie,
+  path,
+  ref,
+} from "./listener.test-support"
 
 test("closed pilot terminates at the listener without waking or redirecting", async () => {
   const h = harness(false)
@@ -170,7 +37,7 @@ test("operator decisions require the exact owner, TLS proxy, session and CSRF pr
     }
     for (const extra of Array.of<Record<string, string>>(
       { cookie: "" },
-      { cookie: "ob_session=other" },
+      { cookie: otherCookie },
       { authorization: "Bearer desktop" },
       { "x-open-bot-page-token": "token" },
       { "x-open-bot-desktop-handle": "handle" },
@@ -471,6 +338,80 @@ test("unauthorized probes do not spend the authenticated delivery budget", async
     expect(limited.headers.get("retry-after")).toBe("60")
     expect((await h.send("f".repeat(64))).status).toBe(404)
     await h.run({ op: "clear", target: ref(await h.intake()) })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test("a closed listener refuses owner commands, queued mutations and authenticated orders", async () => {
+  const h = harness()
+  const release = Promise.withResolvers<void>()
+  try {
+    const first = await h.activate()
+    const { secret } = await h.run({ op: "rotate", target: ref(first) })
+    const current = await h.intake()
+    const target = ref(current)
+    const lock = serializePlugins(user, () => release.promise)
+    const rotation = h.service.rotate({ user, ...target }, null)
+    await h.service.shutdown()
+    release.resolve()
+    await lock
+    await expect(rotation).rejects.toThrow()
+    const row = required(h.db.installedPlugin(user, target.plugin))
+    expect(h.db.workers.deployment(row.id)?.endpointDigest).toBe(sha256(secret))
+    expect((await h.request(management, { headers: { cookie } })).status).toBe(
+      404,
+    )
+    expect((await h.post({ op: "clear", target })).status).toBe(404)
+    expect((await h.send(secret)).status).toBe(404)
+  } finally {
+    release.resolve()
+    await h.cleanup()
+  }
+})
+
+test("the audit bounds retention and excludes credentials, guest data and untrusted identity", async () => {
+  const h = harness()
+  try {
+    const first = await h.activate()
+    const { secret } = await h.run({ op: "rotate", target: ref(first) })
+    const current = await h.intake()
+    const target = ref(current)
+    await h.run({
+      op: "bind",
+      target,
+      provider: required(current.route?.providers[0]),
+    })
+    const grant = required((await h.intake()).route?.grant).id
+    const sentinel = "sensitive-guest-data"
+    const result = await h.send(secret, { id: sentinel, amount: 1 }, path, {
+      "x-open-bot-event-id": sentinel,
+    })
+    expect(result.status).toBe(503)
+    const records = h.audit.recent()
+    expect(records.find((e) => e.operation === "bind")?.grant).toBe(
+      sha256(grant),
+    )
+    const last = required(records.at(-1))
+    expect(last).toMatchObject({
+      trigger: "order",
+      status: 503,
+      grant: sha256(grant),
+      deployment: sha256(target.revision),
+      depth: 1,
+    })
+    for (const value of [grant, secret, cookie, sentinel, target.revision])
+      expect(JSON.stringify(records)).not.toContain(value)
+    last.status = 200
+    expect(h.audit.recent().at(-1)?.status).toBe(503)
+    for (let i = 0; i < 256; i++)
+      expect((await h.request(path)).status).toBe(404)
+    const recent = h.audit.recent()
+    expect(recent).toHaveLength(256)
+    expect(new Set(recent.map((e) => e.id)).size).toBe(256)
+    expect(
+      recent.every((e) => e.status === 404 && !e.grant && !e.deployment),
+    ).toBe(true)
   } finally {
     await h.cleanup()
   }

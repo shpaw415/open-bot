@@ -194,6 +194,7 @@ export async function stageWorker(
   operatorDigest: string,
   sample: unknown,
   probe: (member: Approval, sample: unknown) => Promise<void>,
+  stopped: AbortSignal,
 ) {
   const copy = structuredClone(snapshot)
   if (captured.get(snapshot) !== digest(JSON.stringify(copy)))
@@ -203,6 +204,7 @@ export async function stageWorker(
     manifest: { id },
   } = copy
   return personalMutation(db, user, id, async () => {
+    stopped.throwIfAborted()
     assertReviewed(db, copy)
     const row = db.installedPlugin(user, id)
     if (
@@ -217,6 +219,7 @@ export async function stageWorker(
     const m = built.placement.members[0]
     await typecheck(m.entry, m.source)
     await probe(m, sample)
+    stopped.throwIfAborted()
     return db.atomic(() => {
       assertReviewed(db, copy)
       if (db.installedPlugin(user, id)?.frameRevision !== row?.frameRevision)

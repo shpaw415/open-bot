@@ -42,6 +42,9 @@ const fullAnswers = {
   pluginRuntimes: "",
   signInSites: "",
   desktopMode: true,
+  workers: true,
+  durableObjects: true,
+  webSockets: true,
   cookieSecure: true,
 }
 
@@ -158,6 +161,9 @@ describe("setup config", () => {
     expect(fresh.publishHost).toBe("127.0.0.1")
     expect(fresh.publishPort).toBe(8787)
     expect(fresh.desktopMode).toBe(false)
+    expect(fresh.workers).toBe(false)
+    expect(fresh.durableObjects).toBe(false)
+    expect(fresh.webSockets).toBe(false)
     expect(fresh.cookieSecure).toBe(false)
     expect(validatePublish(fresh)).toHaveLength(0)
     expect(validateServices(fresh)).toHaveLength(0)
@@ -444,7 +450,7 @@ describe("setup config", () => {
     expect(bootstrapPasswordFromLog(twice)).toBe("9f2c1ab77e044d1e")
   })
 
-  test("the wizard asks for every env value compose consumes", () => {
+  test("setup writes every Compose setting or preserves its operator registry", () => {
     // The 2026-12-14 failure: OPEN_BOT_MARKETPLACE_URL was never asked, so a
     // deployment had no catalogue and no paid installs with nothing naming
     // the gap. This pins the contract: every `${VAR:-…}` slot compose reads
@@ -454,21 +460,23 @@ describe("setup config", () => {
     const slots = new Set<string>()
     for (const match of compose.matchAll(/\$\{([A-Z_]+):-/g))
       slots.add(match[1] ?? "")
-    const writtenByWizard = new Set([
-      "PUBLISH_HOST",
-      "PUBLISH_PORT",
-      "OPEN_BOT_PUBLIC_URL",
-      "OPEN_BOT_MARKETPLACE_URL",
-      "OPEN_BOT_MARKETPLACE_TOKEN",
-      "OPEN_BOT_GITHUB_TOKEN",
-      "OPEN_BOT_GITHUB_REPO",
-      "OPEN_BOT_PAGES_ORIGIN",
-      "OPEN_BOT_DESKTOP_MODE",
-      "OPEN_BOT_PLUGIN_RUNTIMES",
-      "OPEN_BOT_SIGN_IN_SITES",
-      "COOKIE_SECURE",
-    ])
-    for (const slot of slots) expect(writtenByWizard.has(slot)).toBe(true)
+    // The two operator-managed AI registries stay outside the wizard.
+    const registries = [
+      "OPEN_BOT_CONNECTOR_OAUTH",
+      "OPEN_BOT_LOCAL_CONNECTORS",
+    ].map((name) => `${name}=[]`)
+    const saved = parseDeployEnv(registries.join("\n"))
+    const env = renderDeployEnv(quickStartAnswers(), saved.others)
+    for (const entry of registries) expect(env.split("\n")).toContain(entry)
+    for (const slot of slots) expect(env).toMatch(new RegExp(`^${slot}=`, "m"))
+    for (const slot of [
+      "OPEN_BOT_WORKERS",
+      "OPEN_BOT_DURABLE_OBJECTS",
+      "OPEN_BOT_WEBSOCKETS",
+    ]) {
+      expect(env.split("\n")).toContain(`${slot}=0`)
+      expect(compose).toContain(`${slot}: \${${slot}:-0}`)
+    }
     // And the defaults the wizard suggests match the marketplace.
     expect(defaultMarketplaceUrl).toBe("https://market.open-bot.app")
     expect(defaultGithubRepo).toBe("shpaw415/open-bot")

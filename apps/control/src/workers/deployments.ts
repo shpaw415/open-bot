@@ -38,14 +38,22 @@ export function deploymentService(
   image: string,
   instance: string,
   processes: 1 | 4 = 4,
+  limits: { idleMs?: number } = {},
 ) {
   // The lifecycle owner holds the instance lease. All probes and serving
   // groups share this pool and one startup reconciliation before first use.
   // One account can admit sixteen orders, including a cold burst at one slot.
-  const pool = workerPool(instance, image, { processes, perSlot: 16 })
+  const pool = workerPool(instance, image, {
+    ...limits,
+    processes,
+    perSlot: 16,
+  })
   const changes = new Set<(user: string, plugin: string) => void>()
+  const lifetime = new AbortController()
+  const stopped = lifetime.signal
   let startup: Promise<void> | undefined
   function ready() {
+    stopped.throwIfAborted()
     startup ??= reapOrphans(instance).catch((error) => {
       startup = undefined
       throw error
@@ -92,6 +100,7 @@ export function deploymentService(
       plugin,
       () =>
         withPluginPageUpdate(user, plugin, async () => {
+          stopped.throwIfAborted()
           const result = db.atomic(commit)
           for (const cancel of changes) cancel(user, plugin)
           const ownerKey = key(user, plugin)
@@ -283,8 +292,15 @@ export function deploymentService(
     return connection
   }
 
+  async function shutdown() {
+    lifetime.abort()
+    // Finish orphan discovery before the instance lease can change hands.
+    await Promise.all([pool.shutdown(), startup])
+  }
+
   return {
     image,
+    stopped,
     onChange(cancel: (user: string, plugin: string) => void) {
       changes.add(cancel)
       return () => changes.delete(cancel)
@@ -354,10 +370,12 @@ export function deploymentService(
             await probe.revoke()
           }
         },
+        stopped,
       ),
     placementKey: (bindings: Binding[], group?: string) =>
       prepare(roster(bindings, group), image).key,
     install(operationId: string, decision: Decision, authorize?: () => void) {
+      stopped.throwIfAborted()
       const fixed = structuredClone(decision)
       return startInstall(
         db,
@@ -449,6 +467,19 @@ export function deploymentService(
         return removed
       })
     },
-    shutdown: () => pool.shutdown(),
+    shutdown,
+    // A normal restart retains approvals. A downgrade must explicitly close
+    // admission and invalidate persistent grants before old binaries start.
+    async rollback() {
+      lifetime.abort()
+      try {
+        db.workers.quarantine()
+      } finally {
+        await shutdown()
+        // A downgrade can be the first operation after an unclean restart.
+        // Keep the instance lease until its previously owned runners are gone.
+        await reapOrphans(instance)
+      }
+    },
   }
 }

@@ -3,6 +3,37 @@ import { join } from "node:path"
 
 const root = join(import.meta.dir, "..")
 
+// Provision the trusted adapter separately. Keep stdout usable as
+// TEST_WORKER_IMAGE and never select a mutable tag for dispatch.
+const args = process.argv.slice(2)
+if (args.length === 1 && args[0] === "--worker") {
+  const result = Bun.spawnSync(
+    [
+      "docker",
+      "build",
+      "--platform",
+      "linux/amd64",
+      "--network",
+      "none",
+      "--quiet",
+      join(root, "images/worker"),
+    ],
+    { stderr: "inherit" },
+  )
+  if (result.exitCode !== 0) process.exit(result.exitCode ?? 1)
+  const image = result.stdout.toString().trim()
+  if (!/^sha256:[0-9a-f]{64}$/.test(image)) {
+    console.error("Docker did not return one immutable Worker image ID")
+    process.exit(1)
+  }
+  console.log(image)
+  process.exit(0)
+}
+if (args.length) {
+  console.error("usage: bun scripts/build-images.ts [--worker]")
+  process.exit(2)
+}
+
 const steps: { label: string; command: string; args: string[] }[] = [
   {
     label: "Updating seed skills index",

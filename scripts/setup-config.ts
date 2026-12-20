@@ -58,6 +58,9 @@ export function quickStartAnswers(port = defaultPublishPort): DeployAnswers {
     pluginRuntimes: "",
     signInSites: "",
     desktopMode: false,
+    workers: false,
+    durableObjects: false,
+    webSockets: false,
     cookieSecure: false,
   }
 }
@@ -82,6 +85,9 @@ export function mergeQuickAnswers(
     pluginRuntimes: saved.pluginRuntimes ?? base.pluginRuntimes,
     signInSites: saved.signInSites ?? base.signInSites,
     desktopMode: saved.desktopMode ?? base.desktopMode,
+    workers: saved.workers ?? base.workers,
+    durableObjects: saved.durableObjects ?? base.durableObjects,
+    webSockets: saved.webSockets ?? base.webSockets,
     cookieSecure: saved.cookieSecure ?? publicUrl.startsWith("https://"),
   }
 }
@@ -148,6 +154,9 @@ export type ServiceAnswers = {
   pluginRuntimes: string
   signInSites: string
   desktopMode: boolean
+  workers: boolean
+  durableObjects: boolean
+  webSockets: boolean
   cookieSecure: boolean
 }
 
@@ -178,8 +187,19 @@ const ENV_KEYS: Record<keyof DeployAnswers, string> = {
   pluginRuntimes: "OPEN_BOT_PLUGIN_RUNTIMES",
   signInSites: "OPEN_BOT_SIGN_IN_SITES",
   desktopMode: "OPEN_BOT_DESKTOP_MODE",
+  workers: "OPEN_BOT_WORKERS",
+  durableObjects: "OPEN_BOT_DURABLE_OBJECTS",
+  webSockets: "OPEN_BOT_WEBSOCKETS",
   cookieSecure: "COOKIE_SECURE",
 }
+
+const switchKeys = [
+  "desktopMode",
+  "workers",
+  "durableObjects",
+  "webSockets",
+  "cookieSecure",
+] as const
 
 export type ParsedDeployEnv = {
   answers: Partial<DeployAnswers>
@@ -223,10 +243,10 @@ export function parseDeployEnv(source: string): ParsedDeployEnv {
   if (pluginRuntimes !== undefined) answers.pluginRuntimes = pluginRuntimes
   const signInSites = seen.get("OPEN_BOT_SIGN_IN_SITES")
   if (signInSites !== undefined) answers.signInSites = signInSites
-  const desktopMode = seen.get("OPEN_BOT_DESKTOP_MODE")
-  if (desktopMode !== undefined) answers.desktopMode = desktopMode === "1"
-  const cookieSecure = seen.get("COOKIE_SECURE")
-  if (cookieSecure !== undefined) answers.cookieSecure = cookieSecure === "1"
+  for (const key of switchKeys) {
+    const value = seen.get(ENV_KEYS[key])
+    if (value !== undefined) answers[key] = value === "1"
+  }
   const owned = new Set(Object.values(ENV_KEYS))
   const others: [string, string][] = []
   for (const [key, value] of seen)
@@ -246,8 +266,8 @@ export function renderDeployEnv(
     pagesOrigin: normalizeOriginUrl(answers.pagesOrigin),
   }
   const lines = ANSWER_ORDER.map((key) => `${ENV_KEYS[key]}=${normalized[key]}`)
-  lines.push(`OPEN_BOT_DESKTOP_MODE=${normalized.desktopMode ? "1" : "0"}`)
-  lines.push(`COOKIE_SECURE=${normalized.cookieSecure ? "1" : "0"}`)
+  for (const key of switchKeys)
+    lines.push(`${ENV_KEYS[key]}=${normalized[key] ? "1" : "0"}`)
   const owned = new Set(Object.values(ENV_KEYS))
   for (const [key, value] of others)
     if (!owned.has(key)) lines.push(`${key}=${value}`)
