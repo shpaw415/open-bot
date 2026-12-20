@@ -19,6 +19,7 @@ function fakeCurl(home: string, body: string) {
     join(bin, "curl"),
     `#!/bin/sh
 printf '%s\\n' "$@" > "$CURL_ARGS"
+for arg in "$@"; do if [ "$arg" = "@-" ]; then cat > "$CURL_ARGS.body"; fi; done
 cat "$REPLY"
 `,
   )
@@ -127,6 +128,67 @@ test("ob-tour joins multi-word search queries and validates draft/offer argument
     const missing = await run(home, ["offer", "openbot.missing"])
     expect(missing.code).toBe(1)
     expect(missing.stderr).toContain("unknown or unavailable tour: openbot.missing")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-tour validate --plugin DIR sends the plugin's id and app tabs; a bare validate sends none (#406)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-tour-plugin-"))
+  try {
+    fakeCurl(home, JSON.stringify({ id: "inventory" }))
+    const plugin = join(home, "stock")
+    mkdirSync(plugin)
+    writeFileSync(
+      join(plugin, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "stock-dashboard",
+        dashboard: {
+          tabs: [
+            { id: "stock", kind: "app" },
+            { id: "notes", kind: "page" },
+            { id: "history", kind: "app" },
+          ],
+        },
+      }),
+    )
+    const file = join(home, "tour.json")
+    writeFileSync(file, JSON.stringify({ id: "inventory", steps: [] }))
+    const payload = () => Bun.file(join(home, "curl.args.body")).json()
+
+    const plain = await run(home, ["validate", file])
+    expect(plain.code).toBe(0)
+    expect(await payload()).toEqual({
+      op: "validate",
+      tour: { id: "inventory", steps: [] },
+    })
+
+    const scoped = await run(home, ["validate", file, "--plugin", `${plugin}/`])
+    expect(scoped.code).toBe(0)
+    expect(await payload()).toEqual({
+      op: "validate",
+      tour: { id: "inventory", steps: [] },
+      plugin: { id: "stock-dashboard", tabs: ["stock", "history"] },
+    })
+
+    // Nothing reaches the control plane for a directory that is no plugin,
+    // an unreadable tour file, or arguments the command does not take.
+    await Bun.write(join(home, "curl.args"), "untouched")
+    const noManifest = await run(home, ["validate", file, "--plugin", home])
+    expect(noManifest.code).toBe(2)
+    expect(noManifest.stderr).toContain("no valid open-bot.plugin.json")
+    const badFile = join(home, "broken.json")
+    writeFileSync(badFile, "{not json")
+    expect(
+      (await run(home, ["validate", badFile, "--plugin", plugin])).code,
+    ).not.toBe(0)
+    for (const bad of [
+      ["validate", file, "--plugin"],
+      ["validate", file, "--plug", plugin],
+      ["create", file, "--plugin", plugin],
+    ])
+      expect((await run(home, bad)).code).toBe(2)
+    expect(await Bun.file(join(home, "curl.args")).text()).toBe("untouched")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

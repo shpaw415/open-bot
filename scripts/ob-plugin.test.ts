@@ -714,6 +714,31 @@ test("ob-plugin new states the size budget in its output and README", async () =
   }
 })
 
+test("doctor points a broken plugin tour at the manifest-aware validator", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-tour-"))
+  try {
+    flakyRawCurl(home, false)
+    const dir = doctorFixture(home)
+    writeFileSync(
+      join(dir, "open-bot.plugin.json"),
+      JSON.stringify({
+        ...JSON.parse(doctorManifest),
+        dashboard: {
+          tabs: [{ id: "stock", kind: "app" }],
+          tours: [{ id: "intro", source: "tour.json" }],
+        },
+      }),
+    )
+    const result = await run(home, ["doctor", dir], join(home, "bin"))
+    expect(result.code).toBe(1)
+    expect(result.stdout).toContain(
+      `ob-tour validate "${dir}/tour.json" --plugin "${dir}"`,
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin doctor fails when a declared files[] source is missing", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-doctor-"))
   try {
@@ -3181,6 +3206,16 @@ test("ob-plugin doctor privacy scan skips lockfiles, versioned specs, and test f
 })
 
 test("ob-plugin doctor privacy scan still flags real personal contacts", async () => {
+  const result = await privacyDoctor({
+    "contact.ts": 'export const support = "marie.tremblay@videotron.ca"\n',
+  })
+  expect(result.code).toBe(0)
+  expect(result.stdout).toContain("possible personal information")
+  expect(result.stdout).toContain("contact.ts")
+  expect(result.stdout).toContain("marie.tremblay@videotron.ca")
+})
+
+async function privacyDoctor(files: Record<string, string>) {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-privacy-"))
   try {
     flakyRawCurl(home, true)
@@ -3197,18 +3232,51 @@ test("ob-plugin doctor privacy scan still flags real personal contacts", async (
     chmodSync(join(bin, "git"), 0o755)
     const dir = doctorFixture(home)
     mkdirSync(join(dir, "src"), { recursive: true })
-    writeFileSync(
-      join(dir, "src/contact.ts"),
-      'export const support = "marie.tremblay@videotron.ca"\n',
-    )
-    const result = await run(home, ["doctor", dir], bin)
-    // Advisory: exit stays 0, but the warning must name the leaking file.
-    expect(result.stdout).toContain("possible personal information")
-    expect(result.stdout).toContain("contact.ts")
-    expect(result.stdout).toContain("marie.tremblay@videotron.ca")
+    for (const [name, text] of Object.entries(files))
+      writeFileSync(join(dir, "src", name), text)
+    return await run(home, ["doctor", dir], bin)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+}
+
+test("ob-plugin doctor privacy scan does not read colour triplets as SIN numbers (#397)", async () => {
+  const result = await privacyDoctor({
+    "theme.css": [
+      ":root {",
+      "  --surface: 235 242 252;",
+      "  --ink: 17 24 39;",
+      "  --edge:  203 213 225 ;",
+      "}",
+      ".card { background: rgb(235 242 252); border-color: rgba(100 116 139 / 0.4); }",
+      ".chip { color: hsl(210 40 98); fill: oklch(0.96 0.02 250); }",
+      ".mix { background: color-mix(in srgb, rgb(235 242 252) 40%, white); }",
+    ].join("\n"),
+    "theme.ts": [
+      "const surfaceRgb = '235 242 252'",
+      "const theme = { inkColor: '17 24 39', edgeRgb: \"203 213 225\" }",
+      "el.style.setProperty('--surface', '235 242 252')",
+    ].join("\n"),
+  })
+  expect(result.stdout).not.toContain("possible personal information")
+  expect(result.code).toBe(0)
+  expect(result.stdout).not.toContain("theme.css")
+  expect(result.stdout).not.toContain("theme.ts")
+})
+
+test("ob-plugin doctor privacy scan still flags a SIN beside colour syntax (#397)", async () => {
+  const result = await privacyDoctor({
+    "sin.ts": 'export const holder = "046 454 286"\n',
+    "mixed.css": ".a { background: rgb(235 242 252) } /* NAS 046 454 286 */\n",
+    "custom.css": "--customer-id: 046 454 286; --phone: 450 555 1234;",
+    "phone.css": "--surface: 235 242 252; /* call 450 555 1234 */\n",
+  })
+  expect(result.stdout).toContain("possible personal information")
+  expect(result.stdout).toContain("sin.ts")
+  expect(result.stdout).toContain("046 454 286")
+  expect(result.stdout).toContain("mixed.css")
+  expect(result.stdout).toContain("phone.css")
+  expect(result.stdout).toContain("custom.css")
 })
 
 test("ob-plugin comments renders millisecond createdAt as a sane UTC date", async () => {

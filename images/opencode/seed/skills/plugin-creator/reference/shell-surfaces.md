@@ -32,6 +32,7 @@ Requires at least one of `path`, `command`, or `menu`.
 
 - `dashboard.tours[]`: max 12 unique entries; `id` `^[a-z][a-z0-9-]{0,47}$`; manifest `title` must be a plain string (≤100 chars, not `{en, fr}`); `trigger` enum: `"install" | "update" | "first-open" | "feature" | "manual"`.
 - `tour.json`: 1–60 steps, total JSON ≤48,000 chars; optional `finish` restricted to `"/apps"` or `"/chat"`.
+- Required step fields: `id` (a lowercase slug `^[a-z][a-z0-9-]{0,47}$`, unique in the tour — the key is `id`; there is no `slug` field), `title`, `description` (text or `{en, fr}`) and `page`. A refusal names the step, its `id`, the field and the rule (`Invalid tour step 2 (id "intro"): page …`); a key that is not a step field is refused by name.
 - Optional step fields: `targets[]` (≤5), `highlight` (`circle|pulse|underline|cursor|spotlight|arrow`), `arrow`, `advance` (`next|click|input|ready|timer|event`), `ms` (`500–120000`), `callback` (only on `app:` steps), `optional`, `restrict`, `when` (`mobile|desktop|admin|team|personal`), `next`/`alternate`, `action`, `image`/`video` (`https://`), `code`, `sample`, `navigate` (`auto|manual`).
 - **Rejected in plugin tours:** `open`, `split`, and `thread`. Host-page targets are limited to `"page"`, `"chat.write"`, and `"plugin.settings"` on `/apps`, `/chat`, `/config/plugins`.
 - Frame API: `openbot.tours.offer(id)`, `openbot.tours.feature(id)` (automatic offer), `simulate(name, ({ step, sample, signal }) => cleanup)`, `register(name, ({ step, signal }) => ...)`.

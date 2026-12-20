@@ -1,5 +1,9 @@
 import type { Db, User } from "@open-bot/db"
 import {
+  PLUGIN_ID_PATTERN,
+  SLUG_PATTERN,
+} from "../../../packages/plugin-kit/src/manifest"
+import {
   type Catalog,
   keyOf,
   local,
@@ -54,6 +58,31 @@ export async function handleTours(
     team = config.mode === "team"
   const body = req.method === "GET" ? {} : await req.json().catch(() => null)
   if (!body || typeof body !== "object") return bad("Invalid request")
+  // An unpublished plugin need not be installed. Its manifest supplies the
+  // app tabs for this read-only check, never for creating a stored tour.
+  if (
+    req.method === "POST" &&
+    body.op === "validate" &&
+    body.plugin !== undefined
+  ) {
+    const { id, tabs } = body.plugin ?? {}
+    if (
+      typeof id !== "string" ||
+      !PLUGIN_ID_PATTERN.test(id) ||
+      !Array.isArray(tabs) ||
+      tabs.length > 8 ||
+      !tabs.every((tab) => typeof tab === "string" && SLUG_PATTERN.test(tab)) ||
+      new Set(tabs).size !== tabs.length
+    )
+      return bad(
+        "Expected plugin {id, tabs} with a plugin id and up to 8 unique app tab ids",
+      )
+    try {
+      return json({ id: parseTour(body.tour, "plugins", id, tabs).id })
+    } catch (e) {
+      return bad(String(e))
+    }
+  }
   const org = "tour:organization:catalog",
     custom = `tour_custom:${user.id}`
   const list = (key: string) => read<Tour[]>(db, key, [])
@@ -189,6 +218,18 @@ export async function handleTours(
       }
       return json({ id: tour.id })
     } catch (e) {
+      if (
+        body.op === "validate" &&
+        Array.isArray(body.tour?.steps) &&
+        body.tour.steps.some(
+          (s: { page?: unknown; callback?: unknown } | null) =>
+            (typeof s?.page === "string" && s.page.startsWith("app:")) ||
+            s?.callback !== undefined,
+        )
+      )
+        return bad(
+          `${e}. To check a plugin tour, run ob-tour validate FILE --plugin DIR`,
+        )
       return bad(String(e))
     }
   }
