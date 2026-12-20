@@ -73,6 +73,7 @@ import {
   composerNames,
   inspectPluginNames,
 } from "./plugin-names"
+import { verifyPluginEndpoint } from "./plugin-endpoint-verify"
 import {
   type PluginPageStartStatus,
   pluginPageOwnerToken,
@@ -3505,6 +3506,35 @@ export function handlePlugins(
         if (err instanceof HttpError) throw err
         return json({ error: "invalid json" }, 400)
       })
+  }
+
+  // `ob-plugin endpoint <id> --verify` (#416, #417, #403): the public
+  // endpoint checked from both sides in one answer — the dashboard build
+  // read through the public origin against this control plane's own, then
+  // the plugin's first exact public route asked in-process and through the
+  // origin. The public request may wake a sleeping desktop and boots the
+  // page server, like any hit; the answer carries statuses only, never the
+  // secret. Same principals as the page and webhook routes.
+  const endpointVerify = path.match(
+    /^\/api\/plugins\/installed\/([^/]+)\/endpoint\/verify$/,
+  )
+  if (endpointVerify && req.method === "GET") {
+    keepAlive()
+    const pluginId = decodeURIComponent(endpointVerify[1] ?? "")
+    const diagnostic = (body: unknown, status = 200) =>
+      Response.json(body, { status, headers: { "cache-control": "private, no-store" } })
+    const row = db.installedPlugin(user.id, pluginId)
+    // Not the generic "not found": an older control plane answers that to
+    // this path, and the CLI tells the two apart by it.
+    if (!row) return diagnostic({ error: `${pluginId} is not installed` }, 404)
+    if (!publicPagesEnabled(row.manifest as PluginManifest)) {
+      return diagnostic({ error: "this plugin has no webhook surface" }, 400)
+    }
+    return verifyPluginEndpoint({
+      db,
+      row,
+      publicOrigin: normalizePublicOrigin(instancePublicOrigin(db)) ?? "",
+    }).then(diagnostic)
   }
 
   const reviewPoll = path === "/api/plugins/review" && req.method === "GET"

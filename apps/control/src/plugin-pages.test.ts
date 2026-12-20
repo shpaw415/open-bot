@@ -2,7 +2,7 @@ import { describe, expect, mock, setSystemTime, test } from "bun:test"
 import vm from "node:vm"
 import type { InstalledPlugin, User } from "@open-bot/db"
 import * as dockerModule from "./docker"
-import { HttpError } from "./http-error"
+import { HttpError, httpErrorResponse } from "./http-error"
 import {
   basePluginPagePort,
   clearPluginPageState,
@@ -1759,6 +1759,7 @@ describe("plugin page WebSocket security and lifecycle", () => {
         server,
       )
       expect(blocked?.status).toBe(404)
+      expect(blocked?.headers.get("cache-control")).toBe("no-store")
       expect(captured).toBeNull()
 
       const res = await handlePluginWebhook(
@@ -1820,6 +1821,7 @@ describe("plugin page WebSocket security and lifecycle", () => {
         server,
       )
       expect(capped?.status).toBe(429)
+      expect(capped?.headers.get("cache-control")).toBe("no-store")
 
       // Silent public /hooks sockets are evicted after the 5-min idle window
       // and do not pin a lazy server alive forever.
@@ -1833,6 +1835,142 @@ describe("plugin page WebSocket security and lifecycle", () => {
       expect(closedPublic.length).toBe(MAX_PUBLIC_PLUGIN_PAGE_SOCKETS)
       expect(closedPublic.every((code) => code === 1001)).toBe(true)
       expect(activePluginPageSocketCount(userId, "stock-pro")).toBe(0)
+    } finally {
+      globalThis.fetch = originalFetch
+      clearPluginPageState()
+      clearWebhookState()
+    }
+  })
+
+  // A cold start on the public surface answers through httpErrorResponse,
+  // like every other error raised under /hooks: the answer describes this
+  // request against the instance as it is now, and a proxy in front of the
+  // instance must neither store it nor replay it (#403) — a retryable one
+  // keeps its hint.
+  test("a public /hooks hit during a cold start answers no-store and keeps retry-after", async () => {
+    clearPluginPageState()
+    clearWebhookState()
+    const userId = "1f0e3dad-9931-4d9a-b1a0-1a2b3c4d5e6f"
+    const row = {
+      id: `${userId}-cold-pro`,
+      userId,
+      pluginId: "cold-pro",
+      version: "1.0.0",
+      enabled: true,
+      manifest: {
+        dashboard: {
+          pages: { entry: "server.ts", public: true, startTimeoutSeconds: 1 },
+        },
+      },
+    } as unknown as InstalledPlugin
+    const db = {
+      installedPlugin: (uid: string, pluginId: string) =>
+        uid === userId && pluginId === "cold-pro" ? row : null,
+      userById: (id: string) =>
+        id === userId ? { id, disabled: false } : null,
+      desktop: () => ({ userId, status: "running" }),
+    } as never
+    const originalFetch = globalThis.fetch
+    const originalResponder = shResponder
+    // The server never answers /healthz, on the container network or on the
+    // desktop's loopback: the start spends its 1 s budget.
+    shResponder = (args) => {
+      const command = String(args.at(-1))
+      if (command.includes("curl ")) return { code: 7, stdout: "", stderr: "" }
+      return quietResponder(args)
+    }
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/healthz"))
+        throw new Error("connection refused")
+      return new Response("ok")
+    }) as unknown as typeof fetch
+    const hit = async () => {
+      const path = `/hooks/${userId}/cold-pro/api/ping`
+      try {
+        return await handlePluginWebhook(
+          new Request(`http://control.test${path}`),
+          new URL(`http://control.test${path}`),
+          db,
+          { upgrade: () => false } as never,
+        )
+      } catch (error) {
+        return httpErrorResponse(error)
+      }
+    }
+    try {
+      const failed = await hit()
+      expect(failed?.status).toBe(502)
+      expect(failed?.headers.get("cache-control")).toBe("no-store")
+      expect(await failed?.json()).toMatchObject({ code: "plugin_page" })
+      expect(failed?.headers.get("retry-after")).toBeNull()
+      // Right after, inside the backoff: the next hit is told to come back.
+      const backing = await hit()
+      expect(backing?.status).toBe(503)
+      expect(backing?.headers.get("cache-control")).toBe("no-store")
+      expect(Number(backing?.headers.get("retry-after"))).toBeGreaterThanOrEqual(1)
+      expect(await backing?.json()).toMatchObject({
+        code: "plugin_page_backoff",
+        retryable: true,
+      })
+    } finally {
+      globalThis.fetch = originalFetch
+      shResponder = originalResponder
+      clearPluginPageState()
+      clearWebhookState()
+    }
+  })
+
+  test("the 202 of an async public hit is no-store, and the POST still reaches the plugin", async () => {
+    clearPluginPageState()
+    clearWebhookState()
+    const userId = "1f0e3dad-9931-4d9a-b1a0-1a2b3c4d5e6f"
+    registerPageTokenForTests(userId, "async-pro", "tok-hook-async")
+    const originalFetch = globalThis.fetch
+    const asked: { url: string; method: string }[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      asked.push({ url: String(input), method: init?.method ?? "GET" })
+      return new Response("ok")
+    }) as unknown as typeof fetch
+    const row = {
+      id: `${userId}-async-pro`,
+      userId,
+      pluginId: "async-pro",
+      version: "1.0.0",
+      enabled: true,
+      manifest: {
+        dashboard: {
+          pages: { entry: "server.ts", public: true, publicRoutes: ["/ingest"] },
+        },
+      },
+    } as unknown as InstalledPlugin
+    const db = {
+      installedPlugin: (uid: string, pluginId: string) =>
+        uid === userId && pluginId === "async-pro" ? row : null,
+      userById: (id: string) =>
+        id === userId ? { id, disabled: false } : null,
+      desktop: () => ({ userId, status: "running" }),
+    } as never
+    const target = `http://control.test/hooks/${userId}/async-pro/ingest?ob_async=1`
+    try {
+      const res = await handlePluginWebhook(
+        new Request(target, {
+          method: "POST",
+          body: '{"event":"ping"}',
+          headers: { "content-type": "application/json" },
+        }),
+        new URL(target),
+        db,
+        { upgrade: () => false } as never,
+      )
+      expect(res?.status).toBe(202)
+      expect(res?.headers.get("cache-control")).toBe("no-store")
+      expect(await res?.json()).toEqual({ ok: true, accepted: true })
+      // Delivery goes on in the background; the POST reaches the plugin
+      // with the caller's method and without the async flag.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const delivered = asked.find((call) => call.url.includes("/ingest"))
+      expect(delivered).toMatchObject({ method: "POST" })
+      expect(delivered?.url).not.toContain("ob_async")
     } finally {
       globalThis.fetch = originalFetch
       clearPluginPageState()

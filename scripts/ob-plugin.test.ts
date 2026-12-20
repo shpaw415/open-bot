@@ -492,6 +492,93 @@ test("ob-plugin endpoint reports the url and raw secret", async () => {
   }
 })
 
+const verifyAnswer = {
+  pluginId: "hook-pro",
+  publicOrigin: "https://open.test",
+  build: { matches: true, local: "abc123", public: "abc123" },
+  route: "/api/info",
+  internal: { status: 200 },
+  public: { status: 200 },
+  ok: true,
+  notes: [] as string[],
+}
+
+test("ob-plugin endpoint --verify prints the human lines and one JSON line", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-endpoint-"))
+  try {
+    const bin = fakeCurl(home, JSON.stringify(verifyAnswer))
+    const result = await run(home, ["endpoint", "hook-pro", "--verify"], bin)
+    expect(result.code).toBe(0)
+    expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
+      "/api/plugins/installed/hook-pro/endpoint/verify",
+    )
+    const args = readFileSync(join(home, "curl.args"), "utf8").split("\n")
+    expect(args[args.indexOf("-m") + 1]).toBe("75")
+    expect(args).not.toContain("-d")
+    const lines = result.stdout.trim().split("\n")
+    expect(lines).toContain("origin: https://open.test")
+    expect(lines).toContain("build: match (abc123)")
+    expect(lines).toContain("route: /api/info")
+    expect(lines).toContain("status: internal 200, public 200")
+    expect(lines).toContain("verdict: ok")
+    expect(JSON.parse(lines[lines.length - 1] ?? "")).toEqual(verifyAnswer)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin endpoint --verify names a mismatched build and a differing status, and exits 1", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-endpoint-"))
+  try {
+    const answer = {
+      ...verifyAnswer,
+      build: { matches: false, local: "abc123", public: "zzz999" },
+      public: { status: 404 },
+      ok: false,
+      notes: ["the public origin answers 404 where this control plane answers 200"],
+    }
+    const bin = fakeCurl(home, JSON.stringify(answer))
+    const result = await run(home, ["endpoint", "hook-pro", "--verify"], bin)
+    expect(result.code).toBe(1)
+    expect(result.stdout).toContain(
+      "build: MISMATCH — public zzz999, this control plane abc123",
+    )
+    expect(result.stdout).toContain("status: internal 200, public 404")
+    expect(result.stdout).toContain("note: the public origin answers 404")
+    expect(result.stdout).toContain("verdict: FAILED")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin endpoint --verify on an older control plane asks for an update", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-endpoint-"))
+  try {
+    const bin = fakeCurl(home, '{"error":"not found"}')
+    const result = await run(home, ["endpoint", "hook-pro", "--verify"], bin)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(
+      "control plane older than this CLI — update it first",
+    )
+    expect(result.stdout).toBe("")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin endpoint --verify prints the route's own refusal", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-endpoint-"))
+  try {
+    const bin = fakeCurl(home, '{"error":"hook-pro is not installed"}')
+    const result = await run(home, ["endpoint", "hook-pro", "--verify"], bin)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("hook-pro is not installed")
+    expect(result.stderr).not.toContain("older than this CLI")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin endpoint sets, generates, and clears the secret", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-endpoint-"))
   try {

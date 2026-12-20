@@ -78,6 +78,7 @@ Usage:
   ob-plugin owner-token ID           owner proof for owner-only page routes: {port, base, ownerToken} — send as x-open-bot-owner-token on loopback calls
   ob-plugin owner-token ID --rotate  revoke the current owner token and mint a fresh one (restarts the page server)
   ob-plugin endpoint ID              public endpoint status: url, secured state, secret (raw)
+  ob-plugin endpoint ID --verify     check the public endpoint from both sides: the origin serves this dashboard build, and the first exact public route answers the same status through the internet and through the control plane (a hit through the origin may wake a sleeping desktop and boots the page server; secured routes are checked internally only)
   ob-plugin endpoint ID url          print the endpoint URL (shareable public origin when the instance sets one)
   ob-plugin endpoint ID secret       print the raw secret (empty stdout + exit 1 when unset)
   ob-plugin endpoint ID secret VALUE set the secret (callers then send X-Open-Bot-Webhook-Secret or ?secret=)
@@ -3000,6 +3001,28 @@ EOF
         out=$(request POST "$hook" '{"secret": ""}')
         fail_on_error "$out"
         echo "secret removed — $id endpoint is public"
+        ;;
+      --verify)
+        # Bounded above the route's own budgets (5 s build + 20 s per request).
+        out=$(request GET "/api/plugins/installed/$(urlencode "$id")/endpoint/verify" "" 75) || exit 1
+        # An older control plane has no such route and answers the generic
+        # "not found"; this route's own refusals say what is missing.
+        if [ "$(printf '%s' "$out" | jq -r 'if type == "object" then (.error // empty) else empty end' 2>/dev/null)" = "not found" ]; then
+          echo "ob-plugin: control plane older than this CLI — update it first" >&2
+          exit 1
+        fi
+        fail_on_error "$out"
+        printf '%s' "$out" | jq -r '
+          "origin: \(if .publicOrigin == "" then "(none configured)" else .publicOrigin end)",
+          (if .build.matches then "build: match (\(.build.local))"
+           elif .build.public != null then "build: MISMATCH — public \(.build.public), this control plane \(.build.local)"
+           else "build: not checked — \(.build.error // "unknown")" end),
+          "route: \(.route // "(none)")",
+          "status: internal \(.internal.status // "no answer"), public \(.public.status // "no answer")",
+          (.notes[] | "note: " + .),
+          "verdict: \(if .ok then "ok" else "FAILED" end)"'
+        printf '%s' "$out" | jq -c .
+        printf '%s' "$out" | jq -e '.ok == true' >/dev/null 2>&1 || exit 1
         ;;
       *)
         echo "unknown subcommand: $1" >&2
