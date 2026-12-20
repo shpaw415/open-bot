@@ -21,8 +21,8 @@ const FEATURED_BRANDS: Record<string, ProviderBrand> = {
       fr: "Utilisez votre abonnement ChatGPT",
     },
     quickSteps: {
-      en: "Takes about 30 seconds · Sign in directly with OpenAI",
-      fr: "Environ 30 secondes · Connexion directe avec OpenAI",
+      en: "Copy the code and approve it on the OpenAI sign-in page",
+      fr: "Copiez le code et validez-le sur la page de connexion OpenAI",
     },
   },
   "claude-code": {
@@ -210,7 +210,7 @@ export function rankAuthLinks(urls: string[]): string[] {
   }
   const score = (link: string, index: number) => {
     const parsed = new URL(link)
-    let pts = 0
+    let pts = parsed.searchParams.has("user_code") ? 6 : 0
     if (AUTH_URL_SIGNAL.test(parsed.pathname + parsed.search)) pts += 4
     if (AUTH_HOST_SIGNAL.test(parsed.hostname)) pts += 3
     if (DOCS_URL_SIGNAL.test(parsed.hostname + parsed.pathname)) pts -= 5
@@ -249,6 +249,27 @@ export function friendlyLinkLabel(
   return fr ? `Se connecter sur ${name}` : `Sign in on ${name}`
 }
 
+const DEVICE_METHOD = /\b(?:headless|device(?:[ -]?(?:code|flow|auth))?)\b/i
+const BROWSER_METHOD = /\b(?:browser|web|localhost|loopback)\b/i
+
+// Keep the original label (or terminal keystrokes) for the selected method.
+// API keys and unrelated account choices must remain reachable.
+export function remoteMethods<T extends { label?: string; type?: string }>(
+  methods: T[],
+): T[] {
+  const device = (m: T) =>
+    (!m.type || m.type === "oauth") && DEVICE_METHOD.test(m.label ?? "")
+  if (!methods.some(device)) return methods
+  return [
+    ...methods.filter(device),
+    ...methods.filter(
+      (m) =>
+        !device(m) &&
+        ((m.type && m.type !== "oauth") || !BROWSER_METHOD.test(m.label ?? "")),
+    ),
+  ]
+}
+
 export function friendlyMethodCopy(
   method: { type?: string; label?: string },
   providerName: string,
@@ -256,7 +277,7 @@ export function friendlyMethodCopy(
 ): { title: string; subtitle: string } {
   const raw = (method.label ?? "").trim()
   if (method.type === "oauth") {
-    if (/headless|device/i.test(raw)) {
+    if (DEVICE_METHOD.test(raw)) {
       return {
         title: fr
           ? `Connexion par code (${providerName})`
@@ -266,14 +287,14 @@ export function friendlyMethodCopy(
           : "Copy a short code and approve on the website",
       }
     }
-    if (/browser|web/i.test(raw)) {
+    if (BROWSER_METHOD.test(raw)) {
       return {
         title: fr
           ? `Se connecter avec ${providerName}`
           : `Sign in with ${providerName}`,
         subtitle: fr
-          ? "Ouvre une page sécurisée dans votre navigateur"
-          : "Opens a secure sign-in page in your browser",
+          ? "Ouvre la page de connexion sur le bureau open-bot"
+          : "Open the sign-in page on the open-bot desktop",
       }
     }
     return {

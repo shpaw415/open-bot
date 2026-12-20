@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import { friendlyLinkLabel, rankAuthLinks } from "./provider-brands"
@@ -11,6 +11,18 @@ const { loginPrompt, ProviderLogin } = await import("./ProviderLogin")
 const { accounts, Providers } = await import("./Providers")
 afterAll(async () => {
   if (own) await GlobalRegistrator.unregister()
+})
+// Providers also subscribes to live usage. Never connect to the real hub.
+const actualSocket = globalThis.WebSocket
+beforeEach(() => {
+  Object.assign(globalThis, {
+    WebSocket: class {
+      close() {}
+    },
+  })
+})
+afterEach(() => {
+  globalThis.WebSocket = actualSocket
 })
 const sub = {
   id: "codex",
@@ -38,6 +50,31 @@ test("subscription status overrides a keyless catalog entry", () => {
   data.cliProviders.items[0].installed = false
   expect(accounts(data)).toHaveLength(0)
 })
+test("device methods come first across providers without losing API keys or browser-only sign-in", () => {
+  const key = { type: "api", label: "Manually enter API key" }
+  const browser = { type: "oauth", label: "ChatGPT Pro/Plus (browser)" }
+  const headless = { type: "oauth", label: "ChatGPT Pro/Plus (headless)" }
+  const device = { type: "oauth", label: "Use a device code" }
+  const poe = { type: "oauth", label: "Login with Poe (browser)" }
+  const rows = accounts({
+    providers: { connected: [] },
+    auth: {
+      openai: [browser, headless, key],
+      example: [key, { type: "oauth", label: "Web login" }, device],
+      poe: [poe, key],
+    },
+  })
+  expect(rows.find((row) => row.id === "openai")?.methods).toEqual([
+    headless,
+    key,
+  ])
+  expect(rows.find((row) => row.id === "example")?.methods).toEqual([
+    device,
+    key,
+  ])
+  expect(rows.find((row) => row.id === "poe")?.methods).toEqual([poe, key])
+})
+
 test("distinguishes provider codes, pasted codes and keys from link values", () => {
   expect(loginPrompt("Enter this code on the page:\nABCD-1234").device).toBe(
     "ABCD-1234",
@@ -45,6 +82,8 @@ test("distinguishes provider codes, pasted codes and keys from link values", () 
   expect(
     loginPrompt("https://example.test/?code=ABCD-1234").device,
   ).toBeUndefined()
+  expect(loginPrompt("Device code: ABC123-DEF456").device).toBe("ABC123-DEF456")
+  expect(loginPrompt("Device code: ABC12345").device).toBe("ABC12345")
   expect(loginPrompt("Paste authorization code here:").code).toBe(true)
   expect(loginPrompt("Enter your API key").key).toBe(true)
 })
@@ -145,6 +184,8 @@ async function render(
   document.body.append(host)
   const root = createRoot(host)
   globalThis.fetch = (async (url, init) => {
+    if (String(url).startsWith("/api/subscription-usage"))
+      return Response.json({ items: [] })
     requests.push(`${init?.method ?? "GET"} ${url}`)
     if (String(url).endsWith("/models"))
       return Response.json({
@@ -268,6 +309,10 @@ test("loginPrompt parses clack boxes, menus, confirms, custom prompts and avoids
 })
 
 test("rankAuthLinks prioritizes real sign-in URLs over docs links and uses friendly labels", () => {
+  const complete = "https://accounts.x.ai/device?user_code=12345678"
+  expect(rankAuthLinks([complete, "https://accounts.x.ai/device"])[0]).toBe(
+    complete,
+  )
   const ranked = rankAuthLinks([
     "https://accounts.google.com/o/oauth2/v2/auth?client_id=1",
     "https://docs.example.com/help/login-guide",
@@ -353,6 +398,18 @@ test("ProviderLogin hides the console by default, converts menus to buttons, and
       "More instructions and manual sign-in",
     )
 
+    // A browser method hidden in the PTY menu still counts for arrow navigation.
+    await screen(
+      "◆  Login method\n│  ● Account (browser)\n│  ○ Account (headless)\n│  ○ API key\n└",
+    )
+    expect(host.textContent).not.toContain("Account (browser)")
+    const headless = host.querySelector<HTMLButtonElement>(
+      ".ob-login-choice-btn",
+    )
+    expect(headless?.textContent).toContain("headless")
+    await act(async () => headless?.click())
+    expect(sent.pop()).toBe("\x1b[B\r")
+
     // CLI menu renders as clickable choice buttons
     await screen(
       "◆  Select login method\n│  ● Google account\n│  ○ Service account\n└",
@@ -363,6 +420,51 @@ test("ProviderLogin hides the console by default, converts menus to buttons, and
     if (!secondChoice) throw new Error("Missing choice button")
     await act(async () => secondChoice.click())
     expect(sent).toEqual(["\x1b[B\r"])
+
+    const popup = spyOn(window, "open").mockReturnValue(null)
+    try {
+      const link =
+        "https://example.org/oauth?redirect_uri=http%3A%2F%2Flocalhost%3A1455&state=private"
+      const key = "f".repeat(64)
+      await act(async () => {
+        socket.onmessage({
+          data: JSON.stringify({
+            op: "urls",
+            urls: [link],
+            desktop: { [link]: key },
+          }),
+        })
+      })
+      expect(popup).not.toHaveBeenCalled()
+      expect(host.textContent).not.toContain("Paste the code")
+      const button = Array.from(host.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Sign in on the desktop"),
+      )
+      if (!button) throw new Error("No desktop login")
+      await act(async () => button.click())
+      const target = new URL(String(popup.mock.calls[0]?.[0]), location.href)
+      expect(target.pathname).toBe("/desktop/view/vnc.html")
+      expect(target.searchParams.get("path")).toEndWith(`/browser/${key}`)
+      expect(target.href).not.toContain("private")
+      expect(target.searchParams.get("view_only")).toBe("0")
+      const device = "https://auth.openai.com/codex/device"
+      await screen("Enter code ABCD-1234")
+      await act(async () => {
+        socket.onmessage({
+          data: JSON.stringify({ op: "urls", urls: [device] }),
+        })
+      })
+      const approve = Array.from(host.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Sign in with ChatGPT"),
+      )
+      if (!approve) throw new Error("No device link")
+      await act(async () => approve.click())
+      expect(popup.mock.calls[1]?.[0]).toBe(device)
+      expect(host.textContent).toContain("ABCD-1234")
+      await screen("Paste code here:")
+    } finally {
+      popup.mockRestore()
+    }
 
     // Emitting a Google sign-in URL renders a friendly button and paste-code step
     await act(async () => {

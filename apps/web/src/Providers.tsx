@@ -20,12 +20,13 @@ import {
   providerBrandName,
   providerKeyUrl,
   providerVisual,
+  remoteMethods,
 } from "./provider-brands"
 import TextField from "./TextField"
 import "./provider-form.css"
 import { hasProviderLogo, ProviderLogo } from "./provider-logos"
-import Stack from "./stack"
 import { SubscriptionUsageMeters } from "./SubscriptionUsage"
+import Stack from "./stack"
 import {
   formatRelativeAgo,
   planBadgeLabel,
@@ -83,7 +84,7 @@ export function accounts(data: Catalog) {
           ))
     )
       return []
-    const methods = sub ? [] : (data.auth?.[id] ?? [])
+    const methods = sub ? [] : remoteMethods(data.auth?.[id] ?? [])
     const signIn = !!sub || methods.some((m) => m.type === "oauth")
     return [
       {
@@ -430,14 +431,14 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
           </span>
         </div>
         {err ? (
-          <div className="ob-sub-error-note" role="status">
+          <output className="ob-sub-error-note">
             <span>
               {t(
                 "Could not refresh limits — showing last cached snapshot.",
                 "Actualisation impossible — affichage des dernières données en cache.",
               )}
             </span>
-          </div>
+          </output>
         ) : null}
         <SubscriptionUsageMeters
           item={usage}
@@ -720,8 +721,8 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                         : targetVisual.quickSteps.en
                       : target.signIn
                         ? t(
-                            "Sign in directly with your account — open-bot never sees your password.",
-                            "Connectez-vous directement avec votre compte — open-bot ne voit jamais votre mot de passe.",
+                            "Follow the steps to sign in with your provider.",
+                            "Suivez les étapes pour vous connecter à votre compte.",
                           )
                         : t(
                             "Paste a personal API key from your account settings.",
