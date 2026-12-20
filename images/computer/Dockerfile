@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY images/computer/entrypoint.sh /entrypoint.sh
 COPY images/computer/vnc-loop.sh /opt/open-bot/vnc-loop.sh
+COPY images/computer/keypad.remap /opt/open-bot/keypad.remap
 COPY images/computer/vnc-token.sh /opt/open-bot/vnc-token.sh
 COPY images/computer/vnc-up.sh /opt/open-bot/vnc-up.sh
 COPY images/computer/vnc-down.sh /opt/open-bot/vnc-down.sh

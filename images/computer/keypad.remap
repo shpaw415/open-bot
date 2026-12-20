@@ -1,0 +1,25 @@
+# noVNC already resolved the user's Num Lock state. Avoid a second
+# interpretation by X11, whose Num Lock state is independent.
+KP_0 0
+KP_1 1
+KP_2 2
+KP_3 3
+KP_4 4
+KP_5 5
+KP_6 6
+KP_7 7
+KP_8 8
+KP_9 9
+KP_Decimal period
+KP_Separator comma
+KP_Insert Insert
+KP_End End
+KP_Down Down
+KP_Next Next
+KP_Left Left
+KP_Begin Begin
+KP_Right Right
+KP_Home Home
+KP_Up Up
+KP_Prior Prior
+KP_Delete Delete
