@@ -386,3 +386,43 @@ describe("plugin database client (a frame's mirror and its sync)", () => {
     )
   })
 })
+
+test("Desktop DB checks each window's lease without disposing a surviving sibling", async () => {
+  const server = control()
+  const seen: string[] = []
+  const client = new PluginDbClient("notes-pro", "user-a", {
+    worker: () => frameWorker(),
+    fetch: (path, init) => {
+      const handle = new Headers(init?.headers).get("x-open-bot-desktop-handle")
+      seen.push(`${handle}:${path.split("/").at(-1)?.split("?")[0]}`)
+      if (handle !== "live") return Promise.resolve(Response.json(
+        { code: "desktop_revoked" }, { status: 403 },
+      ))
+      return server.fetcher(path, init)
+    },
+  })
+  try {
+    await client.ready("live")
+    await Promise.all([
+      client.sync("live"),
+      expect(client.sync("stale")).rejects.toMatchObject({ code: "desktop_revoked" }),
+    ])
+    const read = (handle: string) => client.query("SELECT id FROM notes", [], 5, handle)
+    await expect(read("stale")).rejects.toMatchObject({ code: "desktop_revoked" })
+    const write = (handle: string) => client.write(
+      [{ sql: "INSERT INTO notes(id) VALUES ('a')" }], undefined, handle,
+    )
+    await expect(write("stale")).rejects.toMatchObject({ code: "desktop_revoked" })
+    expect(client.closed).toBe(false)
+    await write("live")
+    expect(await read("live")).toEqual([{ id: "a" }])
+    expect(seen).toEqual([
+      "live:state", "live:pull", "live:pull", "stale:pull", "stale:state",
+      "stale:push", "live:push", "live:pull", "live:state",
+    ])
+    server.offline = true
+    await expect(read("live")).rejects.toMatchObject({ status: 502 })
+  } finally {
+    client.dispose()
+  }
+})

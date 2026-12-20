@@ -309,3 +309,59 @@ test("vault approval is bound to the original session, document and target revis
   expect(stale.status).toBe(403)
   expect(await stale.json()).toMatchObject({ code: "unavailable" })
 })
+
+test("Desktop dashboard calls refuse foreign cookies, sibling plugins and old revisions before renewal", async () => {
+  const otherId = crypto.randomUUID()
+  db.createUser({
+    id: otherId,
+    email: "other-frame@example.com",
+    passwordHash: "_",
+    role: "user",
+    createdAt: Date.now(),
+    mustChangePassword: false,
+    disabled: false,
+    marketplaceApiKey: null,
+  })
+  db.createSession({
+    id: "other",
+    userId: otherId,
+    tokenHash: sha256("other"),
+    expiresAt: Date.now() + 3600_000,
+  })
+
+  const { handle } = await mint()
+  const headers = { "x-open-bot-desktop-handle": handle, "x-open-bot-plugin-id": pluginId }
+  const get = (path: string, extra: Record<string, string>) =>
+    fetch(base + path, { headers: { cookie, ...extra } })
+  const list = "/api/pack-db"
+  const state = (plugin: string) => `/api/plugins/db/${plugin}/state`
+  const files = "/api/workspace/files/exists"
+  // Ordinary validation follows the lease check. The fixture has no DB.
+  expect((await get(list, headers)).status).toBe(200)
+  expect((await get(state(pluginId), headers)).status).toBe(404)
+  expect((await post(files, {}, headers)).status).toBe(400)
+  expect((await get(list, { "x-open-bot-desktop-handle": handle })).status).toBe(403)
+  expect((await get(list, { ...headers, "x-open-bot-plugin-id": childId })).status).toBe(403)
+  expect((await get(state(childId), headers)).status).toBe(403)
+  const denied = async (extra: Record<string, string>) => {
+    for (const response of await Promise.all([
+      get(list, extra),
+      post(list + "/example/notes/query", {}, extra),
+      post(list + "/example/notes/exec", {}, extra),
+      get(state(pluginId), extra),
+      get(`/api/plugins/db/${pluginId}/pull`, extra),
+      post(`/api/plugins/db/${pluginId}/push`, {}, extra),
+      get(`/api/plugin-thread-images?plugin=${pluginId}`, extra),
+      post(files, {}, extra),
+    ])) {
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ code: "desktop_revoked" })
+    }
+  }
+  await denied({ ...headers, cookie: "ob_session=other" })
+  await denied({ ...headers, cookie: "ob_session=second" })
+  expect((await get(list, headers)).status).toBe(200)
+  install()
+  await denied(headers)
+  expect((await get(list, {})).status).toBe(200)
+})

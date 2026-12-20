@@ -57,7 +57,7 @@ import {
   isDelegationsPath,
 } from "./delegations"
 import { handleDeskFrame } from "./desk-frames"
-import { desktopModeEnabled } from "./desktop-lease"
+import { desktopModeEnabled, desktopRequestCheck } from "./desktop-lease"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
@@ -655,6 +655,10 @@ function readCookie(req: Request) {
     .map((item) => item.trim())
     .find((item) => item.startsWith("ob_session="))
   return part?.slice("ob_session=".length) ?? ""
+}
+
+function desktopSessionHash(req: Request) {
+  return req.headers.has("x-open-bot-desktop-handle") ? sha256(readCookie(req)) : undefined
 }
 
 function userFrom(req: Request, db: Db) {
@@ -3039,25 +3043,27 @@ async function api(
   }
   // The dashboard's routes for a plugin database (a frame's mirror pulls
   // and pushes here), before the rest of the plugin routes.
-  if (url.pathname === "/api/plugin-thread-images" && req.method === "GET")
+  if (url.pathname === "/api/plugin-thread-images" && req.method === "GET") {
+    desktopRequestCheck(req, user.id, desktopSessionHash(req), url.searchParams.get("plugin"))
     return pluginThreadImages(db, user.id, url.searchParams)
+  }
   if (url.pathname === "/api/plugins/interactions")
     return handlePluginInteractions(req, db, hub, "cookie", user.id)
   if (isPackDbPath(url.pathname)) {
     if (url.pathname.endsWith("/events")) holdOpen?.()
-    const handled = await handlePackDb(req, url, db, user, hub, false)
+    const handled = await handlePackDb(req, url, db, user, hub, false, desktopSessionHash(req))
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
   if (isPluginDbPath(url.pathname)) {
-    const handled = await handlePluginDb(req, url, db, user, hub)
+    const handled = await handlePluginDb(req, url, db, user, hub, undefined, desktopSessionHash(req))
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
   if (isPluginPath) {
     const handled = handlePlugins(
       req, url, db, user, hub, holdOpen, false, undefined,
-      req.headers.has("x-open-bot-desktop-handle") ? sha256(readCookie(req)) : undefined,
+      desktopSessionHash(req),
     )
     if (handled) return handled
     return json({ error: "not found" }, 404)
@@ -5883,6 +5889,9 @@ async function api(
     return file
   }
   if (url.pathname === "/api/workspace/files/exists" && req.method === "POST") {
+    const check = desktopRequestCheck(
+      req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
+    )
     const body = (await readJson(req)) as { paths?: unknown }
     if (!Array.isArray(body.paths) || body.paths.length === 0) {
       return json({ error: "paths required", code: "invalid_request" }, 400)
@@ -5904,14 +5913,17 @@ async function api(
         404,
       )
     }
+    check?.()
     await ensure(user, db)
-    const check = await verifyDesktopFilesExist(body.paths, (args) =>
+    check?.()
+    const files = await verifyDesktopFilesExist(body.paths, (args) =>
       opencodeExec(user.id, args, 10_000),
     )
-    if (!check.ok) {
+    check?.()
+    if (!files.ok) {
       return json(
-        { ok: false, exists: false, error: check.error, code: check.code },
-        check.code === "file_not_found" ? 404 : 503,
+        { ok: false, exists: false, error: files.error, code: files.code },
+        files.code === "file_not_found" ? 404 : 503,
       )
     }
     return json({ ok: true, exists: true })

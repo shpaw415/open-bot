@@ -23,6 +23,7 @@ import {
 } from "./db-events"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
+import { desktopRequestCheck } from "./desktop-lease"
 import { HttpError, RetryableError } from "./http-error"
 import { packBinding } from "./pack-state"
 import { pageServerByToken } from "./plugin-pages"
@@ -555,13 +556,22 @@ export async function handlePluginDb(
   user: { id: string },
   hub: Pick<EventHub, "emit">,
   resolve = packBinding,
+  sessionHash?: string,
 ): Promise<Response | null> {
   const match = url.pathname.match(SESSION_ROUTE)
   if (!match?.[1]) return null
   const pluginId = match[1]
   const action = match[2]
+  const checkDesktop = desktopRequestCheck(req, user.id, sessionHash, pluginId)
   const access = resolveAccess(db, user.id, pluginId, resolve)
   if (!access) return notFound()
+  if (checkDesktop) {
+    const checkAccess = access.check
+    access.check = () => {
+      checkDesktop()
+      checkAccess()
+    }
+  }
   const { binding, shared } = access
   const expected = req.headers.get("x-open-bot-db-binding")
   if (

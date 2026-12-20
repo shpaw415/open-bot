@@ -182,6 +182,7 @@ function addMimeAliases(
 export async function verifyFilepathRefs(
   refs: readonly string[],
   signal?: AbortSignal,
+  desktop?: { handle: string; pluginId: string },
 ): Promise<
   | { ok: true }
   | { ok: false; code: "file_not_found" | "unavailable"; message: string }
@@ -192,6 +193,10 @@ export async function verifyFilepathRefs(
       {
         method: "POST",
         signal,
+        headers: desktop ? {
+          "x-open-bot-desktop-handle": desktop.handle,
+          "x-open-bot-plugin-id": desktop.pluginId,
+        } : undefined,
         body: JSON.stringify({ paths: refs }),
       },
     )
@@ -1002,6 +1007,7 @@ export function usePluginAppBridge(
       }
 
       if (parent && !parent.active()) return deny("unavailable", "Window inactive")
+      const desktopBinding = handle ? { handle, pluginId: liveTab.pluginId } : undefined
       if (data.type === "apps-verify-files") {
         const checkedParams =
           data.params !== undefined && data.params !== null
@@ -1017,7 +1023,7 @@ export function usePluginAppBridge(
         if (!checkedRefs.refs.length) {
           return postReply(source, id, { ok: true, value: true })
         }
-        void verifyFilepathRefs(checkedRefs.refs, controller.signal).then((res) => {
+        void verifyFilepathRefs(checkedRefs.refs, controller.signal, desktopBinding).then((res) => {
           if (!valid()) return
           if (parent && !parent.active()) return deny("unavailable")
           if (!res.ok) return deny(res.code, res.message)
@@ -1071,7 +1077,7 @@ export function usePluginAppBridge(
           run()
           return
         }
-        void verifyFilepathRefs(fileRefs.refs, controller.signal).then((res) => {
+        void verifyFilepathRefs(fileRefs.refs, controller.signal, desktopBinding).then((res) => {
           if (!valid()) return
           if (parent && !parent.active()) return deny("unavailable")
           if (!res.ok) return deny(res.code, res.message)

@@ -1657,8 +1657,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const hasVaultRequest = !passive && vaultCreateSlugs.length > 0
   const uiControlLevel =
     !desk && !passive && frameVisible && frameExpanded ? uiPerm.level : false
-  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel })
-  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel }
+  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer })
+  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer }
   const followedThread = launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
@@ -1802,6 +1802,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   // word (and a periodic pull) keep the browser's copy current.
   const dbRef = useRef<PluginDbClient | null>(null)
   const hasDatabase = Boolean(tab.hasDatabase) && identity !== "" && (!desk || (!!grant && !blocked))
+  const dbHandle = grant?.handle
   const polling = !desk || shown
   const pollingRef = useRef(polling)
   pollingRef.current = polling
@@ -1820,7 +1821,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     const refresh = async () => {
       const current = ++version
       try {
-        const res = await fetch(`/api/plugin-thread-images?${imageScope}`)
+        const { peer } = bridgeHost.current
+        const handle = peer?.handle()
+        if (peer && !handle) return
+        const res = await fetch(`/api/plugin-thread-images?${imageScope}`, {
+          headers: handle ? { "x-open-bot-desktop-handle": handle } : {},
+        })
         if (!res.ok) return
         const snapshot = await res.text()
         if (current !== version || imageScope !== imageScopeRef.current) return
@@ -1831,12 +1837,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     void refresh()
     const stop = subscribe(event => { if (event.type === "media.changed") void refresh() })
     return () => { version++; stop() }
-  }, [imageScope, subscribe, reconnects, postToFrame, polling])
+  }, [imageScope, subscribe, reconnects, postToFrame, polling, dbHandle])
   useEffect(() => {
     if (!hasDatabase) return
     const client = acquirePluginDb({ pluginId: tab.pluginId, identity })
     dbRef.current = client
-    void client.ready().catch(() => {})
+    void client.ready(dbHandle).catch(() => {})
     const offChange = client.onChange((seq, detail) =>
       postToFrame({
         source: "open-bot-shell",
@@ -1848,7 +1854,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     )
     const timer = setInterval(() => {
       if (pollingRef.current && document.visibilityState === "visible")
-        void client.sync().catch(() => {})
+        void client.sync(dbHandle).catch(() => {})
     }, PLUGIN_DB_POLL_MS)
     return () => {
       clearInterval(timer)
@@ -1856,12 +1862,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       dbRef.current = null
       releasePluginDb(client)
     }
-  }, [hasDatabase, tab.pluginId, identity, postToFrame])
+  }, [hasDatabase, tab.pluginId, identity, postToFrame, dbHandle])
   useEffect(() => {
     if (!polling || (!hasDatabase && !hasPackDbWatch)) return
     return subscribe((event) => {
       if (["plugins.changed", "packs.changed", "team.changed"].includes(event.type ?? "")) {
-        void dbRef.current?.sync().catch(() => {})
+        void dbRef.current?.sync(dbHandle).catch(() => {})
         return
       }
       if (event.type === "pack-db.changed" && hasPackDbWatch) {
@@ -1894,20 +1900,22 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (event.type !== "plugin-db.changed" || !hasDatabase) return
       const changed = event.properties as { pluginId?: string } | undefined
       if (changed?.pluginId === tab.pluginId)
-        void dbRef.current?.sync().catch(() => {})
+        void dbRef.current?.sync(dbHandle).catch(() => {})
     })
-  }, [subscribe, hasDatabase, hasPackDbWatch, tab.pluginId, postToFrame, polling])
+  }, [subscribe, hasDatabase, hasPackDbWatch, tab.pluginId, postToFrame, polling, dbHandle])
   // A stream that came back may have missed a change while it was down.
   useEffect(() => {
-    if (polling && (reconnects > 0 || desktopRef.current)) void dbRef.current?.sync().catch(() => {})
-  }, [reconnects, polling])
+    if (polling && (reconnects > 0 || desktopRef.current)) void dbRef.current?.sync(dbHandle).catch(() => {})
+  }, [reconnects, polling, dbHandle])
 
   const answerBridge = (data: FrameInbound, event: MessageEvent) => {
     // These reach the dashboard's own APIs (the database, the split): only
     // this tab's own frame may ask — not another frame on the page posing
     // with the same source tag.
     if (!event.source || event.source !== frameRef.current?.contentWindow) return
-    const { tab, identity, host } = bridgeHost.current
+    const { tab, identity, host, peer } = bridgeHost.current
+    const handle = peer?.handle()
+    if (host?.desktop && !handle) return
     const thread = launchRef.current?.threadId || null
     const id = typeof data.id === "string" && data.id.length <= 128 ? data.id : ""
     const recipient = event.source as Window
@@ -1938,6 +1946,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (data.type === "pack-db-list" || data.type === "pack-db-query" || data.type === "pack-db-write") {
       const headers: Record<string, string> = {
         "x-open-bot-plugin-id": tab.pluginId,
+        ...(handle && { "x-open-bot-desktop-handle": handle }),
       }
       const runPackDb = async () => {
         if (data.type === "pack-db-list") {
@@ -1948,7 +1957,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         }
         const packId = typeof data.packId === "string" ? data.packId : ""
         const dbId = typeof data.dbId === "string" ? data.dbId : ""
-        if (!packId || !dbId) {
+        if (!packId || !dbId || [packId, dbId].some(id => id === "." || id === "..")) {
           throw new PluginDbError("plugin_db_request", "packId and dbId are required")
         }
         const base = `/api/pack-db/${encodeURIComponent(packId)}/${encodeURIComponent(dbId)}`
@@ -2027,7 +2036,9 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (!scope || (read && typeof data.item !== "string")) return refuse(denied)
       const query = new URLSearchParams(scope)
       if (read) query.set("item", String(data.item))
-      void fetch(`/api/plugin-thread-images?${query}`).then(async res => {
+      void fetch(`/api/plugin-thread-images?${query}`, {
+        headers: handle ? { "x-open-bot-desktop-handle": handle } : {},
+      }).then(async res => {
         if (!res.ok) throw denied
         const value = read ? await res.blob() : await res.json()
         if (scope !== imageScopeRef.current || event.source !== frameRef.current?.contentWindow) throw denied
@@ -2115,6 +2126,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             String(data.sql ?? ""),
             params,
             Number.isFinite(limit) && limit > 0 ? limit : undefined,
+            handle,
           )
         : data.type === "db-write"
           ? client.write(
@@ -2122,9 +2134,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
               typeof data.writeSource === "string"
                 ? { source: data.writeSource }
                 : undefined,
+              handle,
             )
           : data.type === "db-sync"
-            ? client.sync()
+            ? client.sync(handle)
             : null
     if (!run) return
     void run.then(reply, refuse)

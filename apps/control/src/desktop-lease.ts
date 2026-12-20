@@ -1,4 +1,5 @@
 import type { Db } from "@open-bot/db"
+import { HttpError } from "./http-error"
 import { randomToken } from "./passwords"
 
 export const desktopModeEnabled = () =>
@@ -48,6 +49,25 @@ export function leaseFor(handle: string, owner: DesktopOwner) {
   }
   if (lease?.valid()) return { lease }
   return { expired: retired.get(handle)?.expired === true }
+}
+
+// A dashboard bridge call must retain its initiating window, even if another
+// tab replaced the ambient cookie. Repeat the check when queued work runs.
+export function desktopRequestCheck(
+  req: Request,
+  userId: string,
+  sessionHash: string | undefined,
+  pluginId: string | null,
+) {
+  const handle = req.headers.get("x-open-bot-desktop-handle")
+  if (handle === null) return
+  const check = () => {
+    const lease = sessionHash && leaseFor(handle, { userId, sessionHash }).lease
+    if (!lease || !pluginId || lease.binding.pluginId !== pluginId)
+      throw new HttpError(403, "Desktop window no longer authorized", "desktop_revoked")
+  }
+  check()
+  return check
 }
 
 // Only the authenticated shell receives the root handle. Child document
