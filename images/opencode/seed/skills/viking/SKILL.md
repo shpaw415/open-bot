@@ -1,6 +1,6 @@
 ---
 name: viking
-description: Manage shared company OpenViking projects with ob-viking and diagnose OpenViking memory/search failures via /api/viking/health. Use in Team mode for company/project memory or when memory search fails.
+description: Import local files or repositories into OpenViking, manage shared company projects with ob-viking, and diagnose memory/search failures via /api/viking/health. Use to add a file, directory or repo to memory, in Team mode for company/project memory, or when memory search fails.
 ---
 
 # Shared company OpenViking
@@ -37,6 +37,18 @@ Rules:
 - Save personal preferences and private notes in personal memory (`openviking_remember` without `project`), never in company or project resources.
 - Save shared project architecture, decisions, and runbooks in `viking://resources/projects/<slug>/` or pass `project="<slug>"` to `openviking_remember` (requires `editor` or `admin` role). Never silently publish tentative or personal remarks into team-visible spaces unless clearly intended for the team. If the user asks to save to a project where their role is `viewer` (read-only), explain plainly that they have read-only access to that shared project and offer to save the note in their private memory instead.
 - Never store secrets or credentials in shared company or project spaces.
+
+## Importing files, directories and repositories
+
+The OpenViking MCP has no native upload tool, so a local file goes through `openviking_add_resource` in three steps:
+
+1. Call `openviking_add_resource(path="/abs/file.pdf")` with the local `path` alone (optionally `to=` a `viking://` target, e.g. under `viking://resources/projects/<slug>/`). It answers an upload URL, it does not ingest anything yet.
+2. POST the bytes there: `curl -sS -F file=@/abs/file.pdf "<upload URL>"`. The file is ingested automatically; there is no second call. The URL expires after 10 minutes. Limit: 140 MiB per upload (larger answers `413`), so split or compress bigger files.
+3. Read it back with `openviking_read` (or `openviking_find`) to confirm.
+
+A directory or repository cannot be uploaded as is. Archive it first and import the archive (`tar czf /tmp/docs.tgz -C /path/to dir`), or add its files one by one. For a Git repository, clone it locally (`git clone --depth 1 <url> /tmp/repo`), archive it, and import the archive.
+
+Never pass `add_type` (`git`, `local`, `url`) to `openviking_add_resource`: it is only for Connector sources and fails with "requires the Connector integration" when that integration is disabled. A plain http(s) URL as `path` needs no `add_type`.
 
 ## Diagnosing search or memory errors
 

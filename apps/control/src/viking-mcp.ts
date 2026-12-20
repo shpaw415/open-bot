@@ -1,4 +1,5 @@
 import type { Db } from "@open-bot/db"
+import { LARGE_ROUTE_BODY_MAX } from "./body-limit"
 import { randomToken } from "./passwords"
 import {
   authenticateGateway,
@@ -28,6 +29,9 @@ import {
 } from "./viking-projects"
 
 const PROTOCOL_VERSION = "2025-06-18"
+// What the temp_upload route accepts (body-limit.ts), as the agent reads it.
+export const UPLOAD_LIMIT_LABEL = `${LARGE_ROUTE_BODY_MAX / (1024 * 1024)} MiB`
+
 const REMOTE_SOURCE_RE = /^(?:https?:\/\/|git@|ssh:\/\/|git:\/\/)/i
 const TEMP_FILE_ID_RE = /^[a-f0-9-]{8,64}$/i
 
@@ -250,7 +254,12 @@ const MCP_TOOLS = [
   {
     name: "add_resource",
     description:
-      "Add a remote URL or local file resource to personal, company, or project space.",
+      "Add a remote URL or local file resource to personal, company, or project space. " +
+      'A remote http(s) URL is fetched server-side. A local file `path` (without `add_type`) answers an upload URL: POST the file bytes there (multipart, field "file") and the file is ingested automatically, with no second call; the upload limit is ' +
+      UPLOAD_LIMIT_LABEL +
+      ". " +
+      "A directory cannot be uploaded: archive it first (tar czf) and upload the archive, or add the files one by one. " +
+      "`add_type` (git, local, url) is only for Connector sources and is refused when the Connector integration is disabled: for a repository, clone it locally, archive it and upload the archive.",
     inputSchema: {
       type: "object",
       properties: {
@@ -878,7 +887,8 @@ async function runTool(
         "",
         `  ${issued.uploadUrl}`,
         "",
-        "The URL's token authorizes the upload (no API key needed); the server ingests the file automatically once received.",
+        "The URL's token authorizes the upload (no API key needed); the server ingests the file automatically once received, with no second call.",
+        `Upload limit: ${UPLOAD_LIMIT_LABEL}. A directory or repository cannot be uploaded as is: archive it first (tar czf) and upload the archive. Do not pass add_type unless the Connector integration is enabled.`,
         `This upload URL expires at ${new Date(issued.expiresAt).toISOString()}.`,
       ].join("\n"),
     }

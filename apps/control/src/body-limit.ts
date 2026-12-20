@@ -110,8 +110,12 @@ export function limitRequestBody(
   return { request, tracker }
 }
 
+// The gateway's upload endpoint, the one `add_resource` hands out a URL for.
+export const VIKING_TEMP_UPLOAD_PATH = "/viking/api/v1/resources/temp_upload"
+
 export function routeBodyLimitBytes(pathname: string): number {
   if (pathname.startsWith("/api/auth/")) return AUTH_BODY_MAX
+  if (pathname === VIKING_TEMP_UPLOAD_PATH) return LARGE_ROUTE_BODY_MAX
   if (pathname.startsWith("/hooks/")) return WEBHOOK_BODY_MAX
   if (
     pathname.startsWith("/api/backup/") ||
