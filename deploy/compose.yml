@@ -33,6 +33,7 @@ services:
       OPEN_BOT_SIGN_IN_SITES: ${OPEN_BOT_SIGN_IN_SITES:-}
       # Optional distinct origin for plugin app iframes (same control plane).
       OPEN_BOT_PAGES_ORIGIN: ${OPEN_BOT_PAGES_ORIGIN:-}
+      OPEN_BOT_DESKTOP_MODE: ${OPEN_BOT_DESKTOP_MODE:-0}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - open-bot-data:/data

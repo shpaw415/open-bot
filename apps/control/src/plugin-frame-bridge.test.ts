@@ -50,6 +50,7 @@ function run(
   db: boolean,
   embedded = false,
   embedMeta?: { embedFrom?: string | null; embedTab?: string; embedPath?: string },
+  desktopProof?: string,
 ) {
   const ports: MessagePort[] = []
   const posted: Record<string, unknown>[] = []
@@ -115,6 +116,7 @@ function run(
     pluginFrameBridge({
       db,
       embedded,
+      desktopProof,
       embedFrom: embedMeta?.embedFrom,
       embedTab: embedMeta?.embedTab,
       embedPath: embedMeta?.embedPath,
@@ -2142,4 +2144,34 @@ test("only declared handlers and canonical requests reach the shell", async () =
     })
   }
   expect(posted).toHaveLength(count)
+})
+
+test("desktop SDK accepts only its private port, including self-only window commands", async () => {
+  const { api: bridge, answer, posted, ports } = run("", false, false, undefined, "proof")
+  const api = bridge as unknown as OpenBot
+  expect(posted).toEqual([{ type: "ob-desk-connect", proof: "proof", target: "*" }])
+  const port = ports[0]!
+  const seen: string[] = []
+  port.onmessage = ({ data }) => {
+    seen.push(data.type)
+    if (data.type === "ob-ready") {
+      port.postMessage({ source: "open-bot-shell", type: "ob-capabilities",
+        capabilities: ["window.snap", "window.minimize", "window.setDirty", "window.setTitle"] })
+    } else {
+      answer({ source: "open-bot-shell", id: data.id, ok: true, value: false })
+      port.postMessage({ source: "open-bot-shell", id: data.id, ok: true, value: true })
+    }
+  }
+  try {
+    const info = await api.system.info()
+    expect(info.capabilities).toContain("window.snap")
+    expect(await api.window.setTitle("Page 1")).toBe(true)
+    expect(await api.window.setDirty(true)).toBe(true)
+    expect(await api.window.snap("left")).toBe(true)
+    expect(await api.window.minimize()).toBe(true)
+    expect(seen).toEqual(["ob-ready", "pane-title", "pane-dirty", "pane-snap", "pane-minimize"])
+    expect(posted).toHaveLength(1)
+  } finally {
+    port.close()
+  }
 })

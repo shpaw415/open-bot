@@ -1,3 +1,4 @@
+import { trustedClick } from "./test-trusted"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 if (!GlobalRegistrator.isRegistered)
@@ -47,11 +48,15 @@ function mount(customFetch?: typeof fetch) {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
+      // A detached iframe has no WindowProxy in happy-dom. Every message
+      // below represents this exact document, as required by the host.
+      this.stubFrameWindow({ postMessage() {} })
     },
     async mediaBlocked() {
       await act(async () => {
         window.dispatchEvent(
           new MessageEvent("message", {
+            source: container.querySelector("iframe")!.contentWindow,
             data: { source: "open-bot-frame", type: "media-blocked" },
           }),
         )
@@ -65,7 +70,7 @@ function mount(customFetch?: typeof fetch) {
       )
       if (!target) throw new Error("dismiss button did not render")
       await act(async () => {
-        target.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+        trustedClick(target)
         await Promise.resolve()
       })
     },
@@ -83,6 +88,7 @@ function mount(customFetch?: typeof fetch) {
       await act(async () => {
         window.dispatchEvent(
           new MessageEvent("message", {
+            source: container.querySelector("iframe")!.contentWindow,
             data: { source: "open-bot-frame", type: "media-request", ...req },
           }),
         )
@@ -93,6 +99,7 @@ function mount(customFetch?: typeof fetch) {
       await act(async () => {
         window.dispatchEvent(
           new MessageEvent("message", {
+            source: container.querySelector("iframe")!.contentWindow,
             data: { source: "open-bot-frame", ...data },
           }),
         )
@@ -106,7 +113,7 @@ function mount(customFetch?: typeof fetch) {
       )
       if (!target) throw new Error(`${label} button did not render`)
       await act(async () => {
-        target.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+        trustedClick(target)
         await Promise.resolve()
       })
     },
@@ -343,34 +350,11 @@ describe("AppTab — media-blocked banner", () => {
         id: "m2",
         tracks: [{ muted: undefined, enabled: undefined }],
       })
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            data: {
-              source: "open-bot-frame",
-              type: "media-answer",
-              id: "m2",
-              sdp: "answer-sdp",
-            },
-          }),
-        )
-        await Promise.resolve()
-      })
+      await view.send({ type: "media-answer", id: "m2", sdp: "answer-sdp" })
       expect(remoteDescriptions).toEqual([
         { type: "answer", sdp: "answer-sdp" },
       ])
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            data: {
-              source: "open-bot-frame",
-              type: "media-release",
-              id: "m2",
-            },
-          }),
-        )
-        await Promise.resolve()
-      })
+      await view.send({ type: "media-release", id: "m2" })
       expect(stopped).toEqual([true])
       view.close()
     } finally {

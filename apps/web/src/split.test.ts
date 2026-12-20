@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { buildSplitUrl, clampSplitRatio, parseSplit, stripSplit } from "./split"
+import { MAX_PANE_URL, buildSplitUrl, clampSplitRatio, parseSplit, stripSplit } from "./split"
 
 describe("parseSplit", () => {
   test("no split param is single-pane", () => {
@@ -35,7 +35,9 @@ describe("parseSplit", () => {
   })
 
   test("rejects an oversized pane url", () => {
-    const huge = `/chat?thread=${"x".repeat(2100)}`
+    const boundary = "/chat?thread=".padEnd(MAX_PANE_URL, "x")
+    expect(parseSplit(`?split=${encodeURIComponent(boundary)}`)).toBe(boundary)
+    const huge = boundary + "x"
     expect(parseSplit(`?split=${encodeURIComponent(huge)}`)).toBeNull()
   })
 })

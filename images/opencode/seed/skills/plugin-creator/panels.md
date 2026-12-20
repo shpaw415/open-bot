@@ -2,6 +2,12 @@
 
 Read this when the ask is any of: a button in the chat that opens your page beside the conversation; a page that must know which thread is open; data your plugin keeps. All three need a page server and an app tab (`pages-theme.md`) — add them to that scaffold, never instead of it.
 
+## Optional Desktop Mode
+
+One app tab can run in several independent windows at `/desk`. After `await openbot.system.info()`, check `openbot.supports("window.setDirty")` and each other capability before calling. Mark unsaved edits with `openbot.window.setDirty(true)` and clear after a successful save. `setTitle(text)` sets a short subtitle. `minimize()` and `snap("left")` can be refused. Pause expensive work when `window.onChange` reports a hidden app. Preserve Classic compatibility.
+
+For a default app view, checkpoint a non-sensitive filter with `openbot.window.save({ filter })` and validate `await openbot.window.restore()` before using it. Each copy owns its checkpoint. Contextual launches can reopen without their arguments. Never replay commands or infer permission from a checkpoint. Persist documents separately.
+
 ## Chat actions (`dashboard.actions`, max 8)
 
 ```json

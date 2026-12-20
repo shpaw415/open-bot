@@ -1,5 +1,5 @@
 import { type PaneNav, patchSearch, searchParam, splitUrl } from "./back-nav"
-import { PARAM_SPLIT } from "./routes"
+import { isDesk, PARAM_SPLIT } from "./routes"
 
 /**
  * Global split screen URL model. The primary (left) pane keeps the real
@@ -40,7 +40,7 @@ function normalizePaneUrl(url: string): string | null {
   if (!url || url.length > MAX_PANE_URL) return null
   if (!url.startsWith("/") || url.startsWith("//")) return null
   const { pathname, search } = splitUrl(url)
-  if (!pathname.startsWith("/") || pathname.startsWith("//")) return null
+  if (isDesk(pathname) || !pathname.startsWith("/") || pathname.startsWith("//")) return null
   return pathname + patchSearch(search, { [PARAM_SPLIT]: null })
 }
 
@@ -60,6 +60,7 @@ export function buildSplitUrl(
   secondaryUrl: string | null,
 ): string {
   const { pathname, search } = splitUrl(primaryUrl)
+  if (isDesk(pathname)) return "/desk"
   const secondary = secondaryUrl ? normalizePaneUrl(secondaryUrl) : null
   return pathname + patchSearch(search, { [PARAM_SPLIT]: secondary })
 }

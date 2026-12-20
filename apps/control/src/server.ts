@@ -56,6 +56,8 @@ import {
   handleDelegations,
   isDelegationsPath,
 } from "./delegations"
+import { handleDeskFrame } from "./desk-frames"
+import { desktopModeEnabled, desktopRequestCheck } from "./desktop-lease"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
@@ -653,6 +655,10 @@ function readCookie(req: Request) {
     .map((item) => item.trim())
     .find((item) => item.startsWith("ob_session="))
   return part?.slice("ob_session=".length) ?? ""
+}
+
+function desktopSessionHash(req: Request) {
+  return req.headers.has("x-open-bot-desktop-handle") ? sha256(readCookie(req)) : undefined
 }
 
 function userFrom(req: Request, db: Db) {
@@ -3037,23 +3043,28 @@ async function api(
   }
   // The dashboard's routes for a plugin database (a frame's mirror pulls
   // and pushes here), before the rest of the plugin routes.
-  if (url.pathname === "/api/plugin-thread-images" && req.method === "GET")
+  if (url.pathname === "/api/plugin-thread-images" && req.method === "GET") {
+    desktopRequestCheck(req, user.id, desktopSessionHash(req), url.searchParams.get("plugin"))
     return pluginThreadImages(db, user.id, url.searchParams)
+  }
   if (url.pathname === "/api/plugins/interactions")
     return handlePluginInteractions(req, db, hub, "cookie", user.id)
   if (isPackDbPath(url.pathname)) {
     if (url.pathname.endsWith("/events")) holdOpen?.()
-    const handled = await handlePackDb(req, url, db, user, hub, false)
+    const handled = await handlePackDb(req, url, db, user, hub, false, desktopSessionHash(req))
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
   if (isPluginDbPath(url.pathname)) {
-    const handled = await handlePluginDb(req, url, db, user, hub)
+    const handled = await handlePluginDb(req, url, db, user, hub, undefined, desktopSessionHash(req))
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
   if (isPluginPath) {
-    const handled = handlePlugins(req, url, db, user, hub, holdOpen, false)
+    const handled = handlePlugins(
+      req, url, db, user, hub, holdOpen, false, undefined,
+      desktopSessionHash(req),
+    )
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
@@ -3444,6 +3455,7 @@ async function api(
       mustChangePassword: user.mustChangePassword,
       twoFactorEnabled: twoFactorEnabled(db, user.id),
       language: instanceLanguage(db),
+      desktopModeV1: desktopModeEnabled(),
       setup: setupMe(db, user),
       agentStepCap: desktop?.agentStepCap ?? null,
       agentStepCapDefault: DEFAULT_AGENT_STEP_CAP,
@@ -3600,8 +3612,36 @@ async function api(
       }),
     )
   }
-  if (url.pathname === "/api/pages/frame" && req.method === "POST") {
-    const body = await readJson(req)
+  const deskLifecycle = /^\/api\/desk-frames\/(renew|retire|embed)$/.test(
+    url.pathname,
+  )
+  if (
+    deskLifecycle ||
+    (url.pathname === "/api/pages/frame" && req.method === "POST")
+  ) {
+    if (req.method !== "POST") return json({ error: "not found" }, 404)
+    let body: Record<string, unknown>
+    try {
+      body = await readJson(req)
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      return json({ error: "invalid JSON body" }, 400)
+    }
+    if (!body || typeof body !== "object")
+      return json({ error: "bad request" }, 400)
+    if (deskLifecycle || Object.hasOwn(body, "desktop")) {
+      if (
+        user.disabled ||
+        req.headers.has("authorization") ||
+        csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+      )
+        return json({ error: "desktop frame unavailable" }, 403)
+      // A burst of mints must not starve existing frames of renewals/retirement.
+      const bucket = deskLifecycle ? url.pathname.split("/")[3] : "mint"
+      if (!allowPushRate(`desktop-frames:${bucket}:${user.id}`, 180, 60_000))
+        return json({ error: "too many requests" }, 429)
+      return handleDeskFrame(url, db, user, sha256(readCookie(req)), body)
+    }
     const pluginId = String(body.pluginId ?? "").trim()
     if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(pluginId)) {
       return json({ error: "bad plugin id" }, 400)
@@ -5824,10 +5864,14 @@ async function api(
     return model
   }
   if (url.pathname === "/api/workspace/file" && req.method === "GET") {
+    const check = desktopRequestCheck(
+      req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
+    )
     const path = agentFilePath(url.searchParams.get("path") ?? "")
     if (!path) return json({ error: "not found" }, 404)
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
+    check?.()
     // opencode sandboxes /file/content to its instance directory; the
     // ?directory= re-root (same trick as projects/media vault) lets a file
     // anywhere under /home/agent resolve, not just ~/workspace.
@@ -5845,10 +5889,14 @@ async function api(
       path,
       await upstream.json().catch(() => null),
     )
+    check?.()
     if (!file) return json({ error: "not found" }, 404)
     return file
   }
   if (url.pathname === "/api/workspace/files/exists" && req.method === "POST") {
+    const check = desktopRequestCheck(
+      req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
+    )
     const body = (await readJson(req)) as { paths?: unknown }
     if (!Array.isArray(body.paths) || body.paths.length === 0) {
       return json({ error: "paths required", code: "invalid_request" }, 400)
@@ -5870,14 +5918,17 @@ async function api(
         404,
       )
     }
+    check?.()
     await ensure(user, db)
-    const check = await verifyDesktopFilesExist(body.paths, (args) =>
+    check?.()
+    const files = await verifyDesktopFilesExist(body.paths, (args) =>
       opencodeExec(user.id, args, 10_000),
     )
-    if (!check.ok) {
+    check?.()
+    if (!files.ok) {
       return json(
-        { ok: false, exists: false, error: check.error, code: check.code },
-        check.code === "file_not_found" ? 404 : 503,
+        { ok: false, exists: false, error: files.error, code: files.code },
+        files.code === "file_not_found" ? 404 : 503,
       )
     }
     return json({ ok: true, exists: true })
@@ -5940,6 +5991,23 @@ async function api(
     })
   }
   if (url.pathname.startsWith("/api/opencode/")) {
+    // Desktop picker requests are bound to one window. Only forward the
+    // directory query and daemon credentials, never the handle or cookie.
+    if (url.pathname === "/api/opencode/file" && req.method === "GET" &&
+        req.headers.has("x-open-bot-desktop-handle")) {
+      const check = desktopRequestCheck(
+        req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
+      )
+      const desktop = await ensure(user, db)
+      const base = await opencodeBase(user.id)
+      check?.()
+      const listing = await proxy(
+        new Request(req.url, { signal: req.signal }), base, "/api/opencode",
+        basic(desktop.opencodePassword),
+      )
+      check?.()
+      return listing
+    }
     // Guaranteed-passive read (?passive=1): refuses to start or wake
     // anything, server-side — there is no probe/list race where the phase
     // changes between a client probe and the real call. The header search
@@ -7231,6 +7299,7 @@ function publicUser(user: User, db: Db) {
   const selection = effectiveSelection(db, user)
   return {
     language: instanceLanguage(db),
+    desktopModeV1: desktopModeEnabled(),
     setup: setupMe(db, user),
     model: { providerID: selection.provider, modelID: selection.model },
     id: user.id,

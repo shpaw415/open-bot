@@ -98,6 +98,7 @@ export class PluginDbClient {
   private queue: Promise<unknown> = Promise.resolve()
   private opening: Promise<void> | null = null
   private syncing: Promise<number> | null = null
+  private syncHandle?: string
   private disposed = false
   private binding = ""
   private shared = false
@@ -106,7 +107,9 @@ export class PluginDbClient {
     return this.disposed
   }
 
-  private async bound<T>(action: string, init: RequestInit = {}): Promise<T> {
+  // The mirror is shared. Authorization belongs to each call, never to the
+  // first window that happened to acquire the client.
+  private async bound<T>(action: string, handle?: string, init: RequestInit = {}): Promise<T> {
     if (this.disposed)
       throw new PluginDbError(
         "plugin_db_unavailable",
@@ -118,7 +121,10 @@ export class PluginDbClient {
       {
         signal: AbortSignal.timeout(30_000),
         ...init,
-        headers: this.binding ? { "x-open-bot-db-binding": this.binding } : {},
+        headers: {
+          ...(this.binding && { "x-open-bot-db-binding": this.binding }),
+          ...(handle !== undefined && { "x-open-bot-desktop-handle": handle }),
+        },
       },
     )
     if (this.disposed)
@@ -262,7 +268,7 @@ export class PluginDbClient {
   // ---- the server (the log) ----
 
   // Pin this frame to one binding, even across worker restarts.
-  private ensureOpen(): Promise<void> {
+  private ensureOpen(handle?: string): Promise<void> {
     if (this.disposed)
       return Promise.reject(
         new PluginDbError("plugin_db_unavailable", "Database closed"),
@@ -272,7 +278,7 @@ export class PluginDbClient {
         this.setStatus("starting")
         const state = await this.bound<
           DbState & { binding: string; shared: boolean }
-        >("state")
+        >("state", handle)
         if (
           !state.binding ||
           typeof state.shared !== "boolean" ||
@@ -304,16 +310,16 @@ export class PluginDbClient {
     return this.opening
   }
 
-  private async refreshSchema() {
-    const state = await this.bound<DbState>("state")
+  private async refreshSchema(handle?: string) {
+    const state = await this.bound<DbState>("state", handle)
     await this.rpc("schema", state.schema)
   }
 
-  private async pull(): Promise<number> {
+  private async pull(handle?: string): Promise<number> {
     let pulled = 0
     try {
       for (;;) {
-        const page = await this.bound<DbLogPage>(`pull?since=${this.cursor}`)
+        const page = await this.bound<DbLogPage>(`pull?since=${this.cursor}`, handle)
         if (page.entries.length > 0) {
           try {
             await this.rpc<number>("apply", page.entries)
@@ -326,7 +332,7 @@ export class PluginDbClient {
             ) {
               throw error
             }
-            await this.refreshSchema()
+            await this.refreshSchema(handle)
             await this.rpc<number>("apply", page.entries)
           }
           pulled += page.entries.length
@@ -354,12 +360,18 @@ export class PluginDbClient {
   }
 
   /** Bring the mirror up to the server's log; resolves once it is. */
-  sync(): Promise<number> {
+  sync(handle?: string): Promise<number> {
+    if (this.syncing && this.syncHandle !== handle) {
+      const next = () => this.sync(handle)
+      return this.syncing.then(next, next)
+    }
     if (!this.syncing) {
-      this.syncing = this.ensureOpen()
-        .then(() => this.pull())
+      this.syncHandle = handle
+      this.syncing = this.ensureOpen(handle)
+        .then(() => this.pull(handle))
         .finally(() => {
           this.syncing = null
+          this.syncHandle = undefined
         })
     }
     return this.syncing
@@ -368,10 +380,10 @@ export class PluginDbClient {
   /** The mirror is open and holds everything the server last answered. A
    * control plane that cannot be reached is not an error here: the mirror
    * serves what it has. */
-  async ready(): Promise<void> {
-    await this.ensureOpen()
-    await this.sync().catch((error) => {
-      if (this.shared || this.disposed) throw error
+  async ready(handle?: string): Promise<void> {
+    await this.ensureOpen(handle)
+    await this.sync(handle).catch((error) => {
+      if (handle !== undefined || this.shared || this.disposed) throw error
     })
   }
 
@@ -380,6 +392,7 @@ export class PluginDbClient {
     sql: string,
     params: unknown[] = [],
     limit = PLUGIN_DB_ROWS_MAX,
+    handle?: string,
   ): Promise<Record<string, unknown>[]> {
     const refused = screenDbRead(sql)
     if (refused) throw new PluginDbError("plugin_db_sql", refused)
@@ -390,14 +403,15 @@ export class PluginDbClient {
         throw new PluginDbError("plugin_db_request", decoded.error)
       values.push(decoded.value)
     }
-    await this.ensureOpen()
+    await this.ensureOpen(handle)
     try {
-      const current = await this.bound<{ binding: string }>("state?access")
+      const current = await this.bound<{ binding: string }>("state?access", handle)
       if (current.binding !== this.binding)
         throw new PluginDbRequestError(409, { code: "plugin_db_binding" })
     } catch (error) {
       this.noteFailure(error)
       if (
+        handle !== undefined ||
         this.shared ||
         this.disposed ||
         (error instanceof PluginDbRequestError && error.status < 500)
@@ -411,6 +425,8 @@ export class PluginDbClient {
   // of reach; a worker that failed said so itself.
   private noteFailure(error: unknown) {
     if (this.disposed || error instanceof PluginDbError) return
+    // One retired lease must not dispose another window's shared mirror.
+    if (error instanceof PluginDbRequestError && error.code === "desktop_revoked") return
     if (
       error instanceof PluginDbRequestError &&
       [401, 403, 404, 409, 410].includes(error.status)
@@ -424,6 +440,7 @@ export class PluginDbClient {
   async write(
     stmts: DbWireStatement[],
     opts?: { source?: string },
+    handle?: string,
   ): Promise<{ seq: number; results: DbPushed["applied"][number]["results"] }> {
     const opId =
       typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -431,8 +448,8 @@ export class PluginDbClient {
         : `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
     let pushed: DbPushed
     try {
-      await this.ensureOpen()
-      pushed = await this.bound<DbPushed>("push", {
+      await this.ensureOpen(handle)
+      pushed = await this.bound<DbPushed>("push", handle, {
         method: "POST",
         body: JSON.stringify({
           ops: [{ opId, stmts }],
@@ -444,8 +461,8 @@ export class PluginDbClient {
       this.noteFailure(error)
       throw error
     }
-    await this.sync()
-    if (this.cursor < pushed.cursor) await this.sync()
+    await this.sync(handle)
+    if (this.cursor < pushed.cursor) await this.sync(handle)
     return {
       seq: pushed.applied[0]?.seq ?? pushed.cursor,
       results: pushed.applied[0]?.results ?? [],

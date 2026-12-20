@@ -41,6 +41,7 @@ const fullAnswers = {
   pagesOrigin: "",
   pluginRuntimes: "",
   signInSites: "",
+  desktopMode: true,
   cookieSecure: true,
 }
 
@@ -156,6 +157,7 @@ describe("setup config", () => {
     const fresh = quickStartAnswers()
     expect(fresh.publishHost).toBe("127.0.0.1")
     expect(fresh.publishPort).toBe(8787)
+    expect(fresh.desktopMode).toBe(false)
     expect(fresh.cookieSecure).toBe(false)
     expect(validatePublish(fresh)).toHaveLength(0)
     expect(validateServices(fresh)).toHaveLength(0)
@@ -461,6 +463,7 @@ describe("setup config", () => {
       "OPEN_BOT_GITHUB_TOKEN",
       "OPEN_BOT_GITHUB_REPO",
       "OPEN_BOT_PAGES_ORIGIN",
+      "OPEN_BOT_DESKTOP_MODE",
       "OPEN_BOT_PLUGIN_RUNTIMES",
       "OPEN_BOT_SIGN_IN_SITES",
       "COOKIE_SECURE",

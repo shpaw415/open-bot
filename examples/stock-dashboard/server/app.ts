@@ -359,14 +359,41 @@ function startStock() {
   const rows = document.getElementById("rows") as HTMLElement
   const updateFiles = stockFiles()
 
+  const filter = document.createElement("input")
+  filter.type = "search"
+  filter.maxLength = 100
+  filter.placeholder = pageLang() === "fr" ? "Filtrer le stock" : "Filter inventory"
+  filter.setAttribute("aria-label", filter.placeholder)
+  rows.closest("table")?.before(filter)
+  let inventory: StockItem[] = []
+  let edited = false
+  filter.addEventListener("input", () => {
+    edited = true
+    display()
+    void openbot?.window?.save({ filter: filter.value }).catch(() => {})
+  })
+  void openbot?.window?.restore().then(value => {
+    if (!edited && value && typeof value === "object" && "filter" in value &&
+        typeof value.filter === "string" && value.filter.length <= filter.maxLength) {
+      filter.value = value.filter
+      display()
+    }
+  }).catch(() => {})
+
   function render(items: StockItem[]) {
+    inventory = items
     updateFiles?.(items)
     const total = items.reduce((sum, item) => sum + item.qty, 0)
     const units = pageLang() === "fr" ? "unités en stock" : "units in stock"
     void openbot?.window
       ?.status("inventory", `${total} ${units}`)
       .catch(() => {})
-    rows.innerHTML = items
+    display()
+  }
+  function display() {
+    const term = filter.value.trim().toLocaleLowerCase()
+    rows.innerHTML = inventory
+      .filter(item => item.name.toLocaleLowerCase().includes(term))
       .map(
         (item) =>
           `<tr><td>${escapeText(item.name)}</td><td>${item.qty}</td>` +

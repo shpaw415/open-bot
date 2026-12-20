@@ -22,6 +22,7 @@ import {
   publishDbChange,
 } from "./db-events"
 import type { EventHub } from "./events"
+import { desktopRequestCheck } from "./desktop-lease"
 import { HttpError } from "./http-error"
 import type { PackDatabase } from "./pack-resources"
 import { audience, catalog, catalogKey } from "./pack-state"
@@ -331,6 +332,7 @@ async function dispatchPackDbAction(options: {
   pluginId?: string
   allowPush: boolean
   enforceBinding: boolean
+  checkDesktop?: () => void
 }): Promise<Response> {
   const {
     req,
@@ -348,6 +350,14 @@ async function dispatchPackDbAction(options: {
   } = options
   const access = resolveAccess(db, userId, packId, dbId, pluginId)
   if (!access) return notFound()
+  const { checkDesktop } = options
+  if (checkDesktop) {
+    const checkAccess = access.check
+    access.check = () => {
+      checkDesktop()
+      checkAccess()
+    }
+  }
 
   const expected = req.headers.get("x-open-bot-db-binding")
   if (
@@ -547,6 +557,7 @@ export async function handlePackDb(
   user: { id: string },
   hub: Pick<EventHub, "emit">,
   agent = false,
+  sessionHash?: string,
 ): Promise<Response | null> {
   const pluginHeader = req.headers.get("x-open-bot-plugin-id")?.trim()
   const pluginId =
@@ -557,6 +568,7 @@ export async function handlePackDb(
     return json({ error: "invalid plugin id", code: "bad_request" }, 400)
   }
 
+  const checkDesktop = desktopRequestCheck(req, user.id, sessionHash, pluginId ?? null)
   if (url.pathname === PACK_DB_LIST_PATH) {
     if (req.method !== "GET") {
       return json(
@@ -599,6 +611,7 @@ export async function handlePackDb(
     pluginId,
     allowPush: true,
     enforceBinding: !agent,
+    checkDesktop,
   })
 }
 

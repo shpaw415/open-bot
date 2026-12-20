@@ -93,6 +93,7 @@ export function cardBlocks(spec: PluginCardSpec[]): CardBlock[] {
 }
 
 export type InstalledPluginInfo = {
+  frameRevision?: string
   id: string
   pluginId: string
   version: string
@@ -425,7 +426,7 @@ export function useInstalledPlugins(opts?: {
   active?: boolean
   /** Account id the data belongs to; switching it invalidates and reloads. */
   identity?: string | null
-}): InstalledPluginsState & { refresh: () => Promise<void> } {
+}): PluginsStore {
   const active = opts?.active ?? true
   const identity = opts?.identity ?? null
   const [state, dispatch] = useReducer(pluginsReducer, undefined, () => ({
@@ -451,16 +452,17 @@ export function useInstalledPlugins(opts?: {
   // into the matching success/failure so the reducer can reject stale landings.
   const seqRef = useRef(state.seq)
 
-  const refresh = useCallback(async () => {
+  const refreshChecked = useCallback(async (signal?: AbortSignal) => {
     // The refresh exposed to the UI respects authentication too: signed out,
     // there is no request at all (the identity effect resets on login).
-    if (!activeRef.current) return
+    if (!activeRef.current) return false
     const forIdentity = identityRef.current
     const seq = ++seqRef.current
     dispatch({ type: "fetch" })
     try {
-      const body = await api<InstalledResponse>("/api/plugins/installed")
+      const body = await api<InstalledResponse>("/api/plugins/installed", signal ? { signal, cache: "no-store" } : undefined)
       dispatch({ type: "success", body, identity: forIdentity, seq })
+      return activeRef.current && identityRef.current === forIdentity && seqRef.current === seq
     } catch (caught) {
       dispatch({
         type: "failure",
@@ -469,8 +471,15 @@ export function useInstalledPlugins(opts?: {
         identity: forIdentity,
         seq,
       })
+      throw caught
     }
   }, [])
+
+  // Ordinary consumers display failures from the store. History restoration
+  // needs an affirmative response for the current account and request.
+  const refresh = useCallback(async () => {
+    await refreshChecked().catch(() => false)
+  }, [refreshChecked])
 
   useEffect(() => {
     dispatch({ type: "identity", identity: active ? identity : null })
@@ -500,7 +509,7 @@ export function useInstalledPlugins(opts?: {
     [subscribe, refresh],
   )
 
-  return { ...state, refresh }
+  return { ...state, refresh, refreshChecked }
 }
 
 // ---- Shared per-identity source -------------------------------------------
@@ -509,7 +518,10 @@ export function useInstalledPlugins(opts?: {
 // chat composer surfaces) reads the same authenticated state. No private
 // caches, so no account A data can survive into account B's view.
 
-type PluginsStore = InstalledPluginsState & { refresh: () => Promise<void> }
+type PluginsStore = InstalledPluginsState & {
+  refresh: () => Promise<void>
+  refreshChecked: (signal?: AbortSignal) => Promise<boolean>
+}
 
 const PluginsContext = createContext<PluginsStore | null>(null)
 

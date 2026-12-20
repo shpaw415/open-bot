@@ -23,6 +23,8 @@ import AccessibleDialog, {
 } from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { usePaneNav } from "./back-nav"
+import { listenFrame, sendToFrame } from "./desktop/frame-transport"
+import { type DesktopPeer, sameDocument, soleReview } from "./desktop/peer"
 import { overlayDepth } from "./dialog-a11y"
 import { French } from "./plugin-handoff"
 import {
@@ -180,6 +182,7 @@ function addMimeAliases(
 export async function verifyFilepathRefs(
   refs: readonly string[],
   signal?: AbortSignal,
+  desktop?: { handle: string; pluginId: string },
 ): Promise<
   | { ok: true }
   | { ok: false; code: "file_not_found" | "unavailable"; message: string }
@@ -190,6 +193,10 @@ export async function verifyFilepathRefs(
       {
         method: "POST",
         signal,
+        headers: desktop ? {
+          "x-open-bot-desktop-handle": desktop.handle,
+          "x-open-bot-plugin-id": desktop.pluginId,
+        } : undefined,
         body: JSON.stringify({ paths: refs }),
       },
     )
@@ -613,6 +620,9 @@ export function resolveAppTarget(
 }
 
 type LiveAppFrame = {
+  desktop?: () => DesktopPeer | undefined
+  installId: string
+  revision?: string
   account: string
   app: string
   pluginId: string
@@ -642,7 +652,7 @@ function findOpenSplitFrame(
       candidate !== selfFrame &&
       candidate.account === account &&
       candidate.app === app &&
-      candidate.split &&
+      !candidate.desktop && candidate.split &&
       candidate.live() &&
       requestedPath === candidate.path
     ) {
@@ -652,10 +662,42 @@ function findOpenSplitFrame(
   return null
 }
 
+// Snapshot concrete recipients at review time. If one vanishes or changes
+// documents, the matching app name must not silently pick another instance.
+type Candidate = AppCatalogEntry & {
+  instance?: { frame: LiveAppFrame; handle: string; label: string }
+  installId?: string
+  revision?: string
+}
+function desktopCandidates(
+  apps: AppCatalogEntry[], plugins: InstalledPluginInfo[], source: DesktopPeer,
+  account: string, path: string | null, split: boolean,
+): Candidate[] {
+  const choices: Candidate[] = []
+  for (const app of apps) {
+    const install = plugins.find(p => p.enabled && p.pluginId === app.pluginId)
+    if (!install?.frameRevision) continue
+    const base = { ...app, installId: install.id, revision: install.frameRevision }
+    if (split) for (const frame of liveAppFrames) {
+      const owner = frame.desktop?.()
+      const handle = owner?.handle()
+      if (!owner || !handle || owner.windowId === source.windowId ||
+        owner.bound || owner.dirty || frame.account !== account ||
+        frame.installId !== install.id || frame.revision !== install.frameRevision ||
+        frame.app !== app.app || frame.path !== (path ?? app.path) || !frame.live()) continue
+      choices.push({ ...base, instance: { frame, handle, label: owner.label } })
+    }
+    choices.push(base)
+  }
+  return choices
+}
+
 type OpenChooser = {
+  handle?: string
+  embed?: () => void
   id: string
   extension: string
-  candidates: AppCatalogEntry[]
+  candidates: Candidate[]
   path: string | null
   params: Record<string, unknown> | null
   target: "split" | "current"
@@ -677,7 +719,11 @@ export function usePluginAppBridge(
   split = false,
   isSurface = false,
   readyFrameRef?: RefObject<Window | null>,
+  desktop?: DesktopPeer,
 ) {
+  const owner = useRef(desktop)
+  owner.current = desktop
+  const isDesktop = !!desktop
   const store = usePluginsOptional()
   const host = useContext(WindowContext)
   const { active } = usePaneNav()
@@ -696,6 +742,7 @@ export function usePluginAppBridge(
     passive,
     visible,
     themeMode,
+    readyFrameRef,
     split,
     isSurface,
   })
@@ -708,6 +755,7 @@ export function usePluginAppBridge(
     passive,
     visible,
     themeMode,
+    readyFrameRef,
     split,
     isSurface,
   }
@@ -718,6 +766,9 @@ export function usePluginAppBridge(
     }
     const effectivePath = tab.path || "/"
     const entry: LiveAppFrame = {
+      desktop: isDesktop ? () => owner.current : undefined,
+      installId: tab.installId,
+      revision: tab.frameRevision,
       account: identity,
       app: tab.key,
       pluginId: tab.pluginId,
@@ -729,23 +780,24 @@ export function usePluginAppBridge(
         return Boolean(
           el &&
             el.contentWindow &&
-            (!readyFrameRef || readyFrameRef.current === el.contentWindow) &&
+            (!latest.current.readyFrameRef || latest.current.readyFrameRef.current === el.contentWindow) &&
             !document.hidden &&
             !el.closest("[hidden]") &&
-            latest.current.visible,
+            (!owner.current || owner.current.shown()) && latest.current.visible,
         )
       },
       deliver(event) {
         const target = frameRef.current?.contentWindow
         if (!target || !entry.live()) return false
-        target.postMessage(
-          {
-            source: "open-bot-shell",
-            type: "ob-app-open",
-            event: { ...event, live: true },
-          },
-          "*",
-        )
+        // Live delivery bypasses the launch URL. Mark only the recipient,
+        // before its app can checkpoint these launch arguments.
+        if (owner.current && event.params)
+          latest.current.host?.desktop?.markContextual?.()
+        sendToFrame(target, {
+          source: "open-bot-shell",
+          type: "ob-app-open",
+          event: { ...event, live: true },
+        })
         return true
       },
     }
@@ -755,7 +807,7 @@ export function usePluginAppBridge(
       liveAppFrames.delete(entry)
       if (selfFrameRef.current === entry) selfFrameRef.current = null
     }
-  }, [src, passive, isSurface, identity, tab.installId, tab.pluginId, tab.tabId, tab.key, tab.path, split, frameRef])
+  }, [src, passive, isSurface, identity, isDesktop, tab.frameRevision, tab.installId, tab.pluginId, tab.tabId, tab.key, tab.path, split, frameRef])
 
   const postReply = useCallback(
     (
@@ -764,7 +816,7 @@ export function usePluginAppBridge(
       payload: { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } },
     ) => {
       if (!target || target !== frameRef.current?.contentWindow) return
-      target.postMessage({ source: "open-bot-shell", id, ...payload }, "*")
+      sendToFrame(target, { source: "open-bot-shell", id, ...payload })
     },
     [frameRef],
   )
@@ -780,6 +832,7 @@ export function usePluginAppBridge(
       currentChooser.current = null
       if (activeChooserOwner === chooserOwner.current) activeChooserOwner = null
       setChooser(null)
+      if (!sameDocument(owner.current, item.handle)) return
       if (result.ok) {
         postReply(item.source, item.id, { ok: true, value: result.value })
       } else {
@@ -794,6 +847,10 @@ export function usePluginAppBridge(
 
   useEffect(() => {
     if (!chooser) return
+    if (desktop && (!desktop.active() || !sameDocument(desktop, chooser.handle))) {
+      finishChooser(chooser, { ok: false, code: "cancelled", message: "Window changed" })
+      return
+    }
     const remaining = Math.max(0, chooser.expires - Date.now())
     const timer = setTimeout(
       () =>
@@ -805,7 +862,7 @@ export function usePluginAppBridge(
       remaining,
     )
     return () => clearTimeout(timer)
-  }, [chooser, finishChooser])
+  }, [chooser, finishChooser, desktop])
 
   const openEntry = useCallback(
     (
@@ -823,6 +880,8 @@ export function usePluginAppBridge(
         path: opts.path,
         params: opts.params,
       })
+      if (owner.current && currentChooser.current)
+        return host.openReviewed?.(url, opts.width, opts.target) ?? false
       if (opts.target === "current") {
         if (host.openCurrent) return host.openCurrent(url)
         return host.open(entry.app, {
@@ -877,6 +936,10 @@ export function usePluginAppBridge(
       }
       const id = typeof data.id === "string" && data.id.length <= 128 ? data.id : ""
       if (!id) return
+      const parent = owner.current
+      const handle = parent?.handle()
+      const valid = () => !controller.signal.aborted && sameDocument(owner.current, handle)
+      if (!valid()) return
       const deny = (code: string, message = code) =>
         postReply(source, id, { ok: false, error: { code, message } })
 
@@ -903,6 +966,18 @@ export function usePluginAppBridge(
           ? liveStore.fileDefaults
           : undefined
 
+      if (parent) {
+        const fields = data.type === "apps-list" ? ["filter"] :
+          data.type === "apps-verify-files" ? ["params"] :
+          ["app","pluginId","tab","path","params","extension","format",
+            ...(data.type === "apps-open" ? ["target","placement","width"] : ["forceEmbed"])]
+        if (Object.keys(data).some(key => !["id","type","source", ...fields].includes(key)) ||
+            ["app","pluginId","tab","path","extension","format"].some(key => data[key] !== undefined &&
+              (typeof data[key] !== "string" || !data[key].trim() ||
+               data[key].length > (key === "extension" || key === "format" ? 2048 : 512))) ||
+            (data.width !== undefined && typeof data.width !== "number"))
+          return deny("invalid_request")
+      }
       if (data.type === "apps-list") {
         const rawFilter =
           data.filter && typeof data.filter === "object" && !Array.isArray(data.filter)
@@ -931,6 +1006,8 @@ export function usePluginAppBridge(
         return postReply(source, id, { ok: true, value: items })
       }
 
+      if (parent && !parent.active()) return deny("unavailable", "Window inactive")
+      const desktopBinding = handle ? { handle, pluginId: liveTab.pluginId } : undefined
       if (data.type === "apps-verify-files") {
         const checkedParams =
           data.params !== undefined && data.params !== null
@@ -946,8 +1023,9 @@ export function usePluginAppBridge(
         if (!checkedRefs.refs.length) {
           return postReply(source, id, { ok: true, value: true })
         }
-        void verifyFilepathRefs(checkedRefs.refs, controller.signal).then((res) => {
-          if (controller.signal.aborted) return
+        void verifyFilepathRefs(checkedRefs.refs, controller.signal, desktopBinding).then((res) => {
+          if (!valid()) return
+          if (parent && !parent.active()) return deny("unavailable")
           if (!res.ok) return deny(res.code, res.message)
           postReply(source, id, { ok: true, value: true })
         })
@@ -993,18 +1071,34 @@ export function usePluginAppBridge(
         return deny("file_not_found", FILE_NOT_FOUND_MESSAGE)
       }
 
+      const originalCatalog = liveStore?.plugins
       const continueAfterFileCheck = (run: () => void) => {
         if (!fileRefs.refs.length) {
           run()
           return
         }
-        void verifyFilepathRefs(fileRefs.refs, controller.signal).then((res) => {
-          if (controller.signal.aborted) return
+        void verifyFilepathRefs(fileRefs.refs, controller.signal, desktopBinding).then((res) => {
+          if (!valid()) return
+          if (parent && !parent.active()) return deny("unavailable")
           if (!res.ok) return deny(res.code, res.message)
+          if (parent && latest.current.store?.plugins !== originalCatalog) return deny("apps_unavailable")
           run()
         })
       }
 
+      const offer = (candidates: Candidate[], label: string, target: "split" | "current",
+          width: number | null, embed?: () => void) => {
+        if (currentChooser.current || activeChooserOwner !== null) return deny("apps_busy")
+        if (!candidates.length) return deny("apps_unavailable")
+        const item: OpenChooser = {
+          id, handle, extension: label, candidates, path, params, target, width, embed,
+          from: liveTab.pluginName || liveTab.pluginId,
+          fromPluginId: liveTab.pluginId, expires: Date.now() + 120_000, source,
+        }
+        activeChooserOwner = chooserOwner.current
+        currentChooser.current = item
+        setChooser(item)
+      }
       if (data.type === "apps-open") {
         const executeOpen = () => {
           const {
@@ -1062,23 +1156,8 @@ export function usePluginAppBridge(
                 `No compatible app for ${parsedExt?.label ?? extension}`,
               )
             }
-            const item: OpenChooser = {
-              id,
-              extension: parsedExt.label,
-              candidates,
-              path,
-              params,
-              target: targetMode,
-              width,
-              from: curTab.pluginName || curTab.pluginId,
-              fromPluginId: curTab.pluginId,
-              expires: Date.now() + 120_000,
-              source,
-            }
-            activeChooserOwner = chooserOwner.current
-            currentChooser.current = item
-            setChooser(item)
-            return
+            return offer(parent ? desktopCandidates(candidates, curPlugins, parent, curIdentity,
+              path, targetMode === "split") : candidates, parsedExt.label, targetMode, width)
           }
 
           const catalog = buildAppCatalog(curPlugins, curFileDefaults, {
@@ -1096,7 +1175,12 @@ export function usePluginAppBridge(
           const effectivePath = path ?? resolved.path
           // If the target app is already open in split screen, deliver live
           // via apps.onOpen without reloading or refreshing its iframe.
-          if (targetMode === "split") {
+          if (parent && targetMode === "split") {
+            const candidates = desktopCandidates([resolved], curPlugins, parent, curIdentity, path, true)
+            if (!candidates.length) return deny("apps_unavailable")
+            if (candidates.length > 1) return offer(candidates, resolved.title, targetMode, width)
+          }
+          if (!parent && targetMode === "split") {
             const existing = findOpenSplitFrame(
               selfFrameRef.current,
               curIdentity,
@@ -1244,7 +1328,7 @@ export function usePluginAppBridge(
         const effectivePath = path ?? resolved.path
         // Unless forceEmbed is set, if the app is already open in the split
         // screen deliver the params live without minting or rendering a duplicate iframe.
-        if (!forceEmbed) {
+        if (!parent && !forceEmbed) {
           const existing = findOpenSplitFrame(
             selfFrameRef.current,
             curIdentity,
@@ -1277,66 +1361,80 @@ export function usePluginAppBridge(
             })
           }
         }
-        void api<{ embedUrl: string; expiresAt: number; isolated?: boolean }>(
-          "/api/pages/frame",
-          {
-            method: "POST",
-            signal: controller.signal,
-            body: JSON.stringify({
-              pluginId: resolved.pluginId,
-              path: effectivePath,
-              embed: true,
-              fromPluginId: curTab.pluginId,
-              tabId: resolved.tabId,
-              ...(params ? { params } : {}),
-              ...(curTheme ? { theme: curTheme } : {}),
-            }),
-          },
-        )
-          .then((body) => {
-            if (controller.signal.aborted) return
-            if (!body?.embedUrl || typeof body.embedUrl !== "string") {
-              return deny("unavailable", "Could not mint embedded frame")
-            }
-            const absoluteUrl = new URL(
-              body.embedUrl,
-              window.location.origin,
-            ).toString()
-            postReply(source, id, {
-              ok: true,
-              value: {
-                status: "embedded",
-                url: absoluteUrl,
-                sandbox: EMBED_SANDBOX,
-                referrerPolicy: "no-referrer" as const,
-                app: resolved.app,
+        const install = curPlugins.find(p => p.enabled && p.pluginId === resolved.pluginId)
+        if (parent && !install?.frameRevision) return deny("apps_unavailable")
+        const mint = () => {
+          if (!valid()) return
+          if (parent && !parent.active()) return deny("unavailable")
+          void api<{ embedUrl: string; expiresAt: number; isolated?: boolean }>(
+            parent ? "/api/desk-frames/embed" : "/api/pages/frame",
+            {
+              method: "POST",
+              signal: controller.signal,
+              body: JSON.stringify({
                 pluginId: resolved.pluginId,
-                tabId: resolved.tabId,
-                title: resolved.title,
                 path: effectivePath,
-                params,
-                expiresAt: body.expiresAt,
-              },
+                ...(parent
+                  ? { handle, installId: install?.id, frameRevision: install?.frameRevision }
+                  : { embed: true, fromPluginId: curTab.pluginId }),
+                tabId: resolved.tabId,
+                ...(params ? { params } : {}),
+                ...(curTheme ? { theme: curTheme } : {}),
+              }),
+            },
+          )
+            .then((body) => {
+              if (!valid()) return
+              if (parent && !parent.active()) return deny("unavailable")
+              if (!body?.embedUrl || typeof body.embedUrl !== "string") {
+                return deny("unavailable", "Could not mint embedded frame")
+              }
+              const absoluteUrl = new URL(
+                body.embedUrl,
+                window.location.origin,
+              ).toString()
+              postReply(source, id, {
+                ok: true,
+                value: {
+                  status: "embedded",
+                  url: absoluteUrl,
+                  sandbox: EMBED_SANDBOX,
+                  referrerPolicy: "no-referrer" as const,
+                  app: resolved.app,
+                  pluginId: resolved.pluginId,
+                  tabId: resolved.tabId,
+                  title: resolved.title,
+                  path: effectivePath,
+                  params,
+                  expiresAt: body.expiresAt,
+                },
+              })
             })
-          })
-          .catch((err) => {
-            if (controller.signal.aborted) return
-            if (
-              err instanceof ApiHttpError &&
-              (err.status === 429 || err.body?.code === "rate_limited")
-            ) {
-              return deny("rate_limited", err.message)
-            }
-            deny("unavailable", "Could not prepare embedded app")
-          })
+            .catch((err) => {
+              if (!valid()) return
+              if (
+                err instanceof ApiHttpError &&
+                (err.status === 429 || err.body?.code === "rate_limited")
+              ) {
+                return deny("rate_limited", err.message)
+              }
+              deny("unavailable", "Could not prepare embedded app")
+            })
+        }
+        if (parent && !forceEmbed) {
+          const candidates = desktopCandidates([resolved], curPlugins, parent, curIdentity, path, true)
+          if (!candidates.length) return deny("apps_unavailable")
+          if (candidates.length > 1) return offer(candidates, resolved.title, "split", null, mint)
+        }
+        mint()
       }
       continueAfterFileCheck(executeEmbed)
     }
 
-    window.addEventListener("message", receive)
+    const off = listenFrame(frameRef, receive)
     return () => {
       controller.abort()
-      window.removeEventListener("message", receive)
+      off()
       cancelPending()
       if (activeChooserOwner === chooserOwner.current) activeChooserOwner = null
     }
@@ -1397,10 +1495,16 @@ export function usePluginAppBridge(
         >
           {chooser.candidates.map((candidate) => (
             <Button
-              key={candidate.app}
+              key={candidate.app + ":" + (candidate.instance?.label ?? "")}
               variant={candidate.preferred ? "contained" : "outlined"}
               onClick={(e) => {
-                if (!e.isTrusted) return
+                if (!e.isTrusted || currentChooser.current !== chooser || (owner.current && !soleReview(e.currentTarget))) return
+                const caller = owner.current
+                if (!sameDocument(caller, chooser.handle) || (caller && !caller.active()) ||
+                    document.hidden || Date.now() >= chooser.expires) {
+                  finishChooser(chooser, { ok: false, code: "cancelled", message: "Window changed" })
+                  return
+                }
                 const { store: liveStore, identity: liveIdentity } = latest.current
                 const livePlugins =
                   liveStore && liveStore.identityKey === liveIdentity
@@ -1410,6 +1514,7 @@ export function usePluginAppBridge(
                   (p) =>
                     p.enabled &&
                     p.pluginId === candidate.pluginId &&
+                    (!caller || (candidate.installId === p.id && candidate.revision === p.frameRevision)) &&
                     p.manifest.dashboard?.tabs?.some(
                       (t) => t.kind === "app" && t.id === candidate.tabId,
                     ),
@@ -1423,7 +1528,32 @@ export function usePluginAppBridge(
                   return
                 }
                 const effectivePath = chooser.path ?? candidate.path
-                if (chooser.target === "split") {
+                if (candidate.instance) {
+                  const { frame, handle } = candidate.instance
+                  const peer = frame.desktop?.()
+                  if (!peer || !liveAppFrames.has(frame) || peer.handle() !== handle ||
+                    peer.bound || peer.dirty || !frame.deliver({
+                      from: chooser.fromPluginId, tabId: candidate.tabId,
+                      path: effectivePath, params: chooser.params,
+                    })) {
+                    finishChooser(chooser, { ok: false, code: "apps_unavailable", message: "Window changed" })
+                    return
+                  }
+                  finishChooser(chooser, { ok: true, value: {
+                    status: "already_open", app: candidate.app, pluginId: candidate.pluginId,
+                    tabId: candidate.tabId, title: candidate.title, path: effectivePath, params: chooser.params,
+                    ...(chooser.embed ? { url: null, sandbox: EMBED_SANDBOX, referrerPolicy: "no-referrer", expiresAt: null } : {}),
+                  } })
+                  return
+                }
+                if (chooser.embed) {
+                  currentChooser.current = null
+                  activeChooserOwner = null
+                  setChooser(null)
+                  chooser.embed()
+                  return
+                }
+                if (!caller && chooser.target === "split") {
                   const existing = findOpenSplitFrame(
                     selfFrameRef.current,
                     latest.current.identity,
@@ -1481,6 +1611,10 @@ export function usePluginAppBridge(
               }}
             >
               {candidate.pluginName} · {candidate.title}
+              {candidate.instance ? " · " + candidate.instance.label :
+                desktop && chooser.target === "split"
+                  ? chooser.embed ? (fr ? " · Intégrer" : " · Embed")
+                    : (fr ? " · Nouvelle fenêtre" : " · New window") : ""}
               {candidate.preferred
                 ? fr
                   ? " (par défaut)"

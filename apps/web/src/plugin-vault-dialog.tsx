@@ -5,6 +5,8 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { listenFrame, sendToFrame } from "./desktop/frame-transport"
+import { type DesktopPeer, sameDocument } from "./desktop/peer"
 import { overlayDepth } from "./dialog-a11y"
 import type { PluginTab } from "./plugin-tabs"
 import { usePluginVaultCreateSlugs } from "./plugin-ui"
@@ -36,6 +38,7 @@ type ParsedVaultSpec = {
 
 type PendingVaultRequest = {
   id: string
+  handle?: string
   peer: Window
   origin: string
   spec: ParsedVaultSpec
@@ -197,7 +200,10 @@ export function usePluginVaultDialog(
   src: string,
   isolated: boolean,
   passive = false,
+  desktop?: DesktopPeer,
 ) {
+  const owner = useRef(desktop)
+  owner.current = desktop
   const allowedSlugs = usePluginVaultCreateSlugs(
     identity,
     tab.pluginId,
@@ -222,7 +228,7 @@ export function usePluginVaultDialog(
     payload: { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } },
   ) {
     try {
-      peer.postMessage(
+      sendToFrame(peer,
         { source: "open-bot-shell", id, ...payload },
         targetOrigin === "null" ? "*" : targetOrigin,
       )
@@ -303,8 +309,12 @@ export function usePluginVaultDialog(
       setSecretValue("")
       setErrorText(null)
       setSubmitting(false)
+      const handle = owner.current?.handle()
+      if (owner.current && (!owner.current.active() || !handle))
+        return reject("unavailable", "Window is no longer active")
       const next: PendingVaultRequest = {
         id,
+        handle,
         peer,
         origin: expectedOrigin,
         spec: parsed.spec,
@@ -315,10 +325,10 @@ export function usePluginVaultDialog(
     }
 
     el.addEventListener("load", onLoad)
-    window.addEventListener("message", onMessage)
+    const stopListening = listenFrame(frameRef, onMessage)
     return () => {
       el.removeEventListener("load", onLoad)
-      window.removeEventListener("message", onMessage)
+      stopListening()
       dismiss("cancelled", "Plugin frame closed")
     }
   }, [frameRef, src, isolated, passive, identity, tab.pluginId, tab.installId])
@@ -342,6 +352,12 @@ export function usePluginVaultDialog(
     event.preventDefault()
     const active = pendingRef.current
     if (!active || submitting) return
+    if ((active.handle && !desktop) || (desktop &&
+        (!desktop.active() || !sameDocument(desktop, active.handle) ||
+          !event.nativeEvent.isTrusted || Date.now() >= active.expiresAt))) {
+      dismiss("cancelled", "Cannot authorize this window")
+      return
+    }
     const trimmed = secretValue.trim()
     if (!trimmed) {
       setErrorText("Enter a secret value before saving.")
@@ -355,7 +371,10 @@ export function usePluginVaultDialog(
         {
           method: "POST",
           credentials: "same-origin",
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            ...(active.handle ? { "x-open-bot-desktop-handle": active.handle } : {}),
+          },
           body: JSON.stringify({
             slug: active.spec.slug,
             mode: active.spec.mode,
@@ -369,9 +388,11 @@ export function usePluginVaultDialog(
           }),
         },
       )
+      if (pendingRef.current !== active) return
       // Immediately clear secret bytes from component memory after dispatch.
       setSecretValue("")
       const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+      if (pendingRef.current !== active) return
       if (!res.ok) {
         const msg =
           typeof body.error === "string" ? body.error : `Save failed (HTTP ${res.status})`
@@ -379,7 +400,6 @@ export function usePluginVaultDialog(
         setSubmitting(false)
         return
       }
-      if (pendingRef.current?.id !== active.id) return
       pendingRef.current = null
       setPending(null)
       setSubmitting(false)
@@ -387,6 +407,7 @@ export function usePluginVaultDialog(
       // Return ONLY the non-secret receipt from the control plane.
       reply(active.peer, active.origin, active.id, { ok: true, value: body })
     } catch {
+      if (pendingRef.current !== active) return
       setSecretValue("")
       setErrorText("Network error while saving to vault.")
       setSubmitting(false)
