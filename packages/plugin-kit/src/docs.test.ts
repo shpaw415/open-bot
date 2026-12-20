@@ -17,7 +17,7 @@
 //     doctor runs, what a plain publish does, and the reference plugin's
 //     guard. Each of these was wrong in prose while the code had moved.
 import { describe, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   PLUGIN_DB_CHANGE_ROWS_MAX,
@@ -44,8 +44,7 @@ const seedSkill = (path: string) =>
   join(repoRoot, "images/opencode/seed/skills", path)
 // Prose writes the windows the way a person reads them ("1,000,000 chars").
 const readable = (value: number) => value.toLocaleString("en-US")
-// The `plugin` skill is an operator's manual; its full reference lives in
-// files beside it and is read on demand.
+// The plugin directory routes to task guides and two larger references.
 const pluginPagesRef = "plugin/reference/dashboard-pages.md"
 const pluginManifestRef = "plugin/reference/manifest-fields.md"
 
@@ -357,7 +356,7 @@ describe("docs drift", () => {
     expect(cli).toContain('outcome="rejected for publish: $reason"')
     expect(cli).toContain('outcome="unverified: $reason"')
     for (const doc of [
-      "plugin/SKILL.md",
+      "plugin/validate.md",
       "plugin-creator/pages-theme.md",
       "plugin-creator/testing.md",
       "plugin-creator/publish.md",
@@ -371,7 +370,7 @@ describe("docs drift", () => {
     // names both: a plane that did not answer, and one that refused the
     // check (the reason says which).
     for (const doc of [
-      "plugin/SKILL.md",
+      "plugin/validate.md",
       "plugin-creator/pages-theme.md",
       "plugin-creator/testing.md",
       "plugin-creator/publish.md",
@@ -613,7 +612,11 @@ describe("docs drift", () => {
     expect(text.includes(needle), needle).toBe(true)
   const control = (file: string) =>
     readFileSync(join(repoRoot, "apps/control/src", file), "utf8")
-  const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+  const guide = (name: string) =>
+    readFileSync(seedSkill(`plugin/${name}.md`), "utf8")
+  const install = guide("install")
+  const validate = guide("validate")
+  const reviewStatus = guide("review-status")
   const pluginPages = readFileSync(seedSkill(pluginPagesRef), "utf8")
   const pluginManifest = readFileSync(seedSkill(pluginManifestRef), "utf8")
   const cliSource = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
@@ -633,13 +636,11 @@ describe("docs drift", () => {
       control("plugins.ts"),
       '!confirm && (currentPolicy === "manual" || needsMessageConsent(',
     )
-    cites(pluginSkill, "re-run with `--yes` once they agree")
+    cites(install, "re-run with `--yes` once they agree")
     // The two sentences that were wrong: a dialog the agent never shows,
     // and a flag said to work only under another policy.
-    expect(pluginSkill.includes("shows the user a consent dialog")).toBe(false)
-    expect(pluginSkill.includes("skips only when the policy allows it")).toBe(
-      false,
-    )
+    expect(install.includes("shows the user a consent dialog")).toBe(false)
+    expect(install.includes("skips only when the policy allows it")).toBe(false)
   })
 
   test("the guard cron is not said to survive an uninstall", () => {
@@ -650,10 +651,12 @@ describe("docs drift", () => {
       "job.name.startsWith(`plugin:" + "$" + "{row.pluginId}" + ":`)",
     )
     cites(
-      pluginSkill,
+      guide("guard"),
       "Uninstalling the plugin deletes it with every other `plugin:NAME:*` job",
     )
-    expect(pluginSkill.includes("survives uninstalling the plugin")).toBe(false)
+    expect(guide("guard").includes("survives uninstalling the plugin")).toBe(
+      false,
+    )
     cites(obPluginMdx, "also sweeps leftover plugin:<id>:* cron jobs")
   })
 
@@ -664,7 +667,7 @@ describe("docs drift", () => {
     )
     cites(pluginPages, "the dashboard's Apps view (`/apps`")
     for (const doc of [
-      pluginSkill,
+      guide("status"),
       pluginPages,
       readFileSync(seedSkill("plugin-creator/pages-theme.md"), "utf8"),
       readFileSync(
@@ -731,17 +734,15 @@ describe("docs drift", () => {
     cites(doctor, "ob-sandbox run --loopback --copy -- bun --install=disable")
     cites(doctor, "possible personal information in plugin files")
     cites(doctor, "bun build --compile --target=browser")
-    cites(pluginSkill, "the plugin's own `bun test`")
-    cites(pluginSkill, "possible personal information")
-    cites(pluginSkill, "dashboard UI build against the 32 MB cap")
+    cites(validate, "the plugin's own `bun test`")
+    cites(validate, "possible personal information")
+    cites(validate, "dashboard UI build against the 32 MB cap")
     // A missing HTML file fails the gate; it is not one of the warnings.
     cites(
-      pluginSkill,
+      validate,
       "fails the gate (`not ready`) when an HTML file is missing from `files[]`",
     )
-    expect(pluginSkill.includes("HTML files missing from `files[]`")).toBe(
-      false,
-    )
+    expect(validate.includes("HTML files missing from `files[]`")).toBe(false)
   })
 
   test("a plain publish registers; only --dev does the git work", () => {
@@ -750,7 +751,7 @@ describe("docs drift", () => {
       obPluginMdx.includes("`ob-plugin publish DIR` — commits, pushes, tags"),
     ).toBe(false)
     cites(
-      pluginSkill,
+      validate,
       "Publishing requires the manifest to be on GitHub at the matching release tag",
     )
   })
@@ -763,8 +764,8 @@ describe("docs drift", () => {
       ),
       '["security", "privacy"]',
     )
-    cites(pluginSkill, "Two passes run, security and privacy")
-    cites(pluginSkill, "the CLI says `retrying`")
+    cites(reviewStatus, "Two passes run, security and privacy")
+    cites(reviewStatus, "the CLI says `retrying`")
     cites(
       readFileSync(seedSkill("plugin-creator/publish.md"), "utf8"),
       "retried by the marketplace on its own",
@@ -804,32 +805,77 @@ describe("docs drift", () => {
   // ---- The general round trip (2026-12-11): the plugin skill is an
   // operator's manual, and its usage half says what the CLI and the control
   // plane do — exit contracts, pause, update, what an uninstall leaves.
-  test("the plugin skill is an operator's manual with its reference beside it", () => {
-    const index = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
-    // The body that loads with the skill stays lean; the depth is read on
-    // demand from the files beside it (the skill was 49 KB in one body).
-    expect(Buffer.byteLength(index, "utf8")).toBeLessThan(24_000)
-    for (const file of [pluginManifestRef, pluginPagesRef]) {
-      // Named relative to the skill, the way the reader resolves it.
-      expect(index).toContain(file.slice("plugin/".length))
-      expect(existsSync(seedSkill(file))).toBe(true)
+  test("the plugin skill is a short directory with a working path to every task", () => {
+    const index = guide("SKILL")
+    expect(Buffer.byteLength(index, "utf8")).toBeLessThan(2_500)
+    expect(index).not.toContain("ob-plugin ")
+    expect(index).toContain("~/.config/opencode/skills/plugin/")
+    const paths = Array.from(
+      index.matchAll(/^[|] [^|]+ [|] `([^`]+\.md)` [|]$/gm),
+      (m) => m[1],
+    )
+    expect(new Set(paths).size).toBe(paths.length)
+    for (const path of paths) {
+      expect(existsSync(seedSkill(`plugin/${path}`)), path).toBe(true)
     }
-    // One build path: the plugin skill hands the build to plugin-creator and
-    // no longer carries the manifest lecture the cards own.
-    expect(index).toContain("build it with the **`plugin-creator`** skill")
-    expect(index).not.toContain("Implement: fill the manifest")
-    // The schema is read one field at a time, on both sides.
-    expect(index).toContain("never print the whole file")
-    expect(readFileSync(seedSkill(pluginManifestRef), "utf8")).toContain(
-      "never print the whole file",
+    const tasks = readdirSync(seedSkill("plugin")).filter(
+      (file) => file.endsWith(".md") && file !== "SKILL.md",
     )
-    expect(readFileSync(seedSkill("plugin/SKILL.md"), "utf8")).not.toContain(
-      "read it before writing any field",
-    )
-    // The creator's index points back at the reference.
+    for (const file of [
+      ...tasks,
+      "reference/manifest-fields.md",
+      "reference/dashboard-pages.md",
+      "../plugin-creator/SKILL.md",
+      "../plugin-creator/review.md",
+      "../plugin-creator/testing.md",
+      "../plugin-creator/publish.md",
+    ])
+      expect(paths).toContain(file)
+    for (const file of tasks) {
+      const body = readFileSync(seedSkill(`plugin/${file}`), "utf8")
+      const links = body.matchAll(/\]\(([^)]+\.md)\)/g)
+      for (const [, link] of links) {
+        expect(
+          existsSync(seedSkill(`plugin/${link}`)),
+          `${file} → ${link}`,
+        ).toBe(true)
+      }
+    }
+    expect(validate).toContain("never print the whole file")
+    expect(pluginManifest).toContain("never print the whole file")
+    expect(validate).not.toContain("read it before writing any field")
     const creator = readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")
     expect(creator).toContain("reference/manifest-fields.md")
     expect(creator).toContain("reference/dashboard-pages.md")
+  })
+
+  test("plugin tasks hand off to the right approval and recovery steps", () => {
+    const find = guide("find")
+    expect(find).toContain("build it with the **`plugin-creator`** skill")
+    expect(find).not.toContain("Implement: fill the manifest")
+    expect(find).toContain("](install.md)")
+    expect(find).toContain("](../plugin-creator/SKILL.md)")
+    expect(install).toContain("](audit.md)")
+    expect(install).toContain("](configure.md)")
+    expect(install).toContain("ob-plugin install-status OPERATION")
+    expect(install).toContain("Do not reinstall while the operation runs")
+    expect(guide("configure")).toContain("](../secret/SKILL.md)")
+    expect(guide("update")).toContain("](../pack/SKILL.md)")
+    expect(guide("update")).toContain("](install.md)")
+    expect(guide("guard")).toContain("never execute code")
+    expect(
+      readFileSync(seedSkill("plugin-creator/testing.md"), "utf8"),
+    ).toContain("](../plugin/install.md)")
+    expect(guide("audit")).toContain("Only the human can vote")
+    const publish = readFileSync(seedSkill("plugin-creator/publish.md"), "utf8")
+    for (const next of [
+      "validate",
+      "review-status",
+      "audit",
+      "install",
+      "guard",
+    ])
+      expect(publish).toContain(`](../plugin/${next}.md)`)
   })
 
   test("using a plugin is taught with what the CLI and the control plane do", () => {
@@ -840,15 +886,15 @@ describe("docs drift", () => {
     // install / update: 0 installed, 1 failed, 2 not done and not failed.
     cites(cliSource, "re-run with --yes")
     cites(cliSource, "install completion is not verified")
-    cites(pluginSkill, "**0** — installed")
-    cites(pluginSkill, "**1** — failed")
-    cites(pluginSkill, "**2** — not done and not failed")
+    cites(install, "**0** — installed")
+    cites(install, "**1** — failed")
+    cites(install, "**2** — not done and not failed")
     cites(cliSource, "buying is a human step")
     // review answers with its exit code: 3 is still in flight.
     cites(review, "review still in flight")
     expect(review).toContain("exit 3")
-    cites(pluginSkill, "0 is `pass`")
-    cites(pluginSkill, "3 still in flight")
+    cites(reviewStatus, "0 is `pass`")
+    cites(reviewStatus, "3 still in flight")
     // What `ob-plugin list` marks, and the pause / retry commands.
     for (const marker of [
       "(disabled)",
@@ -865,10 +911,10 @@ describe("docs drift", () => {
       cliSource,
       "ob-pack update <pack ID> $plugin_id moves it for every recipient",
     )
-    cites(pluginSkill, "ob-pack update <pack> <id>")
-    cites(pluginSkill, "never by reinstalling here")
-    cites(pluginSkill, "`ob-plugin setup <id>` re-runs it")
-    cites(pluginSkill, "ob-plugin disable weather-pro")
+    cites(guide("update"), "ob-pack update <pack> <id>")
+    cites(guide("update"), "never by reinstalling here")
+    cites(install, "`ob-plugin setup <id>` re-runs it")
+    cites(guide("remove"), "ob-plugin disable weather-pro")
     // Disable is deep and reversible, and stops the page server; the chat's
     // action buttons follow the enabled flag.
     cites(
@@ -879,10 +925,10 @@ describe("docs drift", () => {
       readFileSync(join(repoRoot, "apps/web/src/plugin-actions.tsx"), "utf8"),
       "if (!plugin.enabled) continue",
     )
-    cites(pluginSkill, "ob-plugin enable weather-pro restores it")
+    cites(guide("remove"), "ob-plugin enable weather-pro` restores it")
     // The auto-update policy is the two values the control plane stores.
     cites(control("plugins.ts"), 'AUTO_UPDATES = ["off", "stable"] as const')
-    cites(pluginSkill, "`off` by default, or `stable`")
+    cites(guide("update"), "`off` by default, or `stable`")
     // An uninstall reverses the install and leaves what the plugin's own
     // server persisted — nothing in the apply engine touches that folder.
     cites(
@@ -890,13 +936,13 @@ describe("docs drift", () => {
       "deletePluginDatabase(user.id, row.pluginId)",
     )
     expect(control("plugins-apply.ts")).not.toContain("pages-data")
-    cites(pluginSkill, "~/.open-bot/pages-data/<id>/")
+    cites(guide("remove"), "~/.open-bot/pages-data/<id>/")
     // Three report paths, each with its job: a used plugin's defect is an
     // ob-improve report (deduped, tracked); ob-plugin issue is the direct
     // GitHub write-up; a local checkout's findings go to ob-report.
-    cites(pluginSkill, "ob-improve add --plugin <id>")
-    cites(pluginSkill, "rate-limited, not deduped")
-    expect(pluginSkill.includes("prefer `ob-plugin issue`")).toBe(false)
+    cites(guide("report"), "ob-improve add --plugin <id>")
+    cites(guide("report"), "rate-limited, not deduped")
+    expect(guide("report").includes("prefer `ob-plugin issue`")).toBe(false)
     cites(control("plugins.ts"), '"too many issues filed, try again later"')
   })
 
@@ -919,7 +965,7 @@ describe("docs drift", () => {
       [review, "plugin-creator/review.md"],
       [testing, "plugin-creator/testing.md"],
       [publish, "plugin-creator/publish.md"],
-      [pluginSkill, "plugin/SKILL.md"],
+      [guide("find"), "plugin/find.md"],
     ] as const) {
       if (name !== "plugin-creator/review.md")
         expect(doc, name).toContain("review.md")
@@ -1032,7 +1078,9 @@ describe("docs drift", () => {
     expect(card).toContain("split view of the same account")
     expect(card).toContain("has no peers by design")
     expect(card).toContain("returns an unsubscribe function")
-    expect(card).toContain("Only `apps.request` and `apps.listIntents` answer `apps_unavailable`")
+    expect(card).toContain(
+      "Only `apps.request` and `apps.listIntents` answer `apps_unavailable`",
+    )
     expect(card).toContain("apps.open({ extension")
     expect(card).toContain("the user picks")
     expect(card).toContain("GET /api/plugins/file-handlers[?ext=csv]")
