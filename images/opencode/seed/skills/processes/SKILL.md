@@ -12,6 +12,7 @@ uptime — and stop them.
 ```sh
 ob-process start --name webapp --session SESSION -- npm run dev
 ob-process start --name watch --session SESSION -- make watch
+ob-process start --name api --session SESSION --env PORT=8080 --env API_TOKEN=... -- bun server.ts
 ob-process list
 ob-process list --json
 ob-process log p-1a2b3c4d --tail 100
@@ -40,6 +41,19 @@ ob-process kill p-1a2b3c4d
   --session SESSION` lists them. A job started without it belongs to no
   thread: it can be counted, never collected — `ob-process lost` lists it,
   no notice does.
+- `--env KEY=VALUE` (repeatable, also `--env=KEY=VALUE`) gives the job its
+  own environment variables — no wrapper script that exports them and then
+  `exec`s the command. The value is passed as is (spaces, quotes, `$`, `*`,
+  `=` and an empty value included — never split or expanded by the shell).
+  A bad entry is refused before anything starts, naming the entry (never
+  its value): no `=`, a key that is not letters, digits and underscores
+  (not starting with a digit), more than 64 entries, a value over 8192
+  bytes, or a reserved name (`OB_PREVIEW_SESSION`, `OB_SCREEN_SESSION`,
+  `OB_RELAUNCH_OF`, `OB_SESSION` — other sessions' cleanup and `relaunch`
+  read those). `relaunch` replays the job's `--env`. `list`, `lost` and
+  `history` never print the values (`history --json` gives `envNames`);
+  they stay in the job's private registry row and finished record, so keep
+  real secrets to what the job needs.
 - The command's output is captured to a log. Read it with
   `ob-process log ID --tail N` while the job runs and after it dies — the
   log survives the process.

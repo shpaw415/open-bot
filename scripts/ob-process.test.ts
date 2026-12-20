@@ -774,3 +774,268 @@ test("log answers a log whose end holds no newline, with its readable end", asyn
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// `start --env KEY=VALUE` (#392): the job gets the variables without a
+// wrapper script, a value is never split, expanded or printed back, and
+// `relaunch` replays them.
+const ENV_DIR = (home: string) => join(home, ".open-bot", "processes")
+
+function envLog(home: string, id: string) {
+  return readFileSync(join(ENV_DIR(home), "logs", `${id}.log`), "utf8")
+}
+
+test("start --env hands the job its variables, byte for byte, and prints none of them", async () => {
+  const dir = home()
+  try {
+    const hostile = "a b  $HOME `id` 'q' \"d\" * ; =x\\n"
+    const result = await run(dir, [
+      "start",
+      "--name",
+      "withenv",
+      "--env",
+      "PLAIN=one",
+      "--env",
+      `HOSTILE=${hostile}`,
+      "--env=EQ=a=b",
+      "--env",
+      "EMPTY=",
+      "--",
+      "sh",
+      "-c",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template
+      'printf "[%s][%s][%s][%s][%s]" "$PLAIN" "$HOSTILE" "$EQ" "$EMPTY" "${OB_RELAUNCH_OF:-unset}"; sleep 1',
+    ])
+    expect(result.code).toBe(0)
+    expect(result.stdout).not.toContain("one")
+    expect(result.stdout).not.toContain("HOSTILE")
+    const id = (JSON.parse(result.stdout) as { id: string }).id
+    // the command shown is the command alone, never the assignments
+    const marker = JSON.parse(
+      readFileSync(join(ENV_DIR(dir), `${id}.json`), "utf8"),
+    ) as {
+      cmd: string
+      argv: string[]
+      env: Record<string, string>
+    }
+    expect(marker.argv.slice(0, 2)).toEqual(["sh", "-c"])
+    expect(marker.cmd.startsWith("sh -c printf")).toBe(true)
+    expect(marker.env).toEqual({
+      PLAIN: "one",
+      HOSTILE: hostile,
+      EQ: "a=b",
+      EMPTY: "",
+    })
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, id)).toBe(`[one][${hostile}][a=b][][unset]`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("a live job's listing and the lost list never print its --env values", async () => {
+  const dir = home()
+  try {
+    const result = await run(dir, [
+      "start",
+      "--env",
+      "API_TOKEN=s3cr3t-value",
+      "--",
+      "sleep",
+      "60",
+    ])
+    expect(result.code).toBe(0)
+    const id = (JSON.parse(result.stdout) as { id: string }).id
+    for (const args of [["list"], ["list", "--json"], ["lost", "--json"]]) {
+      const listed = await run(dir, args)
+      expect(listed.code).toBe(0)
+      expect(listed.stdout + listed.stderr).not.toContain("s3cr3t-value")
+      expect(listed.stdout + listed.stderr).not.toContain("API_TOKEN")
+    }
+    expect(JSON.parse((await run(dir, ["list", "--json"])).stdout)[0].cmd).toBe(
+      "sleep 60",
+    )
+    expect((await run(dir, ["stop", id])).code).toBe(0)
+    // the finished record keeps the values for `relaunch`, but history only
+    // names the variables
+    const history = await run(dir, ["history", "--json"])
+    expect(history.stdout).not.toContain("s3cr3t-value")
+    expect(JSON.parse(history.stdout)[0]).toMatchObject({
+      id,
+      envNames: ["API_TOKEN"],
+    })
+    expect(JSON.parse(history.stdout)[0].env).toBeUndefined()
+    const text = await run(dir, ["history"])
+    expect(text.stdout).not.toContain("s3cr3t-value")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("start refuses a bad --env entry before it launches anything", async () => {
+  const dir = home()
+  try {
+    const cases: [string[], RegExp][] = [
+      [["--env", "NOEQUALS"], /bad --env entry 1: expected KEY=VALUE/],
+      [["--env", "1BAD=x"], /bad --env key in entry 1: "1BAD"/],
+      [["--env", "BA-D=x"], /bad --env key in entry 1: "BA-D"/],
+      [["--env", "=x"], /bad --env key in entry 1: ""/],
+      [["--env", "OB_PREVIEW_SESSION=x"], /OB_PREVIEW_SESSION is reserved/],
+      [["--env=OB_SCREEN_SESSION=x"], /OB_SCREEN_SESSION is reserved/],
+      [["--env", "OB_RELAUNCH_OF=p-1"], /OB_RELAUNCH_OF is reserved/],
+      [["--env", "OB_SESSION=x"], /OB_SESSION is reserved/],
+      [["--env", `BIG=${"x".repeat(8193)}`], /bad --env value for BIG: 8193/],
+      [["--env", "A=1", "--env", "NOEQ"], /bad --env entry 2/],
+    ]
+    for (const [flags, message] of cases) {
+      const result = await run(dir, [
+        "start",
+        ...flags,
+        "--",
+        "sh",
+        "-c",
+        "echo started > started.txt; sleep 30",
+      ])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toMatch(message)
+      expect(result.stdout).toBe("")
+    }
+    // the value is never echoed back
+    const secret = await run(dir, [
+      "start",
+      "--env",
+      "OB_SESSION=hunter2-secret",
+      "--",
+      "sleep",
+      "30",
+    ])
+    expect(secret.stderr).not.toContain("hunter2-secret")
+    // too many entries
+    const many = Array.from({ length: 65 }, (_, i) => ["--env", `K${i}=v`])
+    const flooded = await run(dir, [
+      "start",
+      ...many.flat(),
+      "--",
+      "sleep",
+      "30",
+    ])
+    expect(flooded.code).toBe(1)
+    expect(flooded.stderr).toContain("too many --env entries: the most is 64")
+    // a missing value after the flag is a usage error
+    expect((await run(dir, ["start", "--env"])).code).toBe(1)
+    // nothing was registered for any of them
+    expect(existsSync(join(ENV_DIR(dir), "logs"))).toBe(false)
+    expect(JSON.parse((await run(dir, ["list", "--json"])).stdout)).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test("64 entries and an 8 KiB value are accepted", async () => {
+  const dir = home()
+  try {
+    const flags = Array.from({ length: 64 }, (_, i) => [
+      "--env",
+      i === 0 ? `K0=${"y".repeat(8192)}` : `K${i}=v${i}`,
+    ])
+    const result = await run(dir, [
+      "start",
+      ...flags.flat(),
+      "--",
+      "sh",
+      "-c",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template
+      'printf "%s:%s:%s" "${#K0}" "$K1" "$K63"; sleep 1',
+    ])
+    expect(result.code).toBe(0)
+    const id = (JSON.parse(result.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, id)).toBe("8192:v1:v63")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("relaunch replays a job's --env, from a finished, a stopped and a lost job", async () => {
+  const dir = home()
+  try {
+    const started = await run(dir, [
+      "start",
+      "--env",
+      "GREETING=hello world $HOME",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s" "$GREETING"; sleep 1',
+    ])
+    const id = (JSON.parse(started.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    const rerun = await run(dir, ["relaunch", id])
+    expect(rerun.code).toBe(0)
+    const rerunId = (JSON.parse(rerun.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", rerunId, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, rerunId)).toBe("hello world $HOME")
+    // the new job keeps its own environment for the next relaunch
+    const again = await run(dir, ["relaunch", rerunId])
+    expect(again.code).toBe(0)
+    const againId = (JSON.parse(again.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", againId, "--timeout", "10"])).code).toBe(0)
+    expect(envLog(dir, againId)).toBe("hello world $HOME")
+
+    // stopped by hand
+    const held = await run(dir, [
+      "start",
+      "--env",
+      "MODE=held",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s" "$MODE"; sleep 60',
+    ])
+    const heldId = (JSON.parse(held.stdout) as { id: string }).id
+    expect((await run(dir, ["stop", heldId])).code).toBe(0)
+    const heldAgain = await run(dir, ["relaunch", heldId])
+    expect(heldAgain.code).toBe(0)
+    const heldAgainId = (JSON.parse(heldAgain.stdout) as { id: string }).id
+    await Bun.sleep(1200)
+    expect(envLog(dir, heldAgainId)).toBe("held")
+    expect((await run(dir, ["stop", heldAgainId])).code).toBe(0)
+
+    // a record whose environment is unreadable is refused, never run with
+    // part of it missing
+    const broken = await run(dir, [
+      "start",
+      "--env",
+      "A=1",
+      "--",
+      "sh",
+      "-c",
+      "sleep 1",
+    ])
+    const brokenId = (JSON.parse(broken.stdout) as { id: string }).id
+    expect((await run(dir, ["wait", brokenId, "--timeout", "10"])).code).toBe(0)
+    const marker = JSON.parse(readFileSync(finishedPath(dir, brokenId), "utf8"))
+    marker.env = { A: 1 }
+    writeFileSync(finishedPath(dir, brokenId), JSON.stringify(marker))
+    const refused = await run(dir, ["relaunch", brokenId])
+    expect(refused.code).not.toBe(0)
+    expect(JSON.parse(refused.stdout || refused.stderr)).toMatchObject({
+      code: "no_launch_record",
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test("a job started without --env keeps no env in its record", async () => {
+  const dir = home()
+  try {
+    const id = await start(dir, "plain", "sleep 1")
+    expect((await run(dir, ["wait", id, "--timeout", "10"])).code).toBe(0)
+    const marker = JSON.parse(readFileSync(finishedPath(dir, id), "utf8"))
+    expect(marker.env).toBeUndefined()
+    const row = JSON.parse((await run(dir, ["history", "--json"])).stdout)[0]
+    expect(row.envNames).toBeUndefined()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
