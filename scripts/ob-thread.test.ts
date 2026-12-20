@@ -1409,6 +1409,29 @@ test("wait keeps the reviewer's step-cap relaunch (#401)", async () => {
   }
 })
 
+test("wait never suggests a post for a watchdog stop at the step cap", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithDeferred(
+      home,
+      "{}",
+      JSON.stringify({
+        state: "stalled",
+        stopSource: "watchdog",
+        stepCapReached: true,
+        steps: 512,
+        stepCap: 512,
+      }),
+    )
+    const result = await run(home, ["wait", "a"])
+    expect(result.stderr).toContain("watchdog")
+    expect(result.stderr).not.toContain("ob-thread post")
+    expect(result.stderr).not.toContain("council resume")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("council status names the deferred relaunch for a usage-limit stall (#285)", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {

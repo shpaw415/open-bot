@@ -22,6 +22,7 @@ function stubDb(
   watchCounts: Record<string, number>,
 ): Db {
   return {
+    getSetting: () => null,
     councilById: (id: string) => councils[id] ?? null,
     delegationWatchesByCouncil: (_userId: string, councilId: string) =>
       Array.from({ length: watchCounts[councilId] ?? 0 }, (_, index) => ({
@@ -150,6 +151,39 @@ describe("control-plane ↔ web receipt contract", () => {
       tone: "success",
     })
 
+    const stopped = wakeText(
+      Object.assign(db, {
+        latestStoppedWatchdogFinding: () => ({
+          id: "finding",
+          title: "Stopped",
+          lastSeenAt: EMITTED,
+        }),
+      }),
+      "u1",
+      {
+        kind: "council",
+        councilId: "plugin-review:abc-123",
+        rows: [],
+        creator: "ses_parent",
+      },
+      ["ses_1", "ses_2", "ses_3"],
+      new Map([
+        [
+          "ses_1",
+          {
+            title: "Security",
+            reply: "",
+            end: { state: "cut", detail: "aborted" },
+            completedAt: EMITTED,
+          },
+        ],
+      ]),
+      EMITTED,
+    )
+    expect(isInternalPrompt(stopped)).toBe(true)
+    expect(parseCouncilReceipt(stopped, "en")?.tone).toBe("warning")
+    expect(stopped).not.toContain("council resume")
+
     // Council row deleted before wakeText runs: falls back to councilId `plugin-review:gone-9`.
     const fallbackId = wakeText(
       db,
@@ -195,6 +229,18 @@ describe("control-plane ↔ web receipt contract", () => {
       label: "Membre interrompu · limite atteinte",
       tone: "warning",
     })
+
+    const stopped = formatHolderWake(
+      "review-egm-e2564feb",
+      "ses_1",
+      { state: "cut", detail: "aborted" },
+      EMITTED,
+      "",
+      "ob-plugin council resume DIR",
+      { source: "watchdog", detail: "Stopped" },
+    )
+    expect(isInternalPrompt(stopped)).toBe(true)
+    expect(parseCouncilReceipt(stopped, "en")?.tone).toBe("warning")
 
     const holderWithResetAndReply = formatHolderWake(
       "review-egm-e2564feb",

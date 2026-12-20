@@ -2208,6 +2208,34 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     }
   })
 
+  test("a watchdog-stopped reviewer's status carries no relaunch (#401)", async () => {
+    const reviewDb = Object.assign(cappedDb(null, 3), {
+      councilMemberBySession: () => ({ councilId: "plugin-review:1" }),
+      latestStoppedWatchdogFinding: () => ({
+        id: "finding",
+        title: "Stopped",
+        lastSeenAt: Date.now() - 60_000,
+      }),
+    })
+    statuses = {}
+    for (const messages of [
+      [{ info: { role: "assistant", error: { name: "Aborted" } } }],
+      turn("build", 3),
+    ]) {
+      installManageFetch({ w1: messages })
+      const response = await manage(
+        "/api/threads/w1/status",
+        undefined,
+        reviewDb,
+        "GET",
+      )
+      const body = await response.json()
+      expect(body.stopSource).toBe("watchdog")
+      expect(body.watchdogFindingId).toBe("finding")
+      expect(body).not.toHaveProperty("relaunch")
+    }
+  })
+
   test("status reports the thread's running state", async () => {
     installManageFetch()
     statuses = { w1: { type: "busy" }, p1: { type: "idle" } }

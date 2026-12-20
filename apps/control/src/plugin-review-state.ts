@@ -9,6 +9,7 @@ export type ReviewRef = {
   revision: string
   councilId: string
   name: string
+  members?: { sessionId: string }[]
   approvedAt?: number
   outcome?: { revision: string }
   viewDir?: string

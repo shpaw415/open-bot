@@ -15,6 +15,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type User } from "@open-bot/db"
 import { type PluginManifest, parsePluginManifest } from "@open-bot/plugin-kit"
+import { handleDelegationIdle, recoverMissingBriefs } from "./delegations"
 import * as daemon from "./desktop-daemon"
 import * as docker from "./docker"
 import { httpErrorResponse } from "./http-error"
@@ -984,7 +985,18 @@ test("#378 buildSkillReviewBundle decodes long inline skills and paginates lines
   ).toBe(true)
 })
 
-test("#385/#383 partial persistence, receipt finalization after close, role rebind, and --resume", async () => {
+async function withReview(
+  run: (fixture: {
+    db: ReturnType<typeof openDatabase>
+    started: {
+      councilId: string
+      members: { role: string; sessionId: string }[]
+    }
+    prompts: Map<string, string>
+    verdicts: Map<string, unknown>
+    neverStarted: Set<string>
+  }) => Promise<void>,
+) {
   const home = mkdtempSync(join(tmpdir(), "ob-review-recover-"))
   const dir = join(home, "example")
   const parsed = parsePluginManifest(JSON.stringify(manifest))
@@ -1002,6 +1014,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
   })
   const prompts = new Map<string, string>()
   const verdicts = new Map<string, unknown>()
+  const neverStarted = new Set<string>()
   let created = 0
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -1011,6 +1024,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
       if (route === "/session/ses_parent")
         return Response.json({ id: "ses_parent", title: "Creator" })
       if (route === "/session/status") return Response.json({})
+      if (route === "/session" && req.method === "GET") return Response.json([])
       if (route === "/session") return Response.json({ id: `ses_${++created}` })
       const id = route.split("/")[2] ?? ""
       if (req.method === "PATCH") return Response.json({})
@@ -1019,6 +1033,8 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
         prompts.set(id, body.parts[0].text)
         return new Response(null, { status: 204 })
       }
+      if (route.endsWith("/message") && neverStarted.has(id))
+        return Response.json([])
       if (route.endsWith("/message"))
         return Response.json(
           transcript(prompts.get(id) ?? "", verdicts.get(id) ?? report),
@@ -1058,6 +1074,97 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
       path,
       from: "ses_parent",
     })) as { councilId: string; members: { role: string; sessionId: string }[] }
+    await run({ db, started, prompts, verdicts, neverStarted })
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    upstream.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test("#401 a never-started reviewer cannot hold the replacement's completion wake", async () => {
+  await withReview(async ({ db, started, neverStarted }) => {
+    const old = started.members.find((m) => m.role === "UI/UX")
+    if (!old) throw new Error("missing UI/UX reviewer")
+    neverStarted.add(old.sessionId)
+    const boot = Date.now() - 601_000
+    db.clearCouncilMember(user.id, old.sessionId)
+    db.setCouncilMember({
+      ...old,
+      userId: user.id,
+      councilId: started.councilId,
+      createdAt: boot - 1,
+      briefAt: boot - 1,
+    })
+    const queue = () => db.threadQueue(user.id, "ses_parent")
+    await recoverMissingBriefs(db, user.id, boot)
+    expect(queue()[0]?.text).toContain("never started")
+    const resumed = (await pluginCouncil(db, user, {
+      action: "resume",
+      path,
+    })) as typeof started
+    expect(resumed.members.map((m) => m.role)).toEqual(["UI/UX"])
+    const replacement = resumed.members[0]?.sessionId
+    if (!replacement) throw new Error("missing replacement reviewer")
+    await handleDelegationIdle(db, user.id, replacement)
+    await handleDelegationIdle(db, user.id, replacement)
+    expect(queue()).toHaveLength(2)
+    const wake = queue()[1]?.text
+    expect(wake).toContain("All 3 members finished")
+    expect(wake).toContain(replacement)
+    expect(wake).not.toContain(old.sessionId)
+  })
+}, 20000)
+
+test("#391 a mixed finish keeps valid blockers in history without granting approval", async () => {
+  await withReview(async ({ db, started, prompts, verdicts }) => {
+    const blocker =
+      "high: layout: a.ts, missing label, inaccessible, add a label"
+    for (const member of started.members) {
+      if (member.role === "Good practices")
+        verdicts.set(member.sessionId, "invalid")
+      if (member.role === "UI/UX")
+        verdicts.set(member.sessionId, {
+          ...report,
+          verdict: "changes-requested",
+          blockers: [blocker],
+        })
+    }
+    await expect(
+      pluginCouncil(db, user, { action: "finish", path }),
+    ).rejects.toMatchObject({ code: "review_incomplete" })
+    const history = async () =>
+      (await pluginCouncil(db, user, { action: "history", path })) as {
+        summary: { role: string; status?: string }[]
+        rounds: { reports: { role: string; blockers: string[] }[] }[]
+      }
+    const mixed = await history()
+    expect(mixed.summary[1]?.status).toBe("invalid_report")
+    expect(mixed.rounds).toHaveLength(1)
+    expect(mixed.rounds[0]?.reports.map((r) => r.role)).toEqual([
+      "Security",
+      "UI/UX",
+    ])
+    expect(mixed.rounds[0]?.reports[1]?.blockers).toEqual([blocker])
+    db.deleteCouncil(started.councilId, user.id)
+    for (const action of ["check", "test"])
+      await expect(
+        pluginCouncil(db, user, { action, path }),
+      ).rejects.toMatchObject({
+        code: "plugin_review_required",
+      })
+    const next = (await pluginCouncil(db, user, {
+      action: "start",
+      path,
+      from: "ses_parent",
+    })) as typeof started
+    expect((await history()).rounds).toEqual(mixed.rounds)
+    expect(prompts.get(next.members[0]?.sessionId ?? "")).toContain(blocker)
+  })
+}, 20000)
+
+test("#385/#383 partial persistence, receipt finalization after close, role rebind, and --resume", async () => {
+  await withReview(async ({ db, started, prompts, verdicts }) => {
     const uiMember = started.members.find((m) => m.role === "UI/UX")!
     // Make UI/UX return invalid JSON on first finish attempt while Security + Good practices approve.
     verdicts.set(uiMember.sessionId, "not-an-object")
@@ -1147,11 +1254,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
     expect(resumed.resumed).toBe(true)
     expect(resumed.resumedRoles).toEqual(["UI/UX"])
     expect(resumed.preservedRoles).toEqual(["Security", "Good practices"])
-  } finally {
-    for (const spy of spies) spy.mockRestore()
-    upstream.stop(true)
-    rmSync(home, { recursive: true, force: true })
-  }
+  })
 }, 20000)
 
 test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must read it", async () => {

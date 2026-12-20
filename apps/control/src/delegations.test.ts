@@ -366,6 +366,30 @@ describe("dispatchDelegationWakes", () => {
       ).toContain("council resume DIR")
     })
 
+    test("a watchdog stop never suggests resuming a reviewer", async () => {
+      const store = reviewStore("rw1", "rw2")
+      Object.assign(store.db, {
+        latestStoppedWatchdogFinding: (_: string, id: string) =>
+          id === "rw1"
+            ? { id: "finding", title: "Stopped", lastSeenAt: Date.now() }
+            : null,
+      })
+      messages = { rw1: limit("2026-12-08T07:20:34Z") }
+      statusMap = { rw1: { type: "idle" }, rw2: { type: "busy" } }
+      await handleDelegationIdle(store.db, "user-1", "rw1")
+      const holder = store.queue[0]?.text ?? ""
+      expect(holder).toContain("watchdog")
+      expect(holder).not.toContain(resume)
+      expect(holder).not.toContain("ob-thread post")
+      expect(holder).not.toContain("before resuming")
+      statusMap.rw2 = { type: "idle" }
+      await handleDelegationIdle(store.db, "user-1", "rw2")
+      const completion = store.queue[1]?.text ?? ""
+      expect(completion).toContain("watchdog")
+      expect(completion).not.toContain(resume)
+      expect(completion).not.toContain("--resume")
+    })
+
     test("the never-started wake names resume", async () => {
       const { recoverMissingBriefs } = await import("./delegations")
       const store = reviewStore("rc1", "rc2")

@@ -9,6 +9,7 @@ import {
 import { createSession, splitModelRef } from "./cron"
 import {
   delegationCreatorOf,
+  lastActivityAt,
   lastTurnEnd,
   PROVIDER_LIMIT,
   providerResetAt,
@@ -1991,26 +1992,7 @@ async function manageableThread(
 // to run it (a lost prompt_async, an opencode restart mid-admission).
 export { STARTING_GRACE_MS, turnStateFromMessages } from "./session-state"
 
-// Turn state read off the message list when the status map has no entry:
-// a completed newest assistant turn is idle; a newest prompt (or an
-// in-flight-shaped assistant row) older than the grace window is stalled;
-// anything fresher — or unreadable — stays starting so the create/post race
-// keeps `ob-thread wait` polling.
-// Newest message timestamp (completed, else created) in a message list —
-// when the thread last did anything, for status reporting (#65).
-export function lastActivityAt(messages: unknown): number | null {
-  if (!Array.isArray(messages)) return null
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const time = (
-      messages[i] as {
-        info?: { time?: { created?: unknown; completed?: unknown } }
-      } | null
-    )?.info?.time
-    if (typeof time?.completed === "number") return time.completed
-    if (typeof time?.created === "number") return time.created
-  }
-  return null
-}
+export { lastActivityAt } from "./delegations"
 
 // Reports whether a managed thread is still running a turn. `ob-thread wait`
 // polls this to block on a teammate or council member without holding a raw
@@ -2124,7 +2106,8 @@ async function threadStatus(id: string, db: Db, agent: User) {
     // A turn that ended on a provider limit reads as plain idle otherwise,
     // and the coordinator cannot tell finished from quota-stalled (#65).
     const end = lastTurnEnd(messages)
-    if (end.state === "error" || end.state === "cut") {
+    const interrupted = end.state === "error" || end.state === "cut"
+    if (interrupted) {
       // `idle` + lastError still reads as "finished" to a coordinator
       // skimming wait output: a turn that died on a provider auth 401
       // never ran at all (#118). State carries the verdict, not just the
@@ -2132,17 +2115,6 @@ async function threadStatus(id: string, db: Db, agent: User) {
       if (derived === "idle") body.state = "stalled"
       if (end.detail) body.lastError = end.detail
       body.providerLimit = PROVIDER_LIMIT.test(end.detail)
-      const activity = lastActivityAt(messages)
-      if (activity !== null) body.lastActivityAt = activity
-      // A watchdog stop and a provider policy refusal both end with a
-      // flagged-content error; name the origin structurally (#169).
-      const stop = stopSourceFor(db, agent.id, id, end, activity)
-      body.stopSource = stop.source
-      if (stop.source !== "unknown") body.stopDetail = stop.detail
-      if (stop.findingId) body.watchdogFindingId = stop.findingId
-      // A usage limit names its kind and, when the provider printed one,
-      // when it lifts — the time a deferred relaunch waits for (#285).
-      if (stop.stopKind) body.stopKind = stop.stopKind
       body.resetAt = providerResetAt(end.detail)
     }
     // A capped turn ends on opencode's forced text-only step and reads as a
@@ -2164,7 +2136,18 @@ async function threadStatus(id: string, db: Db, agent: User) {
     // answers, and say nothing when it does not.
     if (body.state === "stalled" || limit) {
       const resume = reviewResumeCommand(db, agent.id, id)
-      if (resume) body.relaunch = councilResumeLine(resume)
+      // A watchdog stop may also be followed by a capped wrap-up.
+      const activity = lastActivityAt(messages)
+      const stop = stopSourceFor(db, agent.id, id, end, activity)
+      if (interrupted || stop.source === "watchdog") {
+        if (activity !== null) body.lastActivityAt = activity
+        body.stopSource = stop.source
+        if (stop.source !== "unknown") body.stopDetail = stop.detail
+        if (stop.findingId) body.watchdogFindingId = stop.findingId
+        if (stop.stopKind) body.stopKind = stop.stopKind
+      }
+      if (resume && stop.source !== "watchdog")
+        body.relaunch = councilResumeLine(resume)
       const report = await ownedProcessReport(agent.id, id)
       if (report) {
         body.processes = report.owned

@@ -414,6 +414,10 @@ warn_step_cap() {
   [ "$reached" = "true" ] || return 0
   steps=$(printf '%s' "$1" | jq -r '.steps // "?"' 2>/dev/null) || steps="?"
   cap=$(printf '%s' "$1" | jq -r '.stepCap // "?"' 2>/dev/null) || cap="?"
+  if printf '%s' "$1" | jq -e '.stopSource == "watchdog"' >/dev/null; then
+    echo "ob-thread: the last turn reached the step cap ($cap) and was stopped by the security watchdog. Read the watchdog skill. Never retry or evade the stopped action." >&2
+    return 0
+  fi
   relaunch=$(printf '%s' "$1" | jq -r '.relaunch // empty') || relaunch=""
   if [ -n "$relaunch" ]; then
     echo "ob-thread: the last turn ran $steps steps and reached the step cap ($cap). $relaunch" >&2

@@ -3,7 +3,11 @@ import { waitingQuestion } from "./agent-questions"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import type { EventHub } from "./events"
 import { emittedAtSentence, instantOf } from "./internal-prompt"
-import { councilResumeCommand, councilResumeLine } from "./plugin-review-state"
+import {
+  councilResumeCommand,
+  councilResumeLine,
+  reviewForCouncil,
+} from "./plugin-review-state"
 import { isSessionSendLocked } from "./session-send-lock"
 import {
   fetchSessionStatusMap,
@@ -58,6 +62,17 @@ export function rearmSubject(
   db.rearmDelegation?.(userId, sessionId)
 }
 
+// Resume keeps the old sessions for inspection and cleanup. Only the
+// reviewers on the current roster can hold or trigger the next wake.
+function councilWatches(db: Db, userId: string, councilId: string) {
+  const rows = db.delegationWatchesByCouncil(userId, councilId)
+  if (!councilId.startsWith("plugin-review:")) return rows
+  const members = reviewForCouncil(db, userId, councilId)?.members
+  if (!Array.isArray(members) || !members.length) return rows
+  const current = new Set(members.map((m) => m.sessionId))
+  return rows.filter((row) => current.has(row.subjectSessionId))
+}
+
 // Emission-time membership fingerprint of a council: the sorted member
 // session ids hashed. A wake carries it; the flush compares it to the
 // current membership so a stale snapshot is bannered, never replayed as
@@ -67,8 +82,7 @@ export function councilMembersHash(
   userId: string,
   councilId: string,
 ): string {
-  const ids = db
-    .delegationWatchesByCouncil(userId, councilId)
+  const ids = councilWatches(db, userId, councilId)
     .map((row) => row.subjectSessionId)
     .sort()
   return new Bun.CryptoHasher("sha256").update(ids.join("\n")).digest("hex")
@@ -439,6 +453,13 @@ export async function recoverMissingBriefs(
       `/session/${encodeURIComponent(id)}/message?limit=1`,
     )
     if (!Array.isArray(messages)) verified = false
+    if (
+      member.councilId.startsWith("plugin-review:") &&
+      !councilWatches(db, userId, member.councilId).some(
+        (row) => row.subjectSessionId === id,
+      )
+    )
+      continue
     const resume = councilResumeCommand(db, userId, member.councilId)
     const state = sessionObservation(map, id, messages, member.briefAt, resume)
     if (!state.relaunch || db.postJobsForTarget(userId, id).length) continue
@@ -491,7 +512,7 @@ export async function recoverCouncilCompletions(
 ) {
   const councils = new Set(db.allCouncilMembers(userId).map((m) => m.councilId))
   const councilGroups = [...councils]
-    .map((id) => db.delegationWatchesByCouncil(userId, id))
+    .map((id) => councilWatches(db, userId, id))
     .filter((rows) => rows.some((r) => r.wokenAt === null && !r.pending))
   const standaloneGroups = (db.delegationWatchesAll?.(userId) ?? [])
     .filter((r) => r.kind === "persona" && !r.councilId && r.wokenAt === null && !r.pending)
@@ -533,7 +554,7 @@ export async function recoverCouncilCompletions(
     if (!complete) continue
     const councilId = rows[0]?.councilId
     if (councilId) {
-      const live = db.delegationWatchesByCouncil(userId, councilId)
+      const live = councilWatches(db, userId, councilId)
       if (
         live.length !== rows.length ||
         live.some((r) => !rows.some((old) => old.id === r.id))
@@ -594,6 +615,22 @@ export function lastAssistantText(messages: unknown): string {
     if (text) return text.slice(-REPLY_TAIL)
   }
   return ""
+}
+
+// Newest message timestamp (completed, else created) in a message list —
+// when the thread last did anything, for status reporting (#65).
+export function lastActivityAt(messages: unknown): number | null {
+  if (!Array.isArray(messages)) return null
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const time = (
+      messages[i] as {
+        info?: { time?: { created?: unknown; completed?: unknown } }
+      } | null
+    )?.info?.time
+    if (typeof time?.completed === "number") return time.completed
+    if (typeof time?.created === "number") return time.created
+  }
+  return null
 }
 
 // When the newest assistant message of a session finished, from the
@@ -912,7 +949,9 @@ async function deliver(
   for (const group of groups.values()) {
     let rows2Wake: WatchRow[]
     if (group.kind === "council" && group.councilId) {
-      const siblings = db.delegationWatchesByCouncil(userId, group.councilId)
+      const siblings = councilWatches(db, userId, group.councilId)
+      if (!group.rows.some((row) => siblings.some((s) => s.id === row.id)))
+        continue
       // Marking the whole group (not just the idling member's row) is what
       // makes the wake once-per-completion: a member that idled earlier in
       // this cycle must not re-arm a duplicate wake later. Pending rows are
@@ -996,6 +1035,7 @@ type SubjectSummary = {
   reply: string
   end: TurnEnd
   completedAt: number | null
+  activityAt?: number | null
 }
 
 // Subject titles + last-reply tails for the wake text: the coordinator gets
@@ -1030,6 +1070,7 @@ async function subjectSummaries(
         reply: lastAssistantText(messages),
         end: lastTurnEnd(messages),
         completedAt: lastAssistantCompletedAt(messages),
+        activityAt: lastActivityAt(messages),
       })
     }),
   )
@@ -1052,7 +1093,7 @@ async function queueCreator(
   const subjects = [
     ...new Set(
       (group.kind === "council" && group.councilId
-        ? db.delegationWatchesByCouncil(userId, group.councilId)
+        ? councilWatches(db, userId, group.councilId)
         : rowsToWake
       ).map((row) => row.subjectSessionId),
     ),
@@ -1256,6 +1297,13 @@ async function holderWake(
         emittedAt,
         reply,
         councilResumeCommand(db, userId, councilId),
+        stopSourceFor(
+          db,
+          userId,
+          row.subjectSessionId,
+          end,
+          lastActivityAt(messages),
+        ),
       )
       holderWoken.add(key)
       enqueueDelegationMessage(db, userId, creator, text, hub, meta)
@@ -1297,14 +1345,23 @@ export function formatHolderWake(
   emittedAt: number,
   reply: string,
   resume?: string | null,
+  stop?: StopSource,
 ): string {
+  const detail =
+    stop?.source === "watchdog"
+      ? "was stopped by the security watchdog"
+      : end.detail || `ended (${end.state})`
+  const header =
+    `[council: ${councilName}] Member ${sessionId} went idle without a completion receipt ` +
+    `— its last turn ${detail}. ${emittedAtSentence(emittedAt)} ` +
+    `The council is still working, so this is not the completion wake. `
+  if (stop?.source === "watchdog")
+    return `${header}Read the watchdog skill and inspect \`ob-thread read ${sessionId}\`. Never retry or evade the stopped action. Do not start a replacement writer.`
   // A usage limit with a known reset is the one stall a plain post
   // cannot fix: the same limit answers it. Name the deferred relaunch.
   const resetAt = providerResetAt(end.detail)
   return (
-    `[council: ${councilName}] Member ${sessionId} went idle without a completion receipt ` +
-    `— its last turn ${end.detail || `ended (${end.state})`}. ${emittedAtSentence(emittedAt)} ` +
-    `The council is still working, so this is not the completion wake. ` +
+    header +
     `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${councilName}\`, \`ob-thread read ${sessionId}\`) ` +
     `before resuming it` +
     (resume
@@ -1369,19 +1426,32 @@ export function wakeText(
     ? db.councilById(group.councilId, userId)
     : null
   const name = council?.name ?? group.councilId ?? "council"
-  const count = group.councilId
-    ? db.delegationWatchesByCouncil(userId, group.councilId).length
-    : subjects.length
+  const count = subjects.length
   const idList = subjects
     .map((id) => {
       const summary = summaries.get(id)
       return summary?.title ? `${id} (${summary.title})` : id
     })
     .join(", ")
+  const stopped: string[] = []
   const stalled = subjects
     .map((id) => {
       const summary = summaries.get(id)
-      if (!summary || !turnEndStalled(summary.end)) return null
+      if (!summary) return null
+      if (
+        resume &&
+        stopSourceFor(
+          db,
+          userId,
+          id,
+          summary.end,
+          summary.activityAt ?? summary.completedAt,
+        ).source === "watchdog"
+      ) {
+        stopped.push(id)
+        return null
+      }
+      if (!turnEndStalled(summary.end)) return null
       const label = summary.title ? `${id} (${summary.title})` : id
       const resetAt = providerResetAt(summary.end.detail)
       if (resume)
@@ -1407,11 +1477,15 @@ export function wakeText(
       ? ""
       : ` Member finish time${finishes.length === 1 ? "" : "s"}: ${finishes.map((at) => new Date(at).toISOString()).join(", ")}.`
   if (resume) {
-    return `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval. Read ob-thread council status ${name} and ob-thread read ID for ${idList}. Re-read plugin-creator/review.md. Run ob-plugin council finish DIR even for rejection BEFORE ob-thread council close ${name}. On unanimous success close and run ob-plugin council check DIR. Report preliminary inspection separately from successful ob-plugin validate DIR on the same revision. On invalid reports give exact per-role reasons and use one targeted --resume for formatting before close. Stop on persistent failure. For substantive blockers compare ob-plugin council history DIR, fix them with the same writer and continue automatically within the review budget. Summarize resolved, new and remaining issues and next action before the marker. Never re-prompt a reviewer or retry a watchdog stop.${
+    const header = `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval.`
+    // Resume reruns every unapproved role, including a stopped one.
+    if (stopped.length)
+      return `${header} Possibly stopped mid-work (their last turn did not end cleanly): the security watchdog stopped ${stopped.join(", ")}. Read the watchdog skill and ob-thread council status ${name}. Run ob-plugin council finish DIR before closing. Never re-prompt a reviewer or retry a watchdog stop.`
+    return `${header} Read ob-thread council status ${name} and ob-thread read ID for ${idList}. Re-read plugin-creator/review.md. Run ob-plugin council finish DIR even for rejection BEFORE ob-thread council close ${name}. On unanimous success close and run ob-plugin council check DIR. Report preliminary inspection separately from successful ob-plugin validate DIR on the same revision. On invalid reports give exact per-role reasons and use one targeted --resume for formatting before close. Stop on persistent failure. For substantive blockers compare ob-plugin council history DIR, fix them with the same writer and continue automatically within the review budget. Summarize resolved, new and remaining issues and next action before the marker.${
       stalled.length > 0
         ? ` Possibly stopped mid-work (their last turn did not end cleanly): ${stalled.join("; ")}.`
         : ""
-    } ${councilResumeLine(resume)}`
+    } ${councilResumeLine(resume)} Never re-prompt a reviewer or retry a watchdog stop.`
   }
   const stalledLine =
     stalled.length > 0

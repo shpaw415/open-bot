@@ -495,17 +495,18 @@ async function start(
       `Review already open: ${previous.name}; inspect its status before starting another`,
     )
   if (previous?.viewDir) await discardReviewView(user.id, previous.viewDir)
+  const prior = historyRound(previous)
   const history = [
     ...(previous?.history ?? []),
-    ...(previous?.outcome ? [previous.outcome] : []),
+    ...(prior ? [prior] : []),
   ].slice(-6)
   const before = new Map(previous?.hashes)
   const changed = [
     ...new Set([...before.keys(), ...source.files.keys()]),
   ].filter((path) => before.get(path) !== source.files.get(path))
   const focus =
-    previous?.outcome && before.size && JSON.stringify(changed).length < 4000
-      ? JSON.stringify({ changed, prior: previous.outcome })
+    prior && before.size && JSON.stringify(changed).length < 4000
+      ? JSON.stringify({ changed, prior })
       : "Full review required"
   const nonce = crypto.randomUUID()
   const name = `review-${source.manifest.id.slice(0, 26).replace(/-+$/, "").replace(/-+/g, "-")}-${nonce.slice(0, 8)}`
@@ -1678,6 +1679,31 @@ function currentReports(row: Review): CurrentReport[] {
   }))
 }
 
+// A mixed attempt still has findings for history and the next brief. Keep
+// them separate from outcome, which also authorizes closed-council tests.
+function historyRound(row?: Review): Round | undefined {
+  if (!row?.lastAttempt || row.lastAttempt.revision !== row.revision)
+    return row?.outcome
+  const current = currentReports(row)
+  const valid = current.filter((r) => r.verdict)
+  if (valid.length === current.length && row.outcome) return row.outcome
+  if (!valid.length) return undefined
+  const reports = valid.map((r) => ({
+    role: r.role,
+    approved: r.approved,
+    blockers: r.blockers,
+    ...coverage(r),
+    recommendations: r.recommendations,
+    ...(r.messageId ? { messageId: r.messageId } : {}),
+  }))
+  fitRound(reports)
+  return {
+    revision: row.revision,
+    source: valid.some((r) => r.status === "receipt") ? "receipt" : "live",
+    reports,
+  }
+}
+
 function reportSummary(r: CurrentReport) {
   return {
     role: r.role,
@@ -1698,9 +1724,10 @@ export async function pluginCouncil(
   const path = String(body.path ?? "")
   if (body.action === "history") {
     const row = reviews(db, user.id).find((r) => r.path === path)
+    const latest = historyRound(row)
     return {
       summary: row ? currentReports(row).map(reportSummary) : [],
-      rounds: [...(row?.history ?? []), ...(row?.outcome ? [row.outcome] : [])],
+      rounds: [...(row?.history ?? []), ...(latest ? [latest] : [])],
     }
   }
   if (body.action === "show") {
