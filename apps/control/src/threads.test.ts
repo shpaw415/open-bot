@@ -2170,6 +2170,72 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     )
   }
 
+  test("a plugin reviewer refuses a second prompt and names resume in status and the 409 (#401)", async () => {
+    const councilId = "plugin-review:1"
+    const path = "/home/agent/plugins-create/example plugin"
+    const next = `ob-plugin council resume '${path}'`
+    const reviewDb = Object.assign(cappedDb(null, 3), {
+      councilMemberBySession: () => ({ councilId, briefAt: 1 }),
+      getSetting: (key: string) =>
+        key === "plugin_reviews:user-1"
+          ? JSON.stringify([{ path, councilId }])
+          : null,
+    })
+    const refused = await manage(
+      "/api/threads/w1/post",
+      { message: "continue" },
+      reviewDb,
+    )
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({
+      code: "plugin_review_member",
+      next,
+      error: expect.stringContaining(next),
+    })
+    statuses = {}
+    for (const messages of [[], turn("build", 3)]) {
+      installManageFetch({ w1: messages })
+      const response = await manage(
+        "/api/threads/w1/status",
+        undefined,
+        reviewDb,
+        "GET",
+      )
+      const body = await response.json()
+      expect(body.relaunch).toContain(next)
+      expect(body.relaunch).toContain("would void its report")
+      expect(body.relaunch).not.toContain("ob-thread post")
+    }
+  })
+
+  test("a watchdog-stopped reviewer's status carries no relaunch (#401)", async () => {
+    const reviewDb = Object.assign(cappedDb(null, 3), {
+      councilMemberBySession: () => ({ councilId: "plugin-review:1" }),
+      latestStoppedWatchdogFinding: () => ({
+        id: "finding",
+        title: "Stopped",
+        lastSeenAt: Date.now() - 60_000,
+      }),
+    })
+    statuses = {}
+    for (const messages of [
+      [{ info: { role: "assistant", error: { name: "Aborted" } } }],
+      turn("build", 3),
+    ]) {
+      installManageFetch({ w1: messages })
+      const response = await manage(
+        "/api/threads/w1/status",
+        undefined,
+        reviewDb,
+        "GET",
+      )
+      const body = await response.json()
+      expect(body.stopSource).toBe("watchdog")
+      expect(body.watchdogFindingId).toBe("finding")
+      expect(body).not.toHaveProperty("relaunch")
+    }
+  })
+
   test("status reports the thread's running state", async () => {
     installManageFetch()
     statuses = { w1: { type: "busy" }, p1: { type: "idle" } }

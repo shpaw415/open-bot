@@ -53,7 +53,10 @@ Rules:
   `ob-thread model ID`, `ob-thread wait ID`, and `ob-thread council status`
   show the cap each thread runs under (`steps: N` or `steps: unlimited`) and
   name a turn that ran to the cap: its final reply is the forced wrap-up, not
-  a completion receipt — verify deliverables before relaunching.
+  a completion receipt — verify deliverables before relaunching. A plugin
+  reviewer (`ob-plugin council`) is the exception: a post to it is refused
+  (`plugin_review_member`) and would void its report — resume it with
+  `ob-plugin council resume DIR`.
 
 ## Folders (topics)
 
@@ -258,7 +261,9 @@ A member whose turn died on a provider usage limit ("Usage limit reached
 for 5 hour. Your limit will reset at 2026-12-08 07:20:34") cannot be
 resumed by posting now: the same limit answers. The wake names the reset
 time and the command — run that one command and stop. Never hand-schedule
-a cron job or a relaunch script for this.
+a cron job or a relaunch script for this. For plugin reviewers, wait until
+the reset and all reviewers are idle, then use `ob-plugin council resume DIR`.
+The deferred post below applies only to ordinary members.
 
 ```sh
 ob-thread post ses_member --at 2026-12-08T07:25:34Z "continue: pick up where you stopped and finish the report"

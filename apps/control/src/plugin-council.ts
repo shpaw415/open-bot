@@ -57,7 +57,23 @@ export function reviewRoles(
 }
 
 type Member = { role: Role; sessionId: string; reboundFrom?: string }
-export type ReviewDiagnostic = {
+// Older receipts predate coverage lists and counts on capped reports.
+type Coverage = {
+  checked?: string[]
+  unverified?: string[]
+  blockerCount?: number
+  recommendationCount?: number
+}
+function coverage(report: Coverage): Coverage {
+  const { checked, unverified, blockerCount, recommendationCount } = report
+  return {
+    checked,
+    unverified,
+    ...(blockerCount !== undefined ? { blockerCount } : {}),
+    ...(recommendationCount !== undefined ? { recommendationCount } : {}),
+  }
+}
+export type ReviewDiagnostic = Coverage & {
   role: Role
   sessionId: string
   status:
@@ -69,7 +85,6 @@ export type ReviewDiagnostic = {
     | "missing"
     | "receipt"
   verdict?: "approve" | "changes-requested"
-  blockerCount?: number
   blockers?: string[]
   recommendations?: string[]
   normalized?: number
@@ -78,7 +93,7 @@ export type ReviewDiagnostic = {
   detail?: string
   reboundFrom?: string
 }
-type SavedMemberReport = {
+type SavedMemberReport = Coverage & {
   role: Role
   approved: boolean
   blockers: string[]
@@ -90,13 +105,13 @@ type SavedMemberReport = {
 type Round = {
   revision: string
   source?: "live" | "receipt" | "resumed"
-  reports: {
+  reports: (Coverage & {
     role: Role
     approved: boolean
     blockers: string[]
     recommendations: string[]
     messageId?: string
-  }[]
+  })[]
 }
 export type Review = {
   path: string
@@ -408,7 +423,7 @@ function reviewerSystem(role: Role, previous?: ReviewDiagnostic) {
       ? ` Previous ${role} response failed validation (${reason}). ${reason === "directive_not_read" ? "Complete a read of DIRECTIVE.md." : "Check that field and the full JSON against this schema before returning."}`
       : ""
   return `You are an independent ${role} reviewer. Use only read. No actions, memory or delegation. <open-bot-persona-scope skills="" mcp=""/>
-Return one bare JSON object matching ${JSON.stringify(reviewSchema)}. Approve only with zero blockers. Use changes-requested with one or more concrete blockers. Every recommendation must begin with exactly medium:, low:, or suggestion: including the colon. Example: "low: spacing: styles.css, align margins". Put successful checks in checked, never in info: recommendations. Use [] when there are none.${feedback}`
+Return one bare JSON object matching ${JSON.stringify(reviewSchema)}. Approve only with zero blockers. Use changes-requested with one or more concrete blockers. Every recommendation must begin with exactly medium:, low:, or suggestion: including the colon. Example: "low: spacing: styles.css, align margins". Put successful checks in checked, never in recommendations. Use [] when there are none.${feedback}`
 }
 
 function brief(
@@ -480,17 +495,18 @@ async function start(
       `Review already open: ${previous.name}; inspect its status before starting another`,
     )
   if (previous?.viewDir) await discardReviewView(user.id, previous.viewDir)
+  const prior = historyRound(previous)
   const history = [
     ...(previous?.history ?? []),
-    ...(previous?.outcome ? [previous.outcome] : []),
+    ...(prior ? [prior] : []),
   ].slice(-6)
   const before = new Map(previous?.hashes)
   const changed = [
     ...new Set([...before.keys(), ...source.files.keys()]),
   ].filter((path) => before.get(path) !== source.files.get(path))
   const focus =
-    previous?.outcome && before.size && JSON.stringify(changed).length < 4000
-      ? JSON.stringify({ changed, prior: previous.outcome })
+    prior && before.size && JSON.stringify(changed).length < 4000
+      ? JSON.stringify({ changed, prior })
       : "Full review required"
   const nonce = crypto.randomUUID()
   const name = `review-${source.manifest.id.slice(0, 26).replace(/-+$/, "").replace(/-+/g, "-")}-${nonce.slice(0, 8)}`
@@ -615,6 +631,8 @@ export type ReviewReportInspection =
       verdict: "approve" | "changes-requested"
       blockers: string[]
       recommendations: string[]
+      checked: string[]
+      unverified: string[]
       normalized?: number
       messageId?: string
     }
@@ -776,14 +794,26 @@ const recommendationPattern = new RegExp(
 )
 function normalizeRecommendation(value: unknown): string | null {
   if (!nonBlank(value)) return null
-  if (recommendationPattern.test(value)) return value
-  // "low stable-id: ..." and "info no-secrets: ..." appeared in legacy reports.
+  // A reviewer can echo the doubled label from an older round.
+  const single = value.replace(
+    /^suggestion:\s*info(?:rmation)?:\s*(?=\S)/i,
+    "suggestion: ",
+  )
+  if (recommendationPattern.test(single)) return single
+  // "low stable-id: ..." appeared in legacy reports.
   const fixed = value.replace(
-    /^(medium|low|suggestion|info)[ \t]+(?=[a-z0-9_-]+:\s*\S)/i,
+    /^(medium|low|suggestion)[ \t]+(?=[a-z0-9_-]+:\s*\S)/i,
     "$1: ",
   )
-  if (/^info:\s*\S/i.test(fixed)) return `suggestion: ${fixed}`
-  return recommendationPattern.test(fixed) ? fixed : null
+  if (recommendationPattern.test(fixed)) return fixed
+  // "info: x", "- info: x", '"info: x"', "information: x" and "info stable-id: x"
+  // all mean an advisory. Store it once, as a suggestion, never "suggestion: info: x".
+  const advisory = value
+    .trim()
+    .replace(/^(["'`])(.*)\1$/s, "$2")
+    .replace(/^(?:[-*\u2022]\s+)+/, "")
+    .match(/^(?:info|information)(?::\s*|[ \t]+(?=[a-z0-9_-]+:\s*\S))(\S.*)$/is)
+  return advisory?.[1] ? `suggestion: ${advisory[1]}` : null
 }
 
 export function inspectReviewReport(
@@ -909,17 +939,82 @@ export function inspectReviewReport(
       detail: "unverified must be an array of strings",
       ...(messageId ? { messageId } : {}),
     }
-  const briefList = (items: string[]) =>
-    items
-      .slice(0, 12)
-      .map((item) => redactSecrets(item).slice(0, 320))
   return {
     ok: true,
     verdict: report.verdict,
-    blockers: briefList(report.blockers),
-    recommendations: briefList(recommendations),
+    blockers: report.blockers.map((item) => redactSecrets(item)),
+    recommendations: recommendations.map((item) => redactSecrets(item)),
+    checked: report.checked.map((item) => redactSecrets(item)),
+    unverified: report.unverified.map((item) => redactSecrets(item)),
     ...(normalized ? { normalized } : {}),
     ...(messageId ? { messageId } : {}),
+  }
+}
+
+// plugin_reviews:<userId> retains six previous rounds per checkout. Budget the
+// serialized reports together, including JSON escaping. Small reports leave
+// their unused share to larger ones. Never clip a finding in a round that fits.
+const ROUND_BYTES = 64 * 1024
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
+
+function fitList(items: string[], budget: number) {
+  if (jsonBytes(items) <= budget) return items
+  const kept: string[] = []
+  let left = budget - 2
+  for (const item of items) {
+    const size = jsonBytes(item) + 1
+    if (size + 64 > left) {
+      // A single giant finding should still leave its evidence visible.
+      let prefix = ""
+      for (const char of item) {
+        left -= jsonBytes(char) - 2
+        if (left < 64) break
+        prefix += char
+      }
+      kept.push(`${prefix}[report cap reached]`)
+      break
+    }
+    kept.push(item)
+    left -= size
+  }
+  return kept
+}
+
+export function fitRound(reports: Round["reports"]) {
+  let left = ROUND_BYTES - 2 - Math.max(0, reports.length - 1)
+  const ordered = reports
+    .map((report) => ({ report, size: jsonBytes(report) }))
+    .sort((a, b) => a.size - b.size)
+  for (const [index, { report, size }] of ordered.entries()) {
+    const share = Math.floor(left / (ordered.length - index))
+    if (size > share) {
+      report.blockerCount ??= report.blockers.length
+      report.recommendationCount ??= report.recommendations.length
+      const lists = [
+        "blockers",
+        "recommendations",
+        "checked",
+        "unverified",
+      ] as const
+      // Leave room for metadata and a truncation marker in each later list.
+      let room =
+        share -
+        jsonBytes({
+          ...report,
+          blockers: [],
+          recommendations: [],
+          checked: [],
+          unverified: [],
+        })
+      for (const [i, key] of lists.entries()) {
+        const items = report[key]
+        if (!items) continue
+        const kept = fitList(items, room - (lists.length - i - 1) * 64)
+        report[key] = kept
+        room -= jsonBytes(kept)
+      }
+    }
+    left -= jsonBytes(report)
   }
 }
 
@@ -1129,6 +1224,7 @@ async function finish(
         role: s.role,
         approved: true,
         blockers: s.blockers,
+        ...coverage(s),
         recommendations: s.recommendations,
         ...(s.messageId ? { messageId: s.messageId } : {}),
       }))
@@ -1139,6 +1235,7 @@ async function finish(
         verdict: "approve",
         blockerCount: 0,
         blockers: [],
+        ...coverage(s),
         recommendations: s.recommendations,
         ...(s.messageId ? { messageId: s.messageId } : {}),
       }))
@@ -1178,6 +1275,7 @@ async function finish(
           status: "receipt",
           verdict: "approve",
           blockerCount: 0,
+          ...coverage(s),
           recommendations: s.recommendations,
           ...(s.messageId ? { messageId: s.messageId } : {}),
         }
@@ -1187,8 +1285,9 @@ async function finish(
           sessionId: s.sessionId,
           status: "changes_requested",
           verdict: "changes-requested",
-          blockerCount: s.blockers.length,
+          blockerCount: s.blockerCount ?? s.blockers.length,
           blockers: s.blockers,
+          ...coverage(s),
           recommendations: s.recommendations,
           ...(s.messageId ? { messageId: s.messageId } : {}),
         }
@@ -1346,6 +1445,7 @@ async function finish(
         role: m.role,
         approved: m.useReceipt.approved,
         blockers: m.useReceipt.blockers,
+        ...coverage(m.useReceipt),
         recommendations: m.useReceipt.recommendations,
         ...(m.useReceipt.messageId
           ? { messageId: m.useReceipt.messageId }
@@ -1356,8 +1456,9 @@ async function finish(
         sessionId: m.sessionId,
         status: m.useReceipt.approved ? "receipt" : "changes_requested",
         verdict: m.useReceipt.approved ? "approve" : "changes-requested",
-        blockerCount: m.useReceipt.blockers.length,
+        blockerCount: m.useReceipt.blockerCount ?? m.useReceipt.blockers.length,
         blockers: m.useReceipt.blockers,
+        ...coverage(m.useReceipt),
         recommendations: m.useReceipt.recommendations,
         ...(m.useReceipt.messageId
           ? { messageId: m.useReceipt.messageId }
@@ -1418,26 +1519,18 @@ async function finish(
         sessionId: m.sessionId,
         status: "invalid_report",
         reason: inspected.reason,
-        detail: inspected.detail,
+        detail: redactSecrets(inspected.detail).slice(0, 1024),
         ...(inspected.messageId ? { messageId: inspected.messageId } : {}),
         ...(m.reboundFrom ? { reboundFrom: m.reboundFrom } : {}),
       })
       continue
     }
     const approved = inspected.verdict === "approve"
-    savedReports[m.role] = {
-      role: m.role,
-      approved,
-      blockers: inspected.blockers,
-      recommendations: inspected.recommendations,
-      ...(inspected.messageId ? { messageId: inspected.messageId } : {}),
-      sessionId: m.sessionId,
-      revision: source.revision,
-    }
     finalReports.push({
       role: m.role,
       approved,
       blockers: inspected.blockers,
+      ...coverage(inspected),
       recommendations: inspected.recommendations,
       ...(inspected.messageId ? { messageId: inspected.messageId } : {}),
     })
@@ -1448,11 +1541,26 @@ async function finish(
       verdict: inspected.verdict,
       blockerCount: inspected.blockers.length,
       ...(inspected.normalized ? { normalized: inspected.normalized } : {}),
-      blockers: inspected.blockers,
-      recommendations: inspected.recommendations,
       ...(inspected.messageId ? { messageId: inspected.messageId } : {}),
       ...(m.reboundFrom ? { reboundFrom: m.reboundFrom } : {}),
     })
+  }
+
+  // Keep the same bounded evidence in all three views of a role.
+  fitRound(finalReports)
+  for (const report of finalReports) {
+    const diagnostic = diagnostics.find((d) => d.role === report.role)
+    if (!diagnostic) continue
+    Object.assign(diagnostic, {
+      ...coverage(report),
+      blockers: report.blockers,
+      recommendations: report.recommendations,
+    })
+    savedReports[report.role] = {
+      ...report,
+      sessionId: diagnostic.sessionId,
+      revision: source.revision,
+    }
   }
 
   // Re-check that the council itself wasn't swapped out while fetching.
@@ -1530,6 +1638,84 @@ async function finish(
   }
 }
 
+type CurrentReport = Coverage & {
+  role: Role
+  status: ReviewDiagnostic["status"]
+  approved: boolean
+  verdict: "approve" | "changes-requested" | null
+  blockers: string[]
+  recommendations: string[]
+  reason?: string
+  detail?: string
+  messageId?: string
+  sessionId?: string
+}
+
+// Every role of the latest attempt, whole: the invalid, busy and missing ones
+// included (they carry no findings, only the reason). Without an attempt for
+// this revision, the stored outcome answers.
+function currentReports(row: Review): CurrentReport[] {
+  if (row.lastAttempt && row.lastAttempt.revision === row.revision)
+    return row.lastAttempt.diagnostics.map((d) => {
+      const approved = d.status === "approved" || d.status === "receipt"
+      return {
+        ...d,
+        approved,
+        verdict:
+          d.verdict ??
+          (approved
+            ? "approve"
+            : d.status === "changes_requested"
+              ? "changes-requested"
+              : null),
+        blockers: d.blockers ?? [],
+        recommendations: d.recommendations ?? [],
+      }
+    })
+  return (row.outcome?.reports ?? []).map((r) => ({
+    ...r,
+    status: r.approved ? "approved" : "changes_requested",
+    verdict: r.approved ? "approve" : "changes-requested",
+  }))
+}
+
+// A mixed attempt still has findings for history and the next brief. Keep
+// them separate from outcome, which also authorizes closed-council tests.
+function historyRound(row?: Review): Round | undefined {
+  if (!row?.lastAttempt || row.lastAttempt.revision !== row.revision)
+    return row?.outcome
+  const current = currentReports(row)
+  const valid = current.filter((r) => r.verdict)
+  if (valid.length === current.length && row.outcome) return row.outcome
+  if (!valid.length) return undefined
+  const reports = valid.map((r) => ({
+    role: r.role,
+    approved: r.approved,
+    blockers: r.blockers,
+    ...coverage(r),
+    recommendations: r.recommendations,
+    ...(r.messageId ? { messageId: r.messageId } : {}),
+  }))
+  fitRound(reports)
+  return {
+    revision: row.revision,
+    source: valid.some((r) => r.status === "receipt") ? "receipt" : "live",
+    reports,
+  }
+}
+
+function reportSummary(r: CurrentReport) {
+  return {
+    role: r.role,
+    approved: r.approved,
+    verdict: r.verdict,
+    blockers: r.blockerCount ?? r.blockers.length,
+    recommendations: r.recommendationCount ?? r.recommendations.length,
+    ...(r.reason ? { reason: r.reason } : {}),
+    ...(!r.verdict ? { status: r.status } : {}),
+  }
+}
+
 export async function pluginCouncil(
   db: Db,
   user: User,
@@ -1538,13 +1724,26 @@ export async function pluginCouncil(
   const path = String(body.path ?? "")
   if (body.action === "history") {
     const row = reviews(db, user.id).find((r) => r.path === path)
+    const latest = historyRound(row)
     return {
-      rounds: [...(row?.history ?? []), ...(row?.outcome ? [row.outcome] : [])],
+      summary: row ? currentReports(row).map(reportSummary) : [],
+      rounds: [...(row?.history ?? []), ...(latest ? [latest] : [])],
     }
   }
   if (body.action === "show") {
     const row = reviews(db, user.id).find((r) => r.path === path)
     if (!row) return { found: false, path }
+    const role = typeof body.role === "string" ? body.role.trim() : ""
+    const current = currentReports(row)
+    const reports = current.filter((r) => !role || r.role === role)
+    if (role && !reports.length)
+      throw new HttpError(
+        404,
+        `No ${role} report recorded for ${row.path}; roles: ${current
+          .map((r) => r.role)
+          .join(", ")}`,
+        "review_role",
+      )
     return {
       found: true,
       path: row.path,
@@ -1554,11 +1753,16 @@ export async function pluginCouncil(
       open: Boolean(db.councilById(row.councilId, user.id)),
       approvedAt: row.approvedAt ?? null,
       viewDir: row.viewDir ?? null,
-      members: row.members,
-      lastAttempt: row.lastAttempt ?? null,
-      savedReports: row.savedReports ?? null,
-      outcome: row.outcome ?? null,
-      history: row.history ?? [],
+      reports,
+      ...(role
+        ? {}
+        : {
+            members: row.members,
+            lastAttempt: row.lastAttempt ?? null,
+            savedReports: row.savedReports ?? null,
+            outcome: row.outcome ?? null,
+            history: row.history ?? [],
+          }),
     }
   }
   if (body.action === "test") {

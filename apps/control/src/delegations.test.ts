@@ -21,6 +21,7 @@ const {
   councilClosed,
   deferredRelaunchAt,
   deferredRelaunchLine,
+  formatHolderWake,
   dispatchDelegationWakes,
   eventSessionId,
   handleDelegationIdle,
@@ -54,7 +55,9 @@ function fakeDb() {
   const watches: WatchRow[] = []
   const councils: { id: string; userId: string; name: string }[] = []
   const queue: ThreadQueueItem[] = []
+  const settings = new Map<string, string>()
   const db = {
+    getSetting: (key: string) => settings.get(key) ?? null,
     enqueueThreadMessage: (row: Omit<ThreadQueueItem, "seq">) => {
       const item = { ...row, seq: queue.length + 1 }
       queue.push(item)
@@ -129,7 +132,7 @@ function fakeDb() {
         (row) => row.userId === userId && row.councilId === councilId,
       ),
   } as unknown as Db
-  return { db, watches, councils, queue }
+  return { db, watches, councils, queue, settings }
 }
 
 function seedCouncil(
@@ -277,6 +280,184 @@ describe("dispatchDelegationWakes", () => {
     expect(store.queue).toHaveLength(1)
     expect(store.queue[0]?.text).toContain('ob-thread post m1 "<the brief>"')
     expect(store.queue[0]?.sessionId).toBe("branch")
+  })
+  describe("a plugin review council is resumed, never posted to (#401)", () => {
+    const dir = "/home/agent/plugins-create/example"
+    // Distinct subjects per test: a holder wake is remembered per session.
+    const reviewStore = (one: string, two: string) => {
+      const store = fakeDb()
+      seedCouncil(store, [
+        {
+          id: `w-${one}`,
+          creator: "chat1",
+          subject: one,
+          councilId: "plugin-review:1",
+        },
+        {
+          id: `w-${two}`,
+          creator: "chat1",
+          subject: two,
+          councilId: "plugin-review:1",
+        },
+      ])
+      store.councils.push({
+        id: "plugin-review:1",
+        userId: "user-1",
+        name: "review-example",
+      })
+      store.settings.set(
+        "plugin_reviews:user-1",
+        JSON.stringify([{ path: dir, councilId: "plugin-review:1" }]),
+      )
+      return store
+    }
+    const limit = (at: string) => [
+      {
+        info: {
+          role: "assistant",
+          error: {
+            name: "APIError",
+            data: { message: `Usage limit reached. Limit resets at ${at}` },
+          },
+        },
+        parts: [],
+      },
+    ]
+    const resume = `ob-plugin council resume ${dir}`
+
+    test("the holder wake names resume, with and without a usage limit", async () => {
+      const store = reviewStore("ra1", "ra2")
+      messages = { ra1: limit("2026-12-08T07:20:34Z") }
+      statusMap = { ra1: { type: "idle" }, ra2: { type: "busy" } }
+      await handleDelegationIdle(store.db, "user-1", "ra1")
+      const text = store.queue[0]?.text ?? ""
+      expect(text).toContain(`\`${resume}\``)
+      expect(text).toContain("resets at 2026-12-08T07:20:34.000Z")
+      expect(text).toContain("would void its report")
+      expect(text).not.toContain("ob-thread post")
+      expect(text).not.toContain("continue: ...")
+      const plain = reviewStore("rb1", "rb2")
+      messages = {
+        rb1: [
+          {
+            info: {
+              role: "assistant",
+              error: { name: "ProviderError", data: { message: "boom" } },
+            },
+            parts: [],
+          },
+        ],
+      }
+      statusMap = { rb1: { type: "idle" }, rb2: { type: "busy" } }
+      await handleDelegationIdle(plain.db, "user-1", "rb1")
+      const other = plain.queue[0]?.text ?? ""
+      expect(other).toContain(`\`${resume}\``)
+      expect(other).not.toContain("continue: ...")
+      // The builder takes the command as given, a placeholder path included.
+      expect(
+        formatHolderWake(
+          "r",
+          "rb1",
+          { state: "error", detail: "boom" },
+          1,
+          "",
+          "ob-plugin council resume DIR",
+        ),
+      ).toContain("council resume DIR")
+    })
+
+    test("a watchdog stop never suggests resuming a reviewer", async () => {
+      const store = reviewStore("rw1", "rw2")
+      Object.assign(store.db, {
+        latestStoppedWatchdogFinding: (_: string, id: string) =>
+          id === "rw1"
+            ? { id: "finding", title: "Stopped", lastSeenAt: Date.now() }
+            : null,
+      })
+      messages = { rw1: limit("2026-12-08T07:20:34Z") }
+      statusMap = { rw1: { type: "idle" }, rw2: { type: "busy" } }
+      await handleDelegationIdle(store.db, "user-1", "rw1")
+      const holder = store.queue[0]?.text ?? ""
+      expect(holder).toContain("watchdog")
+      expect(holder).not.toContain(resume)
+      expect(holder).not.toContain("ob-thread post")
+      expect(holder).not.toContain("before resuming")
+      statusMap.rw2 = { type: "idle" }
+      await handleDelegationIdle(store.db, "user-1", "rw2")
+      const completion = store.queue[1]?.text ?? ""
+      expect(completion).toContain("watchdog")
+      expect(completion).not.toContain(resume)
+      expect(completion).not.toContain("--resume")
+    })
+
+    test("the never-started wake names resume", async () => {
+      const { recoverMissingBriefs } = await import("./delegations")
+      const store = reviewStore("rc1", "rc2")
+      const boot = Date.now() - 601000
+      Object.assign(store.db, {
+        allCouncilMembers: () => [
+          {
+            sessionId: "rc1",
+            councilId: "plugin-review:1",
+            briefAt: boot - 10,
+          },
+        ],
+        postJobsForTarget: () => [],
+      })
+      messages = { rc1: [] }
+      statusMap = { rc1: { type: "idle" } }
+      await recoverMissingBriefs(store.db, "user-1", boot)
+      const text = store.queue[0]?.text ?? ""
+      expect(text).toContain("never started")
+      expect(text).toContain(`\`${resume}\``)
+      expect(text).not.toContain("<the brief>")
+      expect(text).not.toContain("ob-thread post")
+    })
+
+    test("the completion wake adds the resume line for a stalled reviewer; an ordinary council keeps its post", async () => {
+      const store = reviewStore("rd1", "rd2")
+      messages = {
+        rd1: limit("2026-12-08T07:20:34Z"),
+        rd2: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+      }
+      statusMap = { rd1: { type: "idle" }, rd2: { type: "idle" } }
+      await handleDelegationIdle(store.db, "user-1", "rd1")
+      await handleDelegationIdle(store.db, "user-1", "rd2")
+      const completion = store.queue.at(-1)?.text ?? ""
+      expect(completion).toContain("Automatic plugin review wake")
+      expect(completion).toContain(`\`${resume}\``)
+      expect(completion).not.toContain("ob-thread post")
+      const ordinary = fakeDb()
+      seedCouncil(ordinary, [
+        { id: "w1", creator: "chat1", subject: "re1", councilId: "c1" },
+        { id: "w2", creator: "chat1", subject: "re2", councilId: "c1" },
+      ])
+      ordinary.councils.push({
+        id: "c1",
+        userId: "user-1",
+        name: "auth-review",
+      })
+      messages = {
+        re1: limit("2026-12-08T07:20:34Z"),
+        re2: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+      }
+      statusMap = { re1: { type: "idle" }, re2: { type: "idle" } }
+      await handleDelegationIdle(ordinary.db, "user-1", "re1")
+      await handleDelegationIdle(ordinary.db, "user-1", "re2")
+      const text = ordinary.queue.at(-1)?.text ?? ""
+      expect(text).toContain("ob-thread post re1 --at 2026-12-08T07:25:34Z")
+      expect(text).not.toContain("council resume")
+    })
+
+    test("deferredRelaunchLine with a resume command never offers a post", () => {
+      const line = deferredRelaunchLine(
+        "ses_m",
+        "2026-12-08T07:20:34.000Z",
+        resume,
+      )
+      expect(line).toContain(`\`${resume}\``)
+      expect(line).not.toContain("--at")
+    })
   })
   test("a council wakes its creator only when every member is idle", async () => {
     const store = fakeDb()

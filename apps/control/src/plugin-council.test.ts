@@ -15,12 +15,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type User } from "@open-bot/db"
 import { type PluginManifest, parsePluginManifest } from "@open-bot/plugin-kit"
+import { handleDelegationIdle, recoverMissingBriefs } from "./delegations"
 import * as daemon from "./desktop-daemon"
 import * as docker from "./docker"
 import { httpErrorResponse } from "./http-error"
 import {
   approves,
   buildSkillReviewBundle,
+  fitRound,
   inspectReviewReport,
   pluginCouncil,
   reviewPermissions,
@@ -157,6 +159,7 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
   let created = 0
   let busy = true
   let reject = true
+  const blocker = `high: layout: unreadable layout, ${"e".repeat(1500)}, impact, fix`
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -197,7 +200,7 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
               ? {
                   ...report,
                   verdict: "changes-requested",
-                  blockers: ["high: layout: unreadable layout"],
+                  blockers: [blocker],
                 }
               : report,
           ),
@@ -268,13 +271,14 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
       }
     },
   })
-  const cli = async (action: string) => {
+  const cli = async (action: string, ...options: string[]) => {
     const cmd = [
       "sh",
       join(import.meta.dir, "../../../scripts/ob-plugin.sh"),
       "council",
       action,
       dir,
+      ...options,
     ]
     if (action === "start") cmd.push("--from", "ses_parent")
     const proc = Bun.spawn(cmd, {
@@ -321,7 +325,14 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     busy = false
     expect((await cli("finish")).err).toContain("UI/UX")
     expect((await cli("test")).code).toBe(1)
-    expect((await cli("history")).out).toContain("unreadable layout")
+    const history = (await cli("history")).out
+    expect(history).toStartWith("Security: approved")
+    expect(history).toContain("UI/UX: changes-requested")
+    expect(history).toContain(blocker)
+    const shown = (await cli("show", "--role", "UI/UX")).out
+    expect(shown).toContain(blocker)
+    expect(shown).toContain("checked: permissions")
+    expect(shown).not.toContain("[Security]")
     db.deleteCouncil(councilId, user.id)
     expect((await cli("test")).code).toBe(0)
     expect((await cli("check")).code).toBe(1)
@@ -329,7 +340,7 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     expect((await cli("test")).code).toBe(1)
     const next = JSON.parse((await cli("start")).out)
     expect(next.changed).toEqual(["new.txt"])
-    expect(prompts.get("ses_6")).toContain("unreadable layout")
+    expect(prompts.get("ses_6")).toContain(blocker)
     reject = false
     const finished = await cli("finish")
     expect(finished.code, finished.err).toBe(0)
@@ -640,28 +651,292 @@ test("advisory formatting repairs preserve findings and cannot override release 
     "info no-secrets-found: checked files",
     "info: no secrets in manifest",
     "medium: keep me",
+    "- info: bullet form",
+    '"info: quoted form"',
+    "information: long form",
+    "Information no-pii: spaced form",
+    "suggestion: info: echoed label",
   ]
   const inspect = (extra: Record<string, unknown>) =>
     inspectReviewReport(transcript("review", { ...report, recommendations, ...extra }), path, 512)
   expect(inspect({})).toMatchObject({
     ok: true,
     verdict: "approve",
-    normalized: 3,
+    normalized: 8,
     recommendations: [
       "low: sync-check-in-plan: add verification",
-      "suggestion: info: no-secrets-found: checked files",
-      "suggestion: info: no secrets in manifest",
+      "suggestion: no-secrets-found: checked files",
+      "suggestion: no secrets in manifest",
       "medium: keep me",
+      "suggestion: bullet form",
+      "suggestion: quoted form",
+      "suggestion: long form",
+      "suggestion: no-pii: spaced form",
+      "suggestion: echoed label",
     ],
   })
   expect(inspect({ verdict: "changes-requested", blockers: ["high: data loss"] }))
     .toMatchObject({ ok: true, verdict: "changes-requested", blockers: ["high: data loss"] })
-  for (const item of ["critical: unsafe", "high: issue", "info:", "low: ", "low prose", 3, null])
+  for (const item of [
+    "critical: unsafe",
+    "high: issue",
+    "info:",
+    "- info:",
+    "information:",
+    "low: ",
+    "low prose",
+    3,
+    null,
+  ])
     expect(inspect({ recommendations: [item] }).ok).toBe(false)
   for (const extra of [
     { blockers: ["high: loss"] }, { verdict: "changes-requested" },
     { checked: ["ok", null] }, { unverified: [false] }, { recommendations: null },
   ]) expect(inspect(extra).ok).toBe(false)
+})
+
+test("#391 a review report is stored whole: long findings and more than 12 items survive", () => {
+  const evidence = "e".repeat(300)
+  const blockers = Array.from(
+    { length: 15 },
+    (_, i) => `high: blocker-${i + 1}: server.ts, ${evidence}, impact, fix`,
+  )
+  const recommendations = Array.from(
+    { length: 14 },
+    (_, i) => `low: rec-${i + 1}: styles.css, ${evidence}, impact, fix`,
+  )
+  const inspected = inspectReviewReport(
+    transcript("review", {
+      ...report,
+      verdict: "changes-requested",
+      blockers,
+      recommendations,
+    }),
+    path,
+    512,
+  )
+  expect(inspected.ok).toBe(true)
+  if (!inspected.ok) return
+  expect(inspected.blockers).toEqual(blockers)
+  expect(inspected.recommendations).toEqual(recommendations)
+  // One finding of 1500 characters (the reported case) is kept whole too.
+  const long = `high: sec-1: server.ts, ${"e".repeat(1500)}, impact, fix`
+  const single = inspectReviewReport(
+    transcript("review", {
+      ...report,
+      verdict: "changes-requested",
+      blockers: [long],
+    }),
+    path,
+    512,
+  )
+  expect(single.ok && single.blockers).toEqual([long])
+  // Secrets are still redacted before the report is stored.
+  const secret = inspectReviewReport(
+    transcript("review", {
+      ...report,
+      verdict: "changes-requested",
+      blockers: [
+        "high: leak: a.ts, key sk-abcdefghijklmnopqrstuvwxyz0123456789, impact, fix",
+      ],
+    }),
+    path,
+    512,
+  )
+  expect(secret.ok && secret.blockers[0]).not.toContain(
+    "sk-abcdefghijklmnopqrstuvwxyz0123456789",
+  )
+})
+
+test("#391 a round shares a 64 KiB JSON budget and marks only oversized reports", () => {
+  const long = `high: file: ${"x".repeat(24000)}`
+  const reports: Parameters<typeof fitRound>[0] = [
+    {
+      role: "Security",
+      approved: false,
+      blockers: [long],
+      recommendations: [],
+    },
+    {
+      role: "UI/UX",
+      approved: true,
+      blockers: [],
+      recommendations: ["low: fix"],
+    },
+  ]
+  fitRound(reports)
+  expect(reports[0]?.blockers).toEqual([long])
+  reports.push({
+    role: "Good practices",
+    approved: false,
+    blockers: Array(20).fill('high: "é🦊"'.repeat(1000)),
+    recommendations: ["low: keep"],
+    checked: ["files"],
+    unverified: ["browser"],
+  })
+  fitRound(reports)
+  expect(Buffer.byteLength(JSON.stringify(reports))).toBeLessThanOrEqual(
+    64 * 1024,
+  )
+  expect(reports[0]?.blockers).toEqual([long])
+  expect(reports[2]?.blockers.at(-1)).toContain("[report cap reached]")
+  expect(reports[2]?.blockerCount).toBe(20)
+  expect(reports[2]?.recommendations).toEqual(["low: keep"])
+  expect(JSON.stringify(reports)).not.toContain("�")
+})
+
+test("#391 history answers a per-role summary, invalid and missing roles included, and show answers whole reports", async () => {
+  const home = mkdtempSync(join(tmpdir(), "plugin-council-history-"))
+  const db = openDatabase(join(home, "control.sqlite"))
+  db.createUser(user)
+  const long = `high: sec-1: a.ts, ${"e".repeat(1500)}, impact, fix`
+  const row = {
+    path,
+    revision: "rev2",
+    councilId: "plugin-review:abc",
+    name: "review-example-abc",
+    members: [],
+    outcome: {
+      revision: "rev2",
+      reports: [
+        {
+          role: "Security",
+          approved: false,
+          blockers: [long],
+          recommendations: ["low: x: a.ts, y"],
+        },
+      ],
+    },
+    history: [{ revision: "rev1", reports: [] }],
+    lastAttempt: {
+      at: 1,
+      revision: "rev2",
+      diagnostics: [
+        {
+          role: "Security",
+          sessionId: "s1",
+          status: "changes_requested",
+          verdict: "changes-requested",
+          blockerCount: 1,
+          blockers: [long],
+          recommendations: ["low: x: a.ts, y"],
+        },
+        {
+          role: "Good practices",
+          sessionId: "s2",
+          status: "invalid_report",
+          reason: "invalid_recommendations",
+          detail:
+            "recommendation must start with medium:, low:, or suggestion: (item 1)",
+        },
+        {
+          role: "UI/UX",
+          sessionId: "s3",
+          status: "missing",
+          reason: "membership_changed",
+          detail: "recorded UI/UX session is missing",
+        },
+        {
+          role: "Directive",
+          sessionId: "s4",
+          status: "approved",
+          verdict: "approve",
+          blockerCount: 0,
+          recommendations: [],
+        },
+      ],
+    },
+  }
+  db.setSetting(`plugin_reviews:${user.id}`, JSON.stringify([row]))
+  try {
+    const history = (await pluginCouncil(db, user, {
+      action: "history",
+      path,
+    })) as {
+      summary: Record<string, unknown>[]
+      rounds: { revision: string; reports: { blockers: string[] }[] }[]
+    }
+    expect(history.summary).toEqual([
+      {
+        role: "Security",
+        approved: false,
+        verdict: "changes-requested",
+        blockers: 1,
+        recommendations: 1,
+      },
+      {
+        role: "Good practices",
+        approved: false,
+        verdict: null,
+        blockers: 0,
+        recommendations: 0,
+        reason: "invalid_recommendations",
+        status: "invalid_report",
+      },
+      {
+        role: "UI/UX",
+        approved: false,
+        verdict: null,
+        blockers: 0,
+        recommendations: 0,
+        reason: "membership_changed",
+        status: "missing",
+      },
+      {
+        role: "Directive",
+        approved: true,
+        verdict: "approve",
+        blockers: 0,
+        recommendations: 0,
+      },
+    ])
+    expect(history.rounds.map((r) => r.revision)).toEqual(["rev1", "rev2"])
+    expect(history.rounds[1]?.reports[0]?.blockers[0]).toBe(long)
+    const shown = (await pluginCouncil(db, user, {
+      action: "show",
+      path,
+      role: "Security",
+    })) as { reports: { role: string; blockers: string[] }[] }
+    expect(shown.reports.map((r) => r.role)).toEqual(["Security"])
+    expect(shown.reports[0]?.blockers).toEqual([long])
+    expect(shown).not.toHaveProperty("lastAttempt")
+    const all = (await pluginCouncil(db, user, {
+      action: "show",
+      path,
+    })) as typeof shown
+    expect(all.reports).toHaveLength(4)
+    await expect(
+      pluginCouncil(db, user, { action: "show", path, role: "Nobody" }),
+    ).rejects.toMatchObject({ status: 404, code: "review_role" })
+    // Without an attempt for this revision, the stored outcome answers.
+    db.setSetting(
+      `plugin_reviews:${user.id}`,
+      JSON.stringify([{ ...row, lastAttempt: undefined }]),
+    )
+    const fallback = (await pluginCouncil(db, user, {
+      action: "history",
+      path,
+    })) as typeof history
+    expect(fallback.summary).toEqual([
+      {
+        role: "Security",
+        approved: false,
+        verdict: "changes-requested",
+        blockers: 1,
+        recommendations: 1,
+      },
+    ])
+    expect(
+      (
+        (await pluginCouncil(db, user, {
+          action: "history",
+          path: "/nope",
+        })) as typeof history
+      ).summary,
+    ).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test("#378 buildSkillReviewBundle decodes long inline skills and paginates lines > 1600 chars losslessly", () => {
@@ -710,7 +985,18 @@ test("#378 buildSkillReviewBundle decodes long inline skills and paginates lines
   ).toBe(true)
 })
 
-test("#385/#383 partial persistence, receipt finalization after close, role rebind, and --resume", async () => {
+async function withReview(
+  run: (fixture: {
+    db: ReturnType<typeof openDatabase>
+    started: {
+      councilId: string
+      members: { role: string; sessionId: string }[]
+    }
+    prompts: Map<string, string>
+    verdicts: Map<string, unknown>
+    neverStarted: Set<string>
+  }) => Promise<void>,
+) {
   const home = mkdtempSync(join(tmpdir(), "ob-review-recover-"))
   const dir = join(home, "example")
   const parsed = parsePluginManifest(JSON.stringify(manifest))
@@ -728,6 +1014,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
   })
   const prompts = new Map<string, string>()
   const verdicts = new Map<string, unknown>()
+  const neverStarted = new Set<string>()
   let created = 0
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -737,6 +1024,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
       if (route === "/session/ses_parent")
         return Response.json({ id: "ses_parent", title: "Creator" })
       if (route === "/session/status") return Response.json({})
+      if (route === "/session" && req.method === "GET") return Response.json([])
       if (route === "/session") return Response.json({ id: `ses_${++created}` })
       const id = route.split("/")[2] ?? ""
       if (req.method === "PATCH") return Response.json({})
@@ -745,6 +1033,8 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
         prompts.set(id, body.parts[0].text)
         return new Response(null, { status: 204 })
       }
+      if (route.endsWith("/message") && neverStarted.has(id))
+        return Response.json([])
       if (route.endsWith("/message"))
         return Response.json(
           transcript(prompts.get(id) ?? "", verdicts.get(id) ?? report),
@@ -784,6 +1074,97 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
       path,
       from: "ses_parent",
     })) as { councilId: string; members: { role: string; sessionId: string }[] }
+    await run({ db, started, prompts, verdicts, neverStarted })
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    upstream.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test("#401 a never-started reviewer cannot hold the replacement's completion wake", async () => {
+  await withReview(async ({ db, started, neverStarted }) => {
+    const old = started.members.find((m) => m.role === "UI/UX")
+    if (!old) throw new Error("missing UI/UX reviewer")
+    neverStarted.add(old.sessionId)
+    const boot = Date.now() - 601_000
+    db.clearCouncilMember(user.id, old.sessionId)
+    db.setCouncilMember({
+      ...old,
+      userId: user.id,
+      councilId: started.councilId,
+      createdAt: boot - 1,
+      briefAt: boot - 1,
+    })
+    const queue = () => db.threadQueue(user.id, "ses_parent")
+    await recoverMissingBriefs(db, user.id, boot)
+    expect(queue()[0]?.text).toContain("never started")
+    const resumed = (await pluginCouncil(db, user, {
+      action: "resume",
+      path,
+    })) as typeof started
+    expect(resumed.members.map((m) => m.role)).toEqual(["UI/UX"])
+    const replacement = resumed.members[0]?.sessionId
+    if (!replacement) throw new Error("missing replacement reviewer")
+    await handleDelegationIdle(db, user.id, replacement)
+    await handleDelegationIdle(db, user.id, replacement)
+    expect(queue()).toHaveLength(2)
+    const wake = queue()[1]?.text
+    expect(wake).toContain("All 3 members finished")
+    expect(wake).toContain(replacement)
+    expect(wake).not.toContain(old.sessionId)
+  })
+}, 20000)
+
+test("#391 a mixed finish keeps valid blockers in history without granting approval", async () => {
+  await withReview(async ({ db, started, prompts, verdicts }) => {
+    const blocker =
+      "high: layout: a.ts, missing label, inaccessible, add a label"
+    for (const member of started.members) {
+      if (member.role === "Good practices")
+        verdicts.set(member.sessionId, "invalid")
+      if (member.role === "UI/UX")
+        verdicts.set(member.sessionId, {
+          ...report,
+          verdict: "changes-requested",
+          blockers: [blocker],
+        })
+    }
+    await expect(
+      pluginCouncil(db, user, { action: "finish", path }),
+    ).rejects.toMatchObject({ code: "review_incomplete" })
+    const history = async () =>
+      (await pluginCouncil(db, user, { action: "history", path })) as {
+        summary: { role: string; status?: string }[]
+        rounds: { reports: { role: string; blockers: string[] }[] }[]
+      }
+    const mixed = await history()
+    expect(mixed.summary[1]?.status).toBe("invalid_report")
+    expect(mixed.rounds).toHaveLength(1)
+    expect(mixed.rounds[0]?.reports.map((r) => r.role)).toEqual([
+      "Security",
+      "UI/UX",
+    ])
+    expect(mixed.rounds[0]?.reports[1]?.blockers).toEqual([blocker])
+    db.deleteCouncil(started.councilId, user.id)
+    for (const action of ["check", "test"])
+      await expect(
+        pluginCouncil(db, user, { action, path }),
+      ).rejects.toMatchObject({
+        code: "plugin_review_required",
+      })
+    const next = (await pluginCouncil(db, user, {
+      action: "start",
+      path,
+      from: "ses_parent",
+    })) as typeof started
+    expect((await history()).rounds).toEqual(mixed.rounds)
+    expect(prompts.get(next.members[0]?.sessionId ?? "")).toContain(blocker)
+  })
+}, 20000)
+
+test("#385/#383 partial persistence, receipt finalization after close, role rebind, and --resume", async () => {
+  await withReview(async ({ db, started, prompts, verdicts }) => {
     const uiMember = started.members.find((m) => m.role === "UI/UX")!
     // Make UI/UX return invalid JSON on first finish attempt while Security + Good practices approve.
     verdicts.set(uiMember.sessionId, "not-an-object")
@@ -808,6 +1189,24 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
     expect(
       shown.lastAttempt.diagnostics.find((d) => d.role === "UI/UX")?.reason,
     ).toBe("invalid_json")
+
+    const token = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+    verdicts.set(uiMember.sessionId, {
+      ...report,
+      verdict: token + " ".repeat(2000),
+    })
+    await expect(
+      pluginCouncil(db, user, { action: "finish", path }),
+    ).rejects.toMatchObject({
+      code: "review_incomplete",
+    })
+    const invalid = (await pluginCouncil(db, user, {
+      action: "show",
+      path,
+      role: "UI/UX",
+    })) as { reports: { detail: string }[] }
+    expect(invalid.reports[0]?.detail).not.toContain(token)
+    expect(invalid.reports[0]?.detail.length).toBeLessThanOrEqual(1024)
 
     // Simulate membership churn (#383): replace UI/UX member with a new bound session.
     db.clearCouncilMember(user.id, uiMember.sessionId)
@@ -855,11 +1254,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
     expect(resumed.resumed).toBe(true)
     expect(resumed.resumedRoles).toEqual(["UI/UX"])
     expect(resumed.preservedRoles).toEqual(["Security", "Good practices"])
-  } finally {
-    for (const spy of spies) spy.mockRestore()
-    upstream.stop(true)
-    rmSync(home, { recursive: true, force: true })
-  }
+  })
 }, 20000)
 
 test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must read it", async () => {
@@ -1057,6 +1452,8 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
 
     const firstSystem = systems.get(directiveMember.sessionId)!
     expect(firstSystem).toContain("medium:, low:, or suggestion:")
+    // The prompt never primes the failure it asks the reviewer to avoid (#407).
+    expect(firstSystem).not.toContain("info:")
     expect(firstSystem).toContain('"additionalProperties":false')
     const resumed = (await pluginCouncil(db, user, { action: "resume", path })) as {
       members: { sessionId: string }[]
@@ -1072,13 +1469,18 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
     expect(retrySystem).toContain("invalid_recommendations")
     expect(retrySystem).not.toContain("untrusted reviewer content")
     // The only remaining defect is a recognized advisory prefix. No new reviewer.
-    advisory = "info: no personal information found"
+    advisory = '"info: no personal information found"'
     const finished = (await pluginCouncil(db, user, {
       action: "finish",
       path,
     })) as { approvedAt?: number }
     expect(finished.approvedAt).toBeNumber()
     expect(systems.size).toBe(5)
+    const history = await pluginCouncil(db, user, { action: "history", path })
+    expect(JSON.stringify(history)).toContain(
+      "suggestion: no personal information found",
+    )
+    expect(JSON.stringify(history)).not.toContain("suggestion: info:")
   } finally {
     for (const spy of spies) spy.mockRestore()
     upstream.stop(true)

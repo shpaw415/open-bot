@@ -1585,6 +1585,17 @@ describe("GET /api/councils/:name/status", () => {
         },
       ]),
     )
+    const status = await request(
+      "GET",
+      `/api/councils/${council.name}/status`,
+      undefined,
+      db,
+    )
+    expect(await status?.json()).toMatchObject({
+      councilId: council.id,
+      pluginReview: true,
+      resume: "ob-plugin council resume /home/agent/plugins-create/demo",
+    })
     const blocked = await request(
       "DELETE",
       `/api/councils/${council.name}`,

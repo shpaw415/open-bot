@@ -3723,6 +3723,73 @@ test("an install receipt whose always-on server is not up names the reason, not 
   }
 })
 
+test("council history leads with each verdict and show selects a role (#391)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-council-"))
+  try {
+    const role = "Good practices"
+    const blocker = `high: sync: a.ts, ${"e".repeat(1500)}, impact, fix`
+    const report = {
+      role,
+      status: "changes_requested",
+      approved: false,
+      verdict: "changes-requested",
+      blockers: [blocker],
+      recommendations: ["suggestion: align"],
+      checked: ["sync"],
+      unverified: ["live"],
+    }
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        summary: [
+          { ...report, blockers: 1, recommendations: 1 },
+          {
+            role: "UI/UX",
+            status: "missing",
+            verdict: null,
+            approved: false,
+            reason: "membership_changed",
+            blockers: 0,
+            recommendations: 0,
+          },
+        ],
+        rounds: [{ revision: "rev1", reports: [report] }],
+      }),
+    )
+    const history = await run(home, ["council", "history", home], bin)
+    expect(history.code, history.stderr).toBe(0)
+    expect(history.stdout).toStartWith("Good practices: changes-requested")
+    expect(history.stdout.split("\n")[1]).toContain("membership_changed")
+    expect(history.stdout).toContain(blocker)
+    const receipt = {
+      found: true,
+      name: "review-demo",
+      revision: "rev1",
+      reports: [report],
+    }
+    fakeCurl(home, JSON.stringify(receipt))
+    const args = ["council", "show", home]
+    const shown = await run(home, [...args, "--role", role], bin)
+    expect(shown.code, shown.stderr).toBe(0)
+    expect(
+      JSON.parse(readFileSync(join(home, "curl.body"), "utf8")),
+    ).toMatchObject({
+      action: "show",
+      role,
+      path: home,
+    })
+    expect(shown.stdout).toContain(blocker)
+    expect(shown.stdout).toContain("recommendation: suggestion: align")
+    expect(shown.stdout).toContain("unverified: live")
+    expect(
+      JSON.parse((await run(home, [...args, "--json"], bin)).stdout),
+    ).toEqual(receipt)
+    expect((await run(home, [...args, "--role"], bin)).code).toBe(2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-council-"))
   try {
