@@ -13,10 +13,22 @@ export type ReviewPhase =
   | "concern"
   | "error"
 
-// Queue deliveries allowed for one review message. Mirrors max_retries in
-// apps/workers/review-worker/wrangler.jsonc: on this attempt the consumer
-// records the terminal failure itself instead of letting the queue retry.
-export const REVIEW_MAX_ATTEMPTS = 3
+// Seconds after each failed delivery, starting with the first. Immediate
+// replays spent the whole budget during a single capacity outage.
+export const REVIEW_RETRY_DELAYS_SECONDS = [60, 300, 900, 1800, 3600] as const
+
+// Queue deliveries allowed for one review message: the first plus one per
+// delay. Mirrors max_retries in apps/workers/review-worker/wrangler.jsonc: on
+// this attempt the consumer records the terminal failure itself instead of
+// letting the queue retry.
+export const REVIEW_MAX_ATTEMPTS = REVIEW_RETRY_DELAYS_SECONDS.length + 1
+
+// The wait before the delivery that follows `attempt` (1-based), or null when
+// that was the last one.
+export function reviewRetryDelaySeconds(attempt: number): number | null {
+  if (!Number.isInteger(attempt) || attempt < 1) return null
+  return REVIEW_RETRY_DELAYS_SECONDS[attempt - 1] ?? null
+}
 
 export type SecurityReviewMessage = {
   vendorId?: string
@@ -30,6 +42,8 @@ export type ReviewRetry = ReviewFailureDetail & {
   // No delivery is left: the review ended in a terminal error.
   final: boolean
   maxAttempts: number
+  // Remaining wait at poll time, null once final.
+  retryAfterSeconds: number | null
 }
 
 export type ReviewView = {

@@ -24,7 +24,7 @@ Usage:
                                        don't need `yes |`; --attach-asset uploads
                                        <id>-<version>.tar.gz to the GitHub Release — automatic
                                        when >64 MiB for both stable and --dev publishes). Exit 0
-                                       once the security review passes or lists an oversized
+                                       once the security review passes or lists a
                                        plugin as unreviewed; 3 while it is still running (waitable
                                        — poll with ob-plugin review); 1 when it failed or rejected
                                        the version. Passed versions install via CLI or dashboard;
@@ -54,11 +54,11 @@ Usage:
   ob-plugin guard off ID             delete the plugin's maintenance guard cron (stop maintaining)
    ob-plugin search [QUERY]           search the marketplace
    ob-plugin info ID                  marketplace details for one plugin, with each version's review state
-  ob-plugin install ID [--version X] [--yes]   install a reviewed marketplace plugin (--version takes semver or a dev tag like beta-1; under the manual policy --yes is the user's confirmation — show them the permission list first; unreviewed oversized plugins cannot be installed by the agent and must be confirmed manually in the Dashboard → Plugins → Marketplace)
+  ob-plugin install ID [--version X] [--yes]   install a reviewed marketplace plugin (--version takes semver or a dev tag like beta-1; under the manual policy --yes is the user's confirmation — show them the permission list first; unreviewed plugins cannot be installed by the agent and must be confirmed manually in the Dashboard → Plugins → Marketplace)
   ob-plugin install --path DIR [--yes]   install a local plugin directory (shows as (local); reinstall re-reads DIR)
   ob-plugin install-status OPERATION    inspect a saved install receipt without replaying the install
   ob-plugin list                     list installed plugins
-  ob-plugin inspect ID               inspect an installed plugin's files, permissions, setup commands, and marketplace security status (for auditing unreviewed oversized plugins)
+  ob-plugin inspect ID               inspect an installed plugin's files, permissions, setup commands, and marketplace security status (for auditing unreviewed plugins)
   ob-plugin ask-trust ID --verdict trustworthy|untrustworthy --analysis TEXT [--reason TEXT]
                                      after analyzing an installed marketplace plugin, ask the user in the dashboard to confirm and publish their own community trust rating (humans confirm/edit in the UI; agents never vote directly)
   ob-plugin conflicts [--all]        resolved chat names and keys (--all: bindings, theme, dock and layout choices)
@@ -302,19 +302,35 @@ review_retry_note() {
       elif . == "tag" then "the release tag could not be fetched from GitHub"
       elif . == "empty" then "the model returned no content"
       elif . == "exhausted" then "the model exhausted its token budget before a verdict"
+      elif . == "overloaded" then "the model service was overloaded"
+      elif . == "timeout" then "the model call timed out"
+      elif . == "upstream" then "the model service could not be reached"
       elif . == "registry" then "the npm registry could not be reached to verify a declared vendored file"
       else "the model reply carried no verdict" end;
     # A registry outage is a request of the review itself, not a model pass.
-    def lead: if .reason == "registry" then (.reason | reason_text) else "\(.pass) pass: \(.reason | reason_text)" end;
+    def lead:
+      if .reason == "registry" or .reason == "tag" then (.reason | reason_text)
+      elif .pass == "review" then "review: \(.reason | reason_text)"
+      else "\(.pass) pass: \(.reason | reason_text)" end;
+    # The reviewer being down says nothing about the plugin; the marketplace
+    # replays the review on a schedule (the detail names the wait).
+    def unavailable: .stage == "call" and .reason != "registry" and .reason != "tag";
+    def wait_text:
+      if (.retryAfterSeconds | type) != "number" or .retryAfterSeconds <= 0 then ""
+      elif .retryAfterSeconds >= 3600 then ", next attempt in \(.retryAfterSeconds / 3600 | floor) h"
+      elif .retryAfterSeconds >= 60 then ", next attempt in \(.retryAfterSeconds / 60 | floor) min"
+      else ", next attempt in \(.retryAfterSeconds) s" end;
     def hint:
-      if . == "exhausted" then "trim the plugin payload files, skills, or manifest content, then republish a new version"
+      if . == "exhausted" then "payloads beyond the review window publish as unreviewed (users are warned). For a reviewed publish, stay within 250,000 characters per file, 500,000 total and 250,000 for the manifest, then republish a new version"
       else "republish to run the review again" end;
     .security.retry? // empty
     | select(if $mode == "final" then .final == true else .final != true end)
-    | if $mode == "final" then
+    | if $mode != "final" and unavailable then
+        "ob-plugin: reviewer temporarily unavailable — retried automatically\(. | wait_text) (attempt \(.attempt) of \(.maxAttempts // 6) — \(.reason | reason_text)\(if .cause then " [\(.cause)]" else "" end)); poll again with: ob-plugin review \($id) --version \($version)"
+      elif $mode == "final" then
         "ob-plugin: security review failed after \(.attempt) attempt(s) — \(. | lead)\(if .finishReason then " (finish_reason=\(.finishReason))" else "" end) — \(.reason | hint)"
       else
-        "ob-plugin: review attempt \(.attempt) of \(.maxAttempts // 3) failed transiently — \(. | lead) — the marketplace retries it automatically; poll again with: ob-plugin review \($id) --version \($version)"
+        "ob-plugin: review attempt \(.attempt) of \(.maxAttempts // 6) failed transiently — \(. | lead) — the marketplace retries it automatically; poll again with: ob-plugin review \($id) --version \($version)"
       end' 2>/dev/null) || return 1
   [ -n "$line" ] || return 1
   echo "$line" >&2
@@ -2123,7 +2139,7 @@ EOF
         if [ -d "$dir/.git" ]; then
           echo "published tag v$version at $(git -C "$dir" rev-parse HEAD 2>/dev/null || echo unknown-sha)"
         fi
-        echo "ob-plugin: v$version published as UNREVIEWED — payload code exceeded the automated review window (manifest, setup, and static checks passed; users are warned and install at their own risk)" >&2
+        echo "ob-plugin: v$version published as UNREVIEWED — automated security review incomplete. Users must confirm the risk in the dashboard." >&2
         ;;
       queued|running)
         publish_exit=3
@@ -2235,7 +2251,7 @@ EOF
         exit 3
         ;;
       unreviewed)
-        echo "ob-plugin: v$version is listed as unreviewed (payload code exceeded the automated review window; users install at their own risk)" >&2
+        echo "ob-plugin: v$version is listed as unreviewed (automated security review incomplete, users install at their own risk)" >&2
         ;;
       concern)
         exit 1

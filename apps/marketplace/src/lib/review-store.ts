@@ -19,14 +19,15 @@ import {
   type ReviewRetry,
   type ReviewView,
   reviewPollPath,
+  reviewRetryDelaySeconds,
   type SecurityReviewMessage,
 } from "./review-state"
 import {
   fetchReadme,
   findingsComment,
   isReviewTransientError,
-  parseFailureDetail,
   type PreviousApprovedRelease,
+  parseFailureDetail,
   type ReviewRuntime,
   reviewPublish,
   type SecurityFinding,
@@ -207,13 +208,19 @@ function parseReviewDetail(raw: string | null): {
 function retryView(
   errorText: string | null,
   status: string,
+  nextAttemptAt?: number | null,
 ): ReviewRetry | null {
   const detail = parseFailureDetail(errorText)
   if (!detail) return null
+  const final = status === "error"
   return {
     ...detail,
-    final: status === "error",
+    final,
     maxAttempts: REVIEW_MAX_ATTEMPTS,
+    retryAfterSeconds:
+      final || nextAttemptAt == null
+        ? null
+        : Math.max(0, Math.ceil((nextAttemptAt - Date.now()) / 1000)),
   }
 }
 
@@ -246,7 +253,7 @@ export function reviewViewFromRow(row: VersionRow): ReviewView {
     // A transient failure is only an error once it is terminal; while it is
     // being retried the row stays running and the detail rides `retry`.
     error: phase === "error" ? row.security_error : null,
-    retry: retryView(row.security_error, phase),
+    retry: retryView(row.security_error, phase, row.review_started_at),
   }
 }
 
@@ -566,7 +573,7 @@ export async function markReviewRunning(
 ): Promise<boolean> {
   const written = await db
     .prepare(
-      `UPDATE plugin_versions SET security_status = 'running', review_started_at = ?4, review_attempt = ?5, vendor_wait=NULL
+      `UPDATE plugin_versions SET security_status = 'running', review_started_at = ?4, review_attempt = ?5, vendor_wait=NULL, security_error=NULL
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?3
          AND security_status IN ('queued', 'running')
          AND (vendor_wait IS ?6 OR (?7>1 AND vendor_wait IS NULL))
@@ -662,16 +669,19 @@ export async function failSecurityReview(
 // A transient failure leaves the version 'running' (the listing stays
 // pending) and notes the failed attempt in security_error, so a poll can say
 // the review is being retried instead of reporting an opaque stall. Never
-// touches a row that already reached a verdict.
+// touches a row that already reached a verdict. Start the 20-minute lease at
+// the next scheduled delivery, or the expiry sweep (and a poll) would kill
+// the review during the 30- and 60-minute waits. A claim resets it to now.
 export async function markReviewRetry(
   db: D1Database,
   message: SecurityReviewMessage,
-  detailText: string,
+  detailText: string | null,
   attemptId: string | null = null,
-): Promise<void> {
-  await db
+  attempt = 1,
+): Promise<boolean> {
+  const written = await db
     .prepare(
-      `UPDATE plugin_versions SET security_error = ?4
+      `UPDATE plugin_versions SET security_error = ?4, review_started_at = ?6
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?3
          AND security_status IN ('queued', 'running') AND review_attempt IS ?5`,
     )
@@ -681,9 +691,15 @@ export async function markReviewRetry(
       message.enqueuedAt,
       detailText,
       attemptId,
+      Date.now() + (reviewRetryDelaySeconds(attempt) ?? 0) * 1000,
     )
     .run()
+  return written.meta.changes === 1
 }
+
+// Without a confirmed extension the consumer must stay inside the original
+// lease. Do not expose the provider or database exception in the fallback.
+export class ReviewRetryUnconfirmed extends Error {}
 
 // `attempt` is the queue delivery attempt (1-based); the consumer passes
 // message.attempts so the recorded detail names the real attempt.
@@ -691,6 +707,38 @@ export async function processSecurityReview(
   env: ReviewEnv,
   message: SecurityReviewMessage,
   options: { attempt?: number; attemptId?: string } = {},
+): Promise<void> {
+  const attemptId = options.attemptId ?? crypto.randomUUID()
+  const attempt = options.attempt ?? 1
+  try {
+    await runReviewAttempt(env, message, attemptId, attempt)
+  } catch (error) {
+    // A failure outside the model call needs the same lease as a transient
+    // one. On the last delivery the consumer writes the terminal result.
+    if (attempt < REVIEW_MAX_ATTEMPTS) {
+      const detail = isReviewTransientError(error)
+        ? error.detailText(attempt)
+        : null
+      const confirmed = await markReviewRetry(
+        env.DB,
+        message,
+        detail,
+        attemptId,
+        attempt,
+      ).catch(() => false)
+      if (!confirmed) {
+        throw new ReviewRetryUnconfirmed("Review retry lease not confirmed")
+      }
+    }
+    throw error
+  }
+}
+
+async function runReviewAttempt(
+  env: ReviewEnv,
+  message: SecurityReviewMessage,
+  attemptId: string,
+  attempt: number,
 ): Promise<void> {
   const version = await getVersionRow(env.DB, message.pluginId, message.version)
   if (!version || version.review_enqueued_at !== message.enqueuedAt) return
@@ -703,9 +751,7 @@ export async function processSecurityReview(
   ) {
     return
   }
-  const attemptId = options.attemptId ?? crypto.randomUUID()
-  if (!(await markReviewRunning(env.DB, message, attemptId, options.attempt)))
-    return
+  if (!(await markReviewRunning(env.DB, message, attemptId, attempt))) return
   let manifest: PluginManifest
   try {
     manifest = JSON.parse(version.manifest) as PluginManifest
@@ -732,63 +778,48 @@ export async function processSecurityReview(
     manifest.id,
     manifest.version,
   )
-  let review: SecurityReview
-  try {
-    let waiting = false
-    review = await reviewPublish(
-      {
-        ...env,
-        expectedArtifact: version.vendor_artifact,
-        previousReview,
-        cachedVendor: (file) => findVendor(env.DB, file),
-        vendorGate: async (file, digest, artifact) => {
-          const existing = await findVendor(env.DB, file)
-          if (existing?.status === "error" && version.vendor_artifact)
-            return existing.reason ?? "Package review failed; publish again"
-          const result = await requestVendor(
-            env,
-            file,
-            version.review_requester ?? null,
-            digest,
+  let waiting = false
+  const review = await reviewPublish(
+    {
+      ...env,
+      expectedArtifact: version.vendor_artifact,
+      previousReview,
+      cachedVendor: (file) => findVendor(env.DB, file),
+      vendorGate: async (file, digest, artifact) => {
+        const existing = await findVendor(env.DB, file)
+        if (existing?.status === "error" && version.vendor_artifact)
+          return existing.reason ?? "Package review failed; publish again"
+        const result = await requestVendor(
+          env,
+          file,
+          version.review_requester ?? null,
+          digest,
+        )
+        if (typeof result === "string") return result
+        if (result.status === "approved") return null
+        if (result.status !== "pending")
+          return result.reason ?? "Package review refused"
+        const label = `waiting for ${file.name}@${file.version} ${file.path}`
+        await env.DB.prepare(
+          `UPDATE plugin_versions SET security_status='queued',vendor_wait=?,vendor_artifact=?,security_error=?,review_started_at=NULL WHERE plugin_id=? AND version=? AND review_attempt=? AND security_status='running'`,
+        )
+          .bind(
+            result.review_id,
+            artifact,
+            label,
+            message.pluginId,
+            message.version,
+            attemptId,
           )
-          if (typeof result === "string") return result
-          if (result.status === "approved") return null
-          if (result.status !== "pending")
-            return result.reason ?? "Package review refused"
-          const label = `waiting for ${file.name}@${file.version} ${file.path}`
-          await env.DB.prepare(
-            `UPDATE plugin_versions SET security_status='queued',vendor_wait=?,vendor_artifact=?,security_error=?,review_started_at=NULL WHERE plugin_id=? AND version=? AND review_attempt=? AND security_status='running'`,
-          )
-            .bind(
-              result.review_id,
-              artifact,
-              label,
-              message.pluginId,
-              message.version,
-              attemptId,
-            )
-            .run()
-          waiting = true
-          return label
-        },
+          .run()
+        waiting = true
+        return label
       },
-      manifest,
-      readme,
-    )
-    if (waiting) return
-  } catch (error) {
-    // Not terminal: nothing is decided about the version, so the error
-    // propagates and the consumer retries the delivery.
-    if (isReviewTransientError(error)) {
-      await markReviewRetry(
-        env.DB,
-        message,
-        error.detailText(options.attempt ?? 1),
-        attemptId,
-      ).catch(() => undefined)
-    }
-    throw error
-  }
+    },
+    manifest,
+    readme,
+  )
+  if (waiting) return
   const mayUpdateListing = !plugin
     ? true
     : listingOnVerdict(

@@ -48,6 +48,10 @@ import {
   findVendor,
 } from "./vendor-review"
 
+// A reply with content and no verdict, even after the stricter retry: the
+// transient failure these tests drive to its last delivery.
+const UNPARSEABLE_CHARS = NO_VERDICT.choices[0].message.content.length
+
 // Minimal D1 adapter over bun:sqlite (same pattern as issues.test.ts), with
 // every migration applied for a real schema. The queue consumer has no test
 // harness of its own and the marketplace tsconfig already type-checks it, so
@@ -224,19 +228,27 @@ describe("transient review failures in the store", () => {
       processSecurityReview(env, message, { attempt: 1 }),
     ).catch(caught)
     expect(isReviewTransientError(error)).toBe(true)
-    expect(error).toMatchObject({ stage: "call", reason: "exception" })
+    // "ai timeout" is classified: a timeout is not an unknown exception.
+    expect(error).toMatchObject({
+      pass: "review",
+      stage: "call",
+      reason: "timeout",
+    })
     const row = await version(env)
     expect(row).toMatchObject({ security_status: "running", analyzed_at: null })
     expect(reviewViewFromRow(row)).toMatchObject({
       status: "running",
       error: null,
       retry: {
-        pass: "security",
+        pass: "review",
         stage: "call",
-        reason: "exception",
+        reason: "timeout",
+        cause: "ai timeout",
         attempt: 1,
         final: false,
         maxAttempts: REVIEW_MAX_ATTEMPTS,
+        // The wait before the redelivery the consumer asks for.
+        retryAfterSeconds: 60,
       },
     })
     // The listing stays pending while the failure is retried.
@@ -264,10 +276,7 @@ describe("transient review failures in the store", () => {
   })
 
   test("the final attempt records the structured detail as a terminal error", async () => {
-    const { env } = openEnv({
-      security_verdict: [EXHAUSTED],
-      privacy_verdict: [PASS],
-    })
+    const { env } = openEnv({ review_verdict: [PROSE, NO_VERDICT] })
     const message = await queued(env)
     const error = await offline(() =>
       processSecurityReview(env, message, { attempt: REVIEW_MAX_ATTEMPTS }),
@@ -288,13 +297,18 @@ describe("transient review failures in the store", () => {
     expect(row.security_status).toBe("error")
     expect(typeof row.analyzed_at).toBe("number")
     expect(row.security_error).toBe(
-      '{"pass":"security","stage":"parse","finishReason":"length","contentChars":0,"attempt":3,"reason":"exhausted"}',
+      `{"pass":"security","stage":"parse","finishReason":"stop","contentChars":${UNPARSEABLE_CHARS},"attempt":${REVIEW_MAX_ATTEMPTS},"reason":"unparseable"}`,
     )
     expect((row.security_error ?? "").length).toBeLessThanOrEqual(500)
     expect(reviewViewFromRow(row)).toMatchObject({
       status: "error",
       error: row.security_error,
-      retry: { attempt: 3, final: true, maxAttempts: REVIEW_MAX_ATTEMPTS },
+      retry: {
+        attempt: REVIEW_MAX_ATTEMPTS,
+        final: true,
+        maxAttempts: REVIEW_MAX_ATTEMPTS,
+        retryAfterSeconds: null,
+      },
     })
     // An error verdict still leaves the listing pending, never approved.
     expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
@@ -393,14 +407,11 @@ describe("transient review failures in the store", () => {
 
 describe("inline review (loopback publish)", () => {
   test("records a transient failure as terminal with the attempt-1 detail", async () => {
-    const { env } = openEnv({
-      security_verdict: [EXHAUSTED],
-      privacy_verdict: [PASS],
-    })
+    const { env } = openEnv({ review_verdict: [PROSE, NO_VERDICT] })
     const review = await offline(() => runInlineReview(env, MANIFEST, null))
     expect(review.status).toBe("error")
     expect(review.error).toBe(
-      '{"pass":"security","stage":"parse","finishReason":"length","contentChars":0,"attempt":1,"reason":"exhausted"}',
+      `{"pass":"security","stage":"parse","finishReason":"stop","contentChars":${UNPARSEABLE_CHARS},"attempt":1,"reason":"unparseable"}`,
     )
     expect(reviewViewFromResult(review)).toMatchObject({
       status: "error",
@@ -421,7 +432,12 @@ describe("inline review (loopback publish)", () => {
 
 describe("review queue consumer", () => {
   function delivery(message: SecurityReviewMessage, attempts: number) {
-    const calls = { ack: 0, retry: 0 }
+    // `delays` holds what each retry asked the queue to wait (undefined: at once).
+    const calls: { ack: number; retry: number; delays: unknown[] } = {
+      ack: 0,
+      retry: 0,
+      delays: [],
+    }
     const batch = {
       queue: "open-bot-marketplace-security",
       messages: [
@@ -433,8 +449,9 @@ describe("review queue consumer", () => {
           ack: () => {
             calls.ack += 1
           },
-          retry: () => {
+          retry: (options?: { delaySeconds?: number }) => {
             calls.retry += 1
+            calls.delays.push(options?.delaySeconds)
           },
         },
       ],
@@ -450,7 +467,7 @@ describe("review queue consumer", () => {
     const message = await queued(env)
     const { batch, calls } = delivery(message, 1)
     await offline(() => consumer.queue(batch, env as unknown as Env))
-    expect(calls).toEqual({ ack: 0, retry: 1 })
+    expect(calls).toEqual({ ack: 0, retry: 1, delays: [60] })
     const row = await version(env)
     expect(row).toMatchObject({ security_status: "running", analyzed_at: null })
     expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
@@ -459,23 +476,34 @@ describe("review queue consumer", () => {
   })
 
   test("the last attempt records the terminal failure and acks", async () => {
-    const { env } = openEnv({
-      security_verdict: [EXHAUSTED],
-      privacy_verdict: [PASS],
-    })
+    const { env } = openEnv({ review_verdict: [PROSE, NO_VERDICT] })
     const message = await queued(env)
     const { batch, calls } = delivery(message, REVIEW_MAX_ATTEMPTS)
     await offline(() => consumer.queue(batch, env as unknown as Env))
-    expect(calls).toEqual({ ack: 1, retry: 0 })
+    expect(calls).toEqual({ ack: 1, retry: 0, delays: [] })
     const row = await version(env)
     expect(row.security_status).toBe("error")
     expect(row.security_error).toBe(
-      '{"pass":"security","stage":"parse","finishReason":"length","contentChars":0,"attempt":3,"reason":"exhausted"}',
+      `{"pass":"security","stage":"parse","finishReason":"stop","contentChars":${UNPARSEABLE_CHARS},"attempt":${REVIEW_MAX_ATTEMPTS},"reason":"unparseable"}`,
     )
     expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
       status: "pending",
       security_status: "error",
     })
+  })
+
+  test("neither pending nor final errors persist the provider credential", async () => {
+    const { env } = openEnv({
+      review_verdict: [new Error("503 Authorization: Token sensitive")],
+    })
+    const message = await queued(env)
+    for (const attempt of [1, REVIEW_MAX_ATTEMPTS]) {
+      const { batch } = delivery(message, attempt)
+      await offline(() => consumer.queue(batch, env as unknown as Env))
+      const row = await version(env)
+      expect(row.security_error).not.toContain("sensitive")
+      expect(reviewViewFromRow(row).retry?.cause).toBe("503 [redacted]")
+    }
   })
 
   test("a completed review is acked once", async () => {
@@ -486,8 +514,105 @@ describe("review queue consumer", () => {
     const message = await queued(env)
     const { batch, calls } = delivery(message, 1)
     await offline(() => consumer.queue(batch, env as unknown as Env))
-    expect(calls).toEqual({ ack: 1, retry: 0 })
+    expect(calls).toEqual({ ack: 1, retry: 0, delays: [] })
     expect((await version(env)).security_status).toBe("pass")
+  })
+
+  test("a failed or unmatched lease extension limits the wait for any review failure", async () => {
+    for (const failure of ["ABORT, 'write failed'", "IGNORE"]) {
+      for (const transient of [true, false]) {
+        const { env } = openEnv({ review_verdict: [new Error("ai timeout")] })
+        const message = await queued(env)
+        // Fail after claiming, outside the model call.
+        if (!transient) {
+          await env.DB.prepare(
+            `CREATE TRIGGER fail_listing BEFORE UPDATE ON plugins
+             BEGIN SELECT RAISE(ABORT, 'listing failed'); END`,
+          ).run()
+        }
+        await env.DB.prepare(
+          `CREATE TRIGGER fail_lease BEFORE UPDATE OF review_started_at ON plugin_versions
+           WHEN NEW.review_attempt = OLD.review_attempt
+           BEGIN SELECT RAISE(${failure}); END`,
+        ).run()
+        const { batch, calls } = delivery(message, 5)
+        await offline(() => consumer.queue(batch, env as unknown as Env))
+        expect(calls).toEqual({ ack: 0, retry: 1, delays: [60] })
+        expect(await expireReviews(env, Date.now() + 60_000)).toBe(0)
+        expect((await version(env)).security_status).toBe("running")
+      }
+    }
+  })
+
+  test("each failed delivery waits its scheduled delay and only the sixth is final", async () => {
+    expect(REVIEW_MAX_ATTEMPTS).toBe(6)
+    const { env } = openEnv({ review_verdict: [new Error("workers ai 502")] })
+    const message = await queued(env)
+    const waits: number[] = []
+    for (let attempt = 1; attempt < REVIEW_MAX_ATTEMPTS; attempt += 1) {
+      const before = Date.now()
+      const { batch, calls } = delivery(message, attempt)
+      await offline(() => consumer.queue(batch, env as unknown as Env))
+      expect(calls.ack).toBe(0)
+      expect(calls.retry).toBe(1)
+      const delay = Number(calls.delays[0])
+      waits.push(delay)
+      // Nothing is terminal before the last delivery, and the failure's own
+      // detail names the wait the poller reports.
+      const row = await version(env)
+      expect(row.security_status).toBe("running")
+      expect(reviewViewFromRow(row).retry).toMatchObject({
+        reason: "overloaded",
+        attempt,
+        final: false,
+        retryAfterSeconds: delay,
+      })
+      // A poll or the scheduled sweep at redelivery must leave the row live.
+      expect(await expireReviews(env, before + delay * 1000)).toBe(0)
+      const next = Number(row.review_started_at)
+      expect(next).toBeGreaterThanOrEqual(before + delay * 1000)
+      expect(
+        reviewViewFromRow({
+          ...row,
+          review_started_at: Date.now() + 35_000,
+        }).retry?.retryAfterSeconds,
+      ).toBe(35)
+    }
+    expect(waits).toEqual([60, 300, 900, 1800, 3600])
+    const { batch, calls } = delivery(message, REVIEW_MAX_ATTEMPTS)
+    await offline(() => consumer.queue(batch, env as unknown as Env))
+    expect(calls).toEqual({ ack: 1, retry: 0, delays: [] })
+    const row = await version(env)
+    expect(row.security_status).toBe("error")
+    expect(reviewViewFromRow(row).retry).toMatchObject({
+      reason: "overloaded",
+      attempt: REVIEW_MAX_ATTEMPTS,
+      final: true,
+      retryAfterSeconds: null,
+    })
+  })
+
+  test("a review the reviewer cannot finish within its budget publishes unreviewed, never an error", async () => {
+    const { env, calls: modelCalls } = openEnv({
+      review_verdict: [EXHAUSTED],
+    })
+    const message = await queued(env)
+    const { batch, calls } = delivery(message, 1)
+    await offline(() => consumer.queue(batch, env as unknown as Env))
+    // Acked on the first delivery: the queue never replays the prompt.
+    expect(calls).toEqual({ ack: 1, retry: 0, delays: [] })
+    expect(passCalls(modelCalls, "review_verdict")).toHaveLength(2)
+    const row = await version(env)
+    expect(row.security_status).toBe("unreviewed")
+    expect(row.security_error).toBeNull()
+    const view = reviewViewFromRow(row)
+    expect(view.notes.map((note) => note.title)).toEqual([
+      "Payload code not security reviewed (reviewer budget exhausted)",
+    ])
+    expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
+      status: "approved",
+      security_status: "unreviewed",
+    })
   })
 })
 
@@ -1244,7 +1369,7 @@ describe("vendored payload files in the stored review", () => {
     const row = await version(env)
     expect(row.security_status).toBe("error")
     expect(row.security_error).toBe(
-      '{"pass":"security","stage":"call","finishReason":null,"contentChars":0,"attempt":3,"reason":"registry"}',
+      `{"pass":"security","stage":"call","finishReason":null,"contentChars":0,"attempt":${REVIEW_MAX_ATTEMPTS},"reason":"registry"}`,
     )
   })
 

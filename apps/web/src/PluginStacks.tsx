@@ -2303,8 +2303,8 @@ function StackInstallDialog({
                   />
                   <span>
                     {t(
-                      "This stack includes an oversized plugin whose payload was not automatically security-reviewed. I accept installing it at my own risk.",
-                      "Ce pack inclut une extension dont le code n’a pas été audité automatiquement. J’accepte de l’installer à mes risques.",
+                      "This stack includes a plugin with an incomplete security review. I accept installing it at my own risk.",
+                      "Ce pack inclut une extension dont l’analyse de sécurité est incomplète. J’accepte de l’installer à mes risques.",
                     )}
                   </span>
                 </label>

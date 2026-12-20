@@ -64,7 +64,7 @@
         "queue": "open-bot-marketplace-security",
         "max_batch_size": 1,
         "max_batch_timeout": 5,
-        "max_retries": 3,
+        "max_retries": 6,
         "max_concurrency": 2,
         "dead_letter_queue": "open-bot-marketplace-security-dlq"
       }
