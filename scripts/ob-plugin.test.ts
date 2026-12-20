@@ -3250,6 +3250,7 @@ test("ob-plugin doctor privacy scan does not read colour triplets as SIN numbers
       "}",
       ".card { background: rgb(235 242 252); border-color: rgba(100 116 139 / 0.4); }",
       ".chip { color: hsl(210 40 98); fill: oklch(0.96 0.02 250); }",
+      ".wide { color: color(display-p3 235 242 252 / 0.5); }",
       ".mix { background: color-mix(in srgb, rgb(235 242 252) 40%, white); }",
     ].join("\n"),
     "theme.ts": [
@@ -3277,6 +3278,22 @@ test("ob-plugin doctor privacy scan still flags a SIN beside colour syntax (#397
   expect(result.stdout).toContain("mixed.css")
   expect(result.stdout).toContain("phone.css")
   expect(result.stdout).toContain("custom.css")
+})
+
+test("ob-plugin doctor preserves personal data inside colour calls (#397)", async () => {
+  const result = await privacyDoctor({
+    "comment.css": ".a { color: rgb(235 242 252 /* NAS 046 454 286 */) }",
+    "contact.ts": 'color("marie.tremblay@videotron.ca")',
+    "nested.css":
+      ".b { color: color-mix(in srgb, rgb(235 242 252), white /* 450 555 1234 */) }",
+    "invalid.ts": "rgb(046 454 286)",
+  })
+  expect(result.code).toBe(0)
+  expect(result.stdout).toContain("possible personal information")
+  expect(result.stdout).toContain("rgb(235 242 252 /* NAS 046 454 286 */)")
+  expect(result.stdout).toContain('color("marie.tremblay@videotron.ca")')
+  expect(result.stdout).toContain("450 555 1234")
+  expect(result.stdout).toContain("rgb(046 454 286)")
 })
 
 test("ob-plugin comments renders millisecond createdAt as a sane UTC date", async () => {

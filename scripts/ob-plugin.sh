@@ -2539,12 +2539,16 @@ EOF
     # and recheck the same pattern, keeping the original line if a second
     # match survives (e.g. a phone number in a comment beside the colour).
     privacy_re='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+|([0-9]{3}[-. ][0-9]{3}[-. ][0-9]{4})|([0-9]{3}[- ][0-9]{3}[- ][0-9]{3})'
-    colour_call='(^|[^a-z0-9_-])(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix|color)\(([^()]|\([^()]*\))*\)'
-    # CSS custom properties, setProperty("--x", "...") and JS colour fields.
+    # Only the channels are colour data. Comments and other arguments
+    # inside a call (including nested colours in color-mix) stay searchable.
     channel='([01][0-9]{2}|2[0-4][0-9]|25[0-5])'
+    triplet="$channel $channel $channel"
+    space='(srgb|srgb-linear|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz|xyz-d50|xyz-d65)'
+    colour_call="(^|[^a-z0-9_-])((rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(|color\([[:blank:]]*$space[[:blank:]]+)[[:blank:]]*$triplet[[:blank:]]*[)/]"
+    # CSS custom properties, setProperty("--x", "...") and JS colour fields.
     quote="[\"'\`]"
     colour_key="(--[a-z0-9_-]+$quote?[[:blank:]]*[:,]|[a-z0-9_\$-]*(rgb|color)[a-z0-9_\$-]*$quote?[[:blank:]]*[:=])"
-    colour_value="$quote?$channel $channel $channel($quote|[[:blank:]]*[,;})/!]|[[:blank:]]*$)"
+    colour_value="$quote?$triplet($quote|[[:blank:]]*[,;})/!]|[[:blank:]]*$)"
     privacy_hits=$(grep -rInE \
       "$privacy_re" \
       "$dir" \

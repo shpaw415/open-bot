@@ -196,6 +196,17 @@ const TEXT_RULE = "must be non-empty text up to 2000 characters"
 const LABEL_RULE = `${TEXT_RULE} or {en, fr}`
 const SLUG_RULE = "must be a lowercase slug (^[a-z][a-z0-9-]{0,47}$)"
 
+// Published pack revisions predate the step allowlist. Discard their extra
+// fields on read, then run the same checks as for a newly authored org tour.
+export function parseStoredPackTour(raw: Omit<Tour, "group" | "plugin">) {
+  const steps = raw.steps.map((step) =>
+    Object.fromEntries(
+      Object.entries(step).filter(([key]) => Object.hasOwn(STEP_KEYS, key)),
+    ),
+  )
+  return parseTour({ ...raw, steps }, "org")
+}
+
 // Plugin installs and previews supply a plugin identity. Personal tours can point to
 // declared controls via a server-supplied lookup, never to arbitrary selectors.
 export function parseTour(
@@ -305,11 +316,14 @@ export function parseTour(
             `${name} must be "page", "chat.write" or "plugin.settings" on a host page of a plugin tour`,
           )
       } else if (registered) {
-        if (!registered(page, t))
+        if (!registered(page, t)) {
+          if (t === "page" || !registered(page, "page"))
+            return fail("page", `${shown(page)} is not a registered page`)
           return fail(
             field,
             `${name} is not a registered control of page ${shown(page)}`,
           )
+        }
       } else if (
         !names.includes(t) ||
         dashboardMap.get(t)?.permission === "admin"

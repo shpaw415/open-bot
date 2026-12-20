@@ -17,6 +17,8 @@ import {
   type ResourcePack,
 } from "./pack-resources"
 import { desktopPlan, reconcileScript } from "./pack-resources-desktop"
+import { catalog, catalogKey } from "./pack-state"
+import { receipt, reconcile } from "./pack-sync"
 import {
   resolveUserProjectAccess,
   accessibleVikingProjects,
@@ -74,6 +76,50 @@ test("reject unsafe or unresolved resources before distribution", () => {
     { tours: [{ id: "private" }] },
   ])
     expect(() => validatePackResources(db, input)).toThrow()
+})
+
+test("published pack tours with legacy step fields still sync alongside grants", async () => {
+  const db = fixture()
+  const step = {
+    id: "read",
+    title: "Read",
+    description: "Look here",
+    page: "/help",
+  }
+  const tour = {
+    id: "hello",
+    title: "Hello",
+    version: 1,
+    steps: [{ ...step, slug: "old-name", colour: "red" }],
+  }
+  const resources = { tours: [tour], projectGrants: [{ projectId: "p" }] }
+  expect(() => validatePackResources(db, resources)).toThrow(
+    'Invalid tour step 1 (id "read"): slug is not a step field',
+  )
+  const content = {
+    name: "Demo",
+    dependencies: [],
+    personas: [],
+    plugins: [],
+    resources,
+  }
+  const pack = {
+    id: "1",
+    targets: ["*"],
+    mode: "required",
+    live: 1,
+    history: [{ content }],
+  }
+  const stored = JSON.stringify({ groups: [], packs: [pack] })
+  db.setSetting(catalogKey, stored)
+  await reconcile(db, catalog(db), "a", false, true)
+  expect(receipt(db, "a")).toMatchObject({ state: "synced", applied: "1@1" })
+  const [lesson] = JSON.parse(db.getSetting("pack_tours:a") ?? "[]")
+  expect(lesson.steps).toEqual([step])
+  expect(JSON.parse(db.getSetting("pack_grants:a") ?? "[]")).toEqual([
+    ["p", "viewer"],
+  ])
+  expect(db.getSetting(catalogKey)).toBe(stored)
 })
 
 test("project grants overlap without creating assignment sources or changing independent roles", () => {

@@ -44,7 +44,7 @@ test('anonymous summary omits small cohorts and ignores pauses',()=>{
   expect(stats([...group('completed'),...group('paused'),...group('ended')])).toEqual({rate:50,exits:{first:5}})
 })
 
-test("validate checks a plugin tour as the installer does, and says why a bare validate refuses it", async () => {
+function tourValidator() {
   const db = openDatabase(":memory:")
   const user: User = {
     id: "alice",
@@ -68,6 +68,30 @@ test("validate checks a plugin tour as the installer does, and says why a bare v
       user,
       true,
     )
+  return { db, validate }
+}
+
+test("validate distinguishes an unknown personal page from an unknown control", async () => {
+  const { validate } = tourValidator()
+  const check = (page: string, target?: string) =>
+    validate({
+      tour: { ...stock, steps: [{ ...stock.steps[2], page, target }] },
+    })
+  const badPage = await check("/bogus")
+  expect(badPage.status).toBe(400)
+  expect((await badPage.json()).error).toContain(
+    'Invalid tour step 1 (id "chat"): page "/bogus" is not a registered page',
+  )
+  const badTarget = await check("/chat", "bogus")
+  expect(badTarget.status).toBe(400)
+  expect((await badTarget.json()).error).toContain(
+    'Invalid tour step 1 (id "chat"): target "bogus" is not a registered control',
+  )
+  expect((await check("/chat")).ok).toBe(true)
+})
+
+test("validate checks a plugin tour as the installer does, and says why a bare validate refuses it", async () => {
+  const { db, validate } = tourValidator()
   const plugin = { id: "stock-dashboard", tabs: ["stock"] }
   const scoped = await validate({ tour: stock, plugin })
   expect(scoped.status).toBe(200)
