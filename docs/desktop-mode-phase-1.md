@@ -1,6 +1,6 @@
 # Desktop Mode · Phase 1 implementation plan
 
-**Status** — Proposed for open-bot, reviewed against `db5ad44a`. This document describes future work. The API names, limits and rollout defaults below are design proposals. No runtime changes ship with this plan.
+**Design baseline** — Reviewed against `db5ad44a`. The original proposals and release gates follow. See the [Desktop Mode pilot guide](desktop-mode.md) for current behavior, limits and rollback.
 
 **Recommended starting point** — Reconcile the three existing Classic test failures, then develop the desktop shell and frame authorization in parallel. The first working demo should run two copies of the same plugin without mixing their drafts, permissions or close actions.
 

@@ -90,6 +90,14 @@ Add a command to `dashboard.contributions` using `workspace.dock`, `home.widget`
 - `await openbot.window.save(value)` stores up to 16,384 serialized JSON characters in this browser tab, per account, installation, app tab, action and thread. `await openbot.window.restore()` reads it; `save(null)` clears it. Handle unavailable storage and use the synced database for permanent records.
 - With `permissions.notifications`, `ob-plugin notify stock-dashboard Sync --command inventory --tag sync --progress 50 "Checking stock"` updates one bell entry. Reuse the tag at 100 to announce completion. The command must belong to the plugin and work without a conversation. Each update counts towards the 30/hour limit. For frequent updates use `window.status` on the bridge.
 
+## Desktop Mode
+
+On an instance with `OPEN_BOT_DESKTOP_MODE=1`, choose **Apps → Desktop Mode** or open `/desk`. Use **New window** to run two copies of the same app tab. The workspace allows eight windows, including one Chat and up to three copies per app tab. Phones show one window at a time. Classic and Linux Desktop remain available.
+
+After `await openbot.system.info()`, check `openbot.supports("window.setDirty")` and each other capability before calling it. Use `openbot.window.setDirty(true)` while editing and clear it after saving. Set a short subtitle with `setTitle(text)` or clear it with `setTitle(null)`. An active app can request `minimize()` and, where available, `snap("left")`, `snap("right")` or a corner (`nw`, `ne`, `sw`, `se`). Handle cancellation. Observe `state.mode`, `minimized`, `placement`, `visible` and `active` through `onChange`.
+
+A same-tab reload parks each window until **Resume**. Checkpoints and window storage are separate per copy. Save only non-sensitive state such as a filter. Validate it when restoring. A launch with private context resumes on the default app page without the original context or checkpoint. Save edits durably in your app before leaving. Expired or revoked documents can lose unsaved edits.
+
 ## Open and share files
 
 From a chat file preview, choose **Open with / Send to** or drag that button onto a compatible app. **Preferred app** puts a viewer first when you follow a matching file link. You can still preview in Open-bot, cancel, or undo a preference change. Each transfer requires a choice of destination.
