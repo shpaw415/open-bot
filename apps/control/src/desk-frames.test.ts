@@ -353,6 +353,8 @@ test("Desktop dashboard calls refuse foreign cookies, sibling plugins and old re
       post(`/api/plugins/db/${pluginId}/push`, {}, extra),
       get(`/api/plugin-thread-images?plugin=${pluginId}`, extra),
       post(files, {}, extra),
+      get("/api/opencode/file?path=docs", extra),
+      get("/api/workspace/file?path=docs", extra),
     ])) {
       expect(response.status).toBe(403)
       expect(await response.json()).toMatchObject({ code: "desktop_revoked" })

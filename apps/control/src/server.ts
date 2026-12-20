@@ -5864,10 +5864,14 @@ async function api(
     return model
   }
   if (url.pathname === "/api/workspace/file" && req.method === "GET") {
+    const check = desktopRequestCheck(
+      req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
+    )
     const path = agentFilePath(url.searchParams.get("path") ?? "")
     if (!path) return json({ error: "not found" }, 404)
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
+    check?.()
     // opencode sandboxes /file/content to its instance directory; the
     // ?directory= re-root (same trick as projects/media vault) lets a file
     // anywhere under /home/agent resolve, not just ~/workspace.
@@ -5885,6 +5889,7 @@ async function api(
       path,
       await upstream.json().catch(() => null),
     )
+    check?.()
     if (!file) return json({ error: "not found" }, 404)
     return file
   }
@@ -5986,6 +5991,23 @@ async function api(
     })
   }
   if (url.pathname.startsWith("/api/opencode/")) {
+    // Desktop picker requests are bound to one window. Only forward the
+    // directory query and daemon credentials, never the handle or cookie.
+    if (url.pathname === "/api/opencode/file" && req.method === "GET" &&
+        req.headers.has("x-open-bot-desktop-handle")) {
+      const check = desktopRequestCheck(
+        req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
+      )
+      const desktop = await ensure(user, db)
+      const base = await opencodeBase(user.id)
+      check?.()
+      const listing = await proxy(
+        new Request(req.url, { signal: req.signal }), base, "/api/opencode",
+        basic(desktop.opencodePassword),
+      )
+      check?.()
+      return listing
+    }
     // Guaranteed-passive read (?passive=1): refuses to start or wake
     // anything, server-side — there is no probe/list race where the phase
     // changes between a client probe and the real call. The header search

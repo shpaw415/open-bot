@@ -50,6 +50,7 @@ type Request =
   | {
       kind: "pickFile" | "pickFolder"
       app: string
+      headers?: Record<string, string>
       finish: (value?: AppResource) => void
     }
   | {
@@ -135,10 +136,13 @@ export function workspaceEntries(body: unknown, dir: string) {
 async function readFile(
   path: string,
   signal: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<FileResource> {
   if (agentFilePath(path) !== path) throw new Error("Unavailable file")
   const response = await fetch(workspaceFileSrc(path), {
     signal,
+    headers,
+    cache: headers ? "no-store" : "default",
     redirect: "error",
   })
   if (
@@ -156,13 +160,29 @@ async function readFile(
   return file
 }
 
+function listFolder(
+  dir: string,
+  signal: AbortSignal,
+  headers?: Record<string, string>,
+  retry = 0,
+) {
+  const params = new URLSearchParams({ directory: ROOT, path: dir })
+  return api<unknown>(`/api/opencode/file?${params}`, {
+    signal, headers,
+    cache: headers ? "no-store" : retry ? "reload" : "default",
+    redirect: "error",
+  })
+}
+
 function Picker({
   folder,
+  headers,
   app,
   choose,
   busy,
 }: {
   folder: boolean
+  headers?: Record<string, string>
   app: string
   choose: (path: string) => void
   busy: boolean
@@ -175,13 +195,9 @@ function Picker({
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
-    const params = new URLSearchParams({ directory: ROOT, path: dir })
     setListing(null)
     setFailed(false)
-    void api<unknown>(`/api/opencode/file?${params}`, {
-      signal: controller.signal,
-      cache: retry ? "reload" : "default",
-    })
+    void listFolder(dir, controller.signal, headers, retry)
       .then((body) => {
         if (!Array.isArray(body)) throw new Error("No directory listing")
         if (!controller.signal.aborted) setListing(workspaceEntries(body, dir))
@@ -190,7 +206,7 @@ function Picker({
         if (!controller.signal.aborted) setFailed(true)
       })
     return () => controller.abort()
-  }, [dir, retry])
+  }, [dir, retry, headers])
   const entries = listing?.filter((item) => item.isDir || !folder)
   return (
     <>
@@ -401,7 +417,12 @@ export function ResourceProvider({
     setBusy(true)
     setError("")
     try {
-      if (item.kind === "pickFolder")
+      if (item.kind === "pickFolder") {
+        // A directory may have been left open across a session change.
+        if (item.headers) {
+          const listing = await listFolder(path, controller.signal, item.headers)
+          if (!Array.isArray(listing)) throw new Error("No directory listing")
+        }
         return close(item, {
           kind: "folder",
           name: baseName(path),
@@ -409,10 +430,11 @@ export function ResourceProvider({
           source: "workspace",
           uri: `open-bot://resource/${clientId()}`,
         })
+      }
       const file =
         item.kind === "choose" && "file" in item.doc
           ? item.doc.file
-          : await readFile(path, controller.signal)
+          : await readFile(path, controller.signal, item.kind !== "choose" ? item.headers : undefined)
       if (controller.signal.aborted) return
       if (item.kind !== "choose") return close(item, file)
       if (!target || !latest.current.includes(target.cmd))
@@ -536,6 +558,7 @@ export function ResourceProvider({
             {request.kind !== "choose" ? (
               <Picker
                 folder={request.kind === "pickFolder"}
+                headers={request.headers}
                 app={request.app}
                 busy={busy}
                 choose={(path) => void choose(request, path)}
@@ -814,7 +837,13 @@ export function useResourceFrame(
         reply(value)
       }
       if (kind === "pickFile" || kind === "pickFolder")
-        pending = { kind, app: tab.pluginName, finish }
+        pending = {
+          kind, app: tab.pluginName, finish,
+          headers: handle ? {
+            "x-open-bot-desktop-handle": handle,
+            "x-open-bot-plugin-id": tab.pluginId,
+          } : undefined,
+        }
       else if (kind === "share" && file)
         pending = {
           kind: "choose",
