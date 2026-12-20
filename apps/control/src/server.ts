@@ -3143,13 +3143,6 @@ async function api(
       )
     }
     const body = await readJson(req)
-    if (url.pathname === "/api/questions/history") {
-      if (body?.action !== "clear")
-        return json({ error: "invalid history action" }, 400)
-      db.clearQuestionHistory(user.id)
-      hub.emit(user.id, { type: "questions.changed" })
-      return json({ ok: true })
-    }
     if (url.pathname === "/api/questions/shown") {
       const ids = body?.ids
       if (

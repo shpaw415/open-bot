@@ -70,7 +70,7 @@ type Call = { path: string; body: unknown }
 
 /** The control plane: the owed requests (an answer retires its own), the
  * history, and every write the dashboard makes. */
-function install(owed: unknown[], history?: unknown, refuseClear = false) {
+function install(owed: unknown[], history?: unknown) {
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
   const realFocus = document.hasFocus
@@ -85,14 +85,6 @@ function install(owed: unknown[], history?: unknown, refuseClear = false) {
     if (method !== "GET") {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null
       calls.push({ path, body })
-      if (path === "/api/questions/history" && method === "POST") {
-        if (refuseClear) {
-          refuseClear = false
-          return Response.json({ error: "unavailable" }, { status: 503 })
-        }
-        history = { items: [] }
-        return Response.json({ ok: true })
-      }
       // What the answer route does: an answered request leaves the inbox.
       if (path.endsWith("/answer")) {
         const id = path.split("/").at(-2)
@@ -538,7 +530,7 @@ test("the request center gathers every request, answers from there, and keeps th
   // knows — and an unknown state is shown as unknown, never thrown.
   const again = install([], history)
   const second = await mount(
-    <QuestionsProvider>
+    <QuestionsProvider userId="history-test">
       <QuestionsDialog
         open
         tab="history"
@@ -555,55 +547,17 @@ test("the request center gathers every request, answers from there, and keeps th
     expect(dialog().textContent).toContain("État inconnu")
     // A failed resume is not presented as an answer that went through.
     expect(dialog().textContent).not.toContain("Réponse : yes")
+    await act(async () => button(dialog(), "Vider l’historique").click())
+    expect(dialog().querySelectorAll("article")).toHaveLength(0)
+    await act(async () => button(dialog(), "À traiter").click())
+    await act(async () => button(dialog(), "Historique").click())
+    await flush()
+    expect(dialog().textContent).toContain("Aucune demande traitée")
+    expect(again.calls).toEqual([])
   } finally {
+    localStorage.removeItem("ob-question-history:history-test")
     await second.close()
     again.restore()
-  }
-})
-
-test("clearing history allows cancel and retry, and leaves the pending tab alone", async () => {
-  const net = install(
-    [question()],
-    {
-      items: [
-        question({ id: "old", state: "resumed", answer: "Approved once" }),
-      ],
-    },
-    true,
-  )
-  const view = await mount(
-    <QuestionsProvider>
-      <QuestionsDialog open tab="history" onClose={() => {}} />
-    </QuestionsProvider>,
-  )
-  const dialog = must(document.querySelector('[role="dialog"]'))
-  const click = async (label: string) => {
-    await act(async () => trustedClick(button(dialog, label)))
-    await flush()
-  }
-  try {
-    await click("Vider l’historique")
-    await click("Annuler")
-    expect(net.calls).toEqual([])
-    await click("Vider l’historique")
-    await click("Tout vider")
-    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
-      "Impossible de vider",
-    )
-    expect(dialog.textContent).toContain("Approved once")
-    await click("Tout vider")
-    expect(net.calls.at(-1)).toEqual({
-      path: "/api/questions/history",
-      body: { action: "clear" },
-    })
-    expect(dialog.textContent).toContain("L’historique est vide.")
-    expect(dialog.textContent).not.toContain("Approved once")
-    expect(dialog.textContent).not.toContain("Vider l’historique")
-    await click("À traiter (1)")
-    expect(dialog.textContent).toContain("Approuver une fois")
-  } finally {
-    await view.close()
-    net.restore()
   }
 })
 
