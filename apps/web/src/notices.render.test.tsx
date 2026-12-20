@@ -30,6 +30,7 @@ import {
   pushNotice,
   readNotices,
 } from "./notices"
+import { resetNotifyPolicyStore } from "./notify-policy"
 
 const origWebSocket = globalThis.WebSocket
 const origNotification = globalThis.Notification
@@ -104,6 +105,7 @@ function setViewport(mobile: boolean) {
 
 beforeEach(() => {
   clearNotices()
+  resetNotifyPolicyStore()
   activeSockets = []
   setViewport(false)
   globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
@@ -119,6 +121,7 @@ afterEach(async () => {
     entry.container.remove()
   }
   clearNotices()
+  resetNotifyPolicyStore()
   globalThis.WebSocket = origWebSocket
   globalThis.Notification = origNotification
   window.matchMedia = origMatchMedia
@@ -412,13 +415,133 @@ describe("non-thread dashboard notifications modal", () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull()
 
     expect(createdNative).toHaveLength(1)
-    expect(createdNative[0]?.options?.tag).toMatch(/^ob-plugin-notice-/)
+    expect(createdNative[0]?.options?.tag).toMatch(/^ob-plugin-notice:/)
     await act(async () => {
       createdNative[0]?.onclick?.()
     })
     expect(createdNative[0]?.closed).toBe(true)
     dialog = container.querySelector('[role="dialog"]')
     expect(dialog?.textContent).toContain("Alerts: Build finished")
+  })
+
+  test("the user's policy keeps a muted alert in the page: toast and bell stay, no native notification", async () => {
+    const createdNative: string[] = []
+    class FakeNotification {
+      static permission: NotificationPermission = "granted"
+      onclick: (() => void) | null = null
+      constructor(public title: string) {
+        createdNative.push(title)
+      }
+      close() {}
+    }
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    })
+    globalThis.Notification = FakeNotification as unknown as typeof Notification
+    // Unfocused, so the two native-only alerts are not replaced by an in-page surface.
+    const origHasFocus = document.hasFocus
+    document.hasFocus = () => false
+
+    function Harness() {
+      const [active, setActive] = useState<NoticeItem | null>(null)
+      return (
+        <>
+          <AgentNotices
+            onOpenNotice={(notice) => {
+              markNoticeRead(notice.id)
+              if (!notice.sessionId) setActive(notice)
+            }}
+          />
+          <NoticeDialog notice={active} onClose={() => setActive(null)} />
+        </>
+      )
+    }
+
+    try {
+      const { container } = await mount(<Harness />)
+      const socket = activeSockets[activeSockets.length - 1]
+      const emit = (event: unknown) =>
+        act(async () => {
+          socket.emit(event)
+        })
+      const pluginNotice = (title: string) => ({
+        type: "plugin.notice",
+        properties: { pluginId: "ci", name: "CI", title, body: "…" },
+      })
+      const question = (id: string, threadId: string) => ({
+        type: "questions.changed",
+        properties: { created: { id, title: "Go on?", threadId } },
+      })
+      const claims = () => {
+        try {
+          return Object.keys(
+            JSON.parse(localStorage.getItem("ob-notified") ?? "{}") as object,
+          )
+        } catch {
+          return []
+        }
+      }
+
+      // The default: a plugin notice alerts, and claims its alert across tabs.
+      await emit(pluginNotice("Build finished"))
+      expect(createdNative).toEqual(["CI: Build finished"])
+      expect(claims()).toContain("plugin-notice:ci:Build finished")
+
+      // The user mutes plugins on another device: the hub's echo arrives here.
+      await emit({
+        type: "notify.policy",
+        properties: { types: { plugin: false } },
+      })
+      await emit(pluginNotice("Build failed"))
+      // No native notification, no claim (the sound rides the same block)…
+      expect(createdNative).toEqual(["CI: Build finished"])
+      expect(claims()).not.toContain("plugin-notice:ci:Build failed")
+      // …but the toast and the bell are untouched.
+      expect(container.textContent).toContain("CI: Build failed")
+      expect(readNotices().map((notice) => notice.title)).toEqual([
+        "CI: Build failed",
+        "CI: Build finished",
+      ])
+      expect(readNotices()[0]?.channel).toBe("plugin")
+
+      // Other kinds still alert.
+      await emit({
+        type: "security.notice",
+        properties: { findingId: 1, severity: "high", title: "Keys" },
+      })
+      expect(createdNative).toHaveLength(2)
+
+      // A conversation rule reaches that conversation alone.
+      await emit({
+        type: "notify.policy",
+        properties: { threads: { ses_q: "mute" } },
+      })
+      await emit(question("q1", "ses_q"))
+      expect(createdNative).toHaveLength(2)
+      expect(container.textContent).toContain(
+        "Votre réponse est nécessaire : Go on?",
+      )
+      expect(readNotices()[0]?.channel).toBe("question")
+      await emit(question("q2", "ses_other"))
+      expect(createdNative).toHaveLength(3)
+
+      // The two alerts that have no in-page surface follow the policy too.
+      await emit({
+        type: "notify.policy",
+        properties: { types: { reset: false } },
+      })
+      await emit({ type: "reset.request", properties: { id: "r1" } })
+      expect(createdNative).toHaveLength(3)
+      await emit({
+        type: "plugin.trustRequest",
+        properties: { id: "t1", pluginName: "Demo" },
+      })
+      expect(createdNative).toHaveLength(4)
+      expect(createdNative[3]).toBe("Évaluer Demo ?")
+    } finally {
+      document.hasFocus = origHasFocus
+    }
   })
 
   test("mobile toast offers Open for non-thread notifications", async () => {

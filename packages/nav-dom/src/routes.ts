@@ -1,5 +1,6 @@
 export const BLOCKED_CONFIG_TABS = new Set([
   "account",
+  "notifications",
   "security",
   "keys",
   "providers",

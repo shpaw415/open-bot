@@ -1,0 +1,94 @@
+/* Config → Notifications: type switches and per-conversation rules. */
+.ob-notify-group {
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  background: var(--ob-surface);
+  overflow: hidden;
+  margin-top: 4px;
+}
+.ob-notify-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  min-height: 56px;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.ob-notify-row + .ob-notify-row {
+  border-top: 1px solid var(--ob-border);
+}
+.ob-notify-row:hover {
+  background: var(--ob-elevated);
+}
+.ob-notify-row-text strong {
+  display: block;
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+.ob-notify-row-text small {
+  display: block;
+  color: var(--ob-text-2);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  margin-top: 2px;
+}
+/* A conversation rule holds a control, not a toggle: the row is not its label. */
+.ob-notify-thread {
+  grid-template-columns: minmax(0, 1fr) auto;
+  cursor: default;
+}
+.ob-notify-thread:hover {
+  background: transparent;
+}
+/* A fieldset named by its (visually hidden) legend: the rule's three choices. */
+fieldset.ob-notify-segment {
+  display: inline-flex;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+.ob-notify-segment button {
+  background: transparent;
+  color: var(--ob-text-2);
+  border: 0;
+  font: inherit;
+  font-size: 0.8125rem;
+  padding: 6px 10px;
+  min-height: 36px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ob-notify-segment button + button {
+  border-left: 1px solid var(--ob-border);
+}
+.ob-notify-segment button:hover {
+  color: var(--ob-text);
+  background: var(--ob-elevated);
+}
+.ob-notify-segment button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ob-accent) 14%, transparent);
+  color: var(--ob-accent);
+  font-weight: 600;
+}
+.ob-notify-segment button:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: -2px;
+}
+@media (max-width: 599px) {
+  .ob-notify-thread {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+  .ob-notify-segment {
+    width: 100%;
+  }
+  .ob-notify-segment button {
+    flex: 1;
+  }
+}

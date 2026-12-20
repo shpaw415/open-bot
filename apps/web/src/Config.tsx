@@ -41,6 +41,7 @@ import {
   MemoryIcon,
   MicIcon,
   NavigationIcon,
+  NotificationsIcon,
   PersonIcon,
   ProcessesIcon,
   PsychologyIcon,
@@ -54,7 +55,9 @@ import { KeyVault, VaultShortcut } from "./KeyVault"
 import { ManagedAI } from "./ManagedAI"
 import { McpView } from "./McpView"
 import { Model3dProvider } from "./Model3dProvider"
+import { readNotifyPolicy } from "./notify-policy"
 import { ModelSelect } from "./ModelSelect"
+import { NotificationSettings } from "./NotificationSettings"
 import { Personalities } from "./Personalities"
 import { PluginProviders } from "./PluginProviders"
 import { Plugins } from "./Plugins"
@@ -99,6 +102,19 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   security: <SecurityIcon />,
   sandbox: <LockIcon />,
   account: <LockResetIcon />,
+  notifications: <NotificationsIcon />,
+}
+
+/**
+ * The overview's note for the Notifications card: how many types are muted,
+ * read from the copy the shell loaded at sign-in (the overview fetches nothing).
+ */
+function mutedNotifyLabel(fr: boolean): string {
+  const muted = Object.values(readNotifyPolicy().types).filter(
+    (allowed) => allowed === false,
+  ).length
+  if (muted === 0) return ""
+  return fr ? `${muted} type${muted > 1 ? "s" : ""} coupé${muted > 1 ? "s" : ""}` : `${muted} muted`
 }
 
 /** One short line per section — what it decides, not an app inventory. */
@@ -127,6 +143,8 @@ const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
     "Profils de conteneurs jetables pour les invites non fiables — compétences, outils et réseau choisis.",
   account:
     "Double authentification à la connexion : application d’authentification, passkeys et codes de récupération.",
+  notifications:
+    "Quelles alertes peuvent quitter la page — notification du navigateur ou du système et son — par type et par conversation.",
 }
 
 function DefaultModelSection({
@@ -700,6 +718,8 @@ function renderSection(
       return <SandboxProfiles />
     case "account":
       return <TwoFactor />
+    case "notifications":
+      return <NotificationSettings me={me} />
   }
 }
 
@@ -724,6 +744,8 @@ const aliases: Record<AnyConfigTab, string> = {
   security: "watchdog security protection",
   backup: "backup restore reset réinitialisation",
   sandbox: "sandbox isolation permissions",
+  notifications:
+    "notifications push natives navigateur système alertes son mute couper conversations ob-ask réponses",
   reports: "reports bugs diagnostic",
   mcp: "mcp tools remote outils",
   cron: "cron automations schedule",
@@ -790,6 +812,7 @@ export function Config({
       chat: locked ? "Modèle géré par l’équipe" : model,
       providers: readOnly ? "Géré par l’équipe" : "",
       memory: team.mode === "team" ? "Gérée par l’équipe" : "",
+      notifications: mutedNotifyLabel(me.language === "fr"),
     }
     return (
       <div
@@ -898,7 +921,7 @@ export function Config({
         spacing={2}
         className="ob-settings-inner"
         sx={{
-          maxWidth: ["chat", "language", "voice", "nav", "account"].includes(
+          maxWidth: ["chat", "language", "voice", "nav", "account", "notifications"].includes(
             tab,
           )
             ? 760

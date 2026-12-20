@@ -167,6 +167,7 @@ import {
   BlockIcon,
   ChatIcon,
   CheckCircleIcon,
+  CheckIcon,
   ChecklistIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -182,6 +183,7 @@ import {
   MemoryIcon,
   MicIcon,
   MoreVertIcon,
+  NotificationsIcon,
   PauseIcon,
   PlayArrowIcon,
   RefreshIcon,
@@ -238,6 +240,13 @@ import {
   setNoticeFocus,
   THREAD_KEY,
 } from "./notify"
+import {
+  notifyPolicyUnsupported,
+  type ThreadNotifyRule,
+  setThreadRule,
+  threadRule,
+  useNotifyPolicy,
+} from "./notify-policy"
 import { OpenBotMark } from "./OpenBotMark"
 import type { PersonaInfo } from "./Personalities"
 import {
@@ -1963,6 +1972,20 @@ function validationMessage(text: string, validators: ComposerValidator[]) {
 }
 
 const DRAFT_WRITE_DELAY = 400
+
+/** The three states a conversation's ⋯ → Notifications natives… menu offers. */
+const NOTIFY_RULE_CHOICES: [
+  ThreadNotifyRule | null,
+  keyof typeof THREADS_UI.nativeNotifyChoice,
+][] = [
+  [null, "inherit"],
+  ["allow", "allow"],
+  ["mute", "mute"],
+]
+
+function threadNotifyState(rule: ThreadNotifyRule | null, fr: boolean): string {
+  return THREADS_UI.nativeNotifyState[rule ?? "inherit"](fr)
+}
 
 const READ_ALOUD_KEY = "ob-read-aloud"
 // Click-to-talk limits: recordings below the floor cancel silently (guards
@@ -3812,6 +3835,11 @@ export function Workspace({
     useState<ThreadDirInfo | null>(null)
   const [folderMenuDir, setFolderMenuDir] = useState<ThreadDirInfo | null>(null)
   const [moveMenuThread, setMoveMenuThread] = useState<SessionInfo | null>(null)
+  // The conversation's notification rule (⋯ → Notifications natives…).
+  const [notifyMenuThread, setNotifyMenuThread] =
+    useState<SessionInfo | null>(null)
+  // The policy store, so the menu's mark follows a rule changed elsewhere.
+  useNotifyPolicy()
   const [newThreadDir, setNewThreadDir] = useState(
     () => initialDraft?.dirId ?? "",
   )
@@ -7735,6 +7763,28 @@ export function Workspace({
     }
   }
 
+  async function setThreadNotifyRule(
+    id: string,
+    rule: ThreadNotifyRule | null,
+  ) {
+    setError("")
+    try {
+      await setThreadRule(id, rule)
+    } catch (caught) {
+      setError(
+        notifyPolicyUnsupported(caught)
+          ? fr
+            ? "Le serveur open-bot doit être mis à jour avant ce réglage."
+            : "The open-bot server must be updated before this setting."
+          : caught instanceof Error
+            ? caught.message
+            : fr
+              ? "Échec du réglage des notifications"
+              : "Could not set the notification rule",
+      )
+    }
+  }
+
   async function saveFolder() {
     const name = folderName.trim()
     if (!folderDialog || !name || actionBusy) return
@@ -10343,6 +10393,18 @@ export function Workspace({
                   <FolderIcon />
                   <ListItemText primary={THREADS_UI.moveToFolder} />
                 </ListItemButton>
+                <ListItemButton
+                  onClick={() => {
+                    setNotifyMenuThread(menuThread)
+                    setMenuThread(null)
+                  }}
+                >
+                  <NotificationsIcon />
+                  <ListItemText
+                    primary={THREADS_UI.nativeNotify}
+                    secondary={threadNotifyState(threadRule(menuThread.id), fr)}
+                  />
+                </ListItemButton>
                 {!menuThread.parentID &&
                 !sandboxBySession.has(menuThread.id) ? (
                   <ListItemButton
@@ -10485,6 +10547,33 @@ export function Workspace({
                 <ListItemText primary={THREADS_UI.noFoldersYet} />
               </ListItemButton>
             ) : null}
+          </Menu>
+
+          <Menu
+            open={Boolean(notifyMenuThread)}
+            anchorEl={menuAnchor}
+            onClose={() => setNotifyMenuThread(null)}
+          >
+            {NOTIFY_RULE_CHOICES.map(([rule, key]) => (
+              <ListItemButton
+                key={key}
+                onClick={() => {
+                  const id = notifyMenuThread?.id
+                  setNotifyMenuThread(null)
+                  if (id) void setThreadNotifyRule(id, rule)
+                }}
+              >
+                {notifyMenuThread && threadRule(notifyMenuThread.id) === rule ? (
+                  <CheckIcon />
+                ) : (
+                  <span style={{ width: 18, display: "inline-flex" }} />
+                )}
+                <ListItemText
+                  primary={THREADS_UI.nativeNotifyChoice[key](fr)}
+                  secondary={THREADS_UI.nativeNotifyDetail[key](fr)}
+                />
+              </ListItemButton>
+            ))}
           </Menu>
 
           <Menu

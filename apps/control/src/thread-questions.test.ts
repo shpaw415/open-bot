@@ -8,6 +8,7 @@ import {
 } from "./agent-questions"
 import { handleDelegationIdle } from "./delegations"
 import * as docker from "./docker"
+import { patchNotifyPolicy, readNotifyPolicy } from "./notify-policy"
 import { sha256 } from "./passwords"
 import * as promptSend from "./prompt-send"
 import * as screens from "./screens"
@@ -928,10 +929,13 @@ test("an agent asks once; the answer is the thread's next turn, delivered exactl
       ).json(),
     ).toEqual({ items: [] })
 
-    // A deleted conversation takes its requests along.
+    // A deleted conversation takes its requests along — and its notification
+    // rule, leaving every other conversation's rule where it is.
+    patchNotifyPolicy(db, "u", { threads: { [SESSION]: "mute", ses_kept: "mute" } })
     await cleanupDeletedThread(db, "u", SESSION)
     expect(db.threadQuestion("u", SESSION)).toBeUndefined()
     expect(db.questionHistory("u")).toEqual([])
+    expect(readNotifyPolicy(db, "u").threads).toEqual({ ses_kept: "mute" })
   } finally {
     await w.close()
   }

@@ -150,6 +150,33 @@ export const THREADS_UI = {
   renameTitle: "Renommer la conversation",
   titleLabel: "Titre",
   moveToFolder: "Déplacer vers un dossier",
+  // ---- native notification rule of one conversation (⋯ menu) ---------------
+  nativeNotify: "Notifications natives…",
+  nativeNotifyChoice: {
+    inherit: (fr: boolean) =>
+      fr ? "Comme les règles par type" : "Like the type rules",
+    allow: (fr: boolean) => (fr ? "Toujours notifier" : "Always notify"),
+    mute: (fr: boolean) => (fr ? "Ne jamais notifier" : "Never notify"),
+  },
+  nativeNotifyDetail: {
+    inherit: (fr: boolean) =>
+      fr ? "La règle de chaque type décide." : "Each type’s rule decides.",
+    allow: (fr: boolean) =>
+      fr
+        ? "Même si le type est coupé dans Paramètres → Notifications."
+        : "Even when the type is turned off in Settings → Notifications.",
+    mute: (fr: boolean) =>
+      fr
+        ? "Réponses, demandes de l’agent et résultats de cette conversation restent dans la page."
+        : "Replies, agent requests and results of this conversation stay in the page.",
+  },
+  nativeNotifyState: {
+    inherit: (fr: boolean) =>
+      fr ? "Suivent les règles par type" : "Following the type rules",
+    allow: (fr: boolean) => (fr ? "Toujours notifiées" : "Always notified"),
+    mute: (fr: boolean) =>
+      fr ? "Coupées pour cette conversation" : "Muted for this conversation",
+  },
   voiceRelay: "Relais vocal…",
   voiceRelayTitle: (name: string) => `Relais vocal vers « ${name} »`,
   voiceRelayBody:

@@ -382,6 +382,7 @@ import {
   validatePushEndpoint,
   validatePushSubscriptionAsync,
 } from "./web-push"
+import { patchNotifyPolicy, readNotifyPolicy } from "./notify-policy"
 import {
   videoAuthReady,
   videoModelCatalog,
@@ -3177,6 +3178,38 @@ async function api(
       }
     } else void resumeThread(db, hub, resolved).catch(() => {})
     return json({ ok: true }, 202)
+  }
+  // Native-notification policy (per type, per conversation): session-cookie
+  // only — the desktop agent never decides what reaches the user's screen.
+  if (url.pathname === "/api/notifications/policy") {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (req.method === "GET") {
+      return json(readNotifyPolicy(db, user.id), 200, {
+        "cache-control": "no-store",
+      })
+    }
+    if (req.method !== "PUT") return json({ error: "not found" }, 404)
+    const csrfError = csrfErrorForCookieMutation(
+      req,
+      url,
+      rpInfoFor(req, url, db).origin,
+    )
+    if (csrfError) return json({ error: csrfError }, 403)
+    if (!allowPushRate(`notify-policy:${user.id}`, 120, 60_000)) {
+      return json({ error: "too many requests" }, 429)
+    }
+    let body: Record<string, unknown>
+    try {
+      body = await readJson(req)
+    } catch (err) {
+      if (err instanceof HttpError) throw err
+      return json({ error: "invalid JSON body" }, 400)
+    }
+    const result = patchNotifyPolicy(db, user.id, body)
+    if (!result.ok) return json({ error: result.error }, result.status)
+    // Every open tab of the account follows at once, on every device.
+    hub.emit(user.id, { type: "notify.policy", properties: result.policy })
+    return json(result.policy, 200, { "cache-control": "no-store" })
   }
   // Browser Web Push (RFC 8291/8292): session-cookie only, never desktop LLM token.
   if (url.pathname.startsWith("/api/push/")) {

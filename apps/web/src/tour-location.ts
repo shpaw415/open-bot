@@ -99,6 +99,7 @@ const EN_CONFIG_TABS: Record<ConfigTab, string> = {
   security: "Agent protection",
   sandbox: "Sandbox",
   account: "Sign-in & security",
+  notifications: "Notifications",
 }
 
 /** Admin.tsx hardcodes English tab labels regardless of account language. */

@@ -68,6 +68,11 @@ import {
 } from "./notify"
 import { playNotifySound } from "./notify-sound"
 import {
+  NOTIFY_POLICY_EVENT,
+  acceptNotifyPolicy,
+  nativeAllowed,
+} from "./notify-policy"
+import {
   showBrowserNotification,
   subscribeServiceWorkerClicks,
   syncPushSubscription,
@@ -245,6 +250,10 @@ function showNative(
  * One delivery path for every notified event: the shared notice store (bell
  * panel), the toast, and (claimed once across open tabs) the notify sound +
  * native browser notification when granted.
+ *
+ * The user's notification policy decides the alert alone — the sound and
+ * the notification that leaves the page. The bell entry and the toast are
+ * what the user sees in the dashboard, and never depend on it.
  */
 function deliver(
   notice: NoticeInput,
@@ -252,10 +261,20 @@ function deliver(
   opts?: { alreadyClaimed?: boolean; claimTtlMs?: number },
 ): Toast {
   const stored = pushNotice(notice)
+  const alertAllowed =
+    notice.channel === undefined ||
+    nativeAllowed(notice.channel, stored.sessionId)
   const claimId = notice.dedupeKey ?? nativeNoticeTag(stored)
   if (
-    opts?.alreadyClaimed ||
-    claimNotice(localStorage, claimId, undefined, undefined, opts?.claimTtlMs)
+    alertAllowed &&
+    (opts?.alreadyClaimed ||
+      claimNotice(
+        localStorage,
+        claimId,
+        undefined,
+        undefined,
+        opts?.claimTtlMs,
+      ))
   ) {
     playNotifySound()
     showNative(stored, onOpenNotice)
@@ -301,6 +320,7 @@ async function deliverReply(
     {
       id: reply.id,
       kind: "reply",
+      channel: "reply",
       title: sessionTitle(sessionBody),
       body: reply.text,
       sessionId,
@@ -420,6 +440,12 @@ export function AgentNotices({
       )
     }
     return subscribe((event) => {
+      if (event.type === NOTIFY_POLICY_EVENT) {
+        // The server's echo of an accepted edit — this tab's or another
+        // device's. A busy queue remembers it and re-reads when it lands.
+        acceptNotifyPolicy(event.properties)
+        return
+      }
       if (event.type === "security.notice") {
         const props = event.properties as
           | {
@@ -559,6 +585,9 @@ export function AgentNotices({
           | undefined
         const reqId = typeof props?.id === "string" ? props.id : ""
         if (!reqId) return
+        // These two have no bell entry and no toast: the native alert is the
+        // whole delivery, so a muted one is simply not shown.
+        if (!nativeAllowed("reset")) return
         if (pageFocused()) {
           claimNotice(localStorage, `reset:${reqId}`)
           return
@@ -582,6 +611,7 @@ export function AgentNotices({
           | undefined
         const reqId = typeof props?.id === "string" ? props.id : ""
         if (!reqId) return
+        if (!nativeAllowed("trust")) return
         if (pageFocused()) {
           claimNotice(localStorage, `trust:${reqId}`)
           return

@@ -28,6 +28,7 @@ export type ConfigTab =
   | "security"
   | "sandbox"
   | "account"
+  | "notifications"
 
 /** Accepted on the URL but redirected to its canonical destination. */
 export type LegacyConfigTab = "cron"
@@ -95,6 +96,7 @@ export const CONFIG_TABS: ConfigTab[] = [
   "security",
   "sandbox",
   "account",
+  "notifications",
 ]
 
 export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
@@ -119,6 +121,7 @@ export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
   security: "Protection de l'agent",
   sandbox: "Bac à sable",
   account: "Connexion et sécurité",
+  notifications: "Notifications",
   cron: "Automatisations",
 }
 
@@ -133,7 +136,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     key: "account",
     label: "Compte et préférences",
-    tabs: ["account", "language"],
+    tabs: ["account", "notifications", "language"],
   },
   {
     key: "assistant",

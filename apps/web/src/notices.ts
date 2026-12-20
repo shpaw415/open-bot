@@ -6,6 +6,7 @@
  * memory. It is capped, dedupeable, and wiped when the signed-in account
  * changes, so one user's notices can never leak into another's view.
  */
+import type { NotifyChannel } from "../../../packages/notify-policy"
 
 export type NoticeKind =
   | "reply"
@@ -25,6 +26,12 @@ type PluginDestination = {
 export type NoticeItem = PluginDestination & {
   id: string
   kind: NoticeKind
+  /**
+   * The native-notification policy this notice is decided by (Config →
+   * Notifications). The bell entry and the toast never depend on it. Absent
+   * on a hand-built entry: not policy-managed, so its alert is allowed.
+   */
+  channel?: NotifyChannel
   title: string
   body: string
   at: number
@@ -40,6 +47,7 @@ export type NoticeItem = PluginDestination & {
 export type NoticeInput = PluginDestination & {
   id: string
   kind: NoticeKind
+  channel?: NotifyChannel
   title: string
   body: string
   at?: number
@@ -110,6 +118,7 @@ export function pushNotice(input: NoticeInput, now = Date.now()): NoticeItem {
         at,
         sessionId: input.sessionId ?? existing.sessionId,
         href: input.href ?? existing.href,
+        channel: input.channel ?? existing.channel,
         ...(input.kind === "plugin" && {
           command: input.command,
           installId: input.installId,
@@ -126,6 +135,7 @@ export function pushNotice(input: NoticeInput, now = Date.now()): NoticeItem {
   const notice: NoticeItem = {
     id: input.id,
     kind: input.kind,
+    ...(input.channel && { channel: input.channel }),
     title: input.title,
     body: input.body,
     at,
@@ -210,6 +220,7 @@ export function noticeFromSecurityEvent(
   return {
     id,
     kind: "security",
+    channel: "security",
     title: `Watchdog (${severity})${stopped ? " — turn stopped" : ""}`,
     body: title,
     dedupeKey: `security:${findingId}`,
@@ -252,6 +263,7 @@ export function noticeFromPluginEvent(
   return {
     id,
     kind: "plugin",
+    channel: "plugin",
     title: `${name}: ${heading}`,
     body: detail,
     dedupeKey:
@@ -298,6 +310,7 @@ export function noticeFromHardwareEvent(
   return {
     id,
     kind: "hardware",
+    channel: "hardware",
     title: Number.isFinite(percent)
       ? `${heading} (${Math.round(percent)}%)`
       : heading,
@@ -336,6 +349,7 @@ export function noticeFromPermissionEvent(
   return {
     id,
     kind: "permission",
+    channel: "permission",
     title: heading,
     body: detail,
     sessionId,
@@ -376,6 +390,7 @@ export function noticeFromQuestionEvent(
   return {
     id,
     kind: "question",
+    channel: "reminder",
     title: `L’agent attend toujours votre réponse : ${heading}`,
     body: "Répondez à la demande pour reprendre le travail — dans la conversation, ou sous la cloche (À traiter).",
     sessionId,
@@ -403,6 +418,7 @@ export function noticeFromNewQuestionEvent(
   return {
     id: `question:${qid}`,
     kind: "question",
+    channel: "question",
     title: `Votre réponse est nécessaire : ${heading}`,
     body: "L’agent attend votre réponse pour continuer.",
     sessionId,
@@ -443,6 +459,8 @@ export function noticeFromCronEvent(
   return {
     id: `cron:${noticeId}`,
     kind: "plugin",
+    // An automation result rings as itself, not as a plugin's notice.
+    channel: "cron",
     title: jobName,
     body,
     sessionId,
@@ -530,6 +548,7 @@ export function noticeFromSubscriptionEvent(
   return {
     id,
     kind: "subscription",
+    channel: "subscription",
     title,
     body,
     href: "/config/providers",

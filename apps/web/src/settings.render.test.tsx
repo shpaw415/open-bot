@@ -26,6 +26,7 @@ test("settings search handles aliases, accents and compound queries", () => {
 })
 
 import { modelEvents } from "./model-events.fixture"
+import { acceptNotifyPolicy, resetNotifyPolicyStore } from "./notify-policy"
 
 test("overview is passive; a clean model pane follows changes from a sibling pane", async () => {
   const events = modelEvents()
@@ -79,5 +80,64 @@ test("overview is passive; a clean model pane follows changes from a sibling pan
     host.remove()
     globalThis.fetch = original
     resetTeamModeCache()
+  }
+})
+
+test("the overview notes how many notification types are muted, and still fetches nothing but the team rules", async () => {
+  resetNotifyPolicyStore()
+  acceptNotifyPolicy({ types: { reply: false, cron: false } })
+  const original = globalThis.fetch
+  const calls: string[] = []
+  resetTeamModeCache()
+  globalThis.fetch = (async (input) => {
+    calls.push(String(input))
+    if (String(input).endsWith("/api/keys"))
+      return Response.json({ team: { mode: "personal", lockModelPicker: false, lockWatchdog: false } })
+    return Response.json({ models: [] })
+  }) as typeof fetch
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const me: Me = {
+    id: "test",
+    role: "user",
+    email: "test@example.org",
+    language: "fr",
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <Config tab="" me={me} onChanged={() => {}} onTab={() => {}} />,
+      ),
+    )
+    expect(host.textContent).toContain("Notifications")
+    expect(host.textContent).toContain("2 types coupés")
+    expect(calls.every((url) => url.endsWith("/api/keys"))).toBe(true)
+    // English accounts read English, and an untouched policy notes nothing.
+    acceptNotifyPolicy({ types: { reply: false } })
+    await act(async () =>
+      root.render(
+        <Config
+          tab=""
+          me={{ ...me, language: "en" }}
+          onChanged={() => {}}
+          onTab={() => {}}
+        />,
+      ),
+    )
+    expect(host.textContent).toContain("1 muted")
+    acceptNotifyPolicy({ types: {} })
+    await act(async () =>
+      root.render(
+        <Config tab="" me={{ ...me }} onChanged={() => {}} onTab={() => {}} />,
+      ),
+    )
+    expect(host.textContent).not.toContain("coupé")
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    globalThis.fetch = original
+    resetTeamModeCache()
+    resetNotifyPolicyStore()
   }
 })

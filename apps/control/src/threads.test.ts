@@ -1949,6 +1949,9 @@ describe("DELETE /api/threads", () => {
       clearThreadDir: (_userId: string, sessionId: string) => {
         cleanupLog.push(`dir:${sessionId}`)
       },
+      // The notification policy is read for the deleted thread's own rule;
+      // this stub holds none (the removal is pinned in thread-questions.test.ts).
+      getSetting: () => null,
       clearCouncilMember: (_userId: string, sessionId: string) => {
         cleanupLog.push(`council:${sessionId}`)
       },

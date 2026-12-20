@@ -69,6 +69,7 @@ import {
 } from "./notices"
 import { resetSubscriptionUsageStore } from "./subscription-usage"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
+import { loadNotifyPolicy } from "./notify-policy"
 import { unsubscribePush } from "./push"
 import { PluginSurfaces } from "./PluginSurfaces"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
@@ -920,6 +921,9 @@ function Shell({
     clearNotices()
     resetSubscriptionUsageStore()
     setActiveNotice(null)
+    // …and the previous account's notification policy decides nothing either:
+    // this account's copy answers at once, the server's follows.
+    void loadNotifyPolicy(me.id)
   }, [me.id])
 
   const tabs = useMemo(

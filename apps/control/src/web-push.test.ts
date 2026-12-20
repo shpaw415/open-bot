@@ -3,8 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import type { NotifyChannel } from "../../../packages/notify-policy"
 import { EventHub } from "./events"
-import { PushNotifier, pushPayloadFromEvent } from "./push-notify"
+import { patchNotifyPolicy } from "./notify-policy"
+import {
+  PushNotifier,
+  notifyChannelForEvent,
+  pushPayloadFromEvent,
+} from "./push-notify"
 import {
   createVapidAuthorization,
   deleteUserPushSubscriptions,
@@ -681,5 +687,237 @@ describe("PushNotifier event & reply dispatch", () => {
       body: "Tout est prêt !",
       url: "/chat?thread=ses_user",
     })
+  })
+  test("every noticed event names its policy channel; the test push names none", () => {
+    const expected: Record<string, NotifyChannel> = {
+      "security.notice": "security",
+      "plugin.notice": "plugin",
+      "hardware.notice": "hardware",
+      "subscription.notice": "subscription",
+      "permission.notice": "permission",
+      "question.reminder": "reminder",
+      "questions.changed": "question",
+      "cron.notices": "cron",
+      "reset.request": "reset",
+      "plugin.trustRequest": "trust",
+    }
+    for (const [type, channel] of Object.entries(expected)) {
+      expect(notifyChannelForEvent(type)).toBe(channel)
+    }
+    expect(notifyChannelForEvent("session.idle")).toBeNull()
+    expect(notifyChannelForEvent("notify.policy")).toBeNull()
+    // The policy's own echo never becomes a push.
+    expect(
+      pushPayloadFromEvent({ type: "notify.policy", properties: {} }),
+    ).toBeNull()
+    expect(
+      pushPayloadFromEvent({
+        type: "cron.notices",
+        properties: { id: "c1", jobName: "Daily", summary: "OK" },
+      })?.channel,
+    ).toBe("cron")
+  })
+
+  test("the policy gates Web Push: a muted type is never sent, and a conversation rule overrides its type", async () => {
+    const db = tempDb()
+    const ua = await generateUaKeys()
+    upsertPushSubscription(db, "u1", {
+      endpoint: "https://fcm.googleapis.com/fcm/send/u1",
+      keys: ua.keys,
+    })
+    const pushed: Uint8Array[] = []
+    const notifier = new PushNotifier(
+      db,
+      async () => null,
+      (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        pushed.push(new Uint8Array(init?.body as ArrayBuffer))
+        return new Response(null, { status: 201 })
+      }) as typeof fetch,
+      { resolveDns: fakeGlobalDns },
+    )
+    // Sends are concurrent: compare as a set, the order of arrival is not the subject.
+    const sent = async () => {
+      const out: string[] = []
+      for (const body of pushed) {
+        const plain = await decryptAes128Gcm(
+          body,
+          ua.keyPair.privateKey,
+          ua.rawPub,
+          ua.auth,
+        )
+        out.push(
+          (JSON.parse(new TextDecoder().decode(plain)) as { id: string }).id,
+        )
+      }
+      return out.sort()
+    }
+    const question = (id: string, threadId: string) => ({
+      type: "questions.changed",
+      properties: { created: { id, title: "Go on?", threadId } },
+    })
+
+    // The default: a request for an answer pushes.
+    notifier.observeEmitted("u1", question("q_default", "ses_plain"))
+    await Bun.sleep(50)
+    expect(await sent()).toEqual(["question:q_default"])
+
+    // Agent requests muted everywhere: neither conversation is pushed, and
+    // the other kinds are untouched.
+    patchNotifyPolicy(db, "u1", { types: { question: false } })
+    notifier.observeEmitted("u1", question("q_a", "ses_a"))
+    notifier.observeEmitted("u1", question("q_b", "ses_b"))
+    notifier.observeEmitted("u1", {
+      type: "cron.notices",
+      properties: { id: "c_still", jobName: "Daily", summary: "OK" },
+    })
+    await Bun.sleep(50)
+    expect(await sent()).toEqual(["cron:c_still", "question:q_default"])
+
+    // One conversation is allowed back on.
+    patchNotifyPolicy(db, "u1", { threads: { ses_a: "allow" } })
+    notifier.observeEmitted("u1", question("q_a2", "ses_a"))
+    notifier.observeEmitted("u1", question("q_b2", "ses_b"))
+    await Bun.sleep(50)
+    expect(await sent()).toEqual([
+      "cron:c_still",
+      "question:q_a2",
+      "question:q_default",
+    ])
+
+    // Requests allowed again, that conversation muted for everything it emits.
+    patchNotifyPolicy(db, "u1", {
+      types: { question: null },
+      threads: { ses_a: "mute" },
+    })
+    notifier.observeEmitted("u1", question("q_a3", "ses_a"))
+    notifier.observeEmitted("u1", {
+      type: "question.reminder",
+      properties: { id: "q_old", title: "Go on?", threadId: "ses_a" },
+    })
+    notifier.observeEmitted("u1", {
+      type: "cron.notices",
+      properties: {
+        id: "c_there",
+        jobName: "Daily",
+        deliverySessionId: "ses_a",
+      },
+    })
+    notifier.observeEmitted("u1", question("q_b3", "ses_b"))
+    // A kind with no conversation is not touched by a conversation rule.
+    notifier.observeEmitted("u1", {
+      type: "security.notice",
+      properties: { findingId: 9, severity: "high", title: "x" },
+    })
+    await Bun.sleep(50)
+    expect(await sent()).toEqual([
+      "cron:c_still",
+      "question:q_a2",
+      "question:q_b3",
+      "question:q_default",
+      "security:9",
+    ])
+  })
+
+  test("a reply push follows the policy: a muted turn is never fetched, and a conversation can be allowed back", async () => {
+    const db = tempDb()
+    const ua = await generateUaKeys()
+    upsertPushSubscription(db, "u1", {
+      endpoint: "https://fcm.googleapis.com/fcm/send/u1",
+      keys: ua.keys,
+    })
+    const now = Date.now()
+    const pushed: Uint8Array[] = []
+    const fetched: string[] = []
+    const notifier = new PushNotifier(
+      db,
+      async () => ({ base: "http://opencode.local", auth: "Basic x" }),
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.startsWith("https://fcm.googleapis.com/")) {
+          pushed.push(new Uint8Array(init?.body as ArrayBuffer))
+          return new Response(null, { status: 201 })
+        }
+        fetched.push(url)
+        const id = url.match(/\/session\/(ses_[a-z]+)/)?.[1] ?? ""
+        // The user mutes this conversation while its reply is being read.
+        if (url.endsWith(`/session/${id}`) && id === "ses_flip")
+          patchNotifyPolicy(db, "u1", { threads: { ses_flip: "mute" } })
+        if (url.includes("/message")) {
+          return Response.json([
+            {
+              info: {
+                id: `msg_${id}`,
+                role: "assistant",
+                time: { created: now, completed: now + 10 },
+              },
+              parts: [{ type: "text", text: "prêt" }],
+            },
+          ])
+        }
+        return Response.json({ id, title: "Mon projet" })
+      }) as typeof fetch,
+      { resolveDns: fakeGlobalDns },
+    )
+    const finish = (id: string) => {
+      notifier.observeUpstream("u1", {
+        type: "session.status",
+        properties: { sessionID: id, status: { type: "busy" } },
+      })
+      notifier.observeUpstream("u1", {
+        type: "session.idle",
+        properties: { sessionID: id },
+      })
+    }
+    const sent = async () => {
+      const out: string[] = []
+      for (const body of pushed) {
+        const plain = await decryptAes128Gcm(
+          body,
+          ua.keyPair.privateKey,
+          ua.rawPub,
+          ua.auth,
+        )
+        out.push(
+          (JSON.parse(new TextDecoder().decode(plain)) as { sessionId: string })
+            .sessionId,
+        )
+      }
+      return out
+    }
+
+    finish("ses_plain")
+    await Bun.sleep(80)
+    expect(await sent()).toEqual(["ses_plain"])
+
+    // Replies muted everywhere: a finished turn costs no fetch at all.
+    patchNotifyPolicy(db, "u1", { types: { reply: false } })
+    let before = fetched.length
+    finish("ses_muted")
+    await Bun.sleep(50)
+    expect(fetched.length).toBe(before)
+    expect(await sent()).toEqual(["ses_plain"])
+
+    // One conversation is allowed back on, with a message id of its own.
+    patchNotifyPolicy(db, "u1", { threads: { ses_watch: "allow" } })
+    finish("ses_watch")
+    await Bun.sleep(80)
+    expect(await sent()).toEqual(["ses_plain", "ses_watch"])
+
+    // Replies allowed again, one noisy conversation muted.
+    patchNotifyPolicy(db, "u1", {
+      types: { reply: null },
+      threads: { ses_watch: null, ses_noisy: "mute" },
+    })
+    before = fetched.length
+    finish("ses_noisy")
+    await Bun.sleep(50)
+    expect(fetched.length).toBe(before)
+    expect(await sent()).toEqual(["ses_plain", "ses_watch"])
+
+    // Muted while its reply was being read: the check before sending holds.
+    finish("ses_flip")
+    await Bun.sleep(80)
+    expect(fetched.filter((url) => url.includes("ses_flip"))).toHaveLength(2)
+    expect(await sent()).toEqual(["ses_plain", "ses_watch"])
   })
 })

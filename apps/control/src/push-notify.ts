@@ -1,5 +1,7 @@
 import type { Db } from "@open-bot/db"
+import type { NotifyChannel } from "../../../packages/notify-policy"
 import type { HubEvent, Upstream } from "./events"
+import { nativeNotificationAllowed } from "./notify-policy"
 import { redactSecrets } from "./watchdog-rules"
 import {
   type DnsResolver,
@@ -161,8 +163,40 @@ function pickFreshReply(
 }
 
 /**
+ * The policy channel a noticed event belongs to. The completed-reply push is
+ * not an emitted event; it is gated as "reply" where it is sent.
+ */
+export function notifyChannelForEvent(type: string): NotifyChannel | null {
+  switch (type) {
+    case "security.notice":
+      return "security"
+    case "plugin.notice":
+      return "plugin"
+    case "hardware.notice":
+      return "hardware"
+    case "subscription.notice":
+      return "subscription"
+    case "permission.notice":
+      return "permission"
+    case "question.reminder":
+      return "reminder"
+    case "questions.changed":
+      return "question"
+    case "cron.notices":
+      return "cron"
+    case "reset.request":
+      return "reset"
+    case "plugin.trustRequest":
+      return "trust"
+    default:
+      return null
+  }
+}
+
+/**
  * Convert an emitted EventHub event into a Web Push payload, or null if the
- * event does not warrant a browser push notification.
+ * event does not warrant a browser push notification. The `channel` is what
+ * the user's notification policy decides on.
  *
  * Tags match `nativeNoticeTag()` in `apps/web/src/notify.ts` so in-tab
  * notifications and Web Push deliveries deduplicate cleanly per notice.
@@ -171,6 +205,21 @@ export function pushPayloadFromEvent(
   event: HubEvent,
   now = Date.now(),
   lang: "en" | "fr" = "fr",
+): {
+  payload: WebPushPayload
+  urgency: "normal" | "high"
+  channel: NotifyChannel
+} | null {
+  const channel = notifyChannelForEvent(event.type)
+  if (!channel) return null
+  const built = buildPushPayload(event, now, lang)
+  return built ? { ...built, channel } : null
+}
+
+function buildPushPayload(
+  event: HubEvent,
+  now: number,
+  lang: "en" | "fr",
 ): { payload: WebPushPayload; urgency: "normal" | "high" } | null {
   const en = lang === "en"
   const props =
@@ -605,6 +654,17 @@ export class PushNotifier {
     if (!hasPushSubscriptions(this.db, userId)) return
     const built = pushPayloadFromEvent(event, Date.now(), this.lang())
     if (!built) return
+    // The user's policy decides first: a muted type, or a muted conversation,
+    // is not pushed whatever the presence below would say.
+    if (
+      !nativeNotificationAllowed(
+        this.db,
+        userId,
+        built.channel,
+        built.payload.sessionId,
+      )
+    )
+      return
     // Suppress redundant Web Push when the user is already actively looking
     // at the relevant view (avoids unnecessary pushes & Safari userVisibleOnly pressure).
     const kind = built.payload.kind
@@ -657,6 +717,9 @@ export class PushNotifier {
     const armedAt = this.armed.get(k)
     if (armedAt === undefined) return
     this.armed.delete(k)
+    // One policy read per finished turn, never per streamed event: with
+    // replies muted (for this conversation or everywhere) nothing is fetched.
+    if (!nativeNotificationAllowed(this.db, userId, "reply", idleId)) return
     if (!hasPushSubscriptions(this.db, userId)) return
     // Skip push completely if the user is actively focused on this thread right now.
     if (this.presence?.isWatchingSession(userId, idleId)) return
@@ -715,6 +778,8 @@ export class PushNotifier {
     if (!reply) return
     // Re-check presence right before sending in case user focused the thread during fetch.
     if (this.presence?.isWatchingSession(userId, sessionId)) return
+    // …and the policy, in case it changed during the same fetches.
+    if (!nativeNotificationAllowed(this.db, userId, "reply", sessionId)) return
     if (!this.rememberSent(`${userId}:${reply.id}`)) return
 
     await sendWebPushToUser(

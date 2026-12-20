@@ -126,6 +126,9 @@ function makeDb() {
     clearThreadDir: (_userId: string, sessionId: string) => {
       cleanup.push(`dir:${sessionId}`)
     },
+    // The notification policy is read for a deleted member's own rule; this
+    // stub holds none (the removal is pinned in thread-questions.test.ts).
+    getSetting: () => null,
     clearCouncilMember: (_userId: string, sessionId: string) => {
       const index = members.findIndex(
         (row) => row.sessionId === sessionId && row.userId === _userId,

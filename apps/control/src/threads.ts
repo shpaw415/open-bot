@@ -68,6 +68,7 @@ import {
   touchSandbox,
 } from "./sandbox"
 import { validateSandboxModel } from "./sandbox-broker"
+import { clearThreadNotifyRule } from "./notify-policy"
 import {
   ensureThreadScreen,
   ensureThreadScreenWait,
@@ -1152,6 +1153,7 @@ export async function cleanupDeletedThread(
   db.clearThreadQuestions(userId, sessionId)
   db.clearThreadTitle(userId, sessionId)
   db.clearThreadDir(userId, sessionId)
+  clearThreadNotifyRule(db, userId, sessionId)
   // The split lineage of a deleted branch goes with it; rows naming it as a
   // source stay, since the branches below it were still forked from it.
   db.clearThreadFork?.(userId, sessionId)
