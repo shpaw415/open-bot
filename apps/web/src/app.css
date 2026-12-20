@@ -4781,7 +4781,6 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   .ob-folder-header.is-menu-open .ob-folder-actions {
     max-width: 80px;
     opacity: 1;
-    overflow: visible;
   }
 }
 /* Quiet metadata sub-row aligned directly under the folder icon (14px chevron + 5px gap).

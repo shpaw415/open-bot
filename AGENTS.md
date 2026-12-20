@@ -1,5 +1,9 @@
 # open-bot
 
+## Chat history stays steady on folder hover (2026-12-20)
+
+During the folder actions’ width transition, the buttons extended past the history panel. A horizontal scrollbar could then take the bottom row out from under the pointer and repeatedly toggle hover. In `apps/web/src/app.css` the actions stay clipped throughout the 80px reveal on hover, focus and menu open. In `apps/web/src/Workspace.tsx`, `ThreadsPanel` sets `overflowY: "auto"` and `overflowX: "clip"` on the list. Both changes are covered by `apps/web/src/history-scroll.render.test.tsx`. Web only, no DB migration or desktop image change. Ship with `bun run update` or `bun run deploy:dashboard`.
+
 ## AI connectors and scoped model access
 
 See [AI connectors](docs/ai-connectors.md) for `/api/ai/v1`, Config → Providers grants, operator runtime and OAuth registries, SDK examples and rollout. Keep grants separate from provider installation and from the desktop LLM token. Bind them to exact model, consumer revision and destination. A desktop turn always needs explicit, single-use consent. Never downgrade a sandbox request to desktop. Existing sandbox threads keep their own model restrictions. Run `TEST_ADAPTER_DOCKER=1 bun test apps/control/src/{ai-gateway,inference-adapter,cli-bridge/external}.test.ts` and the plugin-kit/server, dashboard and creator tests. Control, web, plugin SDK, CLI and seed docs ship together with `bun run update`. No migration. Marketplace disclosure ships separately.

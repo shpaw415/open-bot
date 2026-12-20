@@ -1604,7 +1604,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
         </Box>
       )}
       <Divider />
-      <Box sx={{ flex: 1, overflow: "auto", minHeight: 0 }}>
+      <Box sx={{ flex: 1, overflowY: "auto", overflowX: "clip", minHeight: 0 }}>
         {visibleDrafts.length > 0 && !selectMode ? (
           <List dense disablePadding>
             <Box className="ob-drafts-section" data-testid="ob-drafts-section">
