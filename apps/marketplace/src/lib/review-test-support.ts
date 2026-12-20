@@ -140,14 +140,19 @@ export function passCalls(calls: { name: string }[], name: string) {
   return calls.filter((call) => call.name === name)
 }
 
-// Keeps a review offline: every GitHub fetch answers 404. The expected
+// Only the tag manifest is available, without a tarball. The expected
 // console.error lines of a transient failure are muted so the run stays
 // readable.
-export async function offline<T>(fn: () => Promise<T>): Promise<T> {
+export async function offline<T>(
+  fn: () => Promise<T>,
+  manifest: PluginManifest | null = MANIFEST,
+): Promise<T> {
   const originalFetch = globalThis.fetch
   const originalError = console.error
-  globalThis.fetch = (async () =>
-    new Response("not found", { status: 404 })) as typeof fetch
+  globalThis.fetch = (async (input) =>
+    manifest && String(input).endsWith(`/${TAG_MANIFEST}`)
+      ? Response.json(manifest)
+      : new Response("not found", { status: 404 })) as typeof fetch
   console.error = () => undefined
   try {
     return await fn()
@@ -256,6 +261,7 @@ export type NetworkRoutes = {
     | { down: true }
 }
 
+const TAG_MANIFEST = "open-bot.plugin.json"
 const NPM_TARBALL = "https://registry.npmjs.org/katex/-/katex-0.19.1.tgz"
 
 // Every file of an npm tarball sits under package/.

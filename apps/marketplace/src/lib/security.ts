@@ -1875,16 +1875,19 @@ function modelErrorText(error: unknown): string {
 }
 
 function redactedCause(error: unknown): string {
-  // Remove URLs and quoted header/JSON values before stripIssueSecrets can
-  // split them at a token assignment or at whitespace.
+  // Drop the tail at an authorization header or quoted secret. A scheme
+  // can have several parameters, and the provider can escape or truncate
+  // the closing quote. Never try to resume copying inside a credential.
   const text = modelErrorText(error)
-    .replace(/\p{Cc}/gu, " ")
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[url]")
+    .replace(/\bauthorization[\\"']*(?:\s*[:=]|\s+)[\s\S]*/i, "[redacted]")
+    .replace(/\bbearer\s+[\\"'][\s\S]*/i, "Bearer [redacted]")
     .replace(
-      /\b(?:[\w-]*[_-])?(?:api[ _-]?key|key|(?:access|auth|refresh)?token|password|secret|authorization|base[ _-]?url)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:bearer\s+)?\S+)/gi,
+      /\b(?:[\w-]*[_-])?(?:api[ _-]?key|key|(?:access|auth|refresh)?token|password|secret|base[ _-]?url)[\\"']*\s*[:=]\s*(?:[\\"'][\s\S]*|\S+)/gi,
       "[redacted]",
     )
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[url]")
   return stripIssueSecrets(text)
+    .replace(/\p{Cc}/gu, " ")
     .replace(/\b(?:obm_|ghp_|github_pat_)[\w-]+|[\w-]{32,}/gi, "[redacted]")
     .replace(/\s+/g, " ")
     .trim()
@@ -2203,25 +2206,54 @@ function parseSubVerdict(
   return { verdict, findings: normalizeFindings(sub), exhausted: false }
 }
 
+// The outer object can be cut off after a complete section, even partway
+// through a finding in its sibling. Close only the envelope at the last
+// complete top-level object. Braces in strings and nested findings do not
+// mark section boundaries. Never complete a section or infer a pass.
+function completedSections(text: string): unknown {
+  const start = text.indexOf("{")
+  if (start < 0) return null
+  let depth = 1
+  let quoted = false
+  let end = -1
+  for (let i = start + 1; i < text.length; i++) {
+    const c = text[i]
+    if (quoted && c === "\\") i++
+    else if (c === '"') quoted = !quoted
+    else if (!quoted) {
+      if (c === "{" || c === "[") depth++
+      if (c === "}" || c === "]") {
+        depth--
+        if (depth === 0) break
+        if (depth === 1 && c === "}") end = i
+      }
+    }
+  }
+  if (end < 0) return null
+  try {
+    return JSON.parse(`${text.slice(start, end + 1)}}`)
+  } catch {
+    return null
+  }
+}
+
 export function combinedVerdictFromModelResult(
   result: unknown,
 ): CombinedVerdict {
   const { text } = modelContent(result)
-  const fallbackFailure = failureFromModelResult(result)
+  const failure = failureFromModelResult(result)
   const parsed = extractJson(text)
-  if (!parsed || typeof parsed !== "object") {
-    const invalid: GlmVerdict = {
-      verdict: "invalid",
-      findings: [],
-      exhausted: fallbackFailure.reason === "exhausted",
-      failure: fallbackFailure,
-    }
-    return { security: invalid, privacy: invalid }
-  }
-  const record = parsed as Record<string, unknown>
+  const record = (parsed ?? completedSections(text)) as Record<
+    string,
+    unknown
+  > | null
+  const security = parseSubVerdict(record?.security, failure)
+  const privacy = parseSubVerdict(record?.privacy, failure)
+  if (parsed) return { security, privacy }
+  const invalid = parseSubVerdict(null, failure)
   return {
-    security: parseSubVerdict(record.security, fallbackFailure),
-    privacy: parseSubVerdict(record.privacy, fallbackFailure),
+    security: isBlockingSecurity(security) ? security : invalid,
+    privacy: isBlockingPrivacy(privacy) ? privacy : invalid,
   }
 }
 
@@ -2278,15 +2310,30 @@ export function classifyModelError(
   return "exception"
 }
 
+// Only an explicit provider refusal means the whole prompt will never fit.
+// An outage, a generic 400, or an unrelated exception must still be retried.
+function contextLengthExceeded(error: unknown): boolean {
+  const provider = error as {
+    code?: unknown
+    error?: { code?: unknown }
+  } | null
+  return (
+    provider?.code === "context_length_exceeded" ||
+    provider?.error?.code === "context_length_exceeded" ||
+    /\bcontext_length_exceeded\b/i.test(modelErrorText(error))
+  )
+}
+
 async function callCombinedReviewModel(
   runner: GlmRunner,
   request: Record<string, unknown>,
   model = DEFAULT_REVIEW_MODEL,
-): Promise<CombinedVerdict> {
+): Promise<CombinedVerdict | "context_length_exceeded"> {
   let result: unknown
   try {
     result = await runner.run(model, request)
   } catch (error) {
+    if (contextLengthExceeded(error)) return "context_length_exceeded"
     // One call serves both passes, so the failure belongs to the review. The
     // exception text rides the detail (redacted) and `cause`.
     throw new ReviewTransientError(
@@ -2371,7 +2418,11 @@ function settleCombinedVerdict(combined: CombinedVerdict):
 // Keep a missing verdict distinct from a pass all the way to publication.
 type CombinedReview =
   | MergedReview
-  | { status: "unreviewed"; findings: []; failure: TransientFailure }
+  | {
+      status: "unreviewed"
+      findings: []
+      failure: TransientFailure | "context_length_exceeded"
+    }
 
 async function runCombinedReview(
   ai: NonNullable<Env["AI"]>,
@@ -2383,13 +2434,15 @@ async function runCombinedReview(
   },
 ): Promise<CombinedReview> {
   const runner = ai as unknown as GlmRunner
-  const first = settleCombinedVerdict(
-    await callCombinedReviewModel(
-      runner,
-      combinedReviewRequest(userContent, options),
-      options.model,
-    ),
+  const reply = await callCombinedReviewModel(
+    runner,
+    combinedReviewRequest(userContent, options),
+    options.model,
   )
+  if (reply === "context_length_exceeded") {
+    return { status: "unreviewed", findings: [], failure: reply }
+  }
+  const first = settleCombinedVerdict(reply)
   if (first.ok) return first.merged
   const failure = first.invalid.failure
   if (failure?.reason !== "exhausted" && failure?.reason !== "unparseable") {
@@ -2406,9 +2459,11 @@ async function runCombinedReview(
   const request = exhausted
     ? combinedReviewRequest(userContent, { ...options, reasoningEffort: "low" })
     : combinedRetryRequest(userContent, options)
-  const retried = settleCombinedVerdict(
-    await callCombinedReviewModel(runner, request, options.model),
-  )
+  const retry = await callCombinedReviewModel(runner, request, options.model)
+  if (retry === "context_length_exceeded") {
+    return { status: "unreviewed", findings: [], failure: retry }
+  }
+  const retried = settleCombinedVerdict(retry)
   if (retried.ok) return retried.merged
   if (exhausted && retried.invalid.failure?.reason === "exhausted") {
     console.error("combined review retry exhausted", retried.invalid.failure)
@@ -3246,7 +3301,7 @@ export async function reviewPublish(
                 if (readmeUnchanged) omittedParts.push("README.md")
                 notes.push({
                   title: `Incremental diff review against approved v${prev.version}`,
-                  detail: `${omittedParts.join(", ")} matched approved v${prev.version} byte-for-byte (SHA-256 verified) and were omitted from the model prompt; ${promptExtracted.size} added/modified payload file(s) reviewed in full.`,
+                  detail: `${omittedParts.join(", ")} matched approved v${prev.version} byte-for-byte (SHA-256 verified) and were omitted from the model prompt; ${promptExtracted.size} added/modified payload file(s) included in the prompt.`,
                   path: null,
                 })
               }
@@ -3515,12 +3570,21 @@ export async function reviewPublish(
   }
 
   if (merged.status === "unreviewed") {
-    const tokens = merged.failure.usage?.completionTokens
-    notes.push({
-      title: "Payload code not security reviewed (reviewer budget exhausted)",
-      detail: `The automated AI security reviewer could not finish within its budget. Both replies reached the token limit, including a retry with thinking off${tokens ? ` after ${tokens.toLocaleString("en-US")} completion tokens` : ""}. Static checks ran, but the AI returned no verdict on the manifest or payload. Users are warned and install at their own risk.`,
-      path: null,
-    })
+    if (merged.failure === "context_length_exceeded") {
+      notes.push({
+        title: "Payload code not security reviewed (reviewer context limit)",
+        detail:
+          "The full review request exceeded the AI reviewer’s context window. Static checks ran, but the AI returned no verdict on the manifest or payload. Users are warned and install at their own risk.",
+        path: null,
+      })
+    } else {
+      const tokens = merged.failure.usage?.completionTokens
+      notes.push({
+        title: "Payload code not security reviewed (reviewer budget exhausted)",
+        detail: `The automated AI security reviewer could not finish within its budget. Both replies reached the token limit, including a retry with thinking off${tokens ? ` after ${tokens.toLocaleString("en-US")} completion tokens` : ""}. Static checks ran, but the AI returned no verdict on the manifest or payload. Users are warned and install at their own risk.`,
+        path: null,
+      })
+    }
   } else if (isUnreviewedOversized) {
     notes.push({
       title: "Payload code not security reviewed (too large)",

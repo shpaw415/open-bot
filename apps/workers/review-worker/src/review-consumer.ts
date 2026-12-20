@@ -1,14 +1,15 @@
 import {
   REVIEW_MAX_ATTEMPTS,
+  REVIEW_RETRY_DELAYS_SECONDS,
   reviewRetryDelaySeconds,
   type SecurityReviewMessage,
 } from "../../../marketplace/src/lib/review-state"
 import {
   expireReviews,
   failSecurityReview,
-  markReviewRetry,
   processSecurityReview,
   prunePublishEvents,
+  ReviewRetryUnconfirmed,
   terminalReviewError,
 } from "../../../marketplace/src/lib/review-store"
 import {
@@ -98,17 +99,11 @@ export default {
             attemptId,
           )
           message.ack()
+        } else if (error instanceof ReviewRetryUnconfirmed) {
+          // The original 20-minute lease may already have spent up to 15
+          // minutes in this delivery. Use only the first backoff interval.
+          message.retry({ delaySeconds: REVIEW_RETRY_DELAYS_SECONDS[0] })
         } else {
-          // A failure outside the model call also needs its lease extended.
-          if (!transient) {
-            await markReviewRetry(
-              env.DB,
-              message.body,
-              null,
-              attemptId,
-              message.attempts,
-            ).catch(() => undefined)
-          }
           retryLater(message)
         }
       }

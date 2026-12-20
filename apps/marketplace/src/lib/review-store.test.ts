@@ -47,6 +47,10 @@ import {
   findVendor,
 } from "./vendor-review"
 
+// A reply with content and no verdict, even after the stricter retry: the
+// transient failure these tests drive to its last delivery.
+const UNPARSEABLE_CHARS = NO_VERDICT.choices[0].message.content.length
+
 // Minimal D1 adapter over bun:sqlite (same pattern as issues.test.ts), with
 // every migration applied for a real schema. The queue consumer has no test
 // harness of its own and the marketplace tsconfig already type-checks it, so
@@ -103,10 +107,6 @@ async function version(env: TestEnv): Promise<VersionRow> {
 }
 
 const caught = (error: unknown) => error
-
-// A reply with content and no verdict, even after the stricter retry: the
-// transient failure these tests drive to its last delivery.
-const UNPARSEABLE_CHARS = NO_VERDICT.choices[0].message.content.length
 
 test("a last delivery that failed before claiming settles only the untouched queue row", async () => {
   const { env } = openEnv([])
@@ -416,6 +416,20 @@ describe("review queue consumer", () => {
     })
   })
 
+  test("neither pending nor final errors persist the provider credential", async () => {
+    const { env } = openEnv({
+      review_verdict: [new Error("503 Authorization: Token sensitive")],
+    })
+    const message = await queued(env)
+    for (const attempt of [1, REVIEW_MAX_ATTEMPTS]) {
+      const { batch } = delivery(message, attempt)
+      await offline(() => consumer.queue(batch, env as unknown as Env))
+      const row = await version(env)
+      expect(row.security_error).not.toContain("sensitive")
+      expect(reviewViewFromRow(row).retry?.cause).toBe("503 [redacted]")
+    }
+  })
+
   test("a completed review is acked once", async () => {
     const { env } = openEnv({
       security_verdict: [PASS],
@@ -426,6 +440,32 @@ describe("review queue consumer", () => {
     await offline(() => consumer.queue(batch, env as unknown as Env))
     expect(calls).toEqual({ ack: 1, retry: 0, delays: [] })
     expect((await version(env)).security_status).toBe("pass")
+  })
+
+  test("a failed or unmatched lease extension limits the wait for any review failure", async () => {
+    for (const failure of ["ABORT, 'write failed'", "IGNORE"]) {
+      for (const transient of [true, false]) {
+        const { env } = openEnv({ review_verdict: [new Error("ai timeout")] })
+        const message = await queued(env)
+        // Fail after claiming, outside the model call.
+        if (!transient) {
+          await env.DB.prepare(
+            `CREATE TRIGGER fail_listing BEFORE UPDATE ON plugins
+             BEGIN SELECT RAISE(ABORT, 'listing failed'); END`,
+          ).run()
+        }
+        await env.DB.prepare(
+          `CREATE TRIGGER fail_lease BEFORE UPDATE OF review_started_at ON plugin_versions
+           WHEN NEW.review_attempt = OLD.review_attempt
+           BEGIN SELECT RAISE(${failure}); END`,
+        ).run()
+        const { batch, calls } = delivery(message, 5)
+        await offline(() => consumer.queue(batch, env as unknown as Env))
+        expect(calls).toEqual({ ack: 0, retry: 1, delays: [60] })
+        expect(await expireReviews(env, Date.now() + 60_000)).toBe(0)
+        expect((await version(env)).security_status).toBe("running")
+      }
+    }
   })
 
   test("each failed delivery waits its scheduled delay and only the sixth is final", async () => {
