@@ -24,6 +24,9 @@ let generation = 0
 let renewing: Promise<boolean> | undefined
 
 export const desktopFramesFrozen = () => frozen
+// A mint started before pagehide must never attach to a restored session,
+// even if it arrives after all previously mounted grants were revalidated.
+export const desktopMintGeneration = () => (frozen ? null : generation)
 
 export function retireFrame(handle: string) {
   if (!handle) return
@@ -125,6 +128,18 @@ function leave(event: PageTransitionEvent) {
   for (const lease of leases.values()) retireFrame(lease.grant.handle)
 }
 
+// The shell owns the session boundary, including the period while the first
+// grant is in flight and the interval after the last live grant expires.
+export function mountDesktopLeases() {
+  window.addEventListener("pagehide", leave)
+  return () => {
+    window.removeEventListener("pagehide", leave)
+    generation++
+    renewing = undefined
+    frozen = false
+  }
+}
+
 function remove(lease: Lease) {
   if (leases.get(lease.grant.handle) !== lease) return
   clearTimeout(lease.timer)
@@ -132,7 +147,6 @@ function remove(lease: Lease) {
   if (leases.size) return
   clearInterval(interval)
   interval = undefined
-  window.removeEventListener("pagehide", leave)
   document.removeEventListener("visibilitychange", renew)
 }
 
@@ -145,7 +159,6 @@ export function watchLease(
   arm(lease)
   if (interval === undefined) {
     interval = setInterval(renew, 45_000)
-    window.addEventListener("pagehide", leave)
     document.addEventListener("visibilitychange", renew)
   }
   return () => remove(lease)

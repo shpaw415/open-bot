@@ -33,7 +33,7 @@ import {
 } from "./apps-grid"
 import { useBackLayer, usePaneNav } from "./back-nav"
 import { listenFrame, sendToFrame } from "./desktop/frame-transport"
-import { retireFrame, type DesktopGrant } from "./desktop/frame-lease"
+import { desktopMintGeneration, retireFrame, type DesktopGrant } from "./desktop/frame-lease"
 import { useDesktopFrame } from "./desktop/use-desktop-frame"
 import { HomeScreen } from "./home-screen"
 import { useEventStream, useMobile } from "./hooks"
@@ -1504,6 +1504,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         ),
       )
     const mint = async () => {
+      const generation = desk ? desktopMintGeneration() : null
+      if (desk && generation === null) throw new Error("Desktop session interrupted. Retry this app.")
       if (desk && (!identity || !tab.installId || !desk.revision ||
           tab.frameRevision !== desk.revision || typeof host?.windowId !== "string" || passive || surface))
         throw new Error("Desktop app binding unavailable")
@@ -1525,6 +1527,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         }
         if (desk) {
           const binding = body.desktop
+          if (generation !== desktopMintGeneration()) {
+            if (binding?.handle) retireFrame(binding.handle)
+            throw new Error("Desktop session interrupted. Retry this app.")
+          }
           if (binding?.version !== 1 || binding.frameRevision !== desk.revision ||
               !binding.handle || !binding.proof || !Number.isFinite(binding.expiresAt) ||
               binding.expiresAt <= Date.now()) {

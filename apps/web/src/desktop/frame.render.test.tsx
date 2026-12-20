@@ -4,6 +4,7 @@ import { act } from "react"
 import { AppTab, type PluginTab } from "../plugin-tabs"
 import {
   desktopFramesFrozen,
+  mountDesktopLeases,
   revalidateDesktopLeases,
   watchLease,
 } from "./frame-lease"
@@ -34,6 +35,7 @@ const tab: PluginTab = {
 }
 
 test("one attested document owns the window and a hidden frame cannot open a dialog or take focus", async () => {
+  const unmountLeases = mountDesktopLeases()
   const originalFetch = globalThis.fetch
   const target = {
     postMessage: () => {
@@ -227,6 +229,7 @@ test("one attested document owns the window and a hidden frame cannot open a dia
     expect(requests.filter((n) => n === "/api/pages/frame")).toHaveLength(1)
   } finally {
     act(() => root.unmount())
+    unmountLeases()
     globalThis.fetch = originalFetch
     if (descriptor)
       Object.defineProperty(
@@ -283,6 +286,7 @@ test("closing 100 windows frees their checkpoints and partitions, preserving sib
 })
 
 test("batch renewal coalesces, rejects stale completions and treats session loss as revocation", async () => {
+  const unmountLeases = mountDesktopLeases()
   const original = globalThis.fetch
   const results: string[] = []
   const pending = Promise.withResolvers<Response>()
@@ -321,5 +325,84 @@ test("batch renewal coalesces, rejects stale completions and treats session loss
   } finally {
     globalThis.fetch = original
     for (const cleanup of remove) cleanup()
+    unmountLeases()
+  }
+})
+
+test("a pending first mint cannot attach after pagehide, and a new sign-in starts unfrozen", async () => {
+  const originalFetch = globalThis.fetch
+  let unmountLeases = mountDesktopLeases()
+  const container = document.createElement("div")
+  const root = createRoot(container)
+  const pending = Promise.withResolvers<Response>()
+  const requests: string[] = []
+  globalThis.fetch = (async (url: string) => {
+    requests.push(url)
+    if (url === "/api/pages/frame") return pending.promise
+    return Response.json({ ok: true })
+  }) as unknown as typeof fetch
+  const host: WindowHost = {
+    windowId: "desk:pending",
+    open: () => false,
+    focus: () => {},
+    publish: () => {},
+    desktop: {
+      revision: "rev",
+      active: true,
+      interactive: true,
+      shown: true,
+      placement: "free",
+      minimized: false,
+      dirty: false,
+      snap: () => false,
+      minimize: () => false,
+      setDirty: () => {},
+      setTitle: () => {},
+      close: () => false,
+      navigate: () => false,
+    },
+  }
+  const hide = () =>
+    window.dispatchEvent(
+      Object.assign(new Event("pagehide"), { persisted: true }),
+    )
+  try {
+    await act(async () => {
+      root.render(
+        <WindowContext.Provider value={host}>
+          <AppTab identity="person" tab={tab} />
+        </WindowContext.Provider>,
+      )
+    })
+    expect(requests).toEqual(["/api/pages/frame"])
+    hide()
+    expect(desktopFramesFrozen()).toBe(true)
+    expect(await revalidateDesktopLeases()).toBe(true)
+    await act(async () => {
+      pending.resolve(
+        Response.json({
+          frameUrl: "/api/pages/_frame/stale/",
+          desktop: {
+            version: 1,
+            frameRevision: "rev",
+            proof: "proof",
+            handle: "stale",
+            expiresAt: Date.now() + 120000,
+          },
+        }),
+      )
+    })
+    expect(container.querySelector("iframe")).toBeNull()
+    expect(requests).toEqual(["/api/pages/frame", "/api/desk-frames/retire"])
+    // Failed reauthentication exits without calling revalidateDesktopLeases.
+    hide()
+    expect(desktopFramesFrozen()).toBe(true)
+    unmountLeases()
+    unmountLeases = mountDesktopLeases()
+    expect(desktopFramesFrozen()).toBe(false)
+  } finally {
+    act(() => root.unmount())
+    unmountLeases()
+    globalThis.fetch = originalFetch
   }
 })
