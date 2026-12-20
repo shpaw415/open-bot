@@ -1,3 +1,5 @@
+import { councilResumeLine } from "./plugin-review-state"
+
 export const STARTING_GRACE_MS = 120_000
 export type SessionStatusMap = Record<string, { type: string }>
 
@@ -67,6 +69,8 @@ export function sessionObservation(
   id: string,
   messages: unknown,
   briefAt?: number | null,
+  // A plugin reviewer is resumed, never posted to (see councilResumeCommand).
+  resume?: string | null,
 ) {
   const live = map?.[id]?.type
   if (
@@ -81,7 +85,9 @@ export function sessionObservation(
       state: "never_started",
       running: false,
       source: "messages" as const,
-      relaunch: `ob-thread post ${id} "<the brief>"`,
+      relaunch: resume
+        ? councilResumeLine(resume)
+        : `ob-thread post ${id} "<the brief>"`,
     }
   }
   if (live)

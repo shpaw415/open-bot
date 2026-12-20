@@ -40,8 +40,8 @@ Usage:
    ob-plugin council start DIR --from SESSION   start independent source review before execution
    ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume]   verify all verdicts before ob-thread council close NAME
    ob-plugin council resume DIR       rerun only missing or unapproved review roles for this revision
-   ob-plugin council show DIR         inspect the stored review receipt and per-role diagnostics
-   ob-plugin council history DIR      recent recorded blockers and recommendations
+   ob-plugin council show DIR [--role ROLE] [--json]   read full reports or the stored receipt
+   ob-plugin council history DIR      per-role verdicts, then recent review rounds
    ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
    ob-plugin dev DIR [--port N]       preview the approved revision without hot reload
@@ -1041,7 +1041,10 @@ case "$cmd" in
       finish)
         [ "$#" -ge 2 ] || { usage; exit 2; }
         ;;
-      resume|show|check|history|test)
+      show)
+        [ "$#" -ge 2 ] || { usage; exit 2; }
+        ;;
+      resume|check|history|test)
         [ "$#" -eq 2 ] || { usage; exit 2; }
         ;;
       *) usage; exit 2 ;;
@@ -1054,8 +1057,23 @@ case "$cmd" in
       cfrom=""
       cresume=false
       crebind='{}'
+      crole=""
+      cjson=false
       if [ "$caction" = start ]; then
         cfrom="${4:-}"
+      elif [ "$caction" = show ]; then
+        shift 2
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            --role)
+              [ "$#" -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
+              crole="$2"
+              shift 2
+              ;;
+            --json) cjson=true; shift ;;
+            *) usage; exit 2 ;;
+          esac
+        done
       elif [ "$caction" = finish ]; then
         shift 2
         while [ "$#" -gt 0 ]; do
@@ -1083,11 +1101,13 @@ case "$cmd" in
       body=$(jq -cn \
         --arg path "$dir" \
         --arg action "$caction" \
+        --arg role "$crole" \
         --arg from "$cfrom" \
         --arg caller "$caller" \
         --argjson resume "$cresume" \
         --argjson rebind "$crebind" \
         '{action:$action,path:$path,from:$from}
+         + (if $role != "" then {role:$role} else {} end)
          + (if $caller != "" then {callerSessionId:$caller} else {} end)
          + (if $resume then {resume:true} else {} end)
          + (if ($rebind | length) > 0 then {rebind:$rebind} else {} end)')
@@ -1098,10 +1118,27 @@ case "$cmd" in
         echo "ob-plugin: $warning" >&2
       fi
       if [ "$caction" = history ]; then
-        printf '%s\n' "$out" | jq -e 'select(.rounds|type=="array")'
+        # The verdict of every role first (the invalid and missing ones too),
+        # then the rounds with every finding whole; `council show` prints one
+        # role's findings line by line.
+        printf '%s\n' "$out" | jq -e 'select(.rounds|type=="array")' >/dev/null || exit 1
+        printf '%s\n' "$out" | jq -r '(.summary // [])[] | "\(.role): \(if .verdict then (if .approved then "approved" else .verdict end) else (.status // "no verdict") end) · \(.blockers) blocker(s) · \(.recommendations) recommendation(s)\(if .reason then " (" + .reason + ")" else "" end)"'
+        printf '%s\n' "$out" | jq '{rounds}'
         exit 0
       elif [ "$caction" = show ]; then
-        printf '%s\n' "$out" | jq -e 'select(type=="object" and (.found == true or .found == false))'
+        if [ "$cjson" = true ]; then
+          printf '%s\n' "$out" | jq -e 'select(type=="object" and (.found == true or .found == false))'
+          exit 0
+        fi
+        printf '%s\n' "$out" | jq -e '.found == true' >/dev/null || { echo "ob-plugin: no review recorded for $dir; run ob-plugin council start DIR --from SESSION" >&2; exit 1; }
+        printf '%s\n' "$out" | jq -r '"review \(.name) · revision \(.revision[0:12]) · \(if .approvedAt then "approved" else "not approved" end)\(if .open then " · council open" else "" end)",
+          (.reports[] |
+            "\n[\(.role)] \(.status)\(if .verdict then " · " + .verdict else "" end) · \(.blockerCount // (.blockers | length)) blocker(s) · \(.recommendationCount // (.recommendations | length)) recommendation(s)" +
+            (if .reason then "\n  reason: " + .reason + (if .detail then " (" + .detail + ")" else "" end) else "" end) +
+            (.blockers | map("\n  blocker: " + .) | join("")) +
+            (.recommendations | map("\n  recommendation: " + .) | join("")) +
+            ((.checked // []) | map("\n  checked: " + .) | join("")) +
+            ((.unverified // []) | map("\n  unverified: " + .) | join("")))' || exit 1
         exit 0
       elif [ "$caction" = test ]; then
         printf '%s\n' "$out" | jq -e 'select(.offlineOnly == true and .revision)'

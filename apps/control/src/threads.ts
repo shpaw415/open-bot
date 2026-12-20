@@ -45,6 +45,7 @@ import { trimDashboardMessages } from "./messages-trim"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { randomToken, sha256 } from "./passwords"
 import { markGuardActiveThreadDeleted } from "./plugin-guard"
+import { councilResumeCommand, councilResumeLine } from "./plugin-review-state"
 import {
   ASSISTANT_ID,
   builtinLoadsAllSkills,
@@ -627,6 +628,11 @@ function reviewMember(db: Db, userId: string, id: string) {
   return member?.councilId.startsWith("plugin-review:") ?? false
 }
 
+function reviewResumeCommand(db: Db, userId: string, id: string) {
+  const member = db.councilMemberBySession?.(userId, id)
+  return councilResumeCommand(db, userId, member?.councilId)
+}
+
 export async function handleThreads(
   req: Request,
   url: URL,
@@ -788,8 +794,17 @@ export async function handleThreads(
     if (managed[2] === "stop") return stopThread(id, db, agent)
     if (managed[2] === "notify-parent")
       return notifyParent(req, id, db, agent, hub)
-    if (reviewMember(db, agent.id, id))
-      return json({ error: "Start a fresh plugin review to recheck" }, 409)
+    const next = reviewResumeCommand(db, agent.id, id)
+    if (next) {
+      return json(
+        {
+          error: `${id} is a plugin reviewer. ${councilResumeLine(next)}`,
+          code: "plugin_review_member",
+          next,
+        },
+        409,
+      )
+    }
     return postThread(req, id, db, agent, hub)
   }
   // The pending deferred post of one member (`ob-thread post ID
@@ -2067,6 +2082,7 @@ async function threadStatus(id: string, db: Db, agent: User) {
     member && db.postJobsForTarget?.(agent.id, id).length
       ? 0
       : (member?.briefAt ?? member?.createdAt),
+    councilResumeCommand(db, agent.id, member?.councilId),
   )
   if (observed.state === "never_started")
     return json({ id, ...observed, ...stepCap })
@@ -2147,6 +2163,8 @@ async function threadStatus(id: string, db: Db, agent: User) {
     // receipts nobody will collect (#168): name them when the desktop
     // answers, and say nothing when it does not.
     if (body.state === "stalled" || limit) {
+      const resume = reviewResumeCommand(db, agent.id, id)
+      if (resume) body.relaunch = councilResumeLine(resume)
       const report = await ownedProcessReport(agent.id, id)
       if (report) {
         body.processes = report.owned

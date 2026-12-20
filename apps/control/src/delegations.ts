@@ -3,6 +3,7 @@ import { waitingQuestion } from "./agent-questions"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import type { EventHub } from "./events"
 import { emittedAtSentence, instantOf } from "./internal-prompt"
+import { councilResumeCommand, councilResumeLine } from "./plugin-review-state"
 import { isSessionSendLocked } from "./session-send-lock"
 import {
   fetchSessionStatusMap,
@@ -438,7 +439,8 @@ export async function recoverMissingBriefs(
       `/session/${encodeURIComponent(id)}/message?limit=1`,
     )
     if (!Array.isArray(messages)) verified = false
-    const state = sessionObservation(map, id, messages, member.briefAt)
+    const resume = councilResumeCommand(db, userId, member.councilId)
+    const state = sessionObservation(map, id, messages, member.briefAt, resume)
     if (!state.relaunch || db.postJobsForTarget(userId, id).length) continue
     // Re-read the current coordinator after the network calls (fork/close).
     const council = db.councilById(member.councilId, userId)
@@ -699,7 +701,11 @@ export function deferredRelaunchAt(resetAt: string): string {
 export function deferredRelaunchLine(
   sessionId: string,
   resetAt: string,
+  resume?: string | null,
 ): string {
+  // A plugin reviewer is never posted to: it is resumed once the limit lifts.
+  if (resume)
+    return `The provider says the limit resets at ${resetAt}. Resume only after that time. ${councilResumeLine(resume)}`
   return `The provider says the limit resets at ${resetAt}. Defer the relaunch: \`ob-thread post ${sessionId} --at ${deferredRelaunchAt(resetAt)} "continue: ..."\`.`
 }
 
@@ -1249,6 +1255,7 @@ async function holderWake(
         end,
         emittedAt,
         reply,
+        councilResumeCommand(db, userId, councilId),
       )
       holderWoken.add(key)
       enqueueDelegationMessage(db, userId, creator, text, hub, meta)
@@ -1289,6 +1296,7 @@ export function formatHolderWake(
   end: TurnEnd,
   emittedAt: number,
   reply: string,
+  resume?: string | null,
 ): string {
   // A usage limit with a known reset is the one stall a plain post
   // cannot fix: the same limit answers it. Name the deferred relaunch.
@@ -1299,9 +1307,11 @@ export function formatHolderWake(
     `The council is still working, so this is not the completion wake. ` +
     `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${councilName}\`, \`ob-thread read ${sessionId}\`) ` +
     `before resuming it` +
-    (resetAt
-      ? `. ${deferredRelaunchLine(sessionId, resetAt)} A post before the reset fails with the same limit.`
-      : ` with \`ob-thread post ${sessionId} "continue: ..."\`.`) +
+    (resume
+      ? `. ${resetAt ? deferredRelaunchLine(sessionId, resetAt, resume) : councilResumeLine(resume)}`
+      : resetAt
+        ? `. ${deferredRelaunchLine(sessionId, resetAt)} A post before the reset fails with the same limit.`
+        : ` with \`ob-thread post ${sessionId} "continue: ..."\`.`) +
     ` Do not start a replacement writer.` +
     (reply ? `\n\nLast reply:\n${reply}` : "")
   )
@@ -1323,6 +1333,7 @@ export function wakeText(
   // A member stalled on a usage limit names the deferred relaunch instead
   // of the bare "relaunch with ob-thread post": a post before the reset
   // fails with the same limit (#285).
+  const resume = councilResumeCommand(db, userId, group.councilId)
   const stalledNote = (id: string, end: TurnEnd | undefined): string | null => {
     if (!end || !turnEndStalled(end)) return null
     const resetAt = providerResetAt(end.detail)
@@ -1373,6 +1384,10 @@ export function wakeText(
       if (!summary || !turnEndStalled(summary.end)) return null
       const label = summary.title ? `${id} (${summary.title})` : id
       const resetAt = providerResetAt(summary.end.detail)
+      if (resume)
+        return `${label}: ${summary.end.detail || summary.end.state}${
+          resetAt ? ` (the limit resets at ${resetAt}; resume only after)` : ""
+        }`
       return `${label}: ${summary.end.detail || summary.end.state}${
         resetAt ? ` — ${deferredRelaunchLine(id, resetAt)}` : ""
       }`
@@ -1391,8 +1406,12 @@ export function wakeText(
     finishes.length === 0
       ? ""
       : ` Member finish time${finishes.length === 1 ? "" : "s"}: ${finishes.map((at) => new Date(at).toISOString()).join(", ")}.`
-  if (group.councilId?.startsWith("plugin-review:")) {
-    return `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval. Read ob-thread council status ${name} and ob-thread read ID for ${idList}. Re-read plugin-creator/review.md. Run ob-plugin council finish DIR even for rejection BEFORE ob-thread council close ${name}. On unanimous success close and run ob-plugin council check DIR. Report preliminary inspection separately from successful ob-plugin validate DIR on the same revision. On invalid reports give exact per-role reasons and use one targeted --resume for formatting before close. Stop on persistent failure. For substantive blockers compare ob-plugin council history DIR, fix them with the same writer and continue automatically within the review budget. Summarize resolved, new and remaining issues and next action before the marker. Never re-prompt a reviewer or retry a watchdog stop.`
+  if (resume) {
+    return `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval. Read ob-thread council status ${name} and ob-thread read ID for ${idList}. Re-read plugin-creator/review.md. Run ob-plugin council finish DIR even for rejection BEFORE ob-thread council close ${name}. On unanimous success close and run ob-plugin council check DIR. Report preliminary inspection separately from successful ob-plugin validate DIR on the same revision. On invalid reports give exact per-role reasons and use one targeted --resume for formatting before close. Stop on persistent failure. For substantive blockers compare ob-plugin council history DIR, fix them with the same writer and continue automatically within the review budget. Summarize resolved, new and remaining issues and next action before the marker. Never re-prompt a reviewer or retry a watchdog stop.${
+      stalled.length > 0
+        ? ` Possibly stopped mid-work (their last turn did not end cleanly): ${stalled.join("; ")}.`
+        : ""
+    } ${councilResumeLine(resume)}`
   }
   const stalledLine =
     stalled.length > 0

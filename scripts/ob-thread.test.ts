@@ -1333,6 +1333,82 @@ test("an --at typed after the text started is message text, not a flag", async (
   }
 })
 
+test("plugin review stalls, usage limits and step caps name resume instead of post (#401)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    const resume = "ob-plugin council resume /home/agent/plugins-create/demo"
+    const resetAt = "2026-12-08T07:20:34.000Z"
+    const member = {
+      role: "Security",
+      title: "",
+      status: "idle",
+      lastReply: "",
+    }
+    fakeCurlWithDeferred(
+      home,
+      "{}",
+      JSON.stringify({
+        name: "review-demo",
+        resume,
+        members: [
+          { ...member, sessionId: "a", stalled: true, endDetail: "error" },
+          {
+            ...member,
+            sessionId: "b",
+            stalled: true,
+            stopKind: "usage_limit",
+            resetAt,
+          },
+          {
+            ...member,
+            sessionId: "c",
+            stepCapReached: true,
+            steps: 512,
+            stepCap: 512,
+          },
+          { ...member, sessionId: "d", relaunch: resume },
+        ],
+      }),
+    )
+    const result = await run(home, ["council", "status", "review-demo"])
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain(resetAt)
+    expect(result.stdout).toContain("would void the report")
+    expect(result.stdout).not.toContain("ob-thread post")
+    const lines = result.stdout
+      .split("\n")
+      .filter((line) => /STALLED|STEP CAP|NEVER STARTED/.test(line))
+    expect(lines).toHaveLength(4)
+    for (const line of lines) expect(line).toContain(resume)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("wait keeps the reviewer's step-cap relaunch (#401)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    const relaunch = "ob-plugin council resume /home/agent/plugins-create/demo"
+    fakeCurlWithDeferred(
+      home,
+      "{}",
+      JSON.stringify({
+        state: "idle",
+        stepCapReached: true,
+        steps: 512,
+        stepCap: 512,
+        relaunch,
+      }),
+    )
+    const result = await run(home, ["wait", "a"])
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stderr).toContain(relaunch)
+    expect(result.stderr).not.toContain("ob-thread post")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("council status names the deferred relaunch for a usage-limit stall (#285)", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {

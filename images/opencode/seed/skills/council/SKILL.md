@@ -63,8 +63,12 @@ Rules:
   the   teammate's content, then write; never force around it. A member whose
   status reads `STALLED` in `ob-thread council status` stopped mid-work:
   verify its deliverables exist and relaunch it with `ob-thread post`
-  instead of redoing its job yourself. When the stall is a provider usage
-  limit, the status line and the wake carry a ready `ob-thread post ID
+  instead of redoing its job yourself. Exception: the reviewers of a plugin
+  review (`ob-plugin council`) are never posted to — the post is refused
+  (`plugin_review_member`) and a second prompt would void the report; status
+  and wakes name `ob-plugin council resume DIR`. Wait for the other reviewers
+  to finish and any usage limit to lift first. For ordinary councils at a
+  usage limit, the status line and the wake carry a ready `ob-thread post ID
   --at <time> "continue: ..."`: the limit lifts at a known time, an early
   post fails on the same limit, so run that one command and end the turn
   — never a hand-scheduled cron job (the `thread` skill has the rules).
@@ -122,7 +126,8 @@ Rules:
   wrap-up that reads like a completion: `ob-thread council status NAME`
   prints a STEP CAP line for it — verify its deliverables, then relaunch it
   with `ob-thread post ID --steps unlimited "continue: ..."` (history is
-  kept) and leave a brief plain-language update (no "STEP CAP" or member IDs)
+  kept; a plugin reviewer is resumed with `ob-plugin council resume DIR`
+  instead) and leave a brief plain-language update (no "STEP CAP" or member IDs)
   if ending the foreground turn. Decide when you start when you can; relaunch
   when you could not.
 - Subagents you spawn inside a member with the built-in task tool show up

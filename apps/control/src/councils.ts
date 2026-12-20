@@ -18,7 +18,11 @@ import {
 } from "./effort"
 import type { EventHub } from "./events"
 import { builtins } from "./personas"
-import { reviewForCouncil, VIEW_DIR_PATTERN } from "./plugin-review-state"
+import {
+  councilResumeCommand,
+  reviewForCouncil,
+  VIEW_DIR_PATTERN,
+} from "./plugin-review-state"
 import { type DesktopProcess, desktopProcesses } from "./processes"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import { TAIL_MESSAGES } from "./stale-wake"
@@ -221,6 +225,8 @@ async function councilStatus(
   const council = db.councilByName(user.id, name)
   if (!council) return json({ error: "not found" }, 404)
   const rows = db.councilMembers(user.id, council.id)
+  // A plugin review's reviewers are resumed, never posted to.
+  const resume = councilResumeCommand(db, user.id, council.id)
   type MemberStatus = {
     sessionId: string
     role: string
@@ -376,6 +382,7 @@ async function councilStatus(
               db.postJobsForTarget?.(user.id, member.sessionId).length
               ? 0
               : (rows[index]?.briefAt ?? rows[index]?.createdAt),
+            resume,
           )
           if (observed.relaunch) member.relaunch = observed.relaunch
           member.status = observed.state
@@ -462,6 +469,7 @@ async function councilStatus(
   }
   return json({
     name: council.name,
+    ...(resume ? { councilId: council.id, pluginReview: true, resume } : {}),
     statusVerified,
     ...(statusError ? { statusError } : {}),
     members,

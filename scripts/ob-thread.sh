@@ -181,6 +181,9 @@ line: that final reply is opencode's forced wrap-up, not a completion
 receipt — verify its deliverables and relaunch it with `ob-thread post ID
 --steps unlimited "continue: ..."`. A stalled or step-cut member also lists
 the background jobs it still owns (ob-process), when the desktop answers.
+A plugin review council (`ob-plugin council`) is the exception: its reviewers
+are never posted to (refused, and a second prompt voids the report), so its
+STALLED, STEP CAP and NEVER STARTED lines name `ob-plugin council resume DIR`.
 
 council close NAME deletes every member thread of the council and removes
 it. Run it when the team's work is done. Close refuses while a member is
@@ -411,6 +414,11 @@ warn_step_cap() {
   [ "$reached" = "true" ] || return 0
   steps=$(printf '%s' "$1" | jq -r '.steps // "?"' 2>/dev/null) || steps="?"
   cap=$(printf '%s' "$1" | jq -r '.stepCap // "?"' 2>/dev/null) || cap="?"
+  relaunch=$(printf '%s' "$1" | jq -r '.relaunch // empty') || relaunch=""
+  if [ -n "$relaunch" ]; then
+    echo "ob-thread: the last turn ran $steps steps and reached the step cap ($cap). $relaunch" >&2
+    return 0
+  fi
   echo "ob-thread: the last turn ran $steps steps and reached the step cap ($cap) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post $2 --steps unlimited \"continue: ...\"" >&2
 }
 
@@ -807,6 +815,8 @@ case "$cmd" in
         printf '%s' "$out" | jq -r '
           # The bracket tags: persona, model, effort, and the step cap the
           # member runs under (#168; absent on an older control plane).
+          def review($command):
+            "use \($command) once all reviewers are idle. A post is refused because a second prompt would void the report.";
           def tags: [(.persona // ""), (.model // ""), (.effort // ""), ((.stepCap // null) | if . == null then "" else "steps: " + tostring end)] | map(select(. != ""));
           # Registered jobs a stalled or step-cut member still owns. Absent
           # means the desktop did not answer: unknown, never "none". Jobs
@@ -825,12 +835,36 @@ case "$cmd" in
           elif (.members | length) == 0 then "(no members)"
           else
             (.statusVerified != false) as $verified |
+            # The reviewers of a plugin review are resumed, never posted to: the
+            # control plane refuses the post, and a second prompt would void
+            # the report. Status names the command (absent on an older one).
+            (.resume // "") as $resume |
             (if .statusError then "note: \(.statusError)" else empty end),
             (.members[] |
             "- [\(.sessionId)] \(if .role != "" then .role + " " else "" end)(\(if .status == "unknown" and $verified == false then "unknown — could not verify" else .status end)\(if .title != "" then " — " + .title else "" end))" +
             (if (tags | length) > 0 then " [" + (tags | join(" · ")) + "]" else "" end) +
-            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" + (if .stopKind == "usage_limit" then (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end) else (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) + " — verify deliverables, relaunch with ob-thread post" end) else "" end) +
-            (if .stepCapReached then "\n    STEP CAP: the last turn ran \(.steps) steps and reached the step cap (\(.stepCap)) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post \(.sessionId) --steps unlimited \"continue: ...\"" else "" end) +
+            (if .stalled then
+              "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" +
+              (if .stopKind == "usage_limit" and $resume != "" then
+                " — hit a provider usage limit" + (if .resetAt then " until \(.resetAt)" else "" end) +
+                ". Once it lifts, " + review($resume)
+              elif .stopKind == "usage_limit" then
+                (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end)
+              else
+                (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action"
+                 elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))"
+                 else "" end) +
+                (if $resume == "" then " — verify deliverables, relaunch with ob-thread post"
+                 elif .stopSource == "watchdog" then ""
+                 else " — verify deliverables, then " + review($resume) end)
+              end)
+            else "" end) +
+            (if .stepCapReached then
+              "\n    STEP CAP: the last turn ran \(.steps) steps and reached the step cap (\(.stepCap)) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; " +
+              (if $resume == "" then "to continue past the cap, relaunch with ob-thread post \(.sessionId) --steps unlimited \"continue: ...\""
+               elif .stalled then "follow the stall guidance above"
+               else review($resume) end)
+            else "" end) +
             (if .question then "\n    WAITING FOR THE USER: it asked \"\(.question.title)\" (ob-ask) — idle until the user answers in the dashboard (the request sits in its council pane and under the bell, À traiter); that answer resumes it by itself and its completion wakes you then: do not post to it (refused while it waits), do not start a replacement, do not close the council on its account" else "" end) +
             # The owned-jobs line follows both verdicts, once, and only for a
             # member they apply to.
