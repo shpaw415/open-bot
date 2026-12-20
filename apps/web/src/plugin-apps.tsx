@@ -784,6 +784,10 @@ export function usePluginAppBridge(
       deliver(event) {
         const target = frameRef.current?.contentWindow
         if (!target || !entry.live()) return false
+        // Live delivery bypasses the launch URL. Mark only the recipient,
+        // before its app can checkpoint these launch arguments.
+        if (owner.current && event.params)
+          latest.current.host?.desktop?.markContextual?.()
         sendToFrame(target, {
           source: "open-bot-shell",
           type: "ob-app-open",

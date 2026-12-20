@@ -204,6 +204,7 @@ async function mount() {
     oldSocket = globalThis.WebSocket
   const embeds: unknown[] = []
   const launches: string[] = []
+  const contextual: [string, number][] = []
   const plugins = [
     {
       id: tab.installId,
@@ -270,25 +271,44 @@ async function mount() {
   const view = () =>
     root.render(
       <PluginsProvider active identity="u1">
-        <WindowContext.Provider
-          value={{
-            publish() {},
-            focus() {},
-            open: () => false,
-            openReviewed: (url) => {
-              launches.push("reviewed:" + url)
-              return true
-            },
-            openSplit: (url) => {
-              launches.push(url)
-              return true
-            },
-          }}
-        >
-          {[source, a, b].map((item) => (
-            <Frame key={item.props.label} item={item} />
-          ))}
-        </WindowContext.Provider>
+        {[source, a, b].map((item) => (
+          <WindowContext.Provider
+            key={item.props.label}
+            value={{
+              desktop: {
+                revision: "r1",
+                shown: item.props.shown(),
+                active: item.props.active(),
+                interactive: item.props.active(),
+                minimized: false,
+                placement: "free",
+                dirty: !!item.props.dirty,
+                minimize: () => false,
+                snap: () => false,
+                setDirty() {},
+                setTitle() {},
+                close: () => false,
+                navigate: () => false,
+                markContextual() {
+                  contextual.push([item.props.windowId, item.messages.length])
+                },
+              },
+              publish() {},
+              focus() {},
+              open: () => false,
+              openReviewed: (url) => {
+                launches.push("reviewed:" + url)
+                return true
+              },
+              openSplit: (url) => {
+                launches.push(url)
+                return true
+              },
+            }}
+          >
+            <Frame item={item} />
+          </WindowContext.Provider>
+        ))}
       </PluginsProvider>,
     )
   cleanup.push(() => {
@@ -298,7 +318,7 @@ async function mount() {
     globalThis.WebSocket = oldSocket
   })
   await act(async () => view())
-  return { source, a, b, embeds, launches, render: () => act(() => view()) }
+  return { source, a, b, embeds, launches, contextual, render: () => act(() => view()) }
 }
 function click(label: string) {
   const button = [...document.querySelectorAll("button")].find((el) =>
@@ -309,7 +329,7 @@ function click(label: string) {
 }
 
 test("Desktop app chooser addresses exactly one document and never redirects an expired choice", async () => {
-  const { source, a, b, embeds, launches } = await mount()
+  const { source, a, b, embeds, launches, contextual } = await mount()
   const open = {
     type: "apps-open",
     app: tab.key,
@@ -328,10 +348,12 @@ test("Desktop app chooser addresses exactly one document and never redirects an 
   try {
     click("#2")
     expect(b.messages).toHaveLength(0)
+    expect(contextual).toEqual([])
   } finally {
     unregisterOverlay(blocking)
   }
   click("#2")
+  expect(contextual).toEqual([["desk:2", 0]])
   expect(a.messages).toHaveLength(0)
   expect(b.messages[0]).toMatchObject({
     type: "ob-app-open",
@@ -373,6 +395,15 @@ test("Desktop app chooser addresses exactly one document and never redirects an 
     id: "embed",
     value: { status: "embedded" },
   })
+  expect(contextual).toEqual([["desk:2", 0]])
+})
+
+test("plain live opens preserve the default window checkpoint", async () => {
+  const { source, a, contextual } = await mount()
+  source.send({ type: "apps-open", app: tab.key, id: "plain" })
+  click("#1")
+  expect(a.messages[0]).toMatchObject({ type: "ob-app-open" })
+  expect(contextual).toEqual([])
 })
 
 test("Desktop intents work without split, label duplicate recipients and cancel on minimize", async () => {

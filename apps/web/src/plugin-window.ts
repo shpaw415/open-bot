@@ -37,6 +37,8 @@ export type DesktopWindowHost = {
   snap: (placement: string) => boolean
   setDirty: (value: boolean) => void
   setTitle: (value: string | null) => void
+  /** Never restore a checkpoint seeded by live launch arguments as a default tab. */
+  markContextual?: () => void
   close: () => boolean | Promise<boolean>
   navigate: (path: string) => boolean | Promise<boolean>
   onReady?: (ready: boolean) => void
