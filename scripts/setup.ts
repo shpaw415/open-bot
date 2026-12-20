@@ -492,6 +492,7 @@ function printReview(answers: DeployAnswers) {
         : "off (plain HTTP works)",
     ],
   ]
+  if (answers.desktopMode) rows.push(["Desktop Mode", "enabled at /desk"])
   if (answers.pagesOrigin) rows.push(["pages origin", answers.pagesOrigin])
   if (answers.pluginRuntimes)
     rows.push(["plugin runtimes", "set (desktop runtime registry)"])
@@ -710,13 +711,15 @@ async function collectServices(
   let pagesOrigin = answered.pagesOrigin ?? saved.pagesOrigin ?? ""
   let pluginRuntimes = answered.pluginRuntimes ?? saved.pluginRuntimes ?? ""
   let signInSites = answered.signInSites ?? saved.signInSites ?? ""
+  let desktopMode = answered.desktopMode ?? saved.desktopMode ?? false
   const hasAdvanced =
-    pagesOrigin !== "" || pluginRuntimes !== "" || signInSites !== ""
+    desktopMode || pagesOrigin !== "" || pluginRuntimes !== "" || signInSites !== ""
   const configureAdvanced = await confirm(
-    "  Configure advanced options (Pages origin, plugin runtimes, sign-in adapters)?",
+    "  Configure advanced options (Desktop Mode, Pages origin, plugin runtimes, sign-in adapters)?",
     hasAdvanced,
   )
   if (configureAdvanced) {
+    desktopMode = await confirm("  Enable the optional Desktop Mode at /desk?", desktopMode)
     console.log(
       "  Pages origin is an optional https origin serving plugin app-tab frames.",
     )
@@ -728,6 +731,7 @@ async function collectServices(
     console.log("  Sign-in sites: JSON array of reviewed HTML form adapters.")
     signInSites = await ask("Sign-in sites (Enter skips)", signInSites)
   } else {
+    desktopMode = false
     pagesOrigin = ""
     pluginRuntimes = ""
     signInSites = ""
@@ -752,6 +756,7 @@ async function collectServices(
     pagesOrigin,
     pluginRuntimes,
     signInSites,
+    desktopMode,
     cookieSecure,
   }
   const errors = validateServices(next)
@@ -768,6 +773,7 @@ type ServiceAnswersShape = {
   pagesOrigin: string
   pluginRuntimes: string
   signInSites: string
+  desktopMode: boolean
   cookieSecure: boolean
 }
 

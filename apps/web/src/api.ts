@@ -11,6 +11,7 @@ import type { VikingEmbedId, VikingEmbedSpec } from "./viking-embed-catalog"
 import type { SttProviderId, TtsProviderId, VoiceSpec } from "./voice-catalog"
 
 export type Me = {
+  desktopModeV1?: boolean
   id: string
   email: string
   role: "admin" | "user"

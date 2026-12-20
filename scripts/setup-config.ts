@@ -57,6 +57,7 @@ export function quickStartAnswers(port = defaultPublishPort): DeployAnswers {
     pagesOrigin: "",
     pluginRuntimes: "",
     signInSites: "",
+    desktopMode: false,
     cookieSecure: false,
   }
 }
@@ -80,6 +81,7 @@ export function mergeQuickAnswers(
     pagesOrigin: normalizeOriginUrl(saved.pagesOrigin ?? base.pagesOrigin),
     pluginRuntimes: saved.pluginRuntimes ?? base.pluginRuntimes,
     signInSites: saved.signInSites ?? base.signInSites,
+    desktopMode: saved.desktopMode ?? base.desktopMode,
     cookieSecure: saved.cookieSecure ?? publicUrl.startsWith("https://"),
   }
 }
@@ -145,6 +147,7 @@ export type ServiceAnswers = {
   pagesOrigin: string
   pluginRuntimes: string
   signInSites: string
+  desktopMode: boolean
   cookieSecure: boolean
 }
 
@@ -174,6 +177,7 @@ const ENV_KEYS: Record<keyof DeployAnswers, string> = {
   pagesOrigin: "OPEN_BOT_PAGES_ORIGIN",
   pluginRuntimes: "OPEN_BOT_PLUGIN_RUNTIMES",
   signInSites: "OPEN_BOT_SIGN_IN_SITES",
+  desktopMode: "OPEN_BOT_DESKTOP_MODE",
   cookieSecure: "COOKIE_SECURE",
 }
 
@@ -219,6 +223,8 @@ export function parseDeployEnv(source: string): ParsedDeployEnv {
   if (pluginRuntimes !== undefined) answers.pluginRuntimes = pluginRuntimes
   const signInSites = seen.get("OPEN_BOT_SIGN_IN_SITES")
   if (signInSites !== undefined) answers.signInSites = signInSites
+  const desktopMode = seen.get("OPEN_BOT_DESKTOP_MODE")
+  if (desktopMode !== undefined) answers.desktopMode = desktopMode === "1"
   const cookieSecure = seen.get("COOKIE_SECURE")
   if (cookieSecure !== undefined) answers.cookieSecure = cookieSecure === "1"
   const owned = new Set(Object.values(ENV_KEYS))
@@ -240,6 +246,7 @@ export function renderDeployEnv(
     pagesOrigin: normalizeOriginUrl(answers.pagesOrigin),
   }
   const lines = ANSWER_ORDER.map((key) => `${ENV_KEYS[key]}=${normalized[key]}`)
+  lines.push(`OPEN_BOT_DESKTOP_MODE=${normalized.desktopMode ? "1" : "0"}`)
   lines.push(`COOKIE_SECURE=${normalized.cookieSecure ? "1" : "0"}`)
   const owned = new Set(Object.values(ENV_KEYS))
   for (const [key, value] of others)

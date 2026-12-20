@@ -35,7 +35,11 @@ export type LegacyConfigTab = "cron"
 
 export type AnyConfigTab = ConfigTab | LegacyConfigTab
 
+export const DESK_PATH = "/desk"
+export function isDesk(path: string) { return path.replace(/\/+$/, "") === DESK_PATH }
+
 export type Route =
+  | { view: "desk" }
   | { view: "home" }
   | { view: "help" }
   | { view: "setup" }
@@ -196,6 +200,7 @@ function looksLikePluginPath(segments: string[]): boolean {
 
 function isReservedSegment(segment: string): boolean {
   return (
+    segment === "desk" ||
     segment === "apps" ||
     segment === "dashboards" ||
     segment === "automations" ||
@@ -229,6 +234,7 @@ export function parseRoute(
   const decodedSegments = segments.map(safeDecode)
 
   // Home is the app's default destination; /dashboard is a friendly alias.
+  if (isDesk(path)) return { route: { view: "desk" } }
   if (path === "/") return { route: { view: "home" } }
   if (path === "/dashboard") return { route: { view: "home" }, redirect: "/" }
 

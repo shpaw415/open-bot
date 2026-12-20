@@ -238,10 +238,13 @@ export function QuestionsProvider({
     })
     // A page frozen in the background (a phone with its screen off) misses
     // events: coming back reads the inbox again.
-    document.addEventListener("visibilitychange", refresh)
+    const refreshOnReturn = () => {
+      if (!document.hidden) refresh()
+    }
+    document.addEventListener("visibilitychange", refreshOnReturn)
     return () => {
       unsubscribe()
-      document.removeEventListener("visibilitychange", refresh)
+      document.removeEventListener("visibilitychange", refreshOnReturn)
     }
   }, [subscribe, sync, reconnects])
   const markShown = useCallback((ids: string[]) => {

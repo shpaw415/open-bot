@@ -6,6 +6,8 @@ import IconButton from "@shpaw415/mui-lite/IconButton"
 import Snackbar from "@shpaw415/mui-lite/Snackbar"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -99,6 +101,8 @@ import { PluginTrustRequests } from "./PluginTrustRequests"
 import { ResetApprovals } from "./ResetApprovals"
 import {
   CHAT_PATH,
+  DESK_PATH,
+  isDesk,
   CONFIG_GROUPS,
   CONFIG_TAB_LABELS,
   type ConfigTab,
@@ -146,6 +150,9 @@ import { replyTourContext } from "./tour-context"
 import { UiControlBanner, UiControlOverlays } from "./ui-control/overlay"
 import { uiController } from "./ui-control/runtime"
 import { Workspace } from "./Workspace"
+import type { DesktopApi } from "./desktop/Desktop"
+import { clearDesktopStorage } from "./plugin-storage"
+const Desktop = lazy(() => import("./desktop/Desktop"))
 
 const NAV_RAIL_KEY = "ob-nav-rail"
 
@@ -221,6 +228,7 @@ function navActiveKey(route: ReturnType<typeof parseRoute>["route"]): string {
 
 /** Human name of a route (header context, document title, pane bar). */
 function routeContext(route: Route): string {
+  if (route.view === "desk") return "Desktop Mode"
   if (route.view === "home") return NAV.home
   if (route.view === "help") return NAV.help
   if (route.view === "workspace")
@@ -453,6 +461,15 @@ export function App() {
     [subscribeStream, me, mobile, setup],
   )
 
+  const lastDeskAccount = useRef<string | null>(null)
+  useEffect(() => {
+    const previous = lastDeskAccount.current
+    if (previous && previous !== me?.id) {
+      clearDesktopStorage(previous)
+      try { sessionStorage.removeItem(`ob-desk:v1:${previous}`) } catch {}
+    }
+    lastDeskAccount.current = me?.id ?? null
+  }, [me?.id])
   const announce = useCallback(() => {
     window.dispatchEvent(new CustomEvent("ob-navigate"))
   }, [])
@@ -829,7 +846,7 @@ export function App() {
     <ConversationsProvider key={me.id} identity={me.id}>
       <QuestionsProvider lang={me.language === "en" ? "en" : "fr"}>
         <PluginsProvider active={Boolean(me)} identity={me.id}>
-          <HandoffProvider fr={me.language === "fr"}>
+          <HandoffProvider key={me.id} desktop={!!me.desktopModeV1 && isDesk(path)} fr={me.language === "fr"}>
             <Shell
               me={me}
               setMe={setMe}
@@ -961,7 +978,10 @@ function Shell({
   // targets the focused pane; each pane's own URL-state (?thread=,
   // ?album=…) stays inside its URL space through PaneNav.
   const locationSearch = useLocationSearch()
-  const secondaryUrl = parseSplit(locationSearch)
+  const onDesk = parsed.route.view === "desk"
+  const desk = useRef<DesktopApi>(null)
+  const [deskThread, setDeskThread] = useState("")
+  const secondaryUrl = onDesk ? null : parseSplit(locationSearch)
   const splitOpen = secondaryUrl !== null
   const [focusPane, setFocusPane] = useState<1 | 2>(1)
   const [layoutsOpen, setLayoutsOpen] = useState(false)
@@ -1026,7 +1046,7 @@ function Shell({
     splitOpen && focusPane === 2 && secondaryUrl
       ? splitUrl(secondaryUrl).pathname
       : path
-  const focusedIsWorkspace = focusedParsed.route.view === "workspace"
+  const focusedIsWorkspace = focusedParsed.route.view === "workspace" || onDesk
 
   useEffect(() => {
     if (focusedIsWorkspace) setNoticeFocus({ path: focusedPath })
@@ -1120,6 +1140,7 @@ function Shell({
   uiHostRef.current = uiHostObj
 
   useEffect(() => {
+    if (onDesk) return
     const proxyHost: Parameters<typeof uiController.bindHost>[0] = {
       get userId() { return uiHostRef.current!.userId },
       get language() { return uiHostRef.current!.language },
@@ -1134,7 +1155,7 @@ function Shell({
       isTourActive: () => uiHostRef.current!.isTourActive(),
     }
     return uiController.bindHost(proxyHost)
-  }, [me.id])
+  }, [me.id, onDesk])
 
   useEffect(() => {
     uiController.notifyHostStateChanged()
@@ -1144,7 +1165,11 @@ function Shell({
     uiController.notifyRouteChanged()
   }, [path, locationSearch])
 
-  const navGo = splitOpen && focusPane === 2 ? secondaryGo : primaryGo
+  const navGo = (next: string) => {
+    if (isDesk(splitUrl(next).pathname)) return goExact(DESK_PATH)
+    if (onDesk) return desk.current?.navigate(next)
+    return splitOpen && focusPane === 2 ? secondaryGo(next) : primaryGo(next)
+  }
 
   // Sidebar/header navigation: re-tapping the focused pane's current
   // destination is a no-op (app tab behavior), never a duplicate entry.
@@ -1243,6 +1268,7 @@ function Shell({
 
   /** A chat action opens a plugin page in the split, beside the chat. */
   function openPluginPane(url: string, width: number | null, from: 1 | 2) {
+    if (onDesk) return desk.current?.navigate(url) ?? false
     return launchPluginPanel(url, width, from, {
       currentFullUrl,
       confirmDirty,
@@ -1260,7 +1286,7 @@ function Shell({
     splitOpen && focusPane === 2 && secondaryUrl
       ? splitUrl(secondaryUrl).search
       : locationSearch
-  const commandThread =
+  const commandThread = onDesk ? deskThread :
     focusedParsed.route.view === "workspace" &&
     focusedParsed.route.tab === "chat"
       ? searchParam(focusedSearch, "thread")
@@ -1269,6 +1295,13 @@ function Shell({
     openPluginPane(url, width, splitOpen ? focusPane : 1)
   })
   const [commandToast, setCommandToast] = useState("")
+  useEffect(() => {
+    if (!onDesk) return
+    if (!me.desktopModeV1) {
+      setCommandToast(me.language === "fr" ? "Mode bureau indisponible." : "Desktop Mode unavailable.")
+      replace("/apps")
+    } else if (locationSearch || path !== DESK_PATH) replace(DESK_PATH)
+  }, [onDesk, me.desktopModeV1, me.language, locationSearch, path, replace])
   useEffect(() => {
     function execute(event: Event) {
       const detail = (event as CustomEvent).detail
@@ -1303,6 +1336,7 @@ function Shell({
     if ("run" in cmd.target) return cmd.target.run()
     if (cmd.target.thread && !commandThread) return
     const app = pluginActionUrl(cmd.target, commandThread)
+    if (onDesk) return desk.current?.navigate(app)
     const primary = stripSplit(currentFullUrl())
     const base =
       secondaryUrl &&
@@ -1396,10 +1430,12 @@ function Shell({
       // Read state agrees with the view: opening the thread clears its
       // notice, wherever the open came from. The thread rides the URL so
       // Back returns to wherever the user was before the notice.
+      if (onDesk && !desk.current?.navigate(chatThreadPath(sessionId))) return false
       markNoticesForSession(sessionId)
       if (splitOpen) setFocusPane(pane)
       openNotifiedThread(sessionId)
-      paneGo(chatThreadPath(sessionId))
+      if (!onDesk) paneGo(chatThreadPath(sessionId))
+      return true
     }
 
   // "Nouvelle conversation" intent, owned by the shell (not by storage read
@@ -1424,8 +1460,9 @@ function Shell({
       blankRef: { current: boolean },
     ) =>
     (seed?: string) => {
-      blankRef.current = true
       const draftId = createThreadDraftId()
+      if (onDesk && !desk.current?.navigate(chatDraftPath(draftId))) return
+      blankRef.current = true
       if (seed && me?.id) {
         threadDraftClient(me.id).upsertLocal(
           draftId,
@@ -1437,12 +1474,12 @@ function Shell({
         setComposerSeed(seed)
       }
       if (splitOpen) setFocusPane(pane)
-      paneGo(chatDraftPath(draftId))
+      if (!onDesk) paneGo(chatDraftPath(draftId))
     }
 
   const openReply = makeOpenReply(focusPane, navGo)
   const openNotice = (notice: NoticeItem) => {
-    markNoticeRead(notice.id)
+    if (!onDesk) markNoticeRead(notice.id)
     if (notice.command) {
       const destination = registry.commands.find(
         (c) =>
@@ -1456,16 +1493,22 @@ function Shell({
           ),
       )
       if (destination) {
+        if (onDesk && !("run" in destination.target)) {
+          if (!desk.current?.navigate(pluginActionUrl(destination.target, ""))) return
+        } else {
+          runTarget(destination.target, "", navGo)
+        }
+        if (onDesk) markNoticeRead(notice.id)
         setActiveNotice(null)
-        runTarget(destination.target, "", navGo)
         return
       }
     }
     if (notice.sessionId) {
       setActiveNotice(null)
-      openReply(notice.sessionId)
+      if (openReply(notice.sessionId) && onDesk) markNoticeRead(notice.id)
       return
     }
+    if (onDesk) markNoticeRead(notice.id)
     setActiveNotice(notice)
   }
   const openNewThread = makeOpenNewThread(
@@ -1475,6 +1518,7 @@ function Shell({
   )
 
   const logout = useCallback(() => {
+    if (onDesk && !confirmDirty()) return
     blankChatRef.current = false
     blankChatRef2.current = false
     clearThreadDraftSession(me?.id)
@@ -1484,7 +1528,7 @@ function Shell({
       .finally(() => {
         void api("/api/auth/logout", { method: "POST" }).then(() => setMe(null))
       })
-  }, [me?.id, setMe])
+  }, [me?.id, setMe, onDesk, confirmDirty])
 
   const activeKey = navActiveKey(focusedParsed.route)
 
@@ -1643,6 +1687,16 @@ function Shell({
     paneBlankRef: { current: boolean },
     pane: 1 | 2,
   ) => {
+    if (route.view === "desk") {
+      if (!me.desktopModeV1 || pane !== 1) return null
+      return (
+        <Suspense fallback={<div role="status">…</div>}>
+          <Desktop key={me.id} ref={desk} me={me} setMe={setMe} tabs={tabs} mobile={mobile}
+            onThread={setDeskThread} signOut={() => setMe(null)} publish={publish} exit={goExact}
+            blankChatRef={blankChatRef} />
+        </Suspense>
+      )
+    }
     if (route.view === "admin") {
       return me.role === "admin" ? (
         <Admin meId={me.id} />
@@ -1728,6 +1782,7 @@ function Shell({
       return (
         <WindowContext.Provider key={String(reversed)} value={windowHost(pane)}>
           <PluginAppsView
+            onDesktop={me.desktopModeV1 ? () => goExact(DESK_PATH) : undefined}
             tabs={tabs}
             plugins={pluginsState.plugins}
             status={pluginsViewStatus}
@@ -1954,7 +2009,7 @@ function Shell({
         <UiControlBanner language={me.language === "fr" ? "fr" : "en"} />
         <PluginSurfaces
           account={me.id}
-          plugins={pluginsState.plugins}
+          plugins={onDesk ? [] : pluginsState.plugins}
           fr={me.language === "fr"}
           thread={commandThread || null}
           page={
@@ -1975,14 +2030,20 @@ function Shell({
             }}
             navCollapsed={mobile ? undefined : rail}
             appTabs={tabs}
-            commands={commands}
+            commands={me.desktopModeV1 ? [...commands, {
+              id: "nav:desk", group: "apps" as const, title: onDesk
+                ? (me.language === "fr" ? "Changer de fenêtre" : "Switch windows")
+                : (me.language === "fr" ? "Mode bureau" : "Desktop Mode"),
+              keywords: ["desk", "desktop", "bureau", "windows", "fenêtres"],
+              run: () => onDesk ? desk.current?.switcher() : goExact(DESK_PATH),
+            }] : commands}
             onOpenThread={openReply}
             onOpenNotice={openNotice}
             onNewThread={() => openNewThread()}
             go={navGo}
             onLogout={logout}
             splitOpen={splitOpen}
-            onToggleSplit={toggleSplit}
+            onToggleSplit={onDesk ? undefined : toggleSplit}
           />
         </PluginSurfaces>
         <Box className="ob-shell-body">

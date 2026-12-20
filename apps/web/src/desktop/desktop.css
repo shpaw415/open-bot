@@ -1,0 +1,415 @@
+.desk-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--ob-text);
+  background: var(--ob-surface);
+}
+.desk-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(
+      ellipse at 90% 0%,
+      color-mix(in srgb, var(--ob-accent) 14%, transparent),
+      transparent 63%
+    ),
+    radial-gradient(
+      color-mix(in srgb, var(--ob-text) 10%, transparent) 0.8px,
+      transparent 0.8px
+    )
+    0 0 / 18px 18px;
+}
+.desk-start {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: clamp(20px, 5vw, 72px);
+}
+.desk-intro {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin-bottom: 22px;
+}
+.desk-intro h1 {
+  margin: 0;
+  font-size: clamp(22px, 2.4vw, 32px);
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+.desk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  gap: 14px;
+}
+:is(
+    .desk-start,
+    .desk-bar,
+    .desk-title,
+    .desk-presets,
+    .desk-placeholder,
+    .desk-dialog,
+    .desk-dialog-actions,
+    .desk-alert
+  )
+  button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  min-height: 34px;
+}
+:is(
+    .desk-start,
+    .desk-bar,
+    .desk-title,
+    .desk-presets,
+    .desk-placeholder,
+    .desk-dialog,
+    .desk-dialog-actions,
+    .desk-alert
+  )
+  button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--ob-accent) 13%, var(--ob-surface));
+  color: var(--ob-text);
+}
+.desk-start .desk-tile {
+  background: color-mix(in srgb, var(--ob-surface) 78%, transparent);
+  border: 1px solid var(--ob-border);
+  border-radius: 16px;
+  flex-direction: column;
+  min-height: 124px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 2px 5px #00000009;
+}
+.desk-tile > :first-child {
+  color: var(--ob-accent);
+}
+.desk-tile small,
+.desk-presets small {
+  color: var(--ob-text-2);
+  line-height: 1.4;
+}
+.desk-window {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-radius: 13px;
+  border: 1px solid var(--ob-border);
+  background: var(--ob-surface);
+  box-shadow: 0 6px 20px #0002;
+  isolation: isolate;
+}
+.desk-window[hidden],
+.desk-document[hidden] {
+  display: none;
+}
+.desk-window[data-active="true"] {
+  border-color: var(--ob-accent);
+  box-shadow: 0 16px 50px #0003;
+}
+.desk-window[data-dragging="true"] {
+  user-select: none;
+  opacity: 0.95;
+}
+.desk-title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 0 5px 0 14px;
+  user-select: none;
+  touch-action: none;
+  cursor: move;
+  border-bottom: 1px solid var(--ob-border);
+  color: var(--ob-text-2);
+}
+.desk-window[data-active="true"] .desk-title {
+  background: color-mix(in srgb, var(--ob-surface) 94%, var(--ob-accent));
+  color: var(--ob-text);
+}
+.desk-title .desk-name {
+  cursor: inherit;
+  text-align: left;
+  justify-content: flex-start;
+  display: block;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 24px;
+}
+.desk-title button {
+  font-size: 17px;
+  width: 34px;
+  padding: 0;
+}
+.desk-title .desk-close:hover {
+  color: white;
+  background: #be3444;
+}
+.desk-content,
+.desk-document {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+}
+.desk-shield {
+  position: absolute;
+  inset: 41px 0 0;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.desk-presets {
+  margin: 0;
+  min-width: 0;
+  position: absolute;
+  z-index: 3;
+  right: 8px;
+  top: 40px;
+  padding: 10px;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  max-height: calc(100% - 50px);
+  overflow: auto;
+  max-width: min(300px, 90%);
+  box-shadow: 0 8px 36px #0003;
+}
+.desk-presets small {
+  grid-column: 1 / -1;
+  padding: 6px;
+}
+.desk-edge {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+}
+.desk-edge[data-edge*="n"] {
+  top: 0;
+  height: 6px;
+}
+.desk-edge[data-edge*="s"] {
+  bottom: 0;
+  height: 6px;
+}
+.desk-edge[data-edge*="e"] {
+  right: 0;
+  width: 6px;
+}
+.desk-edge[data-edge*="w"] {
+  left: 0;
+  width: 6px;
+}
+.desk-edge:is([data-edge="n"], [data-edge="s"]) {
+  left: 10px;
+  right: 10px;
+}
+.desk-edge:is([data-edge="e"], [data-edge="w"]) {
+  top: 10px;
+  bottom: 10px;
+}
+.desk-edge:not(
+    [data-edge="n"],
+    [data-edge="s"],
+    [data-edge="e"],
+    [data-edge="w"]
+  ) {
+  height: 12px;
+  width: 12px;
+}
+.desk-snap {
+  position: absolute;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--ob-accent) 20%, transparent);
+  border: 2px solid var(--ob-accent);
+  border-radius: 12px;
+  box-sizing: border-box;
+}
+.desk-bar,
+.desk-running {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.desk-bar {
+  padding: 7px 10px max(7px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--ob-border);
+  overflow-x: auto;
+}
+.desk-running {
+  flex: 1;
+  overflow: auto;
+  border-left: 1px solid var(--ob-border);
+  padding-left: 6px;
+}
+.desk-running button span {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.desk-running button[data-running="true"] {
+  box-shadow: inset 0 -2px var(--ob-accent);
+}
+.desk-bar .desk-launch,
+.desk-placeholder button {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+}
+.desk-bar .desk-launch span {
+  font-size: 19px;
+  line-height: 1;
+}
+.desk-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  gap: 12px;
+  flex-direction: column;
+  padding: 20px;
+  text-align: center;
+}
+.desk-dialog {
+  width: min(460px, 70vw);
+  padding: 4px 0;
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.desk-dialog input {
+  color: var(--ob-text);
+  font: inherit;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  padding: 10px;
+  border-radius: 9px;
+  min-width: 0;
+}
+.desk-row,
+.desk-dialog-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.desk-row {
+  border-bottom: 1px solid var(--ob-border);
+  padding-bottom: 6px;
+}
+.desk-row > :first-child {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 95px;
+  text-align: left;
+}
+.desk-row button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.desk-alert {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 1px solid var(--ob-border);
+  z-index: 15;
+  padding: 8px 16px;
+  background: var(--ob-surface);
+  border-radius: 10px;
+  box-shadow: 0 4px 24px #0002;
+}
+@media (max-width: 899px) {
+  .desk-window {
+    border: 0;
+    border-radius: 0;
+  }
+  .desk-title {
+    cursor: default;
+  }
+  .desk-running button span {
+    display: none;
+  }
+  .desk-running button {
+    padding: 6px;
+  }
+  .desk-bar {
+    padding-inline: 5px;
+    gap: 1px;
+  }
+  .desk-bar button,
+  .desk-dialog button,
+  .desk-title button {
+    min-height: 42px;
+    min-width: 42px;
+  }
+  .desk-alert {
+    width: 85%;
+  }
+  .desk-row {
+    border: 1px solid var(--ob-border);
+    border-radius: 12px;
+    padding: 5px;
+  }
+  .desk-row > :first-child {
+    flex-basis: 100%;
+  }
+}
+
+.desk-return {
+  position: absolute;
+  z-index: 3;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  border: 1px solid var(--ob-border);
+  border-radius: 8px;
+  padding: 8px;
+}
+.desk-return:not(:focus) {
+  clip-path: inset(50%);
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+}
+.desk-placeholder small {
+  max-width: 34ch;
+  text-align: center;
+  color: var(--ob-text-2);
+}

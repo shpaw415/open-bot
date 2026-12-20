@@ -3557,6 +3557,7 @@ function Composer({
 }
 
 export function Workspace({
+  desktopMode = false,
   me,
   tab,
   onTab,
@@ -3569,6 +3570,7 @@ export function Workspace({
   tab: WorkspaceTab
   /** Move to another workspace view (the shell syncs the URL). */
   onTab: (next: WorkspaceTab) => void
+  desktopMode?: boolean
   /** Push a refreshed profile up so Config and the shell stay in sync. */
   onMeRefreshed?: (me: Me) => void
   /** A plugin's chat action opened its page: the shell puts it in the split
@@ -6585,17 +6587,18 @@ export function Workspace({
     // In a split, only the active (focused) pane owns the global
     // notice focus — the other pane must not claim "already looking".
     if (paneNav.active) setNoticeFocus({ tab, sessionId })
-  }, [tab, sessionId, paneNav.active])
+    else if (desktopMode) setNoticeFocus({ tab: "", sessionId: "" })
+  }, [tab, sessionId, paneNav.active, desktopMode])
 
   useEffect(() => {
     const markSeen = () => {
-      if (tab !== "chat" || !sessionId || document.hidden) return
+      if (tab !== "chat" || !sessionId || document.hidden || (desktopMode && !paneNav.active)) return
       seenThread(sessionId)
     }
     markSeen()
     document.addEventListener("visibilitychange", markSeen)
     return () => document.removeEventListener("visibilitychange", markSeen)
-  }, [tab, sessionId])
+  }, [tab, sessionId, desktopMode, paneNav.active])
 
   useEffect(() => {
     return () => {
