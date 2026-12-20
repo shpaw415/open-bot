@@ -107,6 +107,34 @@ test("floating and palette commands use local ids and expose no conversation to 
   }
 })
 
+test("Desktop modal commands explain Classic without queuing a hidden overlay", () => {
+  const { commands } = shellRegistry([{
+    ...plugin,
+    manifest: { dashboard: {
+      modals: [{ id: "details", title: "Details", path: "/details" }],
+      commands: [{ id: "show", title: "Show", modal: "details" }],
+    } },
+  }], [])
+  const before = location.href
+  const events: string[] = []
+  const record = (event: Event) => events.push(event.type)
+  window.addEventListener("ob-plugin-open-modal", record)
+  window.addEventListener("ob-plugin-command-toast", record)
+  try {
+    history.replaceState(null, "", "/desk")
+    const [entry] = commandEntries(commands, "", () => {})
+    entry.run?.()
+    expect(events).toEqual(["ob-plugin-command-toast"])
+    history.replaceState(null, "", "/desktop")
+    entry.run?.()
+    expect(events).toEqual(["ob-plugin-command-toast", "ob-plugin-open-modal"])
+  } finally {
+    history.replaceState(null, "", before)
+    window.removeEventListener("ob-plugin-open-modal", record)
+    window.removeEventListener("ob-plugin-command-toast", record)
+  }
+})
+
 test("Workspace persists a pin, exposes it after refresh and launches it from the bar", async () => {
   const priorFetch = globalThis.fetch
   const priorSocket = globalThis.WebSocket

@@ -14,6 +14,7 @@ import {
 } from "./plugin-actions"
 import type { PluginTab } from "./plugin-tabs"
 import type { InstalledPluginInfo } from "./plugin-ui"
+import { isDesk } from "./routes"
 import type { SearchEntry } from "./search"
 
 export type Command = {
@@ -29,6 +30,14 @@ export type Command = {
 }
 
 function openModal(pluginId: string, id: string, data?: unknown) {
+  // Desktop intentionally suppresses Classic plugin surfaces. Avoid creating
+  // a hidden server-side request that would appear later on exit.
+  if (isDesk(location.pathname)) {
+    toast(pluginId, document.querySelector(".desk-root")?.getAttribute("lang") === "fr"
+      ? "Ouvrez cette boîte de dialogue en mode classique."
+      : "Open this dialog in Classic mode.")
+    return
+  }
   window.dispatchEvent(new CustomEvent("ob-plugin-open-modal", {
     detail: { pluginId, id, data },
   }))
