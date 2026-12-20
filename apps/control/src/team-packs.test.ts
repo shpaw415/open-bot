@@ -2,16 +2,18 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { openDatabase } from "@open-bot/db"
 import { validatePluginManifest } from "@open-bot/plugin-kit"
 import * as docker from "./docker"
+import { HttpError } from "./http-error"
 import { drainKnowledge, knowledge, queueKnowledge } from "./pack-knowledge"
 import { reserve } from "./pack-license"
-import { saveManagedPlugin } from "./pack-plugin-state"
+import { managedPlugin, saveManagedPlugin } from "./pack-plugin-state"
 import * as packPlugins from "./pack-plugins"
 import { audience, catalog, catalogKey, packBinding } from "./pack-state"
-import { refreshPacks } from "./pack-sync"
+import { receipt, refreshPacks } from "./pack-sync"
 import { resolvePersona } from "./personas"
 import * as pluginCouncil from "./plugin-council"
 import * as pluginLocal from "./plugin-local"
 import * as pluginRevision from "./plugin-revision"
+import * as plugins from "./plugins"
 import { handlePacks } from "./team-packs"
 
 afterEach(() => {
@@ -620,4 +622,446 @@ test("#390 snapshot accepts checkout path in preview and apply, preserves scope/
   expect(pin2.snapshot).not.toBe(pin1.snapshot)
   expect(db.getSetting(`pack_snapshot:${pin2.snapshot}`)).toBeTruthy()
   void packPlugins
+})
+
+// The marketplace as an administrator updating a pack finds it: the listing
+// answers with every release, a pinned one with its own manifest. `listing`
+// and `release` are mutated by a test to change what it vouches for. The
+// desktop calls a sync makes are answered without a desktop.
+function marketplace() {
+  spyOn(docker, "desktopPhase").mockResolvedValue("sleeping")
+  spyOn(docker, "syncPluginAuth").mockResolvedValue(true)
+  const parsed = validatePluginManifest({
+    id: "weather",
+    version: "1.0.0",
+    name: "Weather",
+    description: "Demo",
+    author: "open-bot",
+    repo: "shpaw415/weather",
+    category: "utilities",
+    tags: [],
+    configs: [{ key: "city", label: "City", def: "Paris" }],
+  })
+  if (!parsed.ok) throw Error(JSON.stringify(parsed.issues))
+  const state = { approved: true, city: true }
+  spyOn(plugins, "fetchDetail").mockImplementation(
+    async (_db, _id, version) => {
+      const current = version ?? "2.0.0"
+      const release = (v: string) => {
+        const manifest = { ...parsed.manifest, version: v }
+        return state.city ? manifest : { ...manifest, configs: [] }
+      }
+      return {
+        plugin: {
+          ...parsed.manifest,
+          version: current,
+          status: state.approved ? "approved" : "pending",
+          downloads: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        manifest: release(current),
+        readme: null,
+        versions: [
+          {
+            version: "2.0.0",
+            securityStatus: state.approved ? "pass" : "concern",
+            createdAt: 2,
+            notes: null,
+          },
+          {
+            version: "1.1.0",
+            securityStatus: "error",
+            createdAt: 2,
+            notes: null,
+          },
+          {
+            version: "1.0.0",
+            securityStatus: "pass",
+            createdAt: 1,
+            notes: null,
+          },
+          {
+            version: "beta-1",
+            securityStatus: "pass",
+            createdAt: 3,
+            notes: null,
+          },
+        ],
+      }
+    },
+  )
+  return state
+}
+
+test("an administrator moves a pack plugin to an approved release and every recipient follows", async () => {
+  const { db, change } = fixture()
+  const market = marketplace()
+  // The author holds the plugin personally; the pack adopts that install.
+  const own = validatePluginManifest({
+    id: "weather",
+    version: "1.0.0",
+    name: "Weather",
+    description: "Demo",
+    author: "open-bot",
+    repo: "shpaw415/weather",
+    category: "utilities",
+    tags: [],
+    configs: [{ key: "city", label: "City", def: "Paris" }],
+  })
+  if (!own.ok) throw Error(JSON.stringify(own.issues))
+  db.createInstalledPlugin({
+    id: "own",
+    userId: "a",
+    pluginId: "weather",
+    version: "1.0.0",
+    manifest: JSON.stringify(own.manifest),
+    source: "marketplace",
+    readme: null,
+    applied: "{}",
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  })
+  const group = await change({
+    op: "group",
+    name: "Core",
+    members: ["a", "b", "c"],
+  })
+  const id = await change({
+    op: "create",
+    draft: {
+      name: "Ops",
+      plugins: [
+        {
+          id: "weather",
+          version: "1.0.0",
+          scope: "group",
+          groupId: group,
+          settings: { city: { mode: "enforced", value: "Paris" } },
+        },
+      ],
+    },
+  })
+  // A group-scoped database reaches the group's members.
+  await change({
+    op: "assign",
+    id,
+    targets: [`group:${group}`],
+    managers: ["b"],
+  })
+  await change({ op: "publish", id })
+  const sync = async () => {
+    for (const uid of ["a", "b", "c"]) await refreshPacks(db, undefined, uid)
+  }
+  await sync()
+  for (const uid of ["a", "b", "c"])
+    expect(db.installedPlugin(uid, "weather"), uid).toMatchObject({
+      version: "1.0.0",
+      enabled: true,
+    })
+  expect(db.installedPlugin("a", "weather")?.id).toBe("own")
+  expect(managedPlugin(db, "a", "weather")).toMatchObject({
+    personalEnabled: true,
+  })
+  expect(managedPlugin(db, "b", "weather")?.personalEnabled).toBeUndefined()
+
+  // What the marketplace offers, for the administrators and the managers.
+  const releases = async (actor: string) => {
+    const res = await handlePacks(
+      new Request(`http://localhost/api/team-packs?releases=${id}`),
+      db,
+      required(db.userById(actor)),
+    )
+    return { status: res.status, body: await res.json() }
+  }
+  const offered = {
+    status: 200,
+    body: {
+      id,
+      plugins: [
+        {
+          id: "weather",
+          current: "1.0.0",
+          latest: "2.0.0",
+          releases: [
+            { version: "2.0.0", createdAt: 2, eligible: true },
+            { version: "1.1.0", createdAt: 2, eligible: false },
+            { version: "1.0.0", createdAt: 1, eligible: true },
+          ],
+        },
+      ],
+    },
+  }
+  expect(await releases("a")).toEqual(offered)
+  expect(await releases("b")).toEqual(offered)
+  expect((await releases("c")).status).toBe(404)
+
+  const attempt = async (body: object, actor = "a") => {
+    const res = await handlePacks(
+      new Request("http://localhost/api/team-packs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: catalog(db).version, ...body }),
+      }),
+      db,
+      required(db.userById(actor)),
+    )
+    return {
+      status: res.status,
+      body: (await res.json()) as { error?: string; code?: string },
+    }
+  }
+  const move = { op: "update", id, plugin: "weather", target: "latest" }
+  // Only an administrator moves a plugin; a manager edits the draft, not this.
+  expect(await attempt({ ...move, publish: true }, "b")).toMatchObject({
+    status: 403,
+  })
+  expect(await attempt({ ...move, plugin: "rain" })).toMatchObject({
+    status: 404,
+    body: { code: "pack_plugin_missing" },
+  })
+  expect(await attempt({ ...move, target: "1.0.0" })).toMatchObject({
+    status: 409,
+    body: { code: "pack_plugin_same" },
+  })
+  expect(await attempt({ ...move, target: "beta-1" })).toMatchObject({
+    status: 400,
+    body: { code: "pack_plugin_invalid" },
+  })
+  expect(await attempt({ ...move, target: "1.1.0" })).toMatchObject({
+    status: 403,
+    body: { code: "pack_review" },
+  })
+  // The marketplace stops vouching for the newest release.
+  market.approved = false
+  expect(await attempt({ ...move, target: "2.0.0" })).toMatchObject({
+    status: 403,
+    body: { code: "pack_review" },
+  })
+  expect((await attempt(move)).body.code).toBe("pack_review")
+  market.approved = true
+  // A release that drops a configured field is refused by name.
+  market.city = false
+  expect(await attempt(move)).toMatchObject({
+    status: 400,
+    body: {
+      code: "pack_plugin_settings",
+      error: expect.stringContaining("city"),
+    },
+  })
+  market.city = true
+  // Nothing moved: the pack is as it was published.
+  expect(catalog(db).packs[0]).toMatchObject({ live: 1 })
+
+  // The update, published in the same call.
+  await change({ ...move, publish: true })
+  const pack = required(catalog(db).packs[0])
+  expect(pack).toMatchObject({ live: 2 })
+  expect(pack.history).toHaveLength(2)
+  // The binding and the settings travel with the pin.
+  expect(pack.draft.plugins).toEqual([
+    {
+      id: "weather",
+      version: "2.0.0",
+      scope: "group",
+      groupId: group,
+      settings: { city: { mode: "enforced", value: "Paris" } },
+    },
+  ])
+  expect(JSON.parse(db.getSetting("pack_audit") ?? "[]")[0]).toMatchObject({
+    op: "update",
+    id,
+    detail: "weather 1.0.0 → 2.0.0",
+  })
+  // Every recipient follows at their sync: the pack's installs and the one it
+  // adopted from the author, which stays the author's own.
+  await sync()
+  for (const uid of ["a", "b", "c"])
+    expect(db.installedPlugin(uid, "weather"), uid).toMatchObject({
+      version: "2.0.0",
+      enabled: true,
+    })
+  expect(db.installedPlugin("a", "weather")?.id).toBe("own")
+  expect(managedPlugin(db, "a", "weather")).toMatchObject({
+    personalEnabled: true,
+  })
+  for (const uid of ["a", "b", "c"])
+    expect(receipt(db, uid)).toMatchObject({
+      target: `${id}@2`,
+      applied: `${id}@2`,
+      state: "synced",
+    })
+
+  // Without `publish` the moved pin waits in the draft, as any edit does.
+  await change({ ...move, target: "1.0.0" })
+  expect(catalog(db).packs[0]).toMatchObject({
+    live: 2,
+    draft: { plugins: [{ version: "1.0.0" }] },
+  })
+  expect(
+    required(catalog(db).packs[0]).history[1]?.content.plugins[0]?.version,
+  ).toBe("2.0.0")
+
+  // A frozen local pin is not moved from the marketplace.
+  const c = catalog(db)
+  required(c.packs[0]).draft.plugins.push({
+    id: "frozen",
+    version: "1.0.0",
+    snapshot: "a".repeat(64),
+  })
+  db.setSetting(catalogKey, JSON.stringify(c))
+  expect(await attempt({ ...move, plugin: "frozen" })).toMatchObject({
+    status: 409,
+    body: { code: "pack_snapshot_pin" },
+  })
+})
+
+test("a release listing names the plugin it could not read and leaves the others", async () => {
+  const { db, change } = fixture()
+  const market = marketplace()
+  const id = await change({
+    op: "create",
+    draft: { name: "Ops", plugins: [{ id: "weather", version: "1.0.0" }] },
+  })
+  // A frozen pin and a second marketplace pin, as a saved draft carries them.
+  const c = catalog(db)
+  required(c.packs[0]).draft.plugins.push(
+    { id: "frozen", version: "1.0.0", snapshot: "a".repeat(64) },
+    { id: "rain", version: "1.0.0" },
+  )
+  db.setSetting(catalogKey, JSON.stringify(c))
+  const list = async () => {
+    const res = await handlePacks(
+      new Request(`http://localhost/api/team-packs?releases=${id}`),
+      db,
+      required(db.userById("a")),
+    )
+    return {
+      status: res.status,
+      body: (await res.json()) as { plugins: Record<string, unknown>[] },
+    }
+  }
+  // A frozen pin is named as what it is; the marketplace is not asked for it.
+  expect((await list()).body.plugins[1]).toEqual({
+    id: "frozen",
+    current: "1.0.0",
+    frozen: true,
+  })
+  // A listing that approves nothing offers nothing; that is not a failure.
+  market.approved = false
+  expect((await list()).body.plugins[0]).toMatchObject({
+    id: "weather",
+    current: "1.0.0",
+    latest: null,
+  })
+  market.approved = true
+  // A listing that cannot be read is named on its plugin, with the reason.
+  const read = packPlugins.packReleases
+  spyOn(packPlugins, "packReleases").mockImplementation(async (db, plugin) => {
+    if (plugin === "rain")
+      throw new HttpError(
+        502,
+        "marketplace unreachable: connection refused",
+        "marketplace_unreachable",
+      )
+    return read(db, plugin)
+  })
+  const listed = await list()
+  expect(listed.status).toBe(200)
+  expect(listed.body.plugins.map((x) => x.id)).toEqual([
+    "weather",
+    "frozen",
+    "rain",
+  ])
+  expect(listed.body.plugins[0]).toMatchObject({ latest: "2.0.0" })
+  expect(listed.body.plugins[2]).toEqual({
+    id: "rain",
+    current: "1.0.0",
+    error: "marketplace unreachable: connection refused",
+  })
+  // A failure with no words of its own still reads as an unreadable listing.
+  spyOn(packPlugins, "packReleases").mockRejectedValue(
+    new TypeError("fetch failed"),
+  )
+  expect((await list()).body.plugins[2]).toMatchObject({
+    id: "rain",
+    error: "Marketplace unreachable",
+  })
+})
+
+test("an agent moves a pack plugin only on the confirmation of the exact release", async () => {
+  const { db, change } = fixture()
+  marketplace()
+  const id = await change({
+    op: "create",
+    draft: { name: "Ops", plugins: [{ id: "weather", version: "1.0.0" }] },
+  })
+  const admin = required(db.userById("a"))
+  const send = (args: object) =>
+    handlePacks(
+      new Request("http://localhost/api/team-packs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          version: catalog(db).version,
+          op: "update",
+          id,
+          plugin: "weather",
+          target: "latest",
+          publish: true,
+          ...args,
+        }),
+      }),
+      db,
+      admin,
+      true,
+    )
+  // The preview names the release the pin moves to, resolved.
+  const preview = (await (await send({ preview: true })).json()) as {
+    context: string
+    update: object
+  }
+  expect(preview.context).toContain("weather: 1.0.0 → 2.0.0 · publish")
+  expect(preview.update).toEqual({
+    plugin: "weather",
+    from: "1.0.0",
+    to: "2.0.0",
+    publish: true,
+  })
+  expect((await send({})).status).toBe(403)
+  db.createAgentQuestion({
+    id: "q",
+    userId: "a",
+    source: "thread",
+    runId: "run",
+    messageId: "step",
+    label: "Pack",
+    threadId: "t",
+    state: "pending",
+    spec: {
+      kind: "approval",
+      title: "Team",
+      question: "Move weather to 2.0.0 for everyone?",
+      context: preview.context,
+      options: [],
+      recommended: null,
+    },
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 60000,
+  })
+  db.answerQuestion("q", "a", "Approved once")
+  // A draft-only move is not what was confirmed.
+  expect((await send({ approval: "q", publish: false })).status).toBe(403)
+  expect(catalog(db).packs[0]?.live).toBe(0)
+  expect((await send({ approval: "q" })).status).toBe(200)
+  expect(catalog(db).packs[0]).toMatchObject({
+    live: 1,
+    draft: { plugins: [{ version: "2.0.0" }] },
+  })
+  expect(JSON.parse(db.getSetting("pack_audit") ?? "[]")[0]).toMatchObject({
+    op: "update",
+    origin: "agent",
+    detail: "weather 1.0.0 → 2.0.0",
+  })
 })

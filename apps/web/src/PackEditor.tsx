@@ -1,6 +1,8 @@
 import { type Ref, useEffect, useImperativeHandle, useState } from "react"
+import { api } from "./api"
 import { ArrowBackIcon } from "./icons"
 import {
+  compareVersions,
   type Data,
   type Draft,
   diff,
@@ -8,10 +10,14 @@ import {
   Knowledge,
   members,
   modes,
+  movableTo,
   restricted as needsAdmin,
   type Pack,
   Picker,
+  type PluginReleases,
   type Policy,
+  packsPath,
+  type ReleaseListing,
   type Run,
   Tabs,
 } from "./pack-ui"
@@ -51,6 +57,29 @@ export function PackEditor({
     dirty = modified || !!access
   useEffect(() => mark(dirty), [dirty, mark])
   const edit = (patch: Partial<Draft>) => set({ ...d, ...patch })
+  // What the marketplace offers the pack's marketplace pins — read for the
+  // administrators who may move them when the contents are first shown, and
+  // again on request. A pin is never moved while edits are unsaved: the move
+  // is written to the saved draft and published from there.
+  const [updates, setUpdates] = useState<Updates>()
+  const updatable = data.admin && d.plugins.some((x) => !x.snapshot)
+  async function check() {
+    if (!updatable) return
+    setUpdates({ state: "loading" })
+    try {
+      const listing = await api<ReleaseListing>(
+        `${packsPath}?releases=${encodeURIComponent(p.id)}`,
+        { cache: "no-store" },
+      )
+      setUpdates({ state: "ready", plugins: listing.plugins })
+    } catch {
+      setUpdates({ state: "failed" })
+    }
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read once per editor when the contents are first shown, then only on request
+  useEffect(() => {
+    if (tab === "Contenu" && updatable && updates === undefined) void check()
+  }, [tab, updatable, updates])
   const policy = (patch: Partial<Policy & { mode: Pack["mode"] }>) => {
     if (a) update({ ...a, ...patch })
   }
@@ -149,6 +178,28 @@ export function PackEditor({
       raw(undefined)
       if (publish) target("")
     }
+  }
+  // Moves a marketplace pin to another approved release and publishes it in
+  // the same call: the revision reaches every recipient at their sync.
+  async function move(x: Pin, version: string) {
+    if (dirty || !version || version === x.version) return
+    const newer = compareVersions(version, x.version) > 0
+    if (
+      !confirm(
+        `${newer ? "Mettre à jour" : "Revenir à"} ${x.id} · v${x.version} → v${version} et publier « ${d.name} » en v${next} ?\n${destination} · ${modes[p.mode]}\n${audience}\n${p.policy?.trial ? "Le test en cours sera remplacé.\n" : ""}Chaque destinataire reçoit cette version : les bureaux en activité tout de suite, les autres au prochain réveil.`,
+      )
+    )
+      return
+    if (
+      await run("update", {
+        id: p.id,
+        plugin: x.id,
+        target: version,
+        publish: true,
+        trial: trial || undefined,
+      })
+    )
+      target("")
   }
   function source(op: string, id: string, label: string) {
     if (
@@ -301,6 +352,26 @@ export function PackEditor({
                 })
               }
               remove={() => edit({ plugins: d.plugins.filter((y) => y !== x) })}
+              updates={
+                data.admin && !x.snapshot
+                  ? {
+                      // A pin the last reading does not know (added since) is
+                      // unread, not unreadable.
+                      state:
+                        updates?.state === "ready" &&
+                        !updates.plugins.some((r) => r.id === x.id)
+                          ? "idle"
+                          : (updates?.state ?? "idle"),
+                      release:
+                        updates?.state === "ready"
+                          ? updates.plugins.find((r) => r.id === x.id)
+                          : undefined,
+                      check,
+                      update: (version) => move(x, version),
+                      locked: dirty,
+                    }
+                  : undefined
+              }
             />
           ))}
           <div className="tp-row">
@@ -863,27 +934,135 @@ type PackDbDraft = {
 }
 
 type Pin = Draft["plugins"][number]
+// The marketplace's answer for the pack's pins, as an administrator reads it.
+type Updates =
+  | { state: "idle" | "loading" | "failed" }
+  | { state: "ready"; plugins: PluginReleases[] }
+// What one pin's card is told about moving it: where the reading stands, its
+// own listing once read, how to read again, how to move it, and whether
+// unsaved edits hold the move back.
+type PluginUpdates = {
+  state: Updates["state"]
+  release?: PluginReleases
+  check: () => void
+  update: (version: string) => void
+  locked: boolean
+}
 function Plugin({
   item: x,
   data,
   change,
   remove,
+  updates,
 }: {
   item: Pin
   data: Data
   change: (v: Partial<Pin>) => void
   remove: () => void
+  updates?: PluginUpdates
 }) {
   const entries = Object.entries(x.settings ?? {})
   function replace(i: number, key: string, rule: (typeof entries)[number][1]) {
     entries[i] = [key, rule]
     change({ settings: Object.fromEntries(entries) })
   }
+  // The releases this pin may move to, newest first; the one chosen, the
+  // newest until the administrator chooses another.
+  const { state, release, check, update, locked } = updates ?? {}
+  const choices = release ? movableTo(release, x.version) : []
+  const [target, choose] = useState("")
+  const goal = target || choices[0] || ""
+  // What the listing says of this pin, and how it reads.
+  const status: [string, string] | null = !updates
+    ? null
+    : state === "loading"
+      ? ["Vérification des mises à jour…", ""]
+      : state === "idle"
+        ? null
+        : !release
+          ? [
+              "Impossible de lire les versions au marketplace. Réessayez.",
+              "tp-warn",
+            ]
+          : release.error
+            ? [
+                `Impossible de lire les versions au marketplace : ${release.error}`,
+                "tp-warn",
+              ]
+            : release.latest && release.latest !== x.version
+              ? [`Mise à jour disponible · v${release.latest}`, "tp-warn"]
+              : release.latest
+                ? [
+                    `À jour · v${x.version} est la dernière version approuvée`,
+                    "tp-ok",
+                  ]
+                : [
+                    "Aucune version de ce plugin n’est approuvée au marketplace",
+                    "tp-warn",
+                  ]
   return (
     <div className="tp-card">
       <strong>
         {x.id} · {x.version}
       </strong>
+      {data.admin && x.snapshot && (
+        <small>
+          Instantané local figé : pour une autre version, remplacez-le avec «
+          Ajouter {x.id} » depuis votre bureau, plus bas.
+        </small>
+      )}
+      {updates && (status || state === "idle") && (
+        <div className="tp-row">
+          {status && (
+            <small className={`tp-grow${status[1] ? ` ${status[1]}` : ""}`}>
+              {status[0]}
+            </small>
+          )}
+          {state !== "loading" && (
+            <button type="button" onClick={check}>
+              {state === "idle" ? "Vérifier les mises à jour" : "Revérifier"}
+            </button>
+          )}
+        </div>
+      )}
+      {updates && choices.length > 1 && (
+        <div className="tp-row">
+          <select
+            aria-label={`Version cible de ${x.id}`}
+            value={goal}
+            onChange={(e) => choose(e.target.value)}
+          >
+            {choices.map((v) => {
+              const marks = [
+                ...(v === release?.latest ? ["dernière"] : []),
+                ...(v === x.version ? ["actuelle"] : []),
+              ]
+              return (
+                <option key={v} value={v}>
+                  {v}
+                  {marks.length ? ` (${marks.join(", ")})` : ""}
+                </option>
+              )
+            })}
+          </select>
+          <button
+            type="button"
+            className="tp-main"
+            disabled={locked || !goal || goal === x.version}
+            onClick={() => update?.(goal)}
+          >
+            {compareVersions(goal, x.version) < 0
+              ? "Revenir à"
+              : "Mettre à jour"}{" "}
+            et publier
+          </button>
+        </div>
+      )}
+      {updates && locked && choices.length > 1 && (
+        <small>
+          Enregistrez vos modifications avant de mettre à jour un plugin.
+        </small>
+      )}
       <label>
         Base de données
         <select

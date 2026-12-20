@@ -209,6 +209,7 @@ export function packRefusal(id: string, hold: PackHold): HttpError {
     ? new HttpError(409, `${id} is managed by a team pack`, "plugin_managed", {
         next: [
           "a team administrator updates, changes or removes it from the pack",
+          "to update it for everyone, an administrator runs ob-pack update (pack skill) or moves it from the pack's contents on the dashboard",
         ],
       })
     : new HttpError(

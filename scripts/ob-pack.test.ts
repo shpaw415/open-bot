@@ -83,3 +83,70 @@ test("#388 ob-pack preview/apply rejects missing version before calling curl (st
     rmSync(fx.dir, { recursive: true, force: true })
   }
 })
+
+test("ob-pack releases reads a pack's release listing with the pack ID encoded in the query", () => {
+  const fx = setupFakeCurl()
+  try {
+    // The fake curl answers the preview body; the listing's shape is the
+    // server's. What reaches curl is the contract: a GET on the pack's
+    // releases, the ID as one encoded query value, no JSON content type.
+    writeFileSync(
+      join(fx.bin, "curl"),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$@" > "${fx.log}"
+printf '%s\\n' '{"id":"pack 1","plugins":[{"id":"weather","current":"1.0.0","latest":"2.0.0","releases":[{"version":"2.0.0","createdAt":2,"eligible":true},{"version":"1.0.0","createdAt":1,"eligible":true}]},{"id":"frozen","current":"3.0.0","frozen":true},{"id":"rain","current":"1.0.0","error":"marketplace unreachable"}]}'
+`,
+    )
+    // As `info` and `export`: a missing pack ID is refused before any call.
+    const missing = runPack(["releases"], fx.bin)
+    expect(missing.code).not.toBe(0)
+    expect(missing.stderr).toContain("pack ID")
+    expect(Bun.file(fx.log).size).toBe(0)
+
+    const ok = runPack(["releases", "pack 1"], fx.bin)
+    expect(ok.code, ok.stderr).toBe(0)
+    expect(readFileSync(fx.log, "utf8").trim().split("\n")).toEqual([
+      "--max-time",
+      "90",
+      "--fail-with-body",
+      "-sS",
+      "-H",
+      "Authorization: Bearer tok",
+      "http://127.0.0.1:9/api/team-packs?releases=pack%201",
+    ])
+    expect(JSON.parse(ok.stdout)).toEqual({
+      id: "pack 1",
+      plugins: [
+        {
+          id: "weather",
+          current: "1.0.0",
+          latest: "2.0.0",
+          error: null,
+          frozen: null,
+          releases: [
+            { version: "2.0.0", eligible: true },
+            { version: "1.0.0", eligible: true },
+          ],
+        },
+        {
+          id: "frozen",
+          current: "3.0.0",
+          latest: null,
+          error: null,
+          frozen: true,
+          releases: [],
+        },
+        {
+          id: "rain",
+          current: "1.0.0",
+          latest: null,
+          error: "marketplace unreachable",
+          frozen: null,
+          releases: [],
+        },
+      ],
+    })
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})

@@ -16,6 +16,7 @@ import {
   modes,
   type Pack,
   Picker,
+  packsPath as path,
   type Run,
   revisions,
   syncLabel,
@@ -24,7 +25,6 @@ import {
 import { useTeamMode } from "./team"
 import "./team-packs.css"
 
-const path = "/api/team-packs"
 export function TeamPacks() {
   const team = useTeamMode()
   return team.mode === "team" && !team.unavailable ? <Library /> : null
@@ -182,14 +182,20 @@ function Library() {
       }
       if (editor && !next.packs.some((x) => x.id === editor.id && x.draft))
         navigate()
+      // An update publishes in the same call from the editor: what it moved
+      // reaches every recipient at their sync.
+      const published =
+        op === "update" && (fields as { publish?: unknown }).publish === true
       tell(
         op === "sync"
           ? "Synchronisation demandée"
-          : op === "publish" || op === "rollback"
-            ? "Version publiée"
-            : op
-              ? "Modifications enregistrées"
-              : "Liste actualisée",
+          : published
+            ? "Mise à jour publiée"
+            : op === "publish" || op === "rollback"
+              ? "Version publiée"
+              : op
+                ? "Modifications enregistrées"
+                : "Liste actualisée",
       )
       return next
     } catch (e) {
@@ -944,7 +950,8 @@ function Admin({
       users.find((u) => u.id === x.actor)?.name ?? x.actor,
       x.origin,
       x.op,
-      data.packs.find((p) => p.id === x.id)?.name ?? x.id,
+      // What an update moved rides beside the pack it moved it in.
+      `${data.packs.find((p) => p.id === x.id)?.name ?? x.id}${x.detail ? ` — ${x.detail}` : ""}`,
       x.id,
     ])
     .filter((row) => (!op || op === row[3]) && matches(row.join(" "), q))

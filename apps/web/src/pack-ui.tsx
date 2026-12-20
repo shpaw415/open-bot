@@ -21,6 +21,9 @@ export type Draft = {
   plugins: {
     id: string
     version: string
+    // A frozen local release; it is refreshed from the administrator's
+    // desktop, never from the marketplace.
+    snapshot?: string
     scope?: string
     groupId?: string
     settings?: Record<string, { mode: string; value: string }>
@@ -89,9 +92,51 @@ export type Data = {
   creators: string[]
   sources?: { personas: Entry[]; plugins: string[] }
   sync?: Sync | null
-  audit: { actor: string; op: string; at: number; id: string; origin: string }[]
+  audit: {
+    actor: string
+    op: string
+    at: number
+    id: string
+    origin: string
+    // What an update moved: the plugin and its releases.
+    detail?: string
+  }[]
 }
 export type Run = (op: string, fields?: object) => Promise<Data | undefined>
+export const packsPath = "/api/team-packs"
+// What `GET packsPath?releases=ID` names for each plugin of a pack's draft:
+// a marketplace pin with the releases a pack may move it to — newest first,
+// `eligible` once approved and past its security review, `latest` the first
+// of those or null — or the frozen local snapshot it is, or why the listing
+// could not be read.
+export type PluginReleases = {
+  id: string
+  current: string
+  latest?: string | null
+  releases?: { version: string; createdAt: number; eligible: boolean }[]
+  frozen?: boolean
+  error?: string
+}
+export type ReleaseListing = { id: string; plugins: PluginReleases[] }
+// The releases a pin may be moved to from a listing: the eligible ones, and
+// the one pinned now so the choice always shows where the pack stands.
+export function movableTo(release: PluginReleases, current: string) {
+  const versions = (release.releases ?? [])
+    .filter((x) => x.eligible)
+    .map((x) => x.version)
+  if (!versions.includes(current)) versions.push(current)
+  return versions.sort((a, b) => compareVersions(b, a))
+}
+// Strict `X.Y.Z` releases, as a pack's marketplace pins are.
+export function compareVersions(a: string, b: string) {
+  const left = a.split(".").map(Number),
+    right = b.split(".").map(Number)
+  for (const i of [0, 1, 2]) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0)
+    if (diff) return diff < 0 ? -1 : 1
+  }
+  return 0
+}
 export function restricted(d: Draft, admin: boolean) {
   return (
     !admin &&

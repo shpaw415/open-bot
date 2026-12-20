@@ -4,6 +4,8 @@ import { HttpError } from "./http-error"
 import { drainKnowledge, knowledge, queueKnowledge } from "./pack-knowledge"
 import {
   importSnapshot,
+  movedPin,
+  packReleases,
   prepareSnapshotPlugin,
   resolveSnapshotPreview,
   type SnapshotPreview,
@@ -138,7 +140,52 @@ function audit(db: Db) {
     op: string
     id: string
     origin: string
+    // What an update moved, for the activity view: the plugin and its releases.
+    detail?: string
   }[]
+}
+// What the marketplace offers the plugins of a pack, for the editors who may
+// move it: each plugin of the draft with the releases a pack may pin
+// (`packReleases`), or as the frozen local snapshot it is — refreshed from the
+// administrator's desktop, not from the marketplace. A listing that cannot be
+// read is named on its plugin and leaves the others readable.
+async function releasesView(
+  db: Db,
+  c: Catalog,
+  u: User,
+  id: string,
+  agent: boolean,
+) {
+  const p = c.packs.find((p) => p.id === id)
+  // The draft is an editor's to read; this is read off it.
+  check(
+    p &&
+      (u.role === "admin" ||
+        (!agent && (p.managers.includes(u.id) || p.editors.includes(u.id)))),
+    "Unknown pack",
+    404,
+  )
+  if (!p) throw Error("unreachable")
+  const plugins: Record<string, unknown>[] = []
+  for (const { id: plugin, version, snapshot } of p.draft.plugins) {
+    if (snapshot !== undefined)
+      plugins.push({ id: plugin, current: version, frozen: true })
+    else
+      try {
+        plugins.push({
+          id: plugin,
+          current: version,
+          ...(await packReleases(db, plugin)),
+        })
+      } catch (e) {
+        plugins.push({
+          id: plugin,
+          current: version,
+          error: e instanceof HttpError ? e.message : "Marketplace unreachable",
+        })
+      }
+  }
+  return { id, plugins }
 }
 function view(db: Db, c: Catalog, u: User, agent: boolean) {
   const admin = u.role === "admin",
@@ -307,6 +354,12 @@ type Change = Partial<Pack> & {
   revision: number
   source: string | { path: string }
   userId: string
+  // `update`: the pack plugin to move, and the release to move it to — a
+  // stable version, or "latest" for the newest the marketplace approves.
+  plugin: string
+  target: string
+  // `update`: publish the moved pin at once, as `publish` would.
+  publish: boolean
 }
 export async function handlePacks(
   req: Request,
@@ -342,7 +395,14 @@ export async function handlePacks(
     const me = u.id,
       admin = u.role === "admin",
       c = catalog(db)
-    if (req.method === "GET") return Response.json(view(db, c, u, agent))
+    if (req.method === "GET") {
+      const releases = new URL(req.url).searchParams.get("releases")
+      return releases
+        ? Response.json(await releasesView(db, c, u, releases, agent), {
+            headers: { "cache-control": "no-store" },
+          })
+        : Response.json(view(db, c, u, agent))
+    }
     permit(!agent || admin)
     check(
       b && typeof b === "object" && !Array.isArray(b) && typeof b.op === "string",
@@ -388,6 +448,15 @@ export async function handlePacks(
       check(p, "Unknown pack", 404)
       snapshotPreview = await resolveSnapshotPreview(db, me, b.source, agent)
     }
+    // The release the update moves the pin to is resolved before anything is
+    // written, so a refusal names the release and the agent's confirmation
+    // carries the exact version; the marketplace is asked once.
+    let moved: Awaited<ReturnType<typeof movedPin>> | null = null
+    if (op === "update" && (!agent || b.preview || Boolean(b.approval))) {
+      permit(admin)
+      check(p, "Unknown pack", 404)
+      moved = await movedPin(db, p.draft.plugins, b.plugin, b.target)
+    }
     if (
       agent &&
       ([
@@ -395,6 +464,7 @@ export async function handlePacks(
         "import",
         "save",
         "snapshot",
+        "update",
         "publish",
         "rollback",
         "promote",
@@ -419,6 +489,11 @@ export async function handlePacks(
       const summary = [
         draft?.name ?? p?.draft.name ?? b.name ?? "team",
         ...(op === "snapshot" || op === "transfer" ? [sourceSummary] : []),
+        ...(moved
+          ? [
+              `${moved.pin.id}: ${moved.previous.version} → ${moved.pin.version}${b.publish === true ? " · publish" : ""}`,
+            ]
+          : []),
         ...(draft || op === "create" || op === "import"
           ? [
               `Personas: ${draft?.personas?.map((x) => x.name).join(", ") || "—"}`,
@@ -447,6 +522,16 @@ export async function handlePacks(
           members: b.members,
           version: c.version,
           ...(snapshotPreview ? { snapshot: snapshotPreview } : {}),
+          ...(moved
+            ? {
+                update: {
+                  plugin: moved.pin.id,
+                  from: moved.previous.version,
+                  to: moved.pin.version,
+                  publish: b.publish === true,
+                },
+              }
+            : {}),
         })
       const q = approval && db.userQuestion(approval, me)
       check(
@@ -574,6 +659,15 @@ export async function handlePacks(
             ...p.draft.plugins.filter((x) => x.id !== merged.id),
             merged,
           ]
+        } else if (op === "update") {
+          permit(admin)
+          // Resolved above for every request that reaches this far; an agent
+          // without the confirmed preview was refused at the gate.
+          if (!moved) throw new HttpError(400, "Nothing to update", "team_pack")
+          p.draft.plugins = [
+            ...p.draft.plugins.filter((x) => x.id !== moved.pin.id),
+            moved.pin,
+          ]
         } else if (op === "transfer") {
           permit(admin)
           const row = listPersonas(db, me).find((x) => x.id === b.source)
@@ -602,6 +696,7 @@ export async function handlePacks(
         if (
           op === "publish" ||
           op === "rollback" ||
+          (op === "update" && b.publish === true) ||
           (p.auto && manager && !(op === "save" && b.draftOnly === true))
         ) {
           permit(manager)
@@ -658,6 +753,11 @@ export async function handlePacks(
               origin: agent ? "agent" : "dashboard",
               op,
               id,
+              ...(moved
+                ? {
+                    detail: `${moved.pin.id} ${moved.previous.version} → ${moved.pin.version}`,
+                  }
+                : {}),
             },
             ...audit(db),
           ].slice(0, 1000),

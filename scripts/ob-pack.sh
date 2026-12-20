@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-call(){ curl --max-time 90 --fail-with-body -sS -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" -H 'Content-Type: application/json' "$@" "${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}/api/team-packs"; }
+base="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}/api/team-packs"
+request(){ curl --max-time 90 --fail-with-body -sS -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" "$@"; }
+call(){ request -H 'Content-Type: application/json' "$@" "$base"; }
 usage(){
-  printf '%s\n' 'ob-pack list | info ID | status | audit | export ID | preview [--file] FILE|- | apply [--file] FILE|- [APPROVAL]' >&2
-  printf '%s\n' 'Every edit op (create, save, snapshot, assign, publish, rollback, delete, ...) requires the current numeric catalog "version" from ob-pack list/status.' >&2
+  printf '%s\n' 'ob-pack list | info ID | status | releases ID | audit | export ID | preview [--file] FILE|- | apply [--file] FILE|- [APPROVAL]' >&2
+  printf '%s\n' 'Every edit op (create, save, snapshot, update, assign, publish, rollback, delete, ...) requires the current numeric catalog "version" from ob-pack list/status.' >&2
 }
 case ${1:-} in
  list) call | jq '{version,admin,packs:[.packs[]|del(.draft,.history)]}' ;;
@@ -11,6 +13,7 @@ case ${1:-} in
  status) call | jq '{version,sync,users,groups,projects,sources,creators}' ;;
  audit) call | jq '.audit' ;;
  export) call | jq -ec --arg id "${2:?pack ID}" '{op:"export",id:$id,version}' | call --data-binary @- ;;
+ releases) id="${2:?pack ID}"; request "${base}?releases=$(jq -rn --arg id "$id" '$id|@uri')" | jq '{id,plugins:[.plugins[]|{id,current,latest,error,frozen,releases:[(.releases//[])[]|{version,eligible}]}]}' ;;
  preview|apply)
   cmd="$1"
   shift

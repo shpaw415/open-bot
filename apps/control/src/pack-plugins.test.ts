@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { type Db, openDatabase } from "@open-bot/db"
 import { validatePluginManifest } from "@open-bot/plugin-kit"
 import * as docker from "./docker"
+import { HttpError } from "./http-error"
 import { managedPlugin } from "./pack-plugin-state"
 import {
   importSnapshot,
@@ -333,6 +334,89 @@ test("personal install keeps identity and previous disabled choice", async () =>
     enabled: false,
   })
   expect(managedPlugin(db, "member", pin.id)).toBeNull()
+})
+
+// The marketplace as an update finds it: the listing answers with every
+// release, a pinned one with its own manifest.
+const serves = (latest: string) =>
+  spyOn(plugins, "fetchDetail").mockImplementation(
+    async (_db, _id, version) => {
+      const current = version ?? latest
+      return {
+        plugin: {
+          ...manifest,
+          version: current,
+          status: "approved",
+          downloads: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        manifest: { ...manifest, version: current },
+        readme: null,
+        versions: ["2.0.0", "1.0.0"].map((v) => ({
+          version: v,
+          securityStatus: "pass",
+          createdAt: 1,
+          notes: null,
+        })),
+      }
+    },
+  )
+
+test("an install the pack adopted follows it to the release it moves to, and stays the person's", async () => {
+  // Before: the pack's move met the adopted install as a version conflict
+  // with a personal choice, and the person could not resolve it themselves —
+  // the install is held, so neither update nor uninstall answers them.
+  serves("2.0.0")
+  personalInstall()
+  await syncPackPlugins(db, "member", [pin])
+  expect(db.installedPlugin("member", pin.id)).toMatchObject({
+    id: "personal",
+    version: "1.0.0",
+    enabled: true,
+  })
+  const next = { ...pin, version: "2.0.0" }
+  await syncPackPlugins(db, "member", [next])
+  // The same install, on the pack's release, still the person's.
+  expect(db.installedPlugin("member", pin.id)).toMatchObject({
+    id: "personal",
+    version: "2.0.0",
+    enabled: true,
+  })
+  expect(managedPlugin(db, "member", pin.id)).toMatchObject({
+    personalEnabled: false,
+  })
+  // The pack leaves: the person keeps the install, on the release the pack
+  // last provided, switched off as they had it.
+  await syncPackPlugins(db, "member", [])
+  expect(db.installedPlugin("member", pin.id)).toMatchObject({
+    id: "personal",
+    version: "2.0.0",
+    enabled: false,
+  })
+  expect(managedPlugin(db, "member", pin.id)).toBeNull()
+})
+
+test("an adopted install still refuses a change of source, and a release that did not pass", async () => {
+  const market = serves("2.0.0")
+  personalInstall()
+  await syncPackPlugins(db, "member", [pin])
+  // Another release of the same source is the pack's to move; another source
+  // replaces what the person installed, and is refused as before.
+  await expect(
+    syncPackPlugins(db, "member", [{ ...pin, snapshot: "a".repeat(64) }]),
+  ).rejects.toThrow("the sources differ")
+  // The marketplace stops vouching for the release the pack moved to.
+  market.mockImplementation(async () => {
+    throw new HttpError(403, "not approved", "pack_review")
+  })
+  await expect(
+    syncPackPlugins(db, "member", [{ ...pin, version: "2.0.0" }]),
+  ).rejects.toThrow("not approved")
+  expect(db.installedPlugin("member", pin.id)).toMatchObject({
+    id: "personal",
+    version: "1.0.0",
+  })
 })
 
 test("a personal install kept as published is the release the pack pins", async () => {

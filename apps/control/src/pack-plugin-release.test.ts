@@ -174,7 +174,10 @@ test("the install of a removed pack can be removed before the sync that retires 
   expect(await held?.json()).toMatchObject({
     code: "plugin_managed",
     error: "weather-pro is managed by a team pack",
-    next: ["a team administrator updates, changes or removes it from the pack"],
+    next: [
+      "a team administrator updates, changes or removes it from the pack",
+      "to update it for everyone, an administrator runs ob-pack update (pack skill) or moves it from the pack's contents on the dashboard",
+    ],
   })
   expect(db.installedPlugin("member", pin.id)).toBeDefined()
 

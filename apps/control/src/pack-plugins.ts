@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import type { Db, InstalledPlugin } from "@open-bot/db"
 import {
+  compareApiVersion,
   configIsSecret,
   isDevVersion,
   PLUGIN_ID_PATTERN,
@@ -39,7 +40,7 @@ import {
   discardSnapshot,
   pluginRevision,
 } from "./plugin-revision"
-import { fetchDetail } from "./plugins"
+import { fetchDetail, STABLE_VERSION_RE } from "./plugins"
 import {
   applyPluginInstall,
   assertPluginCompatible,
@@ -220,6 +221,117 @@ async function marketplaceRelease(db: Db, p: PackPlugin) {
       "pack_artifact",
     )
   return { manifest, artifact, readme: detail.readme }
+}
+
+// What the marketplace offers a pack's marketplace pin, read off the listing
+// in one request: its stable releases newest first, each marked whether a pack
+// may pin it — the listing approved, the release past its security review.
+// `latest` is the first of those, or null when the listing offers none. The
+// listing cannot say whether a release carries the artifact its manifest
+// needs, so the release a pack moves to is checked in full again
+// (`marketplaceRelease`), here and at every sync.
+export type PackRelease = {
+  version: string
+  createdAt: number
+  eligible: boolean
+}
+export async function packReleases(db: Db, id: string) {
+  const detail = await fetchDetail(db, id)
+  const approved = detail.plugin.status === "approved"
+  const releases: PackRelease[] = (detail.versions ?? [])
+    .filter((v) => STABLE_VERSION_RE.test(v.version))
+    .map((v) => ({
+      version: v.version,
+      createdAt: v.createdAt,
+      eligible: approved && v.securityStatus === "pass",
+    }))
+    .sort((a, b) => compareApiVersion(b.version, a.version))
+  return {
+    releases,
+    latest: releases.find((v) => v.eligible)?.version ?? null,
+  }
+}
+
+// The release a pack moves a marketplace pin to: the one asked for, or the
+// newest the marketplace offers for "latest". Refused as every sync would
+// refuse it — not a stable release, not approved, review not passed, no
+// organization license for a premium listing, no reviewed artifact.
+export async function resolvePackRelease(
+  db: Db,
+  id: string,
+  target: unknown,
+): Promise<{ version: string; manifest: PluginManifest }> {
+  let version = target
+  if (target === "latest") {
+    const { latest } = await packReleases(db, id)
+    if (!latest)
+      throw new HttpError(
+        403,
+        `${id} has no approved release that passed review`,
+        "pack_review",
+      )
+    version = latest
+  }
+  const release = String(version)
+  checkPin({ id, version: release })
+  return {
+    version: release,
+    manifest: (await marketplaceRelease(db, { id, version: release })).manifest,
+  }
+}
+
+// The pin a pack's marketplace pin becomes at another release: the same
+// binding (database scope and group) and the settings the release still
+// declares and accepts. A frozen local pin is not moved from here — its source
+// is a checkout on the administrator's desktop, not the marketplace.
+export async function movedPin(
+  db: Db,
+  plugins: PackPlugin[],
+  id: unknown,
+  target: unknown,
+): Promise<{ previous: PackPlugin; pin: PackPlugin }> {
+  if (typeof id !== "string" || !id)
+    throw new HttpError(
+      400,
+      'Missing required field "plugin" (the pack plugin to update)',
+      "team_pack",
+    )
+  const previous = plugins.find((x) => x.id === id)
+  if (!previous)
+    throw new HttpError(
+      404,
+      `${id} is not a plugin of this pack`,
+      "pack_plugin_missing",
+    )
+  if (previous.snapshot !== undefined)
+    throw new HttpError(
+      409,
+      `${id} is pinned to a frozen local snapshot; refresh it from the administrator's desktop (snapshot)`,
+      "pack_snapshot_pin",
+    )
+  const release = await resolvePackRelease(db, id, target)
+  if (release.version === previous.version)
+    throw new HttpError(
+      409,
+      `${id} is already pinned to ${release.version}`,
+      "pack_plugin_same",
+    )
+  const pin: PackPlugin = { id, version: release.version }
+  if (previous.scope !== undefined) pin.scope = previous.scope
+  if (previous.groupId !== undefined) pin.groupId = previous.groupId
+  if (previous.settings !== undefined) pin.settings = previous.settings
+  checkPin(pin)
+  const gone = Object.keys(pin.settings ?? {}).filter(
+    (key) => !release.manifest.configs?.some((c) => c.key === key),
+  )
+  if (gone.length)
+    throw new HttpError(
+      400,
+      `${id} ${release.version} no longer declares the configuration field ${gone.join(", ")}: remove ${gone.length === 1 ? "it" : "them"} from the pack plugin before updating`,
+      "pack_plugin_settings",
+    )
+  validatePackPluginSettings(release.manifest, pin.settings)
+  return { previous, pin }
 }
 
 // Build in the author's desktop. Only the compiled HTML, declared files and
@@ -538,8 +650,10 @@ const packSource = (p: PackPlugin) =>
 const installSource = (row: InstalledPlugin) =>
   row.source === "local" ? "a local checkout" : "the marketplace"
 
-// A pack never replaces a personal install: the pack adopts the identical
-// release and refuses any other. The versions read the same in every case but
+// A pack never replaces a personal install: on its first contact with one it
+// adopts the identical release and refuses any other. An install it adopted is
+// then held like any pack install, and follows the pack to the releases the
+// administrator moves it to. The versions read the same in every case but
 // one, so the refusal names what differs and what would resolve it.
 function personalConflict(
   row: InstalledPlugin,
@@ -635,8 +749,17 @@ export async function syncPackPlugins(
       const { id, version, snapshot } = p
       const row = db.installedPlugin(userId, id)
       const state = row && managedPlugin(db, userId, id)
-      const personal = row && (!state || state.personalEnabled !== undefined)
-      if (personal && row.version !== version) throw versionConflict(row, p)
+      // `adopted`: an install that began as the person's own and that the pack
+      // took over at the release it pinned. The person keeps their on/off
+      // choice and gets the install back when the pack stops providing it;
+      // which release it runs is the pack's for as long as it holds it, so a
+      // release the pack moved to is followed, never refused as a conflict
+      // with a personal choice — the person cannot change it themselves, and a
+      // refusal here would leave the install on a release no one could move.
+      const adopted = !!row && !!state && state.personalEnabled !== undefined
+      const personal = row && (!state || adopted)
+      if (personal && row.version !== version && !adopted)
+        throw versionConflict(row, p)
       if (personal && (row.source === "local") !== !!snapshot)
         throw sourceConflict(row, p)
       const frozen =
@@ -670,7 +793,9 @@ export async function syncPackPlugins(
           ? state.snapshot === snapshot && state.artifact === pin.artifact
           : !frozen || sha256(await localPayload(row)) === snapshot)
       if (personal) {
-        if (!identical) throw contentConflict(row, p)
+        // An adopted install follows the pack's release; a personal one the
+        // pack has not taken over is adopted only as the exact release.
+        if (!identical && !adopted) throw contentConflict(row, p)
         pin.personalEnabled = state?.personalEnabled ?? row.enabled
       }
       plans.push(async () => {
