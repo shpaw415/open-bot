@@ -11,7 +11,7 @@ SPAWN=/opt/open-bot/preview-spawn.ts
 FRAME_SCRIPT="${OB_PREVIEW_FRAME_SCRIPT:-/opt/open-bot/preview-frame.js}"
 
 usage() {
-  echo "usage: ob-preview up --session SESSION DIR" >&2
+  echo "usage: ob-preview up --session SESSION DIR [--proxy http://127.0.0.1:PORT] [--spa]" >&2
   echo "       ob-preview up --session SESSION --entry FILE" >&2
   echo "       ob-preview restart --session SESSION" >&2
   echo "       ob-preview down --session SESSION" >&2
@@ -33,23 +33,64 @@ allowed_path() {
   esac
 }
 
+# The one upstream a preview may proxy to (#399): `http://127.0.0.1:PORT` or
+# `http://localhost:PORT` and nothing else — no path, no other host, no
+# https, no port without a plain number. The preview ports (4700-4719) are
+# refused: a preview proxying a preview would loop or borrow another
+# session's. preview-server.ts (`parsePreviewProxy`) holds the same rule.
+valid_proxy() {
+  case "$1" in
+    http://127.0.0.1:*) proxy_port=${1#http://127.0.0.1:} ;;
+    http://localhost:*) proxy_port=${1#http://localhost:} ;;
+    *) return 1 ;;
+  esac
+  case "$proxy_port" in
+    '' | 0* | *[!0-9]* | ??????*) return 1 ;;
+  esac
+  [ "$proxy_port" -le 65535 ] || return 1
+  if [ "$proxy_port" -ge "$PORT_MIN" ] && [ "$proxy_port" -le "$PORT_MAX" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# The port and host of a proxy URL already validated.
+proxy_host() {
+  case "$1" in
+    http://localhost:*) printf 'localhost' ;;
+    *) printf '127.0.0.1' ;;
+  esac
+}
+
 # One bounded GET on the loopback route the preview serves: what this
 # desktop gets straight from the server, never what the dashboard's relay
 # answers (that is `relay`). Prints "<status> <ms>" for any HTTP answer
 # (3xx included, never followed) and "0 <ms> <reason>" when nothing
 # answered. An observation only: it never fails the caller. The route is
 # $2 ("/" by default) and reaches the script through argv, never its text.
+# The registered page tokens go to the preview's own port only: `bare` (the
+# third word) sends none, for a dev server the preview proxies to, and the
+# fourth word names its host (`localhost` as the proxy URL spells it).
+# Startup can request a shorter timeout in milliseconds as the fifth.
 http_probe() {
-  OB_LOCAL_PAGE="${reg_page:-}" OB_LOCAL_OWNER="${reg_owner:-}" bun -e '
+  if [ "${3:-}" = bare ]; then
+    probe_page=""
+    probe_owner=""
+  else
+    probe_page=${reg_page:-}
+    probe_owner=${reg_owner:-}
+  fi
+  OB_LOCAL_PAGE="$probe_page" OB_LOCAL_OWNER="$probe_owner" bun -e '
     const port = process.argv[1]
     const route = process.argv[2] ?? "/"
+    const host = process.argv[3] || "127.0.0.1"
     const started = performance.now()
     const ms = () => Math.round(performance.now() - started)
     try {
-      const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+      const res = await fetch(`http://${host}:${port}${route}`, {
         headers:process.env.OB_LOCAL_PAGE ? {"x-open-bot-page-token":process.env.OB_LOCAL_PAGE,"x-open-bot-owner-token":process.env.OB_LOCAL_OWNER??""}:undefined,
         redirect: "manual",
-        signal: AbortSignal.timeout(2000),
+        signal: AbortSignal.timeout(Number(process.argv[4])),
       })
       await res.body?.cancel().catch(() => {})
       console.log(`${res.status} ${ms()}`)
@@ -64,7 +105,7 @@ http_probe() {
         console.log(`0 ${ms()} connection_reset`)
       else console.log(`0 ${ms()} unreachable`)
     }
-  ' "$1" "${2:-/}" 2>/dev/null || printf '0 0 unavailable\n'
+  ' "$1" "${2:-/}" "${4:-}" "${5:-2000}" 2>/dev/null || printf '0 0 unavailable\n'
 }
 
 json_int() {
@@ -87,6 +128,11 @@ read_status() {
   st_http_error=""
   st_port_probed=""
   st_path=""
+  st_proxy=""
+  st_spa=""
+  st_proxy_status=""
+  st_proxy_ms=0
+  st_proxy_error=""
 
 # The probe as one word for the plain `status` line.
 http_note() {
@@ -104,6 +150,8 @@ http_note() {
     st_pid=$reg_pid
     st_root=$reg_root
     st_entry=$reg_entry
+    st_proxy=$reg_proxy
+    st_spa=$reg_spa
     if alive "$reg_pid"; then st_up=true; fi
   else
     reg_port=""
@@ -111,6 +159,8 @@ http_note() {
     reg_pid=""
     reg_kind=""
     reg_entry=""
+    reg_proxy=""
+    reg_spa=""
   fi
   # The probe runs whenever a port is registered, even for a dead pid: a
   # port that still answers belongs to someone else now.
@@ -124,6 +174,30 @@ http_note() {
       '' | *[!0-9]*) st_http_ms=0 ;;
     esac
   fi
+  # The dev server a proxied preview fronts is probed beside the preview's
+  # own port, without the page tokens: a preview that answers 502 for a dev
+  # server nobody started reads differently from one whose server is down.
+  if [ -n "$st_proxy" ]; then
+    probe=$(http_probe "${st_proxy##*:}" / bare "$(proxy_host "$st_proxy")")
+    st_proxy_status=$(printf '%s\n' "$probe" | awk '{print $1}')
+    st_proxy_ms=$(printf '%s\n' "$probe" | awk '{print $2}')
+    st_proxy_error=$(printf '%s\n' "$probe" | awk '{print $3}')
+    case "$st_proxy_ms" in
+      '' | *[!0-9]*) st_proxy_ms=0 ;;
+    esac
+  fi
+}
+
+# The proxied dev server's probe as one word for the plain `status` line.
+proxy_note() {
+  proxy_text=""
+  [ -n "$st_proxy" ] || return 0
+  if [ "$st_proxy_status" = "0" ]; then
+    proxy_text="proxy=$st_proxy upstream=unreachable($st_proxy_error)"
+  else
+    proxy_text="proxy=$st_proxy upstream=$st_proxy_status"
+  fi
+  if [ "$st_spa" = 1 ]; then proxy_text="$proxy_text spa"; fi
 }
 
 # The local view as one JSON object, shared by `status --json` and `relay`.
@@ -137,15 +211,27 @@ status_json() {
     http=$(jq -c -n --argjson status "$st_http_status" --argjson ms "$st_http_ms" \
       '{status:$status, ms:$ms}')
   fi
+  if [ -z "$st_proxy" ]; then
+    proxy_json=null
+  elif [ "$st_proxy_status" = "0" ]; then
+    proxy_json=$(jq -c -n --arg url "$st_proxy" --argjson spa "$([ "$st_spa" = 1 ] && echo true || echo false)" \
+      --argjson ms "$st_proxy_ms" --arg error "$st_proxy_error" \
+      '{url:$url, spa:$spa, upstream:{status:null, ms:$ms, error:$error}}')
+  else
+    proxy_json=$(jq -c -n --arg url "$st_proxy" --argjson spa "$([ "$st_spa" = 1 ] && echo true || echo false)" \
+      --argjson status "$st_proxy_status" --argjson ms "$st_proxy_ms" \
+      '{url:$url, spa:$spa, upstream:{status:$status, ms:$ms}}')
+  fi
   jq -c -n --argjson up "$st_up" \
     --argjson port "$(json_int "$st_port")" \
     --argjson pid "$(json_int "$st_pid")" \
     --arg root "$st_root" --arg kind "$reg_kind" --arg entry "$st_entry" \
-    --argjson http "$http" --arg path "$st_path" \
+    --argjson http "$http" --arg path "$st_path" --argjson proxy "$proxy_json" \
     '{up:$up, port:$port, pid:$pid, root:(if $root == "" then null else $root end),
       entry:(if $kind == "entry" and $entry != "" then $entry else null end),
       http:$http}
-      + (if $path != "" then {path:$path} else {} end)'
+      + (if $path != "" then {path:$path} else {} end)
+      + (if $proxy != null then {proxy:$proxy} else {} end)'
 }
 
 # One bounded call to the control plane. Fills call_rc (curl's exit code, 0
@@ -378,6 +464,17 @@ read_reg() {
   reg_entry=$(sed -n '5p' "$file" 2>/dev/null || true)
   reg_page=$(sed -n '6p' "$file" 2>/dev/null || true)
   reg_owner=$(sed -n '7p' "$file" 2>/dev/null || true)
+  reg_proxy=$(sed -n '8p' "$file" 2>/dev/null || true)
+  reg_spa=$(sed -n '9p' "$file" 2>/dev/null || true)
+  # The proxy target is trusted the way the port is: only as the one shape
+  # `up` accepts. Anything else in the row reads as no proxy, and the
+  # probe and the restart never see it.
+  reg_bad_proxy=""
+  if [ -n "$reg_proxy" ] && ! valid_proxy "$reg_proxy"; then
+    reg_bad_proxy=1
+    reg_proxy=""
+  fi
+  [ "$reg_spa" = 1 ] || reg_spa=""
   # One to five digits — no digit string can overflow the shell's integers
   # — and inside the range; a pid is a number above 1.
   case "$reg_port" in
@@ -396,7 +493,7 @@ read_reg() {
 
 write_reg() {
   tmp="$1.tmp"
-  (umask 077; printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$5" "${6:-}" "${page_token:-}" "${owner_token:-}" >"$tmp")
+  (umask 077; printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$5" "${6:-}" "${page_token:-}" "${owner_token:-}" "${proxy:-}" "${spa:-}" >"$tmp")
   mv "$tmp" "$1"
 }
 
@@ -448,12 +545,33 @@ deregister_process() {
   rm -f "$PROC_REG/$proc_id.json" 2>/dev/null || true
 }
 
+restore_options() {
+  # Never turn a damaged proxy registration into a static file server
+  # for the whole checkout.
+  if [ -n "$reg_bad_proxy" ]; then
+    echo "ob-preview: invalid saved proxy — run ob-preview down --session $session and register it again" >&2
+    exit 1
+  fi
+  proxy=$reg_proxy
+  spa=$reg_spa
+}
+
+# A plain GET on the reload socket answers 426 here without asking the
+# upstream to render a page. Entry servers still answer on their own /.
+preview_ready() {
+  if [ -n "$proxy" ]; then
+    [ "$(http_probe "$1" /__ob/reload bare "" "$2" | awk '{print $1}')" = 426 ]
+  else
+    [ "$(http_probe "$1" / "${3:-}" "" "$2" | awk '{print $1}')" != 0 ]
+  fi
+}
+
 wait_ready() {
   port=$1
   pid=$2
   i=0
   while [ "$i" -lt 40 ]; do
-    if bun -e 'fetch(`http://127.0.0.1:${process.argv[1]}/`,{signal:AbortSignal.timeout(400)}).then(()=>process.exit(0)).catch(()=>process.exit(1))' "$port"; then
+    if preview_ready "$port" 400 bare; then
       return 0
     fi
     if ! alive "$pid"; then
@@ -511,10 +629,12 @@ entry=""
 dir=""
 path=""
 frame_port=""
+proxy=""
+spa=""
 json=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --session | --entry | --path | --port)
+    --session | --entry | --path | --port | --proxy)
       # A value is the next word: present, not empty, not another flag —
       # `--session --json` names no session.
       [ "$#" -ge 2 ] && [ -n "$2" ] &&
@@ -524,8 +644,13 @@ while [ $# -gt 0 ]; do
         --entry) entry=$2 ;;
         --path) path=$2 ;;
         --port) frame_port=$2 ;;
+        --proxy) proxy=$2 ;;
       esac
       shift 2
+      ;;
+    --spa)
+      spa=1
+      shift
       ;;
     --json)
       json=1
@@ -549,6 +674,12 @@ valid_session "$session" || usage
 [ "$json" = 0 ] || case "$cmd" in status | relay) ;; *) usage ;; esac
 # --port is only for the framed simulator.
 [ -z "$frame_port" ] || [ "$cmd" = frame ] || usage
+# --proxy and --spa belong to `up` (restart replays them from the registry).
+[ -z "$proxy$spa" ] || [ "$cmd" = up ] || usage
+if [ -n "$proxy" ] && ! valid_proxy "$proxy"; then
+  echo "ob-preview: --proxy takes http://127.0.0.1:PORT or http://localhost:PORT (no path, no other host, no https, not a preview port 4700-4719)" >&2
+  exit 2
+fi
 reg="$REGDIR/$session"
 log="$REGDIR/$session.log"
 mkdir -p "$REGDIR"
@@ -578,6 +709,7 @@ case "$cmd" in
     # The port it had is the port it keeps: the dashboard remembers a
     # registration's port a moment, and a page left open keeps asking.
     prefer=$reg_port
+    restore_options
     forget_registration "$reg"
     ;;
   status)
@@ -595,9 +727,10 @@ case "$cmd" in
       exit 0
     fi
     http_note
+    proxy_note
     # Name the served entry, not just the folder (#249): a directory can
     # hold several entries and `up` may have kept an older one alive.
-    echo "up $st_port $st_root$([ -n "$st_entry" ] && printf ' entry=%s' "$st_entry") $http_text (local)"
+    echo "up $st_port $st_root$([ -n "$st_entry" ] && printf ' entry=%s' "$st_entry") $http_text$([ -n "$proxy_text" ] && printf ' %s' "$proxy_text") (local)"
     exit 0
     ;;
   relay)
@@ -834,6 +967,10 @@ if [ -n "$entry" ]; then
   }
   root=$(dirname "$entry")
   kind=entry
+  if [ -n "$proxy$spa" ]; then
+    echo "ob-preview: --proxy and --spa serve a folder — give a DIR, not --entry (an entry is its own server)" >&2
+    exit 2
+  fi
 else
   [ -n "$dir" ] || usage
   [ -d "$dir" ] || {
@@ -855,6 +992,13 @@ fi
 
 if [ -f "$reg" ]; then
   read_reg "$reg"
+  # After sleep control replays only "up --session S DIR". Recover the
+  # saved options for this directory if the marked process is gone (the
+  # PID may already belong to someone else). Explicit flags always win.
+  if [ "$kind" = dir ] && [ "$reg_kind" = dir ] && [ "$reg_root" = "$root" ] &&
+    [ -z "$proxy$spa" ] && ! is_preview_pid "$reg_pid" "$session"; then
+    restore_options
+  fi
   # Same folder is not the same preview (#249): switching --entry inside one
   # directory must restart with the new entry, not report the old one as a
   # no-op. kind+entry both have to match the running registration — and
@@ -862,7 +1006,8 @@ if [ -f "$reg" ]; then
   # desktop restart the registered number may be anyone's process, and a
   # server of ours can hang; either way the preview is not being served.
   if is_preview_pid "$reg_pid" "$session" && [ -n "$reg_port" ] && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ] &&
-    [ "$(http_probe "$reg_port" | awk '{print $1}')" != 0 ]; then
+    [ "$reg_proxy" = "$proxy" ] && [ "$reg_spa" = "$spa" ] &&
+    preview_ready "$reg_port" 2000; then
     echo "![preview](open-bot://preview)"
     exit 0
   fi
@@ -898,6 +1043,7 @@ if [ "$kind" = "entry" ]; then
     bun "$SPAWN" "$log" "$entry" "$root")
 else
   pid=$(OB_PREVIEW_SESSION="$session" HOST=0.0.0.0 PORT="$port" PREVIEW_DIR="$root" \
+    PREVIEW_PROXY="$proxy" PREVIEW_SPA="$spa" \
     bun "$SPAWN" "$log" "" "$root")
 fi
 
@@ -910,4 +1056,18 @@ fi
 
 write_reg "$reg" "$port" "$root" "$pid" "$kind" "$entry"
 register_process "$session" "$pid" "ob-preview $kind $root" "$root" "$log" || true
+if [ -n "$proxy" ]; then
+  # The preview starts either way — it answers 502 until the dev server
+  # does — but a server nobody started is the usual reason, so it is said.
+  # Only check for a listener. Leave the HTTP probes to status and relay.
+  if ! bun -e '
+    import { connect } from "node:net"
+    const socket = connect(Number(process.argv[1]), process.argv[2])
+    socket.once("connect", () => process.exit(0))
+    socket.once("error", () => process.exit(1))
+    setTimeout(() => process.exit(1), 2000)
+  ' "${proxy##*:}" "$(proxy_host "$proxy")"; then
+    echo "ob-preview: nothing answers on $proxy yet — start the dev server as its own job (ob-process start -- bun run dev); the preview proxies to it and answers 502 until then" >&2
+  fi
+fi
 echo "![preview](open-bot://preview)"

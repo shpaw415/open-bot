@@ -44,6 +44,26 @@ ob-preview up --session SESSION --entry /home/agent/workspace/app/server.ts
 
 `bun --hot` reloads that file between edits. Keep asset URLs relative. If the preview keeps serving old code after a rebuild (generated imports can outlive the hot reload), run `ob-preview restart --session SESSION` — plain `up` on a live preview is a no-op. Static previews resolve Cloudflare-Pages-style clean routes (`/menu` serves `menu.html`), and preview servers appear in `ob-process list` like any managed process.
 
+## A dev server that is already running (frame-master, Next, Vite, any backend)
+
+The static server answers GET and HEAD only. For an app with its own dev server, run that server as a separate job and have the preview proxy to it:
+
+```sh
+ob-process start --name dev -- bun run dev          # listens on 127.0.0.1:3000
+ob-preview up --session SESSION /home/agent/workspace/app --proxy http://127.0.0.1:3000 --spa
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--proxy URL` | Forward HTTP requests, streamed bodies and WebSocket upgrades to a local dev server. Use only `http://127.0.0.1:PORT` or `http://localhost:PORT`. Paths, HTTPS, other hosts and preview ports 4700–4719 are refused (exit 2). |
+| `--spa` | Serve the app shell for extensionless misses. With a proxy the shell is `DIR/public/index.html`. A static preview uses `DIR/index.html`. |
+
+- Use a trusted dev server. Everything it serves is visible in the preview. On a GET or HEAD 404, the proxy looks only in `DIR/public/` for a fallback. For example, `DIR/public/logo.svg` answers `/logo.svg`. Leave that directory absent to keep upstream 404s. Keep source and secrets outside it. Hidden paths and links escaping the public tree are refused. A plain static preview serves DIR itself, so point it at a dedicated public folder.
+- DIR is required and watched for reloads. The local reload script runs on static HTML, including the fallback shell. Proxied HTML relies on the dev server's own hot reload. The desktop proxy negotiates WebSocket subprotocols, but the chat relay drops the offers. HMR that requires a protocol such as `vite-hmr` can fail in the embed. Reload the preview manually after edits in that case.
+- Run the backend as a separate job. `ob-preview down` stops the preview only. Use `ob-process stop` for the backend. The preview can start before the backend listens and returns its own `502` (`proxy_upstream_unreachable`) until then. After desktop sleep, start the dev job again if needed.
+- `ob-preview status` prints `proxy=<url> upstream=<status>` beside the preview's own `http=`. Both `restart` and a wake of the same DIR restore `--proxy` and `--spa`. To clear a dead registration, run `ob-preview down --session SESSION` before starting another preview. An explicit new target replaces the old one. Use `--proxy` with DIR only, never with `--entry`.
+- Bind the dev server so `127.0.0.1` (or `localhost`) reaches it, and keep its asset URLs relative or root-absolute to the preview, never `http://localhost:3000/...`.
+
 ## How the chat embed proxies your server
 
 The embed is a control-plane iframe that forwards every request to your port
