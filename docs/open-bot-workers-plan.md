@@ -1,4 +1,4 @@
-# Open Bot Workers implementation plan
+# Open Bot Workers and website hosting implementation plan
 
 **Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Runtime execution and rollout remain pending.
 
@@ -6,7 +6,9 @@
 
 An installed app can serve requests, call another plugin and persist data for weeks while its owner's Linux desktop sleeps. Open Bot owns identity, permissions and internal API routing. Run the standalone [Supabase Edge Runtime](https://github.com/supabase/edge-runtime) on the Open Bot host. A plugin can implement a service entirely in a Deno user worker using TypeScript or JavaScript. Open Bot keeps its existing authentication, SQLite databases, vault and gateway. The runner requires neither a hosted Supabase project nor a separate Postgres, Auth or Storage deployment.
 
-Start with **two trusted plugins in one Supabase process**. Order intake calls the ledger through Open Bot. Then add a **live room** whose clients stay connected while the entire Supabase container is stopped. The pilot is off by default, restricted to trusted local code on a personal instance. The choices below are proposed defaults. Existing Bun pages, public hooks, Classic, optional Desktop Mode, previews, lifecycle hooks and cron jobs keep their current behavior. In particular, `dashboard.pages.alwaysOn` still means while the desktop is running. No automatic porting or fallback to Linux. The no-wake promise covers Worker activity. An unrelated login or online [hook](../apps/control/src/plugin-hooks.ts) may still start a desktop independently.
+A [standalone website](#website-project-contract) can publish prebuilt files directly to its own HTTPS origin. Visitors can load a static site with both Supabase and the desktop stopped. Only declared dynamic routes need the Worker runtime. The website contract and hosting features are proposed for PRs 10–13.
+
+Start with **two trusted plugins in one Supabase process**. Order intake calls the ledger through Open Bot. Then add a **live room** whose clients stay connected while the entire Supabase container is stopped. The pilot is off by default, restricted to trusted local code on a personal instance. The choices below are proposed defaults. Existing Bun pages, public hooks, Classic, optional Desktop Mode, previews, lifecycle hooks and cron jobs keep their current behavior. In particular, `dashboard.pages.alwaysOn` still means while the desktop is running. No automatic porting or fallback to Linux. The no-wake promise covers Worker activity and website traffic. An unrelated login or online [hook](../apps/control/src/plugin-hooks.ts) may still start a desktop independently.
 
 **Stage 1 is available for review.** Run the [two static examples](../examples/workers/README.md) to inspect the proposed 1.2.0 contracts. The host stays on plugin API 1.1.0 and refuses deployment. Next, build the adapter in PR 2 and the lifecycle in PR 3. See the [delivery plan](#delivery-plan) and [release checklist](#pilot-release-checklist).
 
@@ -20,6 +22,7 @@ Start with **two trusted plugins in one Supabase process**. Order intake calls t
 | Open Bot broker | Resolve every cross-installation call, validate its exact grant and perform authorized effects. Two plugins sharing a process still call through control. |
 | Durable Objects manager | Serialize work per entity, persist state, receipts and alarms in SQLite, and dispatch short handlers on demand. |
 | WebSocket gateway | Keep authenticated connections, subscriptions, heartbeats and bounded outbound queues in the existing Bun control plane. |
+| Website gateway | Resolve a verified hostname and site revision, enforce visitor access, serve static files and forward declared dynamic routes to the broker or WebSocket gateway. |
 
 **Share the main service, give each invocation a fresh isolate.** Use `--policy oneshot --max-parallelism 1` and enforce an additional process-wide limit in control. Only an operator can group mutually trusted installations under one account. A shared native process can fail as a unit. The [placement rules](#shared-runtime-placement) keep sensitive workloads separate.
 
@@ -32,7 +35,7 @@ Start with **two trusted plugins in one Supabase process**. Order intake calls t
 3. The owner opens **Endpoints → Order intake** and sees the delivery result and time. Reload, close the dashboard, restart control and send the same event again. There is still one order. Neither plugin needs a desktop process or an open tab.
 4. Disable the ledger. The next authorized request reports service unavailable, no order appears and Linux stays asleep. Re-enable and explicitly reconnect the changed installation before allowing another delivery.
 
-PRs 1–6 deliver the order workflow. PRs 7–9 deliver the room workflow and its recovery tests. Both are opt-in. A general hosted UI, arbitrary outbound HTTP, AI, mail and desktop operations follow separately. An app with no plugin packaging should later produce the same deployment record, without needing a second permission system.
+PRs 1–6 deliver the order workflow. PRs 7–9 deliver the room workflow and its recovery tests. PRs 10–13 add standalone websites, starting with static uploads. Each rollout is opt-in. Embedded plugin UI, arbitrary outbound HTTP, AI, mail and desktop operations follow separately.
 
 ## How to measure the gain
 
@@ -74,6 +77,8 @@ In three local room trials a Bun gateway delivered ordered increments to two cli
 
 | Capability | Implementation and access | Desktop behavior |
 |---|---|---|
+| Standalone HTML, CSS, JavaScript and media | Website gateway serves an immutable build directly. No Worker starts. | Asleep throughout |
+| Website API and live rooms | Explicit routes use the site’s scoped Worker and gateway bindings. | Asleep even on misses, denials and outages |
 | Private plugin API | Named, versioned methods on a provider Worker. Control resolves and authorizes the exact binding. | Asleep throughout, including provider startup |
 | Business data | Existing plugin SQLite, later Team Pack databases with current audience checks. Access is granted to the owning service. | Asleep |
 | Durable Objects | Control owns each room, cart or reservation. SQLite holds state. A fresh handler processes an authorized command or alarm. | Asleep |
@@ -144,6 +149,8 @@ The [consumer manifest](../examples/workers/intake/open-bot.plugin.json) binds a
 ## Delivery plan
 
 Each numbered change is a reviewable PR or a small stack. After PR 1, runtime work and lifecycle design can proceed independently. PR 4 needs both. PR 5 is the first end-to-end user demo. Require PR 6 before enabling HTTP orders, and PR 9 before enabling stateful rooms. Keep future manifest fields unavailable until the corresponding host support ships.
+
+The hosting work can branch from PR 3 once its artifact storage and activation logic support independent owners. PRs 10–11 can ship static sites without PRs 4–9. PR 12 also needs PR 6 for HTTP and PR 9 for live rooms. PR 13 defines checks to include with each hosting change and a later optional Git integration.
 
 ### 1 · Contracts and compatibility
 
@@ -240,6 +247,85 @@ Run the room with a real gateway, broker, SQLite and pinned runtime. Keep the de
 | Access and overload | Deny a foreign origin, account, room, stale session and revoked subscriber during queued delivery. Exercise malformed frames, slow readers, oversized broadcasts, saturated rooms, disk exhaustion and cancellation. Flood one room while another in the same installation makes progress. Revoke and regrant membership. Old cursors, pre-grant events and private snapshot fields remain inaccessible. |
 | Cost and latency | Record idle PSS including control and DB, incremental memory per connection, queue delay, cold first message, warm p50/p95, sustainable messages per second and fan-out at increasing room sizes. Establish and publish supported limits before rollout. |
 
+### 10 · Standalone website hosting
+
+**First release goal.** Publish a prebuilt website to a dedicated HTTPS origin. Shut down the authoring desktop, remove the checkout, stop Supabase and restart control. A visitor can still load the site without an Open Bot account. A site needs an owner in Open Bot, but no plugin installation, marketplace listing, dashboard frame or desktop page server.
+
+Add **Hosting → Sites** to the dashboard. The owner creates a site, uploads a build, reviews it at a private preview URL, chooses its audience and explicitly promotes that revision. Show the live URL, active revision, domain and certificate status, recent failures, storage, traffic and rollback controls. Use the same management API for a proposed `ob-site` CLI. Scope deploy tokens to one site and distinguish preview upload from production promotion. A desktop agent may prepare a build. Granting access, connecting a domain and making a site public require authorized owner actions.
+
+#### Website project contract
+
+Introduce a versioned `open-bot.app.json` at the project root. Keep it separate from the plugin manifest. A static project needs only this file and the built files under its assets directory.
+
+```json
+{
+  "version": 1,
+  "name": "field-notes",
+  "assets": "./public"
+}
+```
+
+Here `version` selects the manifest format. Control assigns a stable site ID independent of its display name, hostname and build digest. Normalize sites and plugin-hosted apps into the same immutable deployment, placement, quota and grant machinery, with distinct owner keys for each kind. Use the site ID and its own revocable revision for dispatch checks. Static deployments have no runner placement. Never synthesize an installed plugin row. Keep domain ownership, audience, secrets and production grants outside source control.
+
+- **Build and upload.** Accept an authenticated, bounded archive of prebuilt output from a browser or CLI. A static build may come from any framework. Run no package scripts or repository code in control. Extend the staging and backup mechanisms from PR 3. Validate a closed schema and a canonical file inventory. Reject traversal, links, devices, collisions, oversized expansion and missing entry files. Treat the assets directory as publishable content. Exclude the project manifest, server code, credentials, dotfiles and source maps from public output. Show the exact file list before promotion. Enforce per-site and instance limits on file count, expanded size, retained revisions and preview lifetime.
+- **Serve.** Use a dedicated site listener and hostname registry separate from dashboard routing. Serve GET and HEAD from immutable files with appropriate content types, ETags and conditional responses. Revalidate HTML. Cache fingerprinted assets by site and digest. Never share private responses through public caches. Support directory indexes and an opt-in `spaFallback` for HTML navigations to client routes. Missing scripts, images, reserved API paths, denied routes and upgrades never fall back to HTML.
+- **Activate.** Keep builds immutable and switch the active revision atomically after validation, authorization and readiness checks. Pin each request to one revision. A failed upload or promotion leaves the previous site live. Keep a bounded history and retain assets for in-flight requests. Rollback switches code and assets together after rechecking grants and storage compatibility. It cannot undo data writes or restore revoked credentials.
+- **Preview.** Assign an isolated, expiring origin per preview with an explicit viewer allowlist and separate test bindings. Default to no production data or effects. An unguessable URL alone grants nothing. Never reuse a preview origin for another deployment. Reject service worker script requests on preview and pilot origins to keep stale scripts from controlling later releases.
+
+### 11 · Domains, HTTPS and visitor access
+
+Extend [Compose](../deploy/compose.yml) and setup with a separate hosting listener and operator-managed site domain. Reserve a registrable domain separate from the dashboard, sign-in and plugin frame origins for platform-hosted sites. Keep `OPEN_BOT_PUBLIC_URL`, `OPEN_BOT_PAGES_ORIGIN` and the existing [dashboard redirect rules](../apps/control/src/origin-guard.ts) unchanged. Only the site listener may serve uploaded content.
+
+1. **Platform URLs.** Provision an exact site hostname under the hosting domain. The operator points DNS and a TLS-terminating proxy at the dedicated listener. Route only verified active hosts. Require the trusted edge to check TLS server name against request authority, preserve the validated host and strip untrusted forwarding headers. Unknown, ambiguous, disabled or mismatched hosts fail closed with no dashboard redirect. Test without a public DNS provider using local hostnames and a test CA.
+2. **Custom domains.** The owner requests a hostname. Normalize and reserve it uniquely, reject protected names, wildcards and conflicts, then require a fresh site-bound DNS TXT proof and correct DNS routing. Use the operator's TLS proxy or an [ACME integration](https://letsencrypt.org/docs/challenge-types/) for certificate issuance and renewal. Keep ownership proof separate from certificate issuance. Activate only after both succeed. Display pending, active, renewal failure and suspended states. Recheck domain ownership periodically and on transfer. Suspend on lost proof or expired TLS. Detach routes, terminate sessions and sockets, invalidate caches and require a new proof before reassignment.
+3. **Visitor identity.** Support public reads and restricted sites. Default new sites to private. Check access before serving assets, including cache hits, and before every dynamic dispatch or upgrade. Exchange a single-use, audience-bound login code for a site-scoped [host-only session cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie) with Secure, HttpOnly and an appropriate SameSite policy. Never expose an Open Bot session to a site. Use a dedicated sign-in flow that skips desktop login hooks. Require exact origins, CSRF protection for authenticated changes and explicit CORS rules. Apply rates, request-size limits, security headers and bandwidth budgets per site.
+4. **Public boundary.** Keep dashboard APIs, administrative endpoints, internal plugin services, desktop proxies and host secrets unreachable on site origins. The gateway owns routing, cookies, redirects and response headers. Keep uploaded scripts out of dashboard and sign-in origins. Limit management to the authenticated dashboard and scoped deployment credentials. Audit promotion, access changes and domain transitions without logging tokens or visitor payloads.
+
+### 12 · Dynamic websites and live connections
+
+Extend the site manifest only after each capability passes its own gate. The following proposed mixed site serves a built SPA, a JSON endpoint and a live room. A site with just a Worker and declared routes can also serve an API without an assets directory. The Stage 1 plugin schema stays unchanged.
+
+```json
+{
+  "version": 1,
+  "name": "field-notes",
+  "assets": "./dist",
+  "spaFallback": "/index.html",
+  "worker": {
+    "entry": "./src/worker.ts",
+    "routes": [
+      { "method": "GET", "path": "/api/notes", "handler": "listNotes", "access": "public" }
+    ]
+  },
+  "bindings": {
+    "DB": { "kind": "sqlite", "access": "read" },
+    "ROOMS": { "kind": "durableObject", "namespace": "rooms" }
+  },
+  "sockets": [
+    { "path": "/live", "binding": "ROOMS", "access": "member" }
+  ]
+}
+```
+
+- **Dispatch.** Resolve host, active revision and visitor first. Match exact socket and HTTP routes before assets, then optional SPA navigation fallback. Reserve `/api/` for declared site APIs and `/live` for upgrades. Reject ambiguous routes, unsupported methods, conflicting asset names and undeclared bindings during staging. Return an error for an unavailable Worker route. Static files remain available during a runner outage. Never route a miss to the desktop.
+- **Execution.** Require PR 6 and the shared-runtime placement checks before enabling dynamic sites. Start with approved, bounded JSON handlers. Use the site ID and revision in the placement key. Require explicit approval to share a process with other trusted sites under the same owner. Keep public site code out of plugin groups. Add server-rendered HTML on the site origin after testing response limits, streaming cancellation and cache isolation. Accept only builds compatible with the pinned runtime. Native servers and arbitrary Node.js processes are outside this deployment model.
+- **Bindings.** Bind the exact site revision, route, audience and allowed effects to the broker. Route access can narrow the site audience. It can never widen it. An anonymous visitor may invoke only explicitly public operations on a public site. Never act with the owner's ambient rights. Scope SQLite, objects, files and logs to the site. Keep production secrets in the vault and prefer brokered operations. Mail, AI and plugin services require their own grants and cost limits. Public traffic cannot wake a desktop.
+- **Live rooms.** Require PR 9 plus site-specific visitor membership and replay checks. The gateway owns connections and heartbeats. A message requiring site logic can start the approved site Worker. Bind subscriptions and replay cursors to site, host, membership and room. Reauthorize or disconnect on promotion, revocation and domain changes. No open socket alone keeps Supabase running.
+
+### 13 · Hosting operations and release checks
+
+Apply each gate below before enabling the corresponding feature. Ship archive deployment first. Add optional Git deployments later through a read-only repository connection, verified delivery IDs, pinned commits and isolated builds with resource and network limits. Pull requests produce private previews. Require separate promotion authority for production. Never inject production bindings into builds. A failed build cannot change the live revision.
+
+| Release gate | Evidence required |
+|---|---|
+| Static site, PRs 10–11 | Publish plain HTML and a built SPA from outside the desktop. With no runner image and no checkout, verify deep links, HEAD, conditional GET, missing assets, private access and cold control restart. Count zero runner starts and desktop starts, touches and page spawns. |
+| Host and identity isolation | Use two owners, sites and previews. Refuse invalid archives, spoofed hosts, duplicate domain claims, stale DNS proof and invalid certificates. Test cookie isolation, cached private assets after logout, removal and reattachment. No request reaches dashboard or desktop routes. |
+| Dynamic site, PR 12 | During a runner outage, assets work and a declared API fails explicitly. Verify scoped database reads, denied writes, absent secrets, quotas and zero desktop activity. |
+| Live site, PRs 9 and 12 | Keep room connections through runner eviction. Revoke membership mid-session, reject stale cursors and require fresh access on reconnect. |
+| Deployment recovery | Race promotions, interrupt uploads, fill the disk, revoke access mid-request and roll back across incompatible data versions. Restore paused, reverify hostnames and reauthorize bindings. Test that expired previews and retired builds cannot reclaim traffic. |
+
+Measure static time to first byte, cache hits, bandwidth, storage, active connections, Worker cold starts, queue time and denials by site. Set retention and spending limits before general access. Keep visitor data out of routine metrics. Test the gates with local infrastructure before offering operator-managed public domains.
+
 ## Pilot release checklist
 
 | Gate | Evidence required before enabling |
@@ -252,7 +338,7 @@ Run the room with a real gateway, broker, SQLite and pinned runtime. Keep the de
 | Isolation and recovery | Confirm no egress or ambient host access. Bound hangs, memory pressure, excessive output, queue saturation, worker death and failed upgrades. Exercise backup, restore, orphan cleanup and feature shutdown in flight. |
 | Author and owner | CLI and UI agree on capabilities, local authoring cost, approval and failure recovery. Test keyboard and mobile use. No credentials in agent responses, logs, backups of active authority or inspection views. |
 
-Apply these gates to PR 6 and repeat them with the additional PR 9 scenarios for rooms. Run `bun run typecheck`, the changed package test suites and the full normal CI matrix. Use these existing checks as a starting point. The new runner, broker, lifecycle, migration, UI and Docker tests must be added in their owning PRs. A skipped integration suite does not count as verification.
+Apply these gates to PR 6 and repeat them with the additional PR 9 scenarios for rooms. For hosting, repeat the applicable compatibility, no-wake, privacy, recovery and owner checks alongside the PR 13 gates. Include shared-process tests for dynamic deployments. Run `bun run typecheck`, the changed package test suites and the full normal CI matrix. Use these existing checks as a starting point. The new runner, broker, lifecycle, migration, UI and Docker tests must be added in their owning PRs. A skipped integration suite does not count as verification.
 
 ```sh
 bun test packages/plugin-kit/src/{manifest,schema,archive-manifest,docs}.test.ts
@@ -269,6 +355,7 @@ bun test apps/control/src/plugin-pages.e2e.test.ts
 2. Deploy the gated control, DB migration, web and plugin-kit together with `bun run update`. Refresh CLI and seed skills with `bun run images && bun run update` for the pilot. Confirm the runner image, sandbox capabilities and recovery checks before enabling one operator. Publish an operator guide and update project instructions with the actual commands and limitations. After PR 9, enable objects and then the gateway for the same test account. Verify automatic startup, ordered replay and revocation before expanding access.
 3. For rollback, close ingress, stop admission and alarm claims, close sockets with a reconnect signal, revoke handles and stop only owned runners. Retain versioned state, receipts, cursors and pending deliveries. To revert only sharing, retire the group and reapprove dedicated placements. Never silently regroup plugins. Verify no desktop fallback or wake. Keep the additive migration. Before running older binaries, quarantine incompatible installs so older boot replay cannot copy Worker code into desktops. Test that path before pilot rollout.
 4. Expand to other users only after the isolation gate and explicit grant UI pass. Update marketplace validation, artifact integrity checks, security/privacy review and listing disclosures before allowing publication. Release marketplace Pages and its review worker together, separately from instance updates. Even an approved listing cannot grant runtime privileges.
+5. Add a separate default-off `OPEN_BOT_HOSTING` switch in setup, Compose and control. Start with one owner and a private site. Verify static delivery with Workers disabled before opting into public access. Disabling Workers closes dynamic routes and sockets while static assets remain available. To suspend a site or disable hosting, close its ingress and connections, invalidate sessions and caches, and retain deployments and data. Recheck domains, certificates and grants before resuming.
 
 ## Follow-on releases
 
@@ -276,7 +363,7 @@ Each release depends on the broker. Capabilities remain unavailable until implem
 
 | Increment | Deliverable | Exit test |
 |---|---|---|
-| Hosted apps | Static assets and authenticated app UI on a separate, constrained origin, with explicit private API routes. Independent signed-in archive intake for deploy while asleep. Later support standalone apps using the same descriptors. | Serve after a cold restart with the checkout unavailable. Preserve frame isolation, origin checks, revocation and mobile access. |
+| Embedded plugin UI | Reuse the website artifact store for authenticated plugin assets. Preserve plugin frame origins, installation revisions, dashboard permissions and explicit private API routes. | Serve after a cold restart with the checkout unavailable. Preserve frame isolation, origin checks, revocation and mobile access. |
 | Shared data and utilities | Scoped app files, config, quotas and notifications honoring [notification policy](../apps/control/src/notify-policy.ts). Team Pack support uses [live pack bindings](../apps/control/src/pack-state.ts), [shared DB access](../apps/control/src/pack-db.ts), audience, license, pin, schema and settings checks. | Remove a pack grant while asleep. Deny the next read, write, queued delivery and stream before desktop reconciliation. Test both private and shared restore. |
 | Mail and external connectors | Owner selects a plugin implementing a versioned interface such as `mail.v1`. Bind only `send` or `search`, constrain destination, account, recipients and cost. Reuse [provider network checks](../apps/control/src/plugin-provider-network.ts) for brokered HTTPS. Keep OAuth tokens and refresh inside control. | A Worker sends through a stub provider while asleep. Reject unapproved hosts, redirects, secret disclosure and silent provider changes. Ambiguous sends require reconciliation or upstream idempotency. |
 | AI inference | Add Worker callers to the [AI gateway](../apps/control/src/ai-gateway.ts). Follow [connector grants](ai-connectors.md). Background access requires separate explicit expiry, model, execution mode, destination, revision and spend limits. No raw provider keys in `env`. | Revocation interrupts streaming. Exhaustion refuses new calls. A missing model cannot select another provider, downgrade a sandbox request or invoke a desktop CLI. |
@@ -287,7 +374,7 @@ Prefer a scoped operation in `env` over giving a plugin a reusable credential. I
 
 ## Design review record
 
-Three independent reviewers examined the initial proposal before the runtime change. Their findings informed the gates below. That review predates shared execution, Durable Objects and WebSockets. Require security, steering and code review of the implementation before each rollout.
+Three independent reviewers examined the initial proposal before the runtime change. Their findings informed the gates below. That review predates shared execution, Durable Objects, WebSockets and standalone hosting. Require security, steering and code review of the implementation before each rollout.
 
 - **Security** required separate ingress credentials, a broker for private calls, per-invocation authority and isolation outside the JavaScript runtime. PRs 2, 4, 5 and 7–9 own these gates.
 - **Guideline and steering** separated authoring from deployment, removed page-backed receipt reads, preserved desktop and public hook semantics and split runner provisioning from the control update. PRs 3, 5 and 6 own these checks.
