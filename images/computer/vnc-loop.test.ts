@@ -66,6 +66,38 @@ test("vnc-loop keeps the required x11vnc options", () => {
   }
 })
 
+test("the computer image preserves the viewer's keypad choices across remote Num Lock states", () => {
+  const argv = x11vncArgv(readFileSync(script, "utf8"))
+  const path = "/opt/open-bot/keypad.remap"
+  expect(argv[argv.indexOf("-remap") + 1]).toBe(path)
+  expect(readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")).toContain(
+    `COPY images/computer/keypad.remap ${path}`,
+  )
+
+  const rules = readFileSync(join(import.meta.dir, "keypad.remap"), "utf8")
+    .split("\n")
+    .filter((line) => line && !line.startsWith("#"))
+  for (const key of [
+    ..."0123456789",
+    "Insert",
+    "End",
+    "Down",
+    "Next",
+    "Left",
+    "Begin",
+    "Right",
+    "Home",
+    "Up",
+    "Prior",
+    "Delete",
+  ]) {
+    expect(rules).toContain(`KP_${key} ${key}`)
+  }
+  expect(rules).toContain("KP_Decimal period")
+  expect(rules).toContain("KP_Separator comma")
+  expect(rules).toHaveLength(23)
+})
+
 test("vnc-loop never passes removed x11vnc options", () => {
   const argv = x11vncArgv(readFileSync(script, "utf8"))
   const bad = argv.filter((token) => REMOVED.includes(token))
