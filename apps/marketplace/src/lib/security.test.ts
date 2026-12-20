@@ -2450,6 +2450,34 @@ describe("the tag's manifest against the reviewed one, on every release", () => 
     expect(calls).toHaveLength(0)
   })
 
+  test("temporary GitHub errors retry, but a different tag wins even if the model would exhaust its budget", async () => {
+    const { env, calls } = fakeAi({ review_verdict: [EXHAUSTED] })
+    const original = globalThis.fetch
+    try {
+      for (const status of [0, 429, 503]) {
+        globalThis.fetch = (async (input) => {
+          if (!String(input).endsWith("/open-bot.plugin.json"))
+            return new Response(null, { status: 404 })
+          if (!status) throw new Error("connection closed")
+          return new Response(null, { status })
+        }) as typeof fetch
+        const error = await reviewPublish(env, reviewed, null).catch(
+          (e: unknown) => e,
+        )
+        expect(isReviewTransientError(error)).toBe(true)
+        expect(error).toMatchObject({ reason: "tag" })
+      }
+    } finally {
+      globalThis.fetch = original
+    }
+    const result = await withNetwork({ release: [], manifest: MANIFEST }, () =>
+      reviewPublish(env, reviewed, null),
+    )
+    expect(result.status).toBe("error")
+    expect(result.artifactKey).toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
   test("a release without open-bot.plugin.json fails the review", async () => {
     const missing = await withNetwork(
       {

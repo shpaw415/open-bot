@@ -939,7 +939,7 @@ async function fetchTagRawText(
   githubToken?: string,
 ): Promise<
   | { ok: true; text: string | null; bytes: Uint8Array | null }
-  | { ok: false; error: string }
+  | { ok: false; error: string; transient?: boolean }
 > {
   const encodedPath = filePath
     .split("/")
@@ -962,6 +962,10 @@ async function fetchTagRawText(
       await response.body?.cancel().catch(() => undefined)
       return {
         ok: false,
+        transient:
+          response.status === 408 ||
+          response.status === 429 ||
+          response.status >= 500,
         error: `could not read ${filePath} from ${repo} tag ${tag} (${response.status})`,
       }
     }
@@ -1005,6 +1009,7 @@ async function fetchTagRawText(
   } catch {
     return {
       ok: false,
+      transient: true,
       error: `could not fetch ${filePath} from ${repo} tag ${tag}`,
     }
   }
@@ -1475,7 +1480,18 @@ async function rawTagRefusal(
     MAX_MANIFEST_CHARS * 4,
     githubToken,
   )
-  if (!read.ok) return read.error
+  if (!read.ok) {
+    if (read.transient) {
+      throw new ReviewTransientError({
+        pass: "security",
+        stage: "call",
+        reason: "tag",
+        finishReason: null,
+        contentChars: 0,
+      })
+    }
+    return read.error
+  }
   const where = `${repo} tag ${tag}`
   if (read.text === null) return `${MANIFEST_SOURCE} not found on ${where}`
   return tagManifestRefusal(read.text, manifest, where)
@@ -1808,6 +1824,7 @@ export type TransientReason =
   | "unparseable"
   // The npm registry could not vouch for a declared vendored file.
   | "registry"
+  | "tag"
 
 // Structured detail of one transient failure. On the final delivery attempt
 // it is what security_error holds (compact JSON from transientDetailText), so
@@ -1829,6 +1846,7 @@ const REASON_TEXT: Record<TransientReason, string> = {
   empty: "the model returned no content",
   exhausted: "the model exhausted its token budget before a verdict",
   unparseable: "the model reply carried no verdict",
+  tag: "the release tag could not be fetched from GitHub",
   registry:
     "the npm registry could not be reached to verify a declared vendored file",
 }
@@ -1859,6 +1877,7 @@ const REASONS: readonly TransientReason[] = [
   "exhausted",
   "unparseable",
   "registry",
+  "tag",
 ]
 
 // Reads back what transientDetailText wrote. Null for anything else, i.e. the

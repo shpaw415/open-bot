@@ -2579,6 +2579,43 @@ test("ob-plugin review names a registry outage, not a model failure, when that i
   }
 })
 
+test("ob-plugin review identifies a temporary tag fetch failure", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        ...REVIEW_BASE,
+        status: "running",
+        analyzedAt: null,
+        security: {
+          ...SECURITY_QUIET,
+          status: "running",
+          retry: {
+            pass: "security",
+            stage: "call",
+            reason: "tag",
+            attempt: 1,
+            final: false,
+            maxAttempts: 3,
+          },
+        },
+      }),
+    )
+    const result = await run(
+      home,
+      ["review", "price-scout", "--version", "0.1.0"],
+      bin,
+    )
+    expect(result.code).toBe(3)
+    expect(result.stderr).toContain(
+      "the release tag could not be fetched from GitHub",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin review names a registry outage on the last attempt too", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
   try {

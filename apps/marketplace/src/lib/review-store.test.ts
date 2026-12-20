@@ -27,6 +27,7 @@ import {
   CONCERN,
   EXHAUSTED,
   fakeAi,
+  COMBINED_PASS,
   MANIFEST,
   NO_VERDICT,
   offline,
@@ -103,6 +104,43 @@ async function version(env: TestEnv): Promise<VersionRow> {
 }
 
 const caught = (error: unknown) => error
+
+test("an unavailable display name leaves the attempt retryable", async () => {
+  const { env } = openEnv({ review_verdict: [COMBINED_PASS, COMBINED_PASS] })
+  await env.DB.prepare(
+    "INSERT INTO market_users (id, email, name, created_at, last_login_at) VALUES ('alice', 'alice@example.com', 'Alice', 1, 1)",
+  ).run()
+  const manifest = { ...MANIFEST, author: "open-bot agent" }
+  const { enqueuedAt } = await enqueueSecurityReview(
+    env,
+    manifest,
+    null,
+    null,
+    null,
+    "alice",
+  )
+  const message = {
+    pluginId: manifest.id,
+    version: manifest.version,
+    enqueuedAt,
+  }
+  const deliver = (attempt: number) =>
+    withNetwork({ release: [], manifest }, () =>
+      processSecurityReview(env, message, { attempt }),
+    )
+  await env.DB.prepare("UPDATE plugins SET author = 'stale'").run()
+  await env.DB.prepare(
+    "ALTER TABLE market_users RENAME TO unavailable_users",
+  ).run()
+  await expect(deliver(1)).rejects.toThrow("market_users")
+  expect((await version(env)).security_status).toBe("running")
+  await env.DB.prepare(
+    "ALTER TABLE unavailable_users RENAME TO market_users",
+  ).run()
+  await deliver(2)
+  expect((await version(env)).security_status).toBe("pass")
+  expect((await getPluginRow(env.DB, manifest.id))?.author).toBe("Alice")
+})
 
 test("the worker resolves the listing from the requester and keeps the submitted manifest", async () => {
   const { env, calls } = openEnv({

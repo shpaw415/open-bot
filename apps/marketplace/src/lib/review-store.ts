@@ -6,7 +6,7 @@ import {
   type PluginRow,
   type VersionRow,
 } from "./db"
-import { resolveListingAuthor } from "./publish-author"
+import { isPlaceholderAuthor, resolveListingAuthor } from "./publish-author"
 import { syncListingPrice } from "./purchases"
 import { inlineReadmeImages, stripInlineImages } from "./readme-images"
 import {
@@ -447,6 +447,19 @@ export async function applySecurityReview(
   attemptId: string | null = null,
 ): Promise<boolean> {
   const db = env.DB
+  // A terminal version is skipped on redelivery. Resolve the display
+  // name while the attempt is still retryable. The conditional update
+  // below remains the only authority to promote the listing.
+  let author = manifest.author
+  if (isPlaceholderAuthor(author)) {
+    const version = await getVersionRow(db, manifest.id, manifest.version)
+    if (!version || version.review_enqueued_at !== enqueuedAt) return false
+    const requester =
+      version.review_requester ??
+      (await getPluginRow(db, manifest.id))?.owner_user_id ??
+      null
+    author = await resolveListingAuthor(db, manifest, requester)
+  }
   const now = Date.now()
   const written = await db
     .prepare(
@@ -460,7 +473,7 @@ export async function applySecurityReview(
          issue_url = ?9
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?10
          AND security_status IN ('queued','running') AND review_attempt IS ?11
-       RETURNING review_requester`,
+       RETURNING 1 AS settled`,
     )
     .bind(
       manifest.id,
@@ -480,7 +493,7 @@ export async function applySecurityReview(
       enqueuedAt,
       attemptId,
     )
-    .first<{ review_requester: string | null }>()
+    .first<{ settled: number }>()
   if (!written) return false
 
   const plugin = await getPluginRow(db, manifest.id)
@@ -502,11 +515,7 @@ export async function applySecurityReview(
       readme,
       now,
       plugin,
-      await resolveListingAuthor(
-        db,
-        manifest,
-        written.review_requester ?? plugin.owner_user_id ?? null,
-      ),
+      author,
     )
     await syncListingPrice(db, manifest.id).catch(() => undefined)
   }
