@@ -1110,6 +1110,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   desktopRef.current = desk
   const [grant, setGrant] = useState<DesktopGrant>()
   const { peer, blocked, shown } = useDesktopFrame(frameRef, host, grant, !!launch?.actionId || !!launch?.threadId)
+  const capturePeer = useRef(peer)
+  capturePeer.current = peer
   const voice = usePluginVoicePermission(identity, tab.pluginId, tab.installId)
   const uiPerm = usePluginUiControlPermission(identity, tab.pluginId, tab.installId)
   const { active } = usePaneNav()
@@ -1228,9 +1230,13 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
 
   const captureEpoch = useRef(0)
   // Include requests awaiting browser permission, not only established streams.
-  const captureIds = useRef(new Set<string>())
+  const captureIds = useRef(new Map<string, MediaAsk>())
   const captureAllowed = (epoch: number) => epoch === captureEpoch.current &&
-    (!desktopRef.current || !!(desktopRef.current.active && desktopRef.current.shown && !document.hidden))
+    (!desktopRef.current || !!(desktopRef.current.interactive && capturePeer.current?.active()))
+  // Device consent is an inline bar. A portaled host dialog always owns the
+  // interaction, even before the shell's MutationObserver has rerendered.
+  const mayApproveDevice = () => captureAllowed(captureEpoch.current) &&
+    (!desktopRef.current || !document.querySelector('[role="dialog"][aria-modal="true"],dialog[open]'))
   const startBridge = async (req: MediaAsk) => {
     const epoch = captureEpoch.current
     if (!captureAllowed(epoch)) return
@@ -1270,6 +1276,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       // muted state over the bridge; the frame shim shadows track.muted with
       // it. Cleaned up with the bridge.
       const postTrackState = () => {
+        if (!captureAllowed(epoch) || bridges.current.get(req.id)?.pc !== pc) return
         postToFrame({
           source: "open-bot-shell",
           type: "media-track-state",
@@ -1307,7 +1314,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       for (const track of stream.getTracks()) pc.addTrack(track, stream)
       await pc.setLocalDescription(await pc.createOffer())
       await iceComplete(pc)
-      if (!captureAllowed(epoch)) return
+      if (!captureAllowed(epoch) || bridges.current.get(req.id)?.pc !== pc) return
       const offer = pc.localDescription
       if (!offer) throw new Error("no local description")
       postToFrame({
@@ -1330,6 +1337,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   }
   const startGeo = (req: MediaAsk) => {
     const epoch = captureEpoch.current
+    if (!captureAllowed(epoch)) return
     const opts = req.geoOpts ?? {}
     const deliver = (pos: GeolocationPosition) => {
       if (!captureAllowed(epoch)) return
@@ -1381,11 +1389,13 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           : `m:${req.audio}:${req.video}`
   const startMidi = async (req: MediaAsk) => {
     const epoch = captureEpoch.current
+    if (!captureAllowed(epoch)) return
     try {
       const access = await navigator.requestMIDIAccess({ sysex: req.sysex })
       if (!captureAllowed(epoch)) return
       midiBridges.current.set(req.id, access)
       access.onstatechange = () => {
+        if (!captureAllowed(epoch) || midiBridges.current.get(req.id) !== access) return
         postToFrame({
           source: "open-bot-shell",
           type: "midi-state",
@@ -1424,8 +1434,9 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const decide = (req: MediaAsk) => {
     if (desktopRef.current) {
       if (captureIds.current.has(req.id)) return
+      if (!mayApproveDevice()) return denyPost(req, "unavailable")
       if (captureIds.current.size >= 8 || req.id.length > 128) return denyPost(req, "busy")
-      captureIds.current.add(req.id)
+      captureIds.current.set(req.id, req)
     }
     const prior = decisions.current.get(askKey(req))
     if (prior === true) {
@@ -1461,20 +1472,21 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     else void startBridge(req)
   }
   useLayoutEffect(() => {
-    if (!desk || (shown && desk.active)) return
+    if (!desk || (shown && desk.active && desk.interactive)) return
     captureEpoch.current++
-    captureIds.current.clear()
+    // Settle outstanding browser prompts immediately. Their callbacks may
+    // arrive after the window becomes interactive again.
+    for (const req of captureIds.current.values()) denyPost(req, "cancelled")
     decisions.current.clear()
     for (const id of [...bridges.current.keys()]) releaseBridge(id)
     for (const id of [...midiBridges.current.keys()]) releaseMidi(id)
     for (const id of geoWatches.current.values()) navigator.geolocation.clearWatch(id)
     geoWatches.current.clear()
-    if (askRef.current) denyPost(askRef.current, "cancelled")
     askRef.current = null
     askQueue.current = []
     setMediaAsk(null)
     setMediaDenied(null)
-  }, [shown, desk?.active])
+  }, [shown, desk?.active, desk?.interactive])
   // biome-ignore lint/correctness/useExhaustiveDependencies: nonce is the retry trigger for a failed frame mint
   useEffect(() => {
     let alive = true
@@ -2202,7 +2214,9 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           ?.inputs.get(String(data.portId))
         if (!input) return
         if (data.type === "midi-listen") {
+          const epoch = captureEpoch.current
           input.onmidimessage = (event: MIDIMessageEvent) => {
+            if (!captureAllowed(epoch)) return
             postToFrame({
               source: "open-bot-shell",
               type: "midi-message",
@@ -2239,7 +2253,9 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         if (bridge && typeof data.sdp === "string") {
           bridge.pc
             .setRemoteDescription({ type: "answer", sdp: data.sdp })
-            .catch(() => releaseBridge(id))
+            .catch(() => {
+              if (bridges.current.get(id) === bridge) releaseBridge(id)
+            })
         }
       } else if (data.type === "media-release") {
         releaseBridge(id)
@@ -2327,7 +2343,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             variant="contained"
             aria-label="Allow device"
             onClick={(e) => {
-              if (!e.isTrusted) return
+              if (!e.isTrusted || !mayApproveDevice() || askRef.current !== mediaAsk) return
               resolveAsk(true)
             }}
           >

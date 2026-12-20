@@ -2,6 +2,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, expect, test } from "bun:test"
 import { act } from "react"
 import { AppTab, type PluginTab } from "../plugin-tabs"
+import { trustedClick } from "../test-trusted"
 import {
   desktopFramesFrozen,
   mountDesktopLeases,
@@ -196,6 +197,112 @@ test("one attested document owns the window and a hidden frame cannot open a dia
       ok: true,
       value: true,
     })
+    // Dragging leaves the same window focused and visible. Device authority
+    // must still end, even if the browser completes a prompt after the drag.
+    const media = Object.getOwnPropertyDescriptor(navigator, "mediaDevices")
+    const pending = Promise.withResolvers<unknown>()
+    let opened = 0
+    let stopped = 0
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia() {
+          opened++
+          return pending.promise
+        },
+      },
+    })
+    const dialog = document.createElement("div")
+    dialog.setAttribute("role", "dialog")
+    dialog.setAttribute("aria-modal", "true")
+    const allow = () =>
+      act(() =>
+        trustedClick(container.querySelector('[aria-label="Allow device"]')!),
+      )
+    try {
+      await send({ id: "mic", type: "media-request", audio: true })
+      document.body.append(dialog)
+      allow()
+      expect(opened).toBe(0)
+      dialog.remove()
+      allow()
+      expect(opened).toBe(1)
+      host.desktop = { ...host.desktop!, interactive: false }
+      await render()
+      expect(messages.find((m) => m.id === "mic")).toMatchObject({
+        type: "media-denied",
+        error: "cancelled",
+      })
+      host.desktop = { ...host.desktop!, interactive: true }
+      await render()
+      await act(async () => {
+        pending.resolve({ getTracks: () => [{ stop: () => stopped++ }] })
+      })
+      expect(stopped).toBe(1)
+      expect(messages.some((m) => m.type === "media-offer")).toBe(false)
+      await send({ id: "mic2", type: "media-request", audio: true })
+      expect(container.textContent).toContain("wants access")
+      host.desktop = { ...host.desktop!, interactive: false }
+      await render()
+      expect(container.textContent).not.toContain("wants access")
+      expect(messages.find((m) => m.id === "mic2")).toMatchObject({
+        type: "media-denied",
+        error: "cancelled",
+      })
+    } finally {
+      dialog.remove()
+      if (media) Object.defineProperty(navigator, "mediaDevices", media)
+      else Reflect.deleteProperty(navigator, "mediaDevices")
+    }
+    const geo = Object.getOwnPropertyDescriptor(navigator, "geolocation")
+    const midi = Object.getOwnPropertyDescriptor(navigator, "requestMIDIAccess")
+    let fix: PositionCallback | undefined
+    const cleared: number[] = []
+    const access = Promise.withResolvers<unknown>()
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: {
+        watchPosition(cb: PositionCallback) {
+          fix = cb
+          return 19
+        },
+        clearWatch(id: number) {
+          cleared.push(id)
+        },
+      },
+    })
+    Object.defineProperty(navigator, "requestMIDIAccess", {
+      configurable: true,
+      value: () => access.promise,
+    })
+    try {
+      host.desktop = { ...host.desktop!, interactive: true }
+      await render()
+      await send({ id: "geo", type: "geo-request", kind: "watch" })
+      allow()
+      await send({ id: "midi", type: "midi-request" })
+      allow()
+      host.desktop = { ...host.desktop!, interactive: false }
+      await render()
+      expect(cleared).toEqual([19])
+      host.desktop = { ...host.desktop!, interactive: true }
+      await render()
+      await act(async () => {
+        fix!({ coords: { latitude: 1 } } as GeolocationPosition)
+        access.resolve({ inputs: new Map(), outputs: new Map() })
+      })
+      expect(messages.filter((m) => m.id === "geo")).toMatchObject([
+        { type: "geo-response", err: { message: "cancelled" } },
+      ])
+      expect(messages.filter((m) => m.id === "midi")).toMatchObject([
+        { type: "midi-denied", error: "cancelled" },
+      ])
+    } finally {
+      if (geo) Object.defineProperty(navigator, "geolocation", geo)
+      else Reflect.deleteProperty(navigator, "geolocation")
+      if (midi) Object.defineProperty(navigator, "requestMIDIAccess", midi)
+      else Reflect.deleteProperty(navigator, "requestMIDIAccess")
+    }
     host.desktop = {
       ...host.desktop!,
       minimized: true,
