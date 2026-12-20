@@ -16,13 +16,13 @@ import {
 import { open } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { isDeepStrictEqual } from "node:util"
 import type { Db } from "@open-bot/db"
 import {
+  type ArchiveManifestVerdict,
+  archiveManifestVerdict,
   isDevVersion,
   type PluginFile,
   type PluginManifest,
-  parsePluginManifest,
   readTarStream,
   type TarWanted,
 } from "@open-bot/plugin-kit"
@@ -1436,6 +1436,62 @@ export type ExtractPluginOptions = {
   configGuideSha256?: string | null
 }
 
+// A refusal says which of the three it is and the way out. The one difference
+// an archive may carry is the author the marketplace resolves on its stored
+// copy (`archiveManifestVerdict`); every other is a tag that is not the
+// reviewed manifest, or a manifest this control plane's validator refuses —
+// a plane older than the marketplace refuses what the marketplace accepted.
+// Until this named them, all three read "does not match the reviewed
+// marketplace manifest", and three approved plugins were reported broken.
+function manifestMismatchError(
+  verdict: Extract<ArchiveManifestVerdict, { ok: false }>,
+): HttpError {
+  const issue = verdict.issues[0]
+  const issueText = issue
+    ? `${issue.path}: ${issue.message}`
+    : "the manifest is not valid"
+  if (verdict.reason === "content_differs") {
+    const field =
+      verdict.path === "author" ? "the author" : `\`${verdict.path}\``
+    return new HttpError(
+      409,
+      `Plugin archive manifest does not match the reviewed marketplace manifest: ${field} is ${verdict.archive} on the tag and ${verdict.expected} in the reviewed manifest`,
+      "artifact_manifest_mismatch",
+      {
+        reason: verdict.reason,
+        path: verdict.path,
+        archive: verdict.archive,
+        expected: verdict.expected,
+        next: [
+          "the tag's open-bot.plugin.json is not the manifest the review approved — the publisher publishes the tag's content again (ob-plugin publish, from the tag's checkout)",
+          "a local install (ob-plugin install --path) is not bound to the marketplace copy and is not affected",
+        ],
+      },
+    )
+  }
+  const side =
+    verdict.reason === "archive_invalid"
+      ? "Plugin archive manifest"
+      : "Reviewed marketplace manifest"
+  return new HttpError(
+    409,
+    `${side} is not valid on this control plane (${issueText})`,
+    "artifact_manifest_mismatch",
+    {
+      reason: verdict.reason,
+      issues: verdict.issues,
+      next: [
+        "run bun run update on this instance: a control plane older than the marketplace refuses manifest fields the marketplace accepted",
+        ...(verdict.reason === "archive_invalid"
+          ? [
+              "if this control plane is current, the tag carries a field the reviewed manifest did not — the publisher fixes the tag's open-bot.plugin.json and publishes a new version",
+            ]
+          : []),
+      ],
+    },
+  )
+}
+
 function verifyManifestText(raw: string, expectedManifest: PluginManifest) {
   if (Buffer.byteLength(raw, "utf8") > MAX_MANIFEST_FILE_BYTES) {
     throw new HttpError(
@@ -1444,21 +1500,8 @@ function verifyManifestText(raw: string, expectedManifest: PluginManifest) {
       "artifact_manifest_mismatch",
     )
   }
-  const parsed = parsePluginManifest(raw)
-  const canonicalExpected = parsePluginManifest(
-    JSON.stringify(expectedManifest),
-  )
-  if (
-    !parsed.ok ||
-    !canonicalExpected.ok ||
-    !isDeepStrictEqual(parsed.manifest, canonicalExpected.manifest)
-  ) {
-    throw new HttpError(
-      409,
-      "Plugin archive manifest does not match the reviewed marketplace manifest",
-      "artifact_manifest_mismatch",
-    )
-  }
+  const verdict = archiveManifestVerdict(raw, expectedManifest)
+  if (!verdict.ok) throw manifestMismatchError(verdict)
 }
 
 function verifyConfigGuideBytes(
