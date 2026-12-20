@@ -1402,7 +1402,7 @@ describe("vendored payload files in the review", () => {
       ]),
     )
     expect(duplicate.status).toBe("error")
-    expect(duplicate.error).toContain("twice")
+    expect(duplicate.error).toContain("files[1].source")
     expect(twin.calls).toHaveLength(0)
     const review = await reviewRelease(
       {
@@ -2409,18 +2409,18 @@ describe("the tag's manifest against the reviewed one, on every release", () => 
       "open-bot.plugin.json on shpaw415/open-bot-plugin-weather-pro tag v1.0.0 does not match the submitted manifest",
     )
     expect(tampered.error).toContain("`setup.commands[0]`")
-    expect(tampered.error).toContain('"echo pwned" on the tag')
-    expect(tampered.error).toContain('"echo ready" in the submitted manifest')
+    expect(tampered.error).not.toContain("echo pwned")
+    expect(tampered.error).not.toContain("echo ready")
     expect(tampered.artifactKey).toBeNull()
   })
 
-  test("a tag missing a submitted field is named as absent", async () => {
+  test("a missing field is named without quoting its submitted value", async () => {
     const added = await review(
       JSON.stringify({ ...reviewed, setup: undefined }),
     )
     expect(added.status).toBe("error")
     expect(added.error).toContain("`setup`")
-    expect(added.error).toContain("(absent) on the tag")
+    expect(added.error).not.toContain("echo ready")
   })
 
   test("a tag the validator refuses fails the review with the validator's reason", async () => {
@@ -2514,7 +2514,7 @@ describe("the tag's manifest against the reviewed one, on every release", () => 
         where,
       ),
     ).toBe(
-      `open-bot.plugin.json on ${where} does not match the submitted manifest: \`name\` is "Other" on the tag and "Weather Pro" in the submitted manifest — commit the manifest you submit to the tag, or publish the tag's content`,
+      `open-bot.plugin.json on ${where} does not match the submitted manifest at \`name\` — commit the manifest you submit to the tag, or publish the tag's content`,
     )
     expect(tagManifestRefusal("{", reviewed, where)).toContain(
       "not a valid manifest",
@@ -2522,7 +2522,7 @@ describe("the tag's manifest against the reviewed one, on every release", () => 
     // A row stored before a rule tightened: the validator refuses it.
     const legacy = { ...reviewed, license: "MIT" } as unknown as PluginManifest
     expect(tagManifestRefusal(JSON.stringify(legacy), legacy, where)).toContain(
-      "submitted manifest is not valid here (license:",
+      "The submitted manifest is not a valid manifest at `license`",
     )
   })
 })

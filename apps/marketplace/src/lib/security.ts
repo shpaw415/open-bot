@@ -1446,15 +1446,18 @@ export function tagManifestRefusal(
   }
   const verdict = archiveManifestVerdict(text, manifest)
   if (verdict.ok) return null
-  const issue = verdict.issues[0]
-  const issueText = issue ? `${issue.path}: ${issue.message}` : "not valid"
+  // Review errors reach the publisher. Keep commands, credentials and
+  // parser excerpts out of the response, even when both values are strings.
+  const path = verdict.path ?? verdict.issues[0]?.path ?? "manifest"
+  const field = /^[A-Za-z0-9_$.[\]-]{1,120}$/.test(path) ? path : "[field]"
   if (verdict.reason === "content_differs") {
-    return `${MANIFEST_SOURCE} on ${where} does not match the submitted manifest: \`${verdict.path}\` is ${verdict.archive} on the tag and ${verdict.expected} in the submitted manifest — commit the manifest you submit to the tag, or publish the tag's content`
+    return `${MANIFEST_SOURCE} on ${where} does not match the submitted manifest at \`${field}\` — commit the manifest you submit to the tag, or publish the tag's content`
   }
-  if (verdict.reason === "archive_invalid") {
-    return `${MANIFEST_SOURCE} on ${where} does not match the submitted manifest: the tag's copy is not a valid manifest (${issueText})`
-  }
-  return `the submitted manifest is not valid here (${issueText}), so ${MANIFEST_SOURCE} on ${where} cannot be compared with it`
+  const side =
+    verdict.reason === "archive_invalid"
+      ? `${MANIFEST_SOURCE} on ${where}`
+      : "The submitted manifest"
+  return `${side} is not a valid manifest at \`${field}\``
 }
 
 // A GitHub release asset or a manifest-only review without a readable
