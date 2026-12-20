@@ -85,6 +85,10 @@ function install(owed: unknown[], history?: unknown) {
     if (method !== "GET") {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null
       calls.push({ path, body })
+      if (path === "/api/questions/history" && method === "POST") {
+        history = { items: [] }
+        return Response.json({ ok: true })
+      }
       // What the answer route does: an answered request leaves the inbox.
       if (path.endsWith("/answer")) {
         const id = path.split("/").at(-2)
@@ -530,7 +534,7 @@ test("the request center gathers every request, answers from there, and keeps th
   // knows — and an unknown state is shown as unknown, never thrown.
   const again = install([], history)
   const second = await mount(
-    <QuestionsProvider userId="history-test">
+    <QuestionsProvider>
       <QuestionsDialog
         open
         tab="history"
@@ -553,9 +557,10 @@ test("the request center gathers every request, answers from there, and keeps th
     await act(async () => button(dialog(), "Historique").click())
     await flush()
     expect(dialog().textContent).toContain("Aucune demande traitée")
-    expect(again.calls).toEqual([])
+    expect(again.calls).toEqual([
+      { path: "/api/questions/history", body: { action: "clear" } },
+    ])
   } finally {
-    localStorage.removeItem("ob-question-history:history-test")
     await second.close()
     again.restore()
   }

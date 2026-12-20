@@ -120,7 +120,6 @@ function settledSummary(q: SettledQuestion): string {
 type Takeover = { question: Question } | null
 
 type InboxValue = {
-  userId?: string
   pending: Question[]
   /** Pending requests claimed since the last visit: the popup's list. */
   visible: Question[]
@@ -165,11 +164,9 @@ export const useQuestions = () => useContext(Inbox)
 
 export function QuestionsProvider({
   children,
-  userId,
   lang = "fr",
 }: {
   children: ReactNode
-  userId?: string
   lang?: "en" | "fr"
 }) {
   const [pending, setPending] = useState<Question[]>([])
@@ -272,7 +269,6 @@ export function QuestionsProvider({
   return (
     <Inbox.Provider
       value={{
-        userId,
         pending,
         visible: pending.filter((q) => shown.includes(q.id)),
         revision,
@@ -985,19 +981,29 @@ function QuestionHistory({
 }: {
   onOpenThread?: (id: string) => void
 }) {
-  const { revision, userId, lang } = useQuestions()
-  const storageKey = `ob-question-history:${userId}`
-  const [cleared, setCleared] = useState(() => {
-    try {
-      return new Set(localStorage.getItem(storageKey)?.split(","))
-    } catch {
-      return new Set<string>()
-    }
-  })
+  const { revision, lang } = useQuestions()
   const [rows, setRows] = useState<SettledQuestion[] | null>(null)
   const [failed, setFailed] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [clearFailed, setClearFailed] = useState(false)
+  async function clearHistory() {
+    setClearing(true)
+    setClearFailed(false)
+    try {
+      await api("/api/questions/history", {
+        method: "POST",
+        body: JSON.stringify({ action: "clear" }),
+      })
+      setRows([])
+    } catch {
+      setClearFailed(true)
+    } finally {
+      setClearing(false)
+    }
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision reloads the settled requests after every inbox change
   useEffect(() => {
+    if (clearing) return
     let live = true
     api<{ items: SettledQuestion[] }>("/api/questions/history")
       .then((response) => {
@@ -1011,27 +1017,24 @@ function QuestionHistory({
     return () => {
       live = false
     }
-  }, [revision])
+  }, [revision, clearing])
   if (!rows) return <p>{failed ? "Historique indisponible." : "Chargement…"}</p>
-  const visible = rows.filter((q) => !cleared.has(q.id))
-  if (!visible.length) return <p>Aucune demande traitée pour l’instant.</p>
+  if (!rows.length) return <p>Aucune demande traitée pour l’instant.</p>
   return (
     <>
       <div style={{ textAlign: "right", padding: "8px var(--inset) 0" }}>
-        <Button
-          size="small"
-          onClick={() => {
-            const ids = rows.map((q) => q.id)
-            setCleared(new Set(ids))
-            try {
-              localStorage.setItem(storageKey, ids.join(","))
-            } catch {}
-          }}
-        >
+        {clearFailed && (
+          <span role="alert">
+            {lang === "en"
+              ? "Couldn’t clear history."
+              : "Impossible de vider l’historique."}
+          </span>
+        )}
+        <Button size="small" disabled={clearing} onClick={clearHistory}>
           {lang === "en" ? "Clear history" : "Vider l’historique"}
         </Button>
       </div>
-      {visible.map((q) => {
+      {rows.map((q) => {
         const en = q.spec.helpMode === "en"
         return (
           <article
