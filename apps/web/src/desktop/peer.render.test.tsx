@@ -79,6 +79,7 @@ test("mailboxes enforce revision, window, thread, document, timeout and single c
   cleanup.push(box.clear)
   const one = peer("1")
   const two = peer("2")
+  box.desktopSelection("thread")
   box.register("thread", async () => "sent")
   function reserve(owner: DesktopPeer, text: string) {
     const url = box.stage(cmd, "thread", { kind: "message", text })
@@ -127,9 +128,32 @@ test("mailboxes enforce revision, window, thread, document, timeout and single c
   expect(take(a.id, one.props)).toBeNull()
   const changed = reserve(two.props, "stale chat")
   box.bindDocument(changed.id, two.props.windowId, "2")
+  box.desktopSelection("other")
   box.register("other", async () => "sent")
+  box.desktopSelection("thread")
   box.register("thread", async () => "sent")
   expect(take(changed.id, two.props)).toBeNull()
+  const closedChat = reserve(two.props, "closed chat")
+  expect(closedChat.ok).toBe(true)
+  box.bindDocument(closedChat.id, two.props.windowId, "2")
+  const before = box.chatEpoch
+  box.desktopSelection("thread")
+  expect(box.chatEpoch).toBe(before)
+  box.desktopSelection("")
+  box.register("thread", async () => "sent") // stale Workspace effect
+  expect(box.chat("thread")).toBeUndefined()
+  expect(box.stage(cmd, "thread", { kind: "message", text: "late" })).toBe("")
+  box.desktopSelection("thread")
+  box.register("thread", async () => "sent")
+  expect(box.chatEpoch).toBeGreaterThan(before)
+  const dirty = reserve(two.props, "recipient changed")
+  expect(dirty.ok).toBe(true) // old reservation released immediately
+  expect(take(closedChat.id, two.props)).toBeNull()
+  box.bindDocument(dirty.id, two.props.windowId, "2")
+  two.props.dirty = true
+  expect(take(dirty.id, two.props)).toBeNull()
+  two.props.dirty = false
+  expect(take(dirty.id, two.props)).toBeNull()
   const expired = reserve(two.props, "expired item")
   box.bindDocument(expired.id, two.props.windowId, "2")
   setSystemTime(Date.now() + 60_001)
@@ -422,6 +446,9 @@ test("the private port of the selected instance receives the reviewed file once,
   expect(
     host.reserveDesktop(launch.shareId, receiver.props.windowId, tab, launch),
   ).toBe(true)
+  // An unrelated change to Chat must preserve a threadless file reservation.
+  host.desktopSelection("other")
+  host.desktopSelection("")
   function Frame({ item }: { item: ReturnType<typeof endpoint> }) {
     return usePluginHandoff(tab, launch, item.frame, "/", item.props)
   }

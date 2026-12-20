@@ -79,8 +79,18 @@ export function createHandoff(desktop = false) {
     for (const item of pending.values())
       if (item.windowId === windowId) discard(item.id)
   }
+  // A blank composer and a closed Chat have no sender to register. Invalidate
+  // immediately on selection changes, including A → blank → A before input-ready.
+  function desktopSelection(thread: string) {
+    if (!desktop || thread === currentThread) return
+    currentThread = thread
+    chatEpoch++
+    chats.clear()
+    for (const item of pending.values()) if (item.thread) discard(item.id)
+  }
   return {
     desktop,
+    desktopSelection,
     clear,
     discard,
     dropDesktop,
@@ -91,6 +101,7 @@ export function createHandoff(desktop = false) {
         (cmd.target.thread || thread || !cmd.installId)
       )
         throw new Error("Invalid file destination")
+      if (desktop && thread && thread !== currentThread) return ""
       if (!desktop) clear()
       // Eight reserved windows and at most one in-flight review.
       if (pending.size >= 9) return ""
@@ -183,11 +194,11 @@ export function createHandoff(desktop = false) {
         item.thread !== thread
       )
         return null
+      // A recipient may have acquired unsaved changes since selection.
       // Once the conversation changes, never replay into it, even on return.
       if (
-        peer &&
-        thread &&
-        (!chats.has(thread) || item.chatEpoch !== chatEpoch)
+        peer?.dirty ||
+        (peer && thread && (!chats.has(thread) || item.chatEpoch !== chatEpoch))
       ) {
         discard(id)
         return null
@@ -200,10 +211,7 @@ export function createHandoff(desktop = false) {
       return chatEpoch
     },
     register(thread: string, send: AgentSend) {
-      if (desktop && thread !== currentThread) {
-        currentThread = thread
-        chatEpoch++
-      }
+      if (desktop && (!thread || thread !== currentThread)) return () => {}
       chats.set(thread, send)
       return () => {
         if (chats.get(thread) === send) chats.delete(thread)
@@ -274,6 +282,7 @@ export function usePluginHandoff(
     request &&
     request.src === src &&
     sameDocument(peer, request.handle) &&
+    (!peer || request.chatEpoch === host?.chatEpoch) &&
     (!peer || peer.active()) &&
     request.thread === thread &&
     request.action === action &&
