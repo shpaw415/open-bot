@@ -222,3 +222,17 @@ for (const outcome of ["rejected", "ambiguous"] as const)
       outcome,
     )
   })
+
+test("a legacy endpoint response cannot take down Endpoints or enable Worker actions", async () => {
+  await mount(
+    { enabled: true, path: "/hooks/demo" },
+    async (el, _, requests) => {
+      expect(el.textContent).toContain(
+        "No plugins expose a public page endpoint",
+      )
+      expect(el.textContent).toContain("Worker status unavailable")
+      expect(el.textContent).not.toContain("Rotate secret")
+      expect(requests.some((r) => r.includes('"confirmed"'))).toBe(false)
+    },
+  )
+})

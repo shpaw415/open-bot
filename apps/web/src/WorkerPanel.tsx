@@ -50,6 +50,10 @@ export function WorkerPanel({
   const t = (en: string, francais: string) => (fr ? francais : en)
   const load = useCallback(async (signal: AbortSignal) => {
     const next = await api<WorkerOverview>(url, { signal, cache: "no-store" })
+    // A stale proxy or older host can return another endpoint’s shape.
+    // Keep legacy page controls usable and withhold Worker actions.
+    if (!Array.isArray(next?.installed) || !Array.isArray(next?.staged))
+      throw Error("Invalid Worker overview")
     if (!signal.aborted) setOverview(next)
   }, [])
   useEffect(() => {
