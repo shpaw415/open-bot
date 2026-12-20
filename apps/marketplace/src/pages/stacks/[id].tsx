@@ -127,8 +127,8 @@ export default function StackDetailPage() {
           {stack.hasUnreviewed ? (
             <>
               <p className="text-ink-2">
-                This stack includes an oversized plugin whose payload was not
-                automatically security-reviewed. Review permissions and community
+                This stack includes a plugin with an incomplete
+                security review. Review permissions and community
                 trust ratings and install manually in your open-bot{" "}
                 <strong>Dashboard → Plugins → Stacks</strong> (agent CLI installs
                 are blocked for unreviewed plugins).

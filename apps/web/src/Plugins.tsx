@@ -410,8 +410,8 @@ function InstallDialog({
             <Stack spacing={1}>
               <Typography variant="body2">
                 {fr
-                  ? "Cette extension n’a pas fait l’objet d’une revue de sécurité complète car ses fichiers dépassent la limite d’analyse automatisée. Le manifeste, les commandes d’installation et les contrôles statiques ont été vérifiés, mais pas le code source complet. Installez-la à vos risques."
-                  : "This plugin has not been fully reviewed for security because its payload exceeds the automated review size limit. Its manifest, setup commands, and static checks were verified, but not the full source code. Download and install at your own risk."}
+                  ? "L’analyse de sécurité de cette version est incomplète. Vérifiez les autorisations et les commandes d’installation. Vous l’installez à vos risques."
+                  : "This plugin has not been fully reviewed for security. Check the permissions and setup commands. Install at your own risk."}
               </Typography>
               {trust ? (
                 <Typography variant="caption" color="textSecondary">

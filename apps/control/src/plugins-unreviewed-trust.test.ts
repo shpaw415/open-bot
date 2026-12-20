@@ -440,6 +440,7 @@ describe.skipIf(!run)("marketplace unreviewed installs and trust proxy", () => {
     expect(humanNeedsOptIn?.status).toBe(409)
     expect(await humanNeedsOptIn?.json()).toMatchObject({
       code: "unreviewed_plugin",
+      error: expect.stringContaining("review of this release is incomplete"),
       needsUnreviewedConfirm: true,
       securityStatus: "unreviewed",
     })

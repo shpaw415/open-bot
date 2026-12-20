@@ -1934,8 +1934,8 @@ export function MarketDetailDialog({
                 "unreviewed" ? (
                   <Alert severity="warning">
                     {fr
-                      ? "Code de l’extension non vérifié (trop volumineux pour l’analyse IA automatique). Vérifiez les autorisations et les avis communautaires dans l’onglet Versions & sécurité avant d’installer à vos risques."
-                      : "Payload code not security reviewed (exceeds automated AI review limit). Check permissions and community trust ratings under Versions & Security before installing at your own risk."}
+                      ? "Analyse de sécurité incomplète. Vérifiez les autorisations et les avis communautaires dans l’onglet Versions & sécurité avant d’installer à vos risques."
+                      : "Security review incomplete. Check permissions and community trust ratings under Versions & Security before installing at your own risk."}
                   </Alert>
                 ) : null}
                 <Typography variant="caption" color="textSecondary">
@@ -1962,8 +1962,8 @@ export function MarketDetailDialog({
                 "unreviewed" ? (
                   <Alert severity="warning">
                     {fr
-                      ? "Code de l’extension non vérifié (trop volumineux pour l’analyse IA automatique). Vérifiez les autorisations et les avis communautaires dans l’onglet Versions & sécurité avant d’installer à vos risques."
-                      : "Payload code not security reviewed (exceeds automated AI review limit). Check permissions and community trust ratings under Versions & Security before installing at your own risk."}
+                      ? "Analyse de sécurité incomplète. Vérifiez les autorisations et les avis communautaires dans l’onglet Versions & sécurité avant d’installer à vos risques."
+                      : "Security review incomplete. Check permissions and community trust ratings under Versions & Security before installing at your own risk."}
                   </Alert>
                 ) : null}
                 <Typography variant="body2" color="textSecondary">
@@ -2019,8 +2019,8 @@ export function MarketDetailDialog({
                         {detail.security.status === "unreviewed" ? (
                           <span>
                             {fr
-                              ? "Cette extension dépasse la limite d’analyse automatisée. Le manifeste, les commandes d’installation et les contrôles statiques ont été vérifiés, mais pas l’ensemble du code source. Installez-la à vos risques."
-                              : "This plugin exceeds the automated review size limit. Its manifest, setup commands, and static checks were verified, but not the full source code. Install at your own risk."}
+                              ? "L’analyse de sécurité de cette version est incomplète. Vérifiez les autorisations et les commandes d’installation. Vous l’installez à vos risques."
+                              : "This plugin has not been fully reviewed for security. Check the permissions and setup commands. Install at your own risk."}
                           </span>
                         ) : null}
                         {detail.security.summary ? (

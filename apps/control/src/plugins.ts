@@ -2607,7 +2607,7 @@ export function handlePlugins(
             return json(
               {
                 error:
-                  "This plugin's payload code has not been security reviewed because it exceeds the automated review size limit. Review permissions and community trust ratings, then explicitly confirm installation at your own risk.",
+                  "The automated security review of this release is incomplete. Review permissions and community trust ratings, then explicitly confirm installation at your own risk.",
                 code: "unreviewed_plugin",
                 needsConfirm: true,
                 needsUnreviewedConfirm: true,

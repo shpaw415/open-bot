@@ -264,8 +264,7 @@ function PurchaseCard({
 
       {unreviewed ? (
         <p className="mt-3 rounded-[10px] border border-warn-line bg-warn-soft p-3 text-[12.5px] leading-5 text-warn">
-          <strong>Not security reviewed:</strong> payload code exceeded the
-          automated review window. Review permissions and community trust
+          <strong>Security review incomplete.</strong> Review permissions and community trust
           ratings before buying or installing at your own risk.
         </p>
       ) : null}
@@ -403,8 +402,7 @@ function FreeInstallCard({
       {unreviewed ? (
         <>
           <p className="mt-3 rounded-[10px] border border-warn-line bg-warn-soft p-3 text-[12.5px] leading-5 text-warn">
-            <strong>Not security reviewed:</strong> payload code exceeded the
-            automated review window. Review permissions and community trust
+            <strong>Security review incomplete.</strong> Review permissions and community trust
             ratings before installing at your own risk.
           </p>
           <p className="my-3 text-sm leading-5 text-ink-2">
@@ -698,11 +696,9 @@ function SecurityPanel({
             ) : null}
             {status === "unreviewed" ? (
               <p className="mt-2 rounded-[10px] border border-warn-line bg-warn-soft p-3 text-[12.5px] leading-5 text-warn">
-                This plugin&apos;s payload files are too large for automated AI
-                security review. Its manifest, setup commands, cron jobs, agent
-                instructions, and static checks were reviewed, but the full
-                source code was not audited. Install at your own risk and check
-                community trust ratings below.
+                The automated security review of this release is incomplete.
+                Check its permissions, setup commands, and community trust
+                ratings. Install at your own risk.
               </p>
             ) : null}
             {findings.length > 0 ? (

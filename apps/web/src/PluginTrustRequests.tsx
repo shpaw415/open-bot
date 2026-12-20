@@ -245,8 +245,8 @@ export function PluginTrustRequests({
               {current.securityStatus === "unreviewed" ? (
                 <Alert severity="warning">
                   {fr
-                    ? "Cette version est trop volumineuse pour l’analyse IA automatique du marketplace (« non vérifiée »). Votre avis aide les autres utilisateurs d’open-bot."
-                    : "This release was too large for the marketplace's automated AI review (“unreviewed”). Your rating helps other open-bot users."}
+                    ? "L’analyse de sécurité de cette version est incomplète. Votre avis aide les autres utilisateurs d’open-bot."
+                    : "The marketplace could not complete its security review of this release. Your rating helps other open-bot users."}
                 </Alert>
               ) : null}
 

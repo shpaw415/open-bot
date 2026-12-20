@@ -4153,6 +4153,7 @@ test("ob-plugin handles unreviewed plugins across search, info, review, install,
       )
       expect(reviewRes.code).toBe(0)
       expect(reviewRes.stderr).toContain("unreviewed")
+      expect(reviewRes.stderr).toContain("automated security review incomplete")
 
       // 4. install on unreviewed plugin handles 403 human_only with trust/warnings + Dashboard guidance (exit 2)
       const instRes = await run(

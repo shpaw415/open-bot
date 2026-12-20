@@ -821,7 +821,7 @@ test("unreviewed plugins show warning badge, trust counts, mandatory checkbox ga
     await act(async () => detailsBtn?.click())
     await flush()
     expect(document.body.textContent).toContain(
-      "Payload code not security reviewed",
+      "Security review incomplete.",
     )
 
     // 3. Switch to Versions & Security tab -> vote Trustworthy, then Remove vote
@@ -863,7 +863,7 @@ test("unreviewed plugins show warning badge, trust counts, mandatory checkbox ga
     await flush()
 
     expect(document.body.textContent).toContain(
-      "has not been fully reviewed for security",
+      "has not been fully reviewed for security. Check the permissions and setup commands.",
     )
     const checkbox = document.body.querySelector(
       'input[type="checkbox"]',
