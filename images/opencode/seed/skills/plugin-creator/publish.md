@@ -15,6 +15,8 @@ Dev versions pass the same security review and consent as stable but stay out of
 
 ## Pre-publish gate (every time)
 
+See [validation and doctor](../plugin/validate.md) for failure causes and vendored reviews. Publish only your own validated work.
+
 1. `tsc --noEmit -p tsconfig.json`, `bun test`, and `ob-plugin compat-test ~/plugins-create/NAME` (for page servers) green.
 2. `ob-plugin validate ~/plugins-create/NAME` ends with `valid` (or `valid with warnings` you have read) — never publish on a `rejected for publish` line; its reason names the window, the file and the fix. `unverified: <reason>` means the control plane reached no verdict — it did not answer, or it refused the check and the reason names what it said; nothing local is proven wrong: fix that cause and retry the validate.
 3. **Review council passed (`review.md`):** Security, Good practices, UI/UX (for any dashboard or textbox buttons/renderers), and Directive (whenever `DIRECTIVE.md` exists) approved with zero open blockers and the council is closed.
@@ -34,10 +36,11 @@ gh repo create OWNER/NAME --public --source . --push
 gh release create v1.0.0 -R OWNER/NAME --notes "First release"
 ob-plugin doctor ~/plugins-create/NAME
 ob-plugin publish ~/plugins-create/NAME
-ob-plugin install NAME
 ```
 
 The `repo` manifest field must match the GitHub repo, and a release tagged `v<version>` must exist — publish reads the manifest from that tag. `ob-plugin publish` queues the marketplace review — two passes, security and privacy — and waits up to 8 minutes for `pass` / `unreviewed` / `concern` / `error`. A transient failure (model error, empty or verdict-less reply) is retried by the marketplace on its own: the CLI says `retrying` and `ob-plugin review NAME --version X` polls it — wait, do not republish. Only a final failure after those retries needs a republish; space those out instead of hammering. Address a `concern` on the merits (token handling, public-endpoint validation, privacy) before republishing. `ob-plugin publish` exits by that verdict: `0` passed or `unreviewed` (passed versions install via CLI or dashboard; oversized `unreviewed` versions require manual human confirmation in the open-bot Dashboard), `3` still in flight (waitable — poll with `ob-plugin review NAME --version X`), `1` failed or rejected. A non-zero exit means the version is not installable yet: an install refused on its review prints the command to run next, and `ob-plugin info NAME` lists each version's review state.
+
+Use [review status](../plugin/review-status.md) to resolve a pending verdict, then follow [install and verify](../plugin/install.md) for an approved version. For `unreviewed`, follow [human installation and audit](../plugin/audit.md).
 
 ## Large plugins (>64 MiB up to 1 GiB) & direct GitHub Releases
 
@@ -57,6 +60,4 @@ Bump `version` → fresh review council (`review.md`) → test ladder + `ob-plug
 
 ## The guard cron is yours
 
-Publish creates a daily `plugin:NAME:guard` job. It assesses open marketplace reports via a read-only reviewer and presents a proposed solution in the Attention Center with **Accept** (starts a Plugin Creator fix thread and stops before publishing), **Review the plan** (opens an interactive Plugin Creator planning thread with no turn-1 edits), and **Won't fix** (closes as `wontfix`). Never install, merge or publish from cron. `ob-plugin guard status NAME` shows it; `ob-plugin guard off NAME` disables it.
-
-Report to the user in one or two sentences: what shipped, which version, and that it passed the stress test — or exactly what still fails.
+Publish creates a daily `plugin:NAME:guard` job. See [guard triage](../plugin/guard.md) for read-only review, Attention Center actions and maintenance. Never install, merge or publish from cron.

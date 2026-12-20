@@ -2,10 +2,9 @@ import { expect, test } from "bun:test"
 import { getOpenBot, isOpenBotError, type OpenBot } from "@open-bot/plugin-kit/sdk"
 import { pluginFrameBridge } from "../../../apps/control/src/plugin-frame-bridge"
 
-test("preview detection follows injection and preserves live bridge getters", async () => {
-  const original = Object.getOwnPropertyDescriptor(globalThis, "window")
-  const frame = new EventTarget()
-  const requests: { id: string; scope: string }[] = []
+function bridgeFixture() {
+  const frame = new EventTarget() as EventTarget & { openbot?: OpenBot }
+  const requests: { id: string; scope?: string; type: string }[] = []
   const host = { postMessage: (message: typeof requests[number]) => requests.push(message) }
   function send(data: object) {
     frame.dispatchEvent(Object.assign(new Event("message"), {
@@ -13,15 +12,70 @@ test("preview detection follows injection and preserves live bridge getters", as
       data: { source: "open-bot-shell", ...data },
     }))
   }
-  try {
-    Object.defineProperty(globalThis, "window", { configurable: true, value: frame })
-    expect(getOpenBot()).toBeUndefined()
+  function inject() {
     const html = pluginFrameBridge({ db: false })
     for (const [, script] of html.matchAll(/<script[^>]*>(.*?)<\/script>/gs)) {
       new Function("window", "document", "parent", "location", "XMLHttpRequest", script)(
         frame, new EventTarget(), host, { search: "?lang=en" }, class {},
       )
     }
+  }
+  return { frame, send, requests, inject }
+}
+
+test("the plugin-creator Desktop Mode example handles discovery, refusal and cleanup", async () => {
+  const card = await Bun.file(new URL(
+    "../../../images/opencode/seed/skills/plugin-creator/desktop-mode.md", import.meta.url,
+  )).text()
+  const source = /```js\n([\s\S]*?)\n```/.exec(card)?.[1]
+  if (!source) throw new Error("Missing desktop-mode.md example")
+  const button = Object.assign(new EventTarget(), { hidden: false, disabled: false })
+  const message = { textContent: "" }
+  const bindSnap = new Function(source + "\nreturn bindSnap")() as (
+    api: OpenBot | undefined, element: typeof button, status: typeof message,
+  ) => Promise<() => void>
+  const { frame, send, requests, inject } = bridgeFixture()
+  const preview = await bindSnap(undefined, button, message)
+  expect(button.hidden).toBe(true)
+  preview()
+  inject()
+  send({ type: "ob-capabilities", capabilities: [] })
+  const classic = await bindSnap(frame.openbot, button, message)
+  expect(button.hidden).toBe(true)
+  classic()
+
+  send({ type: "ob-capabilities", capabilities: ["window.snap"] })
+  const state = { mode: "desktop", active: true, visible: true, split: false }
+  send({ type: "ob-window", state })
+  const dispose = await bindSnap(frame.openbot, button, message)
+  expect(button.hidden).toBe(false)
+  expect(button.disabled).toBe(false)
+  button.dispatchEvent(new Event("click"))
+  expect(requests.at(-1)).toMatchObject({ type: "pane-snap", placement: "right" })
+  send({ id: requests.at(-1)?.id, ok: false, error: { code: "pane_refused" } })
+  await Promise.resolve()
+  expect(message.textContent).not.toBe("")
+  button.dispatchEvent(new Event("click"))
+  send({ id: requests.at(-1)?.id, ok: true, value: true })
+  await Promise.resolve()
+  expect(message.textContent).toBe("")
+  send({ type: "ob-window", state: { ...state, active: false } })
+  expect(button.disabled).toBe(true)
+  dispose()
+  const count = requests.length
+  send({ type: "ob-window", state })
+  expect(button.disabled).toBe(true)
+  button.dispatchEvent(new Event("click"))
+  expect(requests).toHaveLength(count)
+})
+
+test("preview detection follows injection and preserves live bridge getters", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window")
+  const { frame, send, requests, inject } = bridgeFixture()
+  try {
+    Object.defineProperty(globalThis, "window", { configurable: true, value: frame })
+    expect(getOpenBot()).toBeUndefined()
+    inject()
     const api = getOpenBot()
     if (!api) throw new Error("bridge missing")
     expect(window.openbot).toBe(api)

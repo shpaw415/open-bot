@@ -7,6 +7,8 @@ description: Inspect and drive the user's live OpenBot dashboard tab (navigate, 
 
 Use `ob-ui` to inspect or act on the user's live Open-bot browser tab. Prefer direct backend CLIs (`ob-cron`, `ob-plugin`, `ob-persona`, `ob-thread`) when the user only needs a headless backend change; use `ob-ui` when the user wants live UI interaction, wants to see the dashboard move, or asks you to operate a plugin's dashboard UI. When both teaching and doing apply, follow `ob-ask help-mode`: **Show me how** uses `ob-tour`, **Do it for me** uses task CLIs or `ob-ui`.
 
+Desktop Mode (`/desk`) protects its window manager from agent control. `--pane primary|secondary` names Classic panes only. For protected controls, guide the person through **Apps → Desktop Mode** and **Switch windows**. Never bypass a protected surface. For plugin-side window requests read `~/.config/opencode/skills/plugin-creator/desktop-mode.md`.
+
 Always pass `--session SESSION` (from this thread's system instructions; falls back to `OPEN_BOT_SESSION_ID`) on `read`, `wait`, and mutating commands. Background `cron-run:` and hidden `worker:` threads are refused.
 
 ```sh

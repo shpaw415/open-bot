@@ -6,7 +6,15 @@ Read this when your plugin either:
 
 ---
 
+## Choose a destination in Desktop Mode
+
+On `/desk`, the default `target: "split"` in `apps.open` offers a separate window or an eligible existing copy. `target: "current"` requests replacement of the caller. For another tab of your own app, `openbot.window.open` also replaces the caller. See `desktop-mode.md` for dirty guards and recovery.
+
+A live destination must be visible, ready, on the matching route and installation, and free of unsaved edits and thread binding. When offered a choice, the user picks a specific copy or a new destination. Never guess from tab ID or retry against a sibling after cancellation or a changed target. Handle `already_open` through `apps.onOpen` on the receiver. For an inline preview, `forceEmbed: true` requests a separate embed. Treat incoming arguments as transient even when delivered to a default window.
+
 ## How the flows work
+
+The split-pane examples below use Classic terminology. In Desktop Mode the same API uses the window selection rules above.
 
 > **File path convention (`filepath:<absolute-filepath>`):** Whenever an intent or app handoff carries a desktop file path (in `file/ref` or `file/refs` intent payloads and returns, `apps.open` / `apps.embed` / `apps.render` `params`, `handle.update`, or `extension`/`format`), prefix it with **`filepath:`** — e.g. `filepath:/home/agent/workspace/report.pdf`. This distinguishes a real file reference from a plain string: before forwarding anything to the destination plugin, the API verifies on the desktop that the file exists (and is a readable, non-sensitive regular file under `/home/agent/`). If it does not exist, the call is rejected immediately with `code: "file_not_found"` and message `"the file does not exists"`.
 
@@ -49,7 +57,7 @@ Caller plugin (e.g. File Manager, Link Inbox, Data Inspector)
   │     Load the standalone `intent` skill for the 5 canonical intents (`data.open`, `data.import`,
   │     `data.edit`, `data.convert`, `data.pick`), 11 strict formats, `offers`/`returns` negotiation,
   │     and complete receiver & sender examples (`file/ref` paths are verified on desktop before consent).
-  │     Intents need the receiver app open in a split view of the same account (a live peer frame) and
+  │     Intents need a live receiver in Classic split view or another visible Desktop window and
   │     show the user a consent picker; with no such peer `apps.request` answers `apps_unavailable`.
   │     To hand a file to "whichever app can open it", use 2a/2b's `apps.open({ extension, params })` instead.
   │
@@ -279,7 +287,7 @@ async function previewFile(filePath: string) {
       // Target app is already open in split screen and received { file } live
       // via openbot.apps.onOpen without refreshing. Do not show a duplicate box.
       previewBox.hidden = true
-      previewNote.textContent = `Updated in open ${best.title} split pane.`
+      previewNote.textContent = `Updated in the open ${best.title} view.`
     } else {
       previewBox.hidden = false
       previewNote.textContent = `Previewing with ${best.pluginName} · ${best.title}`
@@ -317,7 +325,7 @@ async function openWithChooser(filePath: string) {
     if (err.code === "file_not_found") previewNote.textContent = err.message // "the file does not exists"
     else if (err.code === "apps_unavailable") previewNote.textContent = "No app handles this file type."
     else if (err.code === "apps_busy") previewNote.textContent = "Close the current app chooser first."
-    else if (err.code === "pane_refused") previewNote.textContent = "Could not open split pane."
+    else if (err.code === "pane_refused") previewNote.textContent = "Could not open the app."
   }
 }
 
@@ -436,7 +444,7 @@ test("receiver handles boot params, live onOpen handoffs, and embedded mode", ()
 })
 ```
 
-- **Live simulator (`ob-plugin dev`):** `ob-plugin dev DIR` simulates `apps.list`, `apps.open`, and `apps.embed` / `apps.render` (passing `?obembed=1&obtheme=...&obparams=...` to your own routes) so you can verify your UI in both standalone and embedded layouts before installing. Cross-plugin split-screen reuse (`already_open`) and the host "Open with…" chooser run in the live dashboard — note that clearly in your final summary when asking the user to verify cross-plugin handoffs.
-- **Intents and the simulator:** strict intents (`apps.request`, `apps.handle`, `apps.listIntents`) need a receiver app open in a split view of the same account, so they work only in the installed dashboard. The simulator hosts one app and has no peers by design: it does not advertise `apps.request`, `apps.handle`, `apps.listIntents` or `apps.intents.v2` (`openbot.supports(...)` is `false`). `apps.handle` registers a local callback synchronously and returns an unsubscribe function. Only `apps.request` and `apps.listIntents` answer `apps_unavailable` — "The local simulator has no peer app; open a second app in a split view in the installed dashboard". Verify intents there, not in `ob-plugin dev`.
+- **Live simulator (`ob-plugin dev`):** `ob-plugin dev DIR` simulates `apps.list`, `apps.open`, and `apps.embed` / `apps.render` (passing `?obembed=1&obtheme=...&obparams=...` to your own routes) so you can verify your UI in both standalone and embedded layouts before installing. Cross-plugin window or split-pane reuse (`already_open`) and the host "Open with…" chooser run in the live dashboard — note that clearly in your final summary when asking the user to verify cross-plugin handoffs.
+- **Intents and the simulator:** strict intents (`apps.request`, `apps.handle`, `apps.listIntents`) need a live peer in the installed dashboard. Use a Classic split view of the same account or show both windows together in Desktop Mode. The simulator hosts one app and has no peers by design: it does not advertise `apps.request`, `apps.handle`, `apps.listIntents` or `apps.intents.v2` (`openbot.supports(...)` is `false`). `apps.handle` registers a local callback synchronously and returns an unsubscribe function. Only `apps.request` and `apps.listIntents` answer `apps_unavailable` — "The local simulator has no peer app; open a second app in a split view in the installed dashboard". Verify intents there, not in `ob-plugin dev`.
 - **"Open with…" from a file:** `openbot.apps.open({ extension: ".csv", params: { filepath: "filepath:/home/agent/workspace/data.csv" } })` opens the host chooser and **the user picks** the app; it needs no peer and no listing. It answers `apps_unavailable` when no enabled app declares the extension. A page cannot choose for the user, and cannot change which app is the default (`POST /api/plugins/overrides` and `GET /api/plugins/conflicts` are the user's and the agent's, never a page's).
 - **Listing the compatible file handlers from a page server:** `GET /api/plugins/file-handlers[?ext=csv]` on the control plane, with the page token (`x-open-bot-page-token: $OPEN_BOT_PAGE_TOKEN`, base `$OPEN_BOT_CONTROL_URL`, like `/api/plugins/db/query`). `ext` matches with or without the dot, in any case. It answers `{ "handlers": [{ "pluginId": "sheets", "id": "sheets:edit", "label": "Tableur", "command": "edit", "mode": "open", "extensions": [".csv", ".tsv"] }] }` — only the `dashboard.fileHandlers` the manifests of that user's **enabled** installs declare (`label` is the command's title, `mode` is `open` or `send`); an unknown extension answers `{ "handlers": [] }`; a session cookie or the agent token answers 401 and it is read-only (405 otherwise). Use it to show or filter choices; to actually hand the file over, call `apps.open({ extension, params })` from the page.

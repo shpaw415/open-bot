@@ -1,6 +1,6 @@
 ---
 name: intent
-description: Strict cross-plugin data transfer via OpenBot intents (openbot.apps.handle, listIntents, request). Single source for the 5 canonical intents, 11 strict formats, format negotiation, and receiver/sender examples.
+description: Transfer data between live Desktop Mode windows or Classic split panes via OpenBot intents (openbot.apps.handle, listIntents, request). Covers the 5 canonical intents, 11 strict formats and negotiation.
 ---
 
 # Cross-Plugin Intents (`openbot.apps`)
@@ -9,7 +9,7 @@ OpenBot v2 cross-plugin intents are **strictly constrained on purpose** so indep
 
 - **Closed intent set:** only the 5 canonical intents below are accepted (custom intent names are rejected by the bridge with `invalid_request`).
 - **Closed format set:** only the 11 canonical formats below are accepted, each with **one host-enforced, closed-key payload shape** (extra unknown fields are rejected with `apps_invalid_payload`).
-- **Two-way trusted-click consent:** both outgoing data and returned responses are reviewed by the user in a consent dialog (60 s deadline, 64 KiB total UTF-8 JSON cap, live split-view apps on the same account only).
+- **Two-way trusted-click consent:** both outgoing data and returned responses are reviewed by the user in a consent dialog (60 s deadline, 64 KiB total UTF-8 JSON cap, live apps in the same dashboard tab and account).
 - **Negotiation when the receiver's format is unknown:** senders either pass multiple canonical representations in `offers` (host matches the receiver's preferred `accepts` entry automatically) or inspect live handlers via `apps.listIntents()` first and convert lazily.
 
 The `apps.intents.v2` capability versions this protocol independently of the platform API. Both peers must use the canonical protocol. Registering a replacement cancels pending exchanges for the old handler. Only `file/ref` and `file/refs` carry verified paths in v2. Use padded standard Base64 for media.
@@ -216,7 +216,7 @@ async function exportTableToAnyPlugin(
     if (!isOpenBotError(err)) return "Transfer failed."
     switch (err.code) {
       case "apps_unavailable":
-        return "Open a compatible receiver app in split view first."
+        return "Show a compatible receiver beside this app in Desktop Mode or Classic split view."
       case "apps_unsupported_format":
         return `Open receiver does not accept tabular/text formats: ${err.message}`
       case "apps_cancelled":
@@ -248,10 +248,10 @@ const ob = getOpenBot()
 async function sendDocumentSmart(doc: { title: string; markdown: string; id: string }) {
   if (!ob?.supports("apps.intents.v2")) return null
 
-  // 1. Discover live split-view receivers for `data.import`.
+  // 1. Discover live receivers for `data.import`.
   const receivers: IntentDescriptor[] = await ob.apps.listIntents({ intent: "data.import" })
   if (!receivers.length) {
-    throw new Error("Open a compatible receiver app in split view first.")
+    throw new Error("Show a compatible receiver beside this app in Desktop Mode or Classic split view.")
   }
 
   // 2. Pick a receiver and choose the highest-priority format both sides support.
@@ -325,7 +325,7 @@ async function insertImageFromAnotherPlugin() {
 
 ## 5. Security, Limits & Testing
 
-- **Split-view live peers only:** `apps.handle`, `apps.listIntents`, and `apps.request` work between two live split-view apps on the same account (refused with `unavailable` in embedded iframes). To launch an unopened app instead, use `openbot.apps.list` / `openbot.apps.open` (see `plugin-creator/apps-handoff.md`).
+- **Live peers only.** Use Classic split view or two visible Desktop Mode windows on `/desk`. Keep the sender active. Snap windows side by side so neither is covered. Even snapped Desktop windows report `split: false`. Discover handlers with `apps.listIntents()` and let the user choose the recipient. Minimizing, closing or replacing it can cancel the exchange. Preserve the input and wait for a new user action. Embedded iframes and the single-app `ob-plugin dev` simulator cannot exchange intents. To launch an unopened app instead, use `openbot.apps.list` / `openbot.apps.open` (see `plugin-creator/apps-handoff.md`).
 - **Untrusted payloads:** even though the host enforces strict keys, types, URL schemes, and desktop file existence, always escape/sanitize text and `text/html` before rendering (`textContent`, never raw `innerHTML`) and enforce `/home/agent/workspace` path containment in your page server for `file/ref` / `file/refs`.
 - **Never invent custom intents or extra keys:** unknown intent names, unknown formats, or extra keys on `data` / `IntentReceipt` are rejected immediately.
 - **Unit testing (`bun test`):** test both receiver handlers and sender negotiation against a lightweight stub in `test/` (never in `files[]`):
