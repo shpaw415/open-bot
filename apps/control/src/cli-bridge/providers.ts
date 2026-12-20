@@ -208,7 +208,7 @@ export const cliProviders: CliProvider[] = [
       "Codex CLI with your ChatGPT subscription login (codex login). Runs its own agent loop in the workspace.",
     bin: "codex",
     binEnv: "OPEN_BOT_CODEX_BIN",
-    loginArgs: ["login"],
+    loginArgs: ["login", "--device-auth"],
     logoutArgs: ["logout"],
     session: { kind: "codex" },
     // `codex app-server` lists the models the account may use

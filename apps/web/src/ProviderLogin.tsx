@@ -3,6 +3,7 @@ import Button from "@shpaw415/mui-lite/Button"
 import type { Terminal } from "@xterm/xterm"
 import { useEffect, useRef, useState } from "react"
 import { api } from "./api"
+import { vncFrameSrc } from "./chat-view"
 import {
   CheckCircleIcon,
   CheckIcon,
@@ -16,6 +17,7 @@ import {
   providerKeyUrl,
   providerVisual,
   rankAuthLinks,
+  remoteMethods,
 } from "./provider-brands"
 import TextField from "./TextField"
 import "./provider-form.css"
@@ -67,6 +69,13 @@ function extractDeviceCode(text: string): string | undefined {
   if (!/\b(?:code|one-time|activation|verify|device)\b/i.test(text)) {
     return undefined
   }
+  // Some issuers print an ungrouped code on the next line. Require an
+  // explicit code cue so a random word in the terminal cannot become a code.
+  const plain =
+    /\b(?:device|activation|one-time|verification|enter (?:this|the)) code\s*[:：]\s*(?:[│┃]\s*)?([A-Z0-9]{6,12})\b(?!-)/i.exec(
+      text,
+    )?.[1]
+  if (plain && /^[A-Z0-9]+$/.test(plain) && /\d/.test(plain)) return plain
   const matches = text.matchAll(
     /(?:^|[\s:([`"'│])([A-Z0-9]{3,6}-[A-Z0-9]{3,6})(?=$|[\s.,;:)\]`"'│])/g,
   )
@@ -401,6 +410,8 @@ function LoginSession({
   const exit = useRef(onExit)
   exit.current = onExit
   const [links, setLinks] = useState<string[]>([])
+  const [desktop, setDesktop] = useState<Record<string, string>>({})
+  const [browserError, setBrowserError] = useState(false)
   const [prompt, setPrompt] = useState<LoginPromptState>({
     key: false,
     code: false,
@@ -513,8 +524,11 @@ function LoginSession({
           try {
             const frame = JSON.parse(data)
             if (frame.op === "exit") end(frame.code === 0)
-            if (frame.op === "urls" && Array.isArray(frame.urls))
+            if (frame.op === "browser-error") setBrowserError(true)
+            if (frame.op === "urls" && Array.isArray(frame.urls)) {
+              setDesktop(frame.desktop ?? {})
               setLinks(rankAuthLinks(frame.urls))
+            }
           } catch {
             /* Ignore unknown control frames. */
           }
@@ -558,9 +572,12 @@ function LoginSession({
     if (advanced) requestAnimationFrame(() => fitRef.current?.())
   }, [advanced])
 
+  const primaryLink = links[0]
+  const onDesktop = !!primaryLink && !!desktop[primaryLink]
   const code =
-    (provider === "antigravity" && links.length > 0) ||
-    (prompt.code && !prompt.device)
+    !onDesktop &&
+    ((provider === "antigravity" && links.length > 0) ||
+      (prompt.code && !prompt.device))
   const input = prompt.key || code
   const t = (en: string, french: string) => (fr ? french : en)
 
@@ -631,7 +648,19 @@ function LoginSession({
     setCustomValue("")
   }
 
-  const primaryLink = links[0]
+  function openLink(link: string) {
+    const key = desktop[link]
+    const target = key
+      ? vncFrameSrc(
+          `api/providers/login/${encodeURIComponent(id)}/browser/${key}`,
+          true,
+        )
+      : link
+    setOpenedLink(true)
+    setBrowserError(false)
+    window.open(target, "_blank", "noopener,noreferrer")
+  }
+
   const secondaryLinks = links.slice(1)
   const hasInteractiveStep =
     links.length > 0 ||
@@ -731,7 +760,7 @@ function LoginSession({
               )}
           </div>
           <div className="ob-login-choices">
-            {prompt.choices.items.map((item) => (
+            {remoteMethods(prompt.choices.items).map((item) => (
               <button
                 key={`${item.label}:${item.send}`}
                 type="button"
@@ -843,10 +872,15 @@ function LoginSession({
                       )}
                 </div>
                 <div className="ob-step-hint">
-                  {t(
-                    "Opens safely in a new browser tab. Your password stays between you and the provider.",
-                    "S’ouvre dans un nouvel onglet sécurisé. Votre mot de passe reste strictement privé.",
-                  )}
+                  {onDesktop
+                    ? t(
+                        "Sign in on the open-bot desktop in a new tab. Keep this page open. Only enter credentials if you trust this host. Return here when the session ends.",
+                        "Connectez-vous sur le bureau open-bot dans un nouvel onglet. Gardez cette page ouverte. Saisissez vos identifiants uniquement si vous faites confiance à cet hôte. Revenez ici à la fin de la session.",
+                      )
+                    : t(
+                        "Opens the provider’s website in a new tab on this device.",
+                        "Ouvre le site du fournisseur dans un nouvel onglet sur cet appareil.",
+                      )}
                 </div>
                 <div className="ob-login-inline-actions">
                   <Button
@@ -856,11 +890,15 @@ function LoginSession({
                       if (prompt.device && !copied) {
                         void copyDeviceCode(prompt.device)
                       }
-                      setOpenedLink(true)
-                      window.open(primaryLink, "_blank", "noopener,noreferrer")
+                      openLink(primaryLink)
                     }}
                   >
-                    {friendlyLinkLabel(primaryLink, provider, brand, fr)}
+                    {onDesktop
+                      ? t(
+                          "Sign in on the desktop",
+                          "Se connecter sur le bureau",
+                        )
+                      : friendlyLinkLabel(primaryLink, provider, brand, fr)}
                   </Button>
                   {secondaryLinks.map((link) => (
                     <Button
@@ -868,13 +906,12 @@ function LoginSession({
                       size="small"
                       variant="text"
                       endIcon={<OpenInNewIcon width={14} height={14} />}
-                      onClick={() => {
-                        setOpenedLink(true)
-                        window.open(link, "_blank", "noopener,noreferrer")
-                      }}
+                      onClick={() => openLink(link)}
                     >
-                      {t("Alternate link", "Autre lien")} (
-                      {new URL(link).hostname})
+                      {desktop[link]
+                        ? t("Open on desktop", "Ouvrir sur le bureau")
+                        : t("Alternate link", "Autre lien")}{" "}
+                      ({new URL(link).hostname})
                     </Button>
                   ))}
                 </div>
@@ -1049,8 +1086,16 @@ function LoginSession({
         </form>
       )}
 
-      {/* Friendly, zero-panic localhost redirect helper */}
-      {links.length > 0 && !sent && !prompt.device && !code && (
+      {browserError && (
+        <Alert severity="error">
+          {t(
+            "The desktop browser couldn’t start. Close any other sign-in tab and try again.",
+            "Le navigateur du bureau n’a pas pu démarrer. Fermez tout autre onglet de connexion et réessayez.",
+          )}
+        </Alert>
+      )}
+      {/* Fallback for opaque links that do not advertise their redirect. */}
+      {links.length > 0 && !onDesktop && !sent && !prompt.device && !code && (
         <details
           className="ob-login-helper"
           open={showRedirectHelp}

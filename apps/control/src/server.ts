@@ -151,8 +151,10 @@ import {
 import { oauthCallback } from "./connector-oauth"
 import { gatewayBase, grantPath, grantSettings, handleGateway } from "./ai-gateway"
 import { handleLlm } from "./llm"
+import { startLoginBrowser } from "./login-browser"
 import {
   createLoginUrlScanner,
+  desktopLoginLinks,
   isLocalUrl,
   parseLocalCallbackUrl,
 } from "./login-urls"
@@ -215,6 +217,7 @@ import {
   proxyPluginPageFrame,
   redeemPluginPageEmbed,
   revokeUserPluginPageAccess,
+  sameOriginWebSocketAllowed,
   sanitizeAppParams,
   sanitizePluginRest,
   sanitizeTabContextId,
@@ -606,6 +609,7 @@ type LoginSession = {
   cancelled: boolean
   code: number | null
   proc: ReturnType<typeof spawnLogin> | null
+  stopBrowser?: () => void
   scanner: ReturnType<typeof createLoginUrlScanner>
   urls: string[]
   urlFlush: ReturnType<typeof setTimeout> | null
@@ -616,6 +620,7 @@ type LoginSession = {
 }
 
 const logins = new Map<string, LoginSession>()
+const browserUsers = new Set<string>()
 
 const approvals = new ResetApprovals()
 setInterval(() => approvals.sweep(), 60_000).unref?.()
@@ -6975,13 +6980,88 @@ async function loginTtyUpgrade(
   db: Db,
   server: Bun.Server<SocketData>,
 ): Promise<Response | undefined> {
-  const match = url.pathname.match(/^\/api\/providers\/login\/([^/]+)\/tty$/)
+  const match = url.pathname.match(
+    /^\/api\/providers\/login\/([^/]+)\/(?:tty|browser\/([a-f0-9]{64}))$/,
+  )
   if (!match) return json({ error: "not found" }, 404)
   const user = userFrom(req, db)
   if (!user) return json({ error: "unauthorized" }, 401)
   const session = logins.get(match[1] ?? "")
   if (!session || session.userId !== user.id)
     return json({ error: "not found" }, 404)
+  if (
+    user.disabled ||
+    teamWriteLocked(db, user.role) ||
+    !sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db))
+  )
+    return json({ error: "forbidden" }, 403)
+  if (match[2]) {
+    const links = desktopLoginLinks(
+      session.urls,
+      session.method,
+      session.provider,
+    )
+    const link = Object.keys(links).find((key) => links[key] === match[2])
+    if (!link || !session.started || session.done || session.cancelled)
+      return json({ error: "inactive login link" }, 404)
+    const notifyError = () => {
+      for (const socket of session.sockets)
+        socket.send(JSON.stringify({ op: "browser-error" }))
+    }
+    if (browserUsers.has(user.id)) {
+      notifyError()
+      return json({ error: "sign-in browser already open" }, 409)
+    }
+    const tokenHash = sha256(readCookie(req))
+    server.timeout(req, 60)
+    browserUsers.add(user.id)
+    const starting = startLoginBrowser(user.id, link)
+    const stop = () => {
+      if (session.stopBrowser !== stop) return
+      session.stopBrowser = undefined
+      void starting
+        .then((view) => view.close())
+        .catch(() => {})
+        .finally(() => browserUsers.delete(user.id))
+    }
+    session.stopBrowser = stop
+    try {
+      const { target } = await starting
+      // Recheck the dashboard session after launch and during a long login.
+      let nextCheck = 0
+      const active = () => {
+        if (session.stopBrowser !== stop) return false
+        if (Date.now() < nextCheck) return true
+        const login = db.sessionByHash(tokenHash)
+        if (!login || login.expiresAt <= Date.now() || login.userId !== user.id)
+          return false
+        const owner = db.userById(user.id)
+        if (!owner || owner.disabled || teamWriteLocked(db, owner.role))
+          return false
+        nextCheck = Date.now() + 1000
+        return true
+      }
+      if (
+        active() &&
+        server.upgrade(req, {
+          data: {
+            kind: "proxy",
+            target,
+            upstream: null,
+            queue: [],
+            onClose: stop,
+            onActivity: active,
+          },
+        })
+      )
+        return undefined
+    } catch {
+      // Failed launch or upgrade. Never forward Docker diagnostics.
+    }
+    stop()
+    notifyError()
+    return json({ error: "sign-in browser unavailable" }, 503)
+  }
   const ok = server.upgrade(req, {
     data: {
       kind: "login",
@@ -7026,48 +7106,34 @@ function startLogin(session: LoginSession, cols: number, rows: number) {
     clearTimeout(session.expire)
     session.expire = null
   }
-  const onData = (data: Uint8Array) => {
-    if (session.urlFlush) {
-      clearTimeout(session.urlFlush)
-      session.urlFlush = null
-    }
-    const fresh = session.scanner.push(data).some((u) => !isLocalUrl(u))
-    if (fresh) {
-      session.urls = session.scanner.urls().filter((u) => !isLocalUrl(u))
-      const frame = JSON.stringify({ op: "urls", urls: session.urls })
-      for (const sock of session.sockets) {
-        try {
-          sock.send(frame)
-        } catch {
-          // socket already closed
-        }
+  function publishLinks(fresh: string[]) {
+    if (session.done || session.cancelled || fresh.every(isLocalUrl)) return
+    session.urls = session.scanner.urls().filter((u) => !isLocalUrl(u))
+    const frame = JSON.stringify({
+      op: "urls",
+      urls: session.urls,
+      desktop: desktopLoginLinks(
+        session.urls,
+        session.method,
+        session.provider,
+      ),
+    })
+    for (const sock of session.sockets) {
+      try {
+        sock.send(frame)
+      } catch {
+        // socket already closed
       }
     }
-    // A URL may have ended exactly at the chunk edge (or be the last thing
-    // the login ever prints) — flush the scanner after a quiet period.
-    session.urlFlush = setTimeout(
-      (sessionRef: LoginSession) => {
-        sessionRef.urlFlush = null
-        if (
-          sessionRef.done ||
-          sessionRef.scanner.flush().every((u) => isLocalUrl(u))
-        )
-          return
-        sessionRef.urls = sessionRef.scanner
-          .urls()
-          .filter((u) => !isLocalUrl(u))
-        const frame = JSON.stringify({ op: "urls", urls: sessionRef.urls })
-        for (const sock of sessionRef.sockets) {
-          try {
-            sock.send(frame)
-          } catch {
-            // socket already closed
-          }
-        }
-      },
-      350,
-      session,
-    )
+  }
+  const onData = (data: Uint8Array) => {
+    if (session.urlFlush) clearTimeout(session.urlFlush)
+    publishLinks(session.scanner.push(data))
+    // Flush a URL ending right at the edge of the last chunk.
+    session.urlFlush = setTimeout(() => {
+      session.urlFlush = null
+      publishLinks(session.scanner.flush())
+    }, 350)
     session.urlFlush.unref?.()
     for (const sock of session.sockets) {
       try {
@@ -7112,6 +7178,7 @@ function closeLogin(ws: Bun.ServerWebSocket<SocketData>) {
   session.sockets.delete(ws)
   if (session.done || session.cancelled) return
   session.cancelled = true
+  session.stopBrowser?.()
   if (session.urlFlush) {
     clearTimeout(session.urlFlush)
     session.urlFlush = null
@@ -7235,6 +7302,7 @@ async function finishLogin(session: LoginSession) {
   const proc = session.proc
   if (!proc) return
   const code = await proc.exited
+  session.stopBrowser?.()
   if (session.urlFlush) {
     clearTimeout(session.urlFlush)
     session.urlFlush = null

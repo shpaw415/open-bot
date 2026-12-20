@@ -307,6 +307,13 @@ test("a scope keeps its servers, names its refused skills, and refuses the calls
   ).toContain("web-perf")
 })
 
+test("Codex requests device authorization on remote desktops", () => {
+  expect(cliProviderById("codex")?.loginArgs).toEqual([
+    "login",
+    "--device-auth",
+  ])
+})
+
 test("the CLIs that publish a catalog discover it", () => {
   const agy = cliProviderById("antigravity")
   expect(agy?.discover).toBe(true)

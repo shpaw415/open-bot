@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   createLoginUrlScanner,
+  desktopLoginLinks,
   extractUrls,
   isLocalUrl,
   parseLocalCallbackUrl,
@@ -69,6 +70,47 @@ describe("login urls", () => {
     expect(isLocalUrl("http://127.0.0.1:19876/mcp/oauth/callback")).toBe(true)
     expect(isLocalUrl("https://auth.openai.com/oauth/authorize")).toBe(false)
     expect(isLocalUrl("not a url")).toBe(false)
+  })
+
+  test("desktop sign-in keeps loopback redirects on the CLI host for any issuer", () => {
+    for (const target of [
+      "http://localhost:1456/auth/callback",
+      "http://127.0.0.1:38493/callback",
+      "http://[::1]:8080",
+    ]) {
+      const link =
+        "https://accounts.example.org/oauth?response_type=token&redirect_uri=" +
+        encodeURIComponent(target)
+      const desktop = desktopLoginLinks([link])
+      expect(desktop[link]).toMatch(/^[a-f0-9]{64}$/)
+      expect(desktopLoginLinks([`${link}&state=other`])[link]).toBeUndefined()
+    }
+    const claude = "https://claude.ai/oauth/authorize?opaque"
+    expect(
+      desktopLoginLinks([claude], undefined, "claude-code")[claude],
+    ).toBeTruthy()
+    expect(
+      desktopLoginLinks(
+        [
+          claude +
+            "&redirect_uri=https://platform.claude.com/oauth/code/callback",
+        ],
+        undefined,
+        "claude-code",
+      ),
+    ).toEqual({})
+    const opaque = "https://example.org/login"
+    expect(desktopLoginLinks([opaque], "External Browser")[opaque]).toBeTruthy()
+    expect(
+      desktopLoginLinks([
+        "https://github.com/login/device",
+        "https://auth.openai.com/codex/device",
+        "https://example.org/auth?redirect_uri=http://localhost.example.org",
+        "https://example.org/auth?redirect_uri=https://example.org/callback",
+        "https://localhost:1234/auth",
+        "not a url",
+      ]),
+    ).toEqual({})
   })
 
   test("parseLocalCallbackUrl accepts and normalizes loopback callbacks", () => {

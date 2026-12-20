@@ -1,5 +1,9 @@
 # open-bot
 
+## Provider sign-in from another device (2026-12-20)
+
+Config → Providers prefers device and headless methods in the catalog and CLI menus. Codex uses `login --device-auth`. For loopback OAuth, `desktopLoginLinks` in `apps/control/src/login-urls.ts` identifies the original sign-in link printed by the active login. Only a user click starts the temporary browser in `apps/control/src/login-browser.ts`. It shares the CLI’s network namespace, uses a fresh profile and display, and runs without desktop volumes or CDP. Its viewer closes with the login, with a ten-minute container timeout. Keep device approval and hosted paste-code flows on the user’s own device. Run `TEST_LOGIN_DOCKER=1 bun test apps/control/src/login-*.test.ts apps/control/src/cli-bridge/providers.test.ts apps/web/src/providers-cli.render.test.tsx`. Control and web ship together with `bun run update`. No migration.
+
 ## Chat history stays steady on folder hover (2026-12-20)
 
 During the folder actions’ width transition, the buttons extended past the history panel. A horizontal scrollbar could then take the bottom row out from under the pointer and repeatedly toggle hover. In `apps/web/src/app.css` the actions stay clipped throughout the 80px reveal on hover, focus and menu open. In `apps/web/src/Workspace.tsx`, `ThreadsPanel` sets `overflowY: "auto"` and `overflowX: "clip"` on the list. Both changes are covered by `apps/web/src/history-scroll.render.test.tsx`. Web only, no DB migration or desktop image change. Ship with `bun run update` or `bun run deploy:dashboard`.

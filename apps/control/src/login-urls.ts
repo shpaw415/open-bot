@@ -1,3 +1,5 @@
+import { sha256 } from "./passwords"
+
 // Login URL extraction for provider sign-in sessions.
 //
 // `opencode auth login` prints authorize URLs into the login PTY. We scan the
@@ -102,10 +104,54 @@ export function createLoginUrlScanner(): LoginUrlScanner {
 // redirect target, not a page the user's browser can usefully open.
 export function isLocalUrl(url: string) {
   try {
-    return LOCAL_HOSTS.has(new URL(url).hostname)
+    const host = new URL(url).hostname
+    return (
+      LOCAL_HOSTS.has(host) ||
+      host === "localhost." ||
+      /^127\.\d+\.\d+\.\d+$/.test(host)
+    )
   } catch {
     return false
   }
+}
+
+// Keep the issuer's original redirect URI and state intact. The new tab
+// gets a reference to a link printed by this login, never the URL itself.
+export function desktopLoginLinks(
+  urls: string[],
+  method?: string,
+  provider?: string,
+) {
+  const desktop: Record<string, string> = {}
+  for (const link of urls) {
+    if (!URL.canParse(link)) continue
+    const url = new URL(link)
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      isLocalUrl(link)
+    )
+      continue
+    const loopback = [
+      ...url.searchParams.values(),
+      ...new URLSearchParams(url.hash.slice(1)).values(),
+    ].some((value) => isLocalUrl(value))
+    // Claude Code can print an opaque authorize query while listening
+    // on a random loopback port. Its explicit hosted code flow stays local.
+    const claudeBrowser =
+      provider === "claude-code" &&
+      !url.searchParams.has("redirect_uri") &&
+      /\/oauth\/authorize\b/.test(url.pathname)
+    if (
+      loopback ||
+      claudeBrowser ||
+      /\b(?:browser|localhost|loopback)\b/i.test(method ?? "")
+    ) {
+      desktop[link] = sha256(link)
+    }
+  }
+  return desktop
 }
 
 export type LocalCallback =
