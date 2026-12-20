@@ -21,6 +21,7 @@ import {
   readBoundedJson,
 } from "./body-limit"
 import { GUARD_JOB_RE, nextRunMs } from "./cron"
+import { leaseFor } from "./desktop-lease"
 import { pluginSetupDone } from "./docker"
 import {
   githubToken,
@@ -1582,6 +1583,7 @@ export function handlePlugins(
   _holdOpen?: () => void,
   agent = false,
   progress?: InstallProgress,
+  sessionHash?: string,
 ): Response | Promise<Response> | null {
   const path = url.pathname
   // Plugin mutations fan out to docker + OpenViking and can legitimately
@@ -3252,6 +3254,14 @@ export function handlePlugins(
         throw new HttpError(400, "Invalid JSON body", "invalid_json")
       })
       .then(async (raw: unknown) => {
+        // Check again after reading the body, immediately before the atomic
+        // write. A replacement install cannot inherit another window's review.
+        const handle = req.headers.get("x-open-bot-desktop-handle")
+        if (handle !== null) {
+          const lease = sessionHash && leaseFor(handle, { userId: user.id, sessionHash }).lease
+          if (!lease || lease.binding.pluginId !== pluginId)
+            throw new HttpError(403, "Desktop window no longer authorized", "unavailable")
+        }
         const input = parseVaultCommitRequest(raw)
         const { row, receipt } = commitPluginVaultAtomic(
           db,

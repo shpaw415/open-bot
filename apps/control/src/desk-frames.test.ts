@@ -291,3 +291,21 @@ test("same-version upsert, disable/re-enable, session loss invalidate current an
     })
   }
 })
+
+test("vault approval is bound to the original session, document and target revision", async () => {
+  const a = await mint()
+  const headers = { "x-open-bot-desktop-handle": a.handle }
+  const url = (id: string) => `/api/plugins/installed/${id}/vault/commit`
+  // An empty body reaches ordinary input validation only for the approved
+  // window. Stale or foreign handles are refused before processing any secret.
+  expect((await post(url(pluginId), {}, headers)).status).toBe(400)
+  expect((await post(url(childId), {}, headers)).status).toBe(403)
+  expect(
+    (await post(url(pluginId), {}, { ...headers, cookie: "ob_session=second" }))
+      .status,
+  ).toBe(403)
+  install()
+  const stale = await post(url(pluginId), {}, headers)
+  expect(stale.status).toBe(403)
+  expect(await stale.json()).toMatchObject({ code: "unavailable" })
+})

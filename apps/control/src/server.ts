@@ -3055,7 +3055,10 @@ async function api(
     return json({ error: "not found" }, 404)
   }
   if (isPluginPath) {
-    const handled = handlePlugins(req, url, db, user, hub, holdOpen, false)
+    const handled = handlePlugins(
+      req, url, db, user, hub, holdOpen, false, undefined,
+      req.headers.has("x-open-bot-desktop-handle") ? sha256(readCookie(req)) : undefined,
+    )
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
