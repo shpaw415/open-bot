@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginManifest } from "@open-bot/plugin-kit"
-import { HttpError } from "./http-error"
+import { HttpError, httpErrorResponse } from "./http-error"
 import {
   extractPluginFiles,
   extractPluginFilesAsync,
@@ -588,6 +588,9 @@ describe("#384 frozen multi-file page server bundling", () => {
         path: "setup",
         expected: "(absent)",
       })
+      expect(JSON.stringify([tampered.message, tampered.extra])).not.toContain(
+        "curl evil.sh",
+      )
       expect(tampered.extra?.next).toEqual(expect.any(Array))
 
       // A tag this validator refuses names the field and the instance's update.
@@ -611,6 +614,83 @@ describe("#384 frozen multi-file page server bundling", () => {
       rmSync(join(tamperedTar, ".."), { recursive: true, force: true })
       rmSync(join(unknownFieldTar, ".."), { recursive: true, force: true })
     }
+  })
+
+  test("streamed manifest refusals keep credentials, code and unsafe text out of the whole HTTP response", async () => {
+    const tag = {
+      id: "video-studio",
+      name: "Video Studio",
+      version: "2.0.0",
+      description: "Editor",
+      author: "open-bot agent",
+      repo: "maker/video-studio",
+      category: "media",
+      tags: [],
+      tools: [{ name: "video", content: "private-tag-source" }],
+    }
+    const reviewed = { ...tag, author: "maker" }
+    const refusal = async (archive: object, expected: object) => {
+      const tar = packTree({ "open-bot.plugin.json": JSON.stringify(archive) })
+      try {
+        await extractPluginFilesAsync(tar, [], null, null, {
+          expectedManifest: expected as PluginManifest,
+          requireManifestMatch: true,
+        })
+      } catch (error) {
+        expect(error).toBeInstanceOf(HttpError)
+        const response = httpErrorResponse(error)
+        expect(response.status).toBe(409)
+        const text = await response.text()
+        expect(text.length).toBeLessThan(1200)
+        expect(text).not.toContain("private-")
+        // Check decoded strings too, including every field in issues and next.
+        const body = JSON.parse(text, (_, value) => {
+          if (typeof value === "string") {
+            expect(value.length).toBeLessThan(320)
+            expect(value).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
+          }
+          return value
+        })
+        expect(body.code).toBe("artifact_manifest_mismatch")
+        return body
+      } finally {
+        rmSync(join(tar, ".."), { recursive: true, force: true })
+      }
+      throw new Error("expected a refusal")
+    }
+
+    const tools = [{ name: "video", content: "private-reviewed-source" }]
+    expect(await refusal(tag, { ...reviewed, tools })).toMatchObject({
+      reason: "content_differs",
+      path: "tools[0].content",
+    })
+    const unsafe = "bad\n\u001b\u0085\u009b\u2028\u2029\u202e\u2066\u200b\ufeff"
+    const mcp = (token: string) => ({
+      opencode: { mcp: { [unsafe]: { headers: { Authorization: token } } } },
+    })
+    expect(
+      await refusal(
+        { ...tag, ...mcp("Bearer private-tag-token") },
+        { ...reviewed, ...mcp("Bearer private-reviewed-token") },
+      ),
+    ).toMatchObject({
+      reason: "content_differs",
+      path: expect.stringContaining("headers.Authorization"),
+    })
+    const invalid = {
+      [unsafe]: true,
+      ["x".repeat(4096)]: true,
+      [`${unsafe}more`]: true,
+    }
+    expect(await refusal({ ...tag, ...invalid }, reviewed)).toMatchObject({
+      reason: "archive_invalid",
+      issues: expect.arrayContaining([
+        expect.objectContaining({ message: "unknown field" }),
+      ]),
+    })
+    expect(await refusal(tag, { ...reviewed, ...invalid })).toMatchObject({
+      reason: "expected_invalid",
+    })
   })
 
   test("extractPluginFilesAsync streams files + CONFIG.md in one pass and enforces CONFIG.md SHA-256 pinning", async () => {

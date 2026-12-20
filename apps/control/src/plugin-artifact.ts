@@ -1453,9 +1453,13 @@ function manifestMismatchError(
   if (verdict.reason === "content_differs") {
     const field =
       verdict.path === "author" ? "the author" : `\`${verdict.path}\``
+    const detail =
+      verdict.archive === verdict.expected
+        ? `${field} differs between the tag and the reviewed manifest`
+        : `${field} is ${verdict.archive} on the tag and ${verdict.expected} in the reviewed manifest`
     return new HttpError(
       409,
-      `Plugin archive manifest does not match the reviewed marketplace manifest: ${field} is ${verdict.archive} on the tag and ${verdict.expected} in the reviewed manifest`,
+      `Plugin archive manifest does not match the reviewed marketplace manifest: ${detail}`,
       "artifact_manifest_mismatch",
       {
         reason: verdict.reason,

