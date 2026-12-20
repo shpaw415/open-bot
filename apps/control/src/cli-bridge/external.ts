@@ -1,4 +1,4 @@
-import { names } from "../env"
+import { names, opencodeImage } from "../env"
 import { AcpClient, acpInitialize } from "./acp"
 import { completionBody, completionChunk, threadUsage, usageChunk } from "./providers"
 
@@ -81,7 +81,7 @@ function transcript(raw: unknown) {
 
 export async function runExternal(
   userId: string,
-  runtime: { protocol: "cli" | "acp"; argv: string[] },
+  runtime: { protocol: "cli" | "acp"; argv: string[]; sandbox?: boolean; image?: string },
   chat: Record<string, unknown>,
   signal: AbortSignal,
   probe: boolean,
@@ -100,7 +100,17 @@ export async function runExternal(
     throw new Error("Invalid external transcript")
 
   const seconds = probe ? 15 : 300
-  const cmd = ["docker", "exec", "-i", "--user", "agent", "--workdir", workspace,
+  // The operator image must include Python 3 and the runtime. No host mounts,
+  // inherited environment, desktop network, credentials or shared sessions.
+  const box = runtime.sandbox ? "ob-connector-" + crypto.randomUUID() : ""
+  const cmd = box ? ["docker", "run", "--rm", "--pull=never", "--name", box, "-i",
+    "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+    "--user=65534:65534", "--pids-limit=64", "--cpus=1", "--memory=512m", "--memory-swap=512m",
+    "--tmpfs", "/tmp:size=32m,nosuid,nodev,mode=1777", "--workdir", "/tmp",
+    "--no-healthcheck", "--log-driver=none", "--entrypoint=/usr/bin/env", "--", runtime.image ?? opencodeImage,
+    "-i", "HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin",
+    "/usr/bin/python3", "-I", "-S", "-c", supervise, String(seconds), protocol, ...argv]
+    : ["docker", "exec", "-i", "--user", "agent", "--workdir", workspace,
     names(userId).opencode, "/usr/bin/env", "-i", "HOME=/home/agent",
     "PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin",
     "/usr/bin/python3", "-I", "-S", "-c", supervise, String(seconds), protocol, ...argv]
@@ -126,7 +136,9 @@ export async function runExternal(
           clearTimeout(kill)
         }
       }
-    })().catch(() => {})
+    })().catch(() => {}).finally(async () => {
+      if (box) await Bun.spawn(["docker","rm","-f",box], {stdout:"ignore",stderr:"ignore"}).exited.catch(() => {})
+    })
   }
   function valid() {
     try { return !stopped && !signal.aborted && current() } catch { return false }
@@ -192,7 +204,7 @@ export async function runExternal(
           }
           await acpInitialize(client, { name: "open-bot", version: "1" })
           if (!valid()) throw new Error()
-          const session = await client.request<{ sessionId: string }>("session/new", { cwd: workspace, mcpServers: [] })
+          const session = await client.request<{ sessionId: string }>("session/new", { cwd: box ? "/tmp" : workspace, mcpServers: [] })
           sessionId = session.sessionId
           if (!valid() || typeof sessionId !== "string" || !sessionId || sessionId.length > 1024) throw new Error()
           if (model !== "default")

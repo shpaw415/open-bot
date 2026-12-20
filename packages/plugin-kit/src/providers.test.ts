@@ -163,3 +163,23 @@ test("refuses ambiguous, unsafe or malformed declarations", () => {
   ]) expect(validatePluginManifest({...example, providers:[{...provider,...patch}]}).ok).toBe(false)
   expect(validatePluginManifest({...example, providers:[provider,provider]}).ok).toBe(false)
 })
+
+test("connector grants, discovery, authentication and sandbox execution are explicit", () => {
+  const auth = { ...provider.auth, header: "x-example-key" }
+  const discovery = { path: "/catalog", list: "items", id: "slug" }
+  const manifest = { ...example, permissions: { ai: ["chat", "sandbox"] }, providers: [{ ...provider, auth, discovery }] }
+  const result = validatePluginManifest(manifest)
+  if (!result.ok) throw Error(JSON.stringify(result.issues))
+  expect(pluginPermissionSummary(result.manifest).join(" ")).toContain("x-example-key")
+  expect(validPluginProviders([{ ...provider, auth: { ...provider.auth, oauth: "chat" } }])).toBe(true)
+  for (const ai of [[], true, ["chat", "chat"], ["files"]])
+    expect(validatePluginManifest({ ...manifest, permissions: { ai } }).ok).toBe(false)
+  for (const patch of [
+    { auth: { ...auth, header: "host" } }, { auth: { ...auth, oauth: "chat" } },
+    { discovery: { ...discovery, path: "/../keys" } }, { discovery: { ...discovery, id: "constructor" } },
+    { execution: "sandbox" },
+  ]) expect(validPluginProviders([{ ...provider, ...patch }])).toBe(false)
+  const runtime = runtimes.providers[0]!
+  expect(validPluginProviders([{ ...runtime, execution: "sandbox" }])).toBe(true)
+  expect(validPluginProviders([{ ...runtime, execution: "host" }])).toBe(false)
+})

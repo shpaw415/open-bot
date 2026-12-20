@@ -1,0 +1,17 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "ai-connector",
+  "name": "Text connector",
+  "version": "1.0.0",
+  "description": "Translate JSON and newline-delimited replies with the version 1 connector SDK.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot-plugin-ai-connector",
+  "category": "ai-connectors",
+  "files": [{"name":"adapter.ts","source":"adapter.ts","exec":false}],
+  "providers": [{
+    "id":"example", "name":"Text connector", "kind":"chat","protocol":"adapter",
+    "entry":"adapter.ts", "baseUrl":"https://api.example.com/generate",
+    "auth":{"type":"api-key","vault":"example-chat"},
+    "models":[{"id":"demo","capabilities":{"tools":false}}]
+  }]
+}

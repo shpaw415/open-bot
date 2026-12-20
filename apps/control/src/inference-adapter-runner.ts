@@ -30,7 +30,10 @@ function synthesize(reply: Json, chat: Json) {
   const choices = reply.choices.map((choice, index) => {
     const delta = { ...record(choice.message) }
     if (Array.isArray(delta.tool_calls)) {
-      delta.tool_calls = delta.tool_calls.map((call, index) => ({ index, ...call }))
+      delta.tool_calls = delta.tool_calls.map((call, index) => ({
+        index,
+        ...call,
+      }))
     }
     return { index, ...choice, message: undefined, delta, finish_reason: null }
   })
@@ -41,9 +44,104 @@ function synthesize(reply: Json, chat: Json) {
     object: "chat.completion.chunk",
   }
   const finish = choices.map(({ index }, i) => ({
-    index, delta: {}, finish_reason: (reply.choices as Json[])[i]!.finish_reason ?? "stop",
+    index,
+    delta: {},
+    finish_reason: (reply.choices as Json[])[i]!.finish_reason ?? "stop",
   }))
-  return [{ ...base, choices }, { ...base, choices: finish, usage: reply.usage }]
+  return [
+    { ...base, choices },
+    { ...base, choices: finish, usage: reply.usage },
+  ]
+}
+
+// Version 1 owns the OpenAI envelopes. Legacy ChatAdapter objects continue
+// to provide their own envelopes, including tool-call and vision payloads.
+function connector(module: Json, model: string) {
+  if (module.apiVersion === undefined) return module
+  if (module.apiVersion !== 1) throw Error()
+  const chat = record(module.chat)
+  const meta = {
+    id: "chatcmpl-" + crypto.randomUUID(),
+    created: Math.floor(Date.now() / 1000),
+    model,
+  }
+  function part(input: unknown) {
+    const { text, finish, usage } = record(input)
+    if (
+      typeof text !== "string" ||
+      ![undefined, "stop", "length"].includes(finish as string)
+    )
+      throw Error()
+    const stats = usage && record(usage)
+    let counts:
+      | {
+          prompt_tokens: number
+          completion_tokens: number
+          total_tokens: number
+        }
+      | undefined
+    if (stats) {
+      const { input, output } = stats as { input: number; output: number }
+      if (![input, output].every((n) => Number.isSafeInteger(n) && n >= 0))
+        throw Error()
+      counts = {
+        prompt_tokens: input,
+        completion_tokens: output,
+        total_tokens: input + output,
+      }
+    }
+    return { text, finish, usage: counts }
+  }
+  const { request, response, stream } = chat
+  if (typeof request !== "function" || typeof response !== "function")
+    throw Error()
+  return {
+    request,
+    response(value: unknown, input: Json) {
+      const { text, finish, usage } = part(response(value, input))
+      return {
+        ...meta,
+        object: "chat.completion",
+        usage,
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: text },
+            finish_reason: finish ?? "stop",
+          },
+        ],
+      }
+    },
+    stream:
+      typeof stream !== "function"
+        ? undefined
+        : async function* (lines: AsyncIterable<string>, input: Json) {
+            let first = true
+            let finished = false
+            for await (const item of stream(lines, input)) {
+              if (finished) throw Error()
+              const { text, finish, usage } = part(item)
+              yield {
+                ...meta,
+                object: "chat.completion.chunk",
+                usage,
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      ...(first && { role: "assistant" }),
+                      content: text,
+                    },
+                    finish_reason: finish ?? null,
+                  },
+                ],
+              }
+              first = false
+              finished = !!finish
+            }
+            if (!finished) throw Error()
+          },
+  }
 }
 
 async function main() {
@@ -51,13 +149,21 @@ async function main() {
   const { source, chat } = JSON.parse((await input.next()).value!)
   const path = `${process.cwd()}/adapter.ts`
   await Bun.write(path, source)
-  const adapter = (await import(path)).default
+  const adapter = connector(
+    record((await import(path)).default),
+    chat.model,
+  ) as any
   record(adapter)
-  if (typeof adapter.response !== "function" ||
-      (adapter.stream !== undefined && typeof adapter.stream !== "function")) throw Error()
+  if (
+    typeof adapter.response !== "function" ||
+    (adapter.stream !== undefined && typeof adapter.stream !== "function")
+  )
+    throw Error()
   const streaming = chat.stream === true
   const native = streaming && !!adapter.stream
-  const request = record(await adapter.request({ ...structuredClone(chat), stream: native }))
+  const request = record(
+    await adapter.request({ ...structuredClone(chat), stream: native }),
+  )
   if (!adapter.stream) request.stream = false
   await write(JSON.stringify({ request }) + "\n")
 

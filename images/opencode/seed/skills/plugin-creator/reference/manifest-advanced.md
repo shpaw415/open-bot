@@ -21,13 +21,16 @@ Read only when your plugin declares `providers[]`, `textbox`, `opencode` extensi
 
 ## `providers[]` (max 8)
 
+See `../ai-connectors.md` for the creator workflow. Consumer scopes in `permissions.ai` are models, chat, embeddings, media, sandbox, desktop and usage. Grant each model in Config → Providers.
+For chat API keys add either `header` (x-…-key) or `oauth` (operator profile, unavailable for Anthropic). Discovery accepts one path segment and optional list and id field names. Adapter entries also support ConnectorV1. CLI/ACP can declare `execution:"sandbox"` for an offline runtime or `"desktop"` for full access. The operator must match it.
+
 Registers AI/service providers:
 - Required: `id` (`^[a-z0-9][a-z0-9-]{0,31}$`), `name` (1–80 chars, no `{}\`/control/bidi chars), `kind` (`"chat" | "image" | "video" | "model3d" | "tts" | "stt" | "embedding"`), `protocol` (`"openai-compatible" | "anthropic-messages" | "openai-responses" | "adapter" | "acp" | "cli"`), `auth` (`{ type: "none" } | { type: "api-key", vault }`).
 - HTTP providers require public HTTPS `baseUrl` (≤512, rejects `.localhost/.local/.internal/.lan/.home/.arpa/.onion`); HTTP SDK chat providers may set `discovery: { path: "/models" }`.
-- `protocol: "adapter"` (chat only): requires `entry` (non-vendored `.ts` `files[].name` with `exec: false` default-exporting `{ request, response, stream? }`) and static `models[]` (no `discovery`).
+- `protocol: "adapter"` (chat only): requires `entry` (non-vendored `.ts` `files[].name` with `exec: false` default-exporting ConnectorV1 or legacy `{ request, response, stream? }`) and static `models[]` (no `discovery`).
 - `protocol: "acp" | "cli"` (chat only): requires lowercase `runtime` slug (not `"constructor"`), `auth: { type: "none" }`, static text-only `models[]` (`capabilities` flags may only be `false`), no `baseUrl`/`entry`/`discovery`.
 - Non-chat kinds (`image`, `video`, `model3d`, `tts`, `stt`, `embedding`): require `protocol: "openai-compatible"` and static `models[]` (no `discovery`, `context`, `output`, or `capabilities`). `embedding` requires `models[].dimension` (`1–65536`, forbidden on other kinds).
-- `models[]` (max 128): `{ id, name?, context? (1..10M), output? (1..10M, <= context), dimension?, capabilities?: { tools?, vision?, reasoning? } }`.
+- `models[]` (max 128): `{ id, name?, context? (1..10M), output? (1..10M, <= context), dimension?, capabilities?: { tools?, vision?, reasoning?, structuredOutput? } }`.
 
 ## `textbox` & `opencode`
 

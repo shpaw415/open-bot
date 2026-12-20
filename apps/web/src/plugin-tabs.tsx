@@ -1747,6 +1747,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     const resources = ["pickFile", "pickFolder", "share"].filter(name => tab.resources?.includes(name))
     if (resources.includes("share")) resources.push("drag")
     if (resources.length) capabilities.push("resources", ...resources.map(name => `resources.${name}`))
+    if (!passive) capabilities.push("ai")
     capabilities.push("packDb")
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame, mobile])
@@ -1955,6 +1956,30 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       return
     }
     if (!id) return
+    if (data.type === "ai-request") {
+      if (passive || document.hidden || !identity || !tab.installId || !frameVisible || (host?.desktop && !peer?.active())) {
+        refuse(new Error("AI requires an active plugin window"))
+        return
+      }
+      const op = data.op
+      if (!op || !["models","usage","chat/completions","responses","embeddings","images/generations","videos/generations","models3d/generations"].includes(op) || data.opts?.stream) {
+        refuse(new Error("Invalid AI operation"))
+        return
+      }
+      const {signal}=surfaceCalls.current
+      const current=()=>!signal.aborted && event.source===frameRef.current?.contentWindow
+      const get=op==="models" || op==="usage"
+      void fetch("/api/ai/v1/"+op, {
+        method:get?"GET":"POST", cache:"no-store", signal,
+        headers:{"content-type":"application/json","x-open-bot-plugin-id":tab.pluginId,
+          ...(handle && {"x-open-bot-desktop-handle":handle})},
+        body:get?undefined:JSON.stringify(data.opts??{}),
+      }).then(async res=>{
+        if(!res.ok) throw new Error("AI request failed. Check Config → Providers.")
+        return res.json()
+      }).then(value=>{if(current())reply(value)},error=>{if(current())refuse(error)})
+      return
+    }
     if (data.type === "pack-db-list" || data.type === "pack-db-query" || data.type === "pack-db-write") {
       const headers: Record<string, string> = {
         "x-open-bot-plugin-id": tab.pluginId,
@@ -2163,6 +2188,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (!data || data.source !== "open-bot-frame" || typeof data.type !== "string") return
       if (!event.source || event.source !== frameRef.current?.contentWindow) return
       if (
+        data.type === "ai-request" ||
         data.type === "ob-surface" ||
         data.type === "ob-ready" ||
         data.type.startsWith("storage-") ||

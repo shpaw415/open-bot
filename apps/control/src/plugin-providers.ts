@@ -1,3 +1,4 @@
+import { beginOAuth, cancelOAuth, finishOAuth, oauthProfile, refreshOAuth } from "./connector-oauth"
 import { managedModels, managedCatalog, managedKey } from "./managed-ai"
 import { createHash } from "node:crypto"
 import type { Db, InstalledPlugin, User } from "@open-bot/db"
@@ -18,7 +19,7 @@ const serviceKey = (uid: string, kind: ServiceKind) => `plugin-service:${uid}:${
 
 // A missing selection allows built-ins. A broken selection must not route
 // private input to another destination without an explicit reset.
-export function selectedService(db: Db, uid: string, kind: ServiceKind) {
+export function selectedService(db: Db, uid: string, kind: ServiceKind, caller=()=>true) {
   const slot = serviceKey(uid, kind)
   const raw = db.getSetting(slot)
   if (!raw || teamMode(db) === "team") return null
@@ -27,7 +28,7 @@ export function selectedService(db: Db, uid: string, kind: ServiceKind) {
   const d = user && entries(db, user).find(e => e.id === id && e.p.kind === kind)
   const spec = d?.models.get(model)
   if (!d?.active || !spec) throw Error("Plugin service unavailable")
-  const current = () => db.getSetting(slot) === raw && stillCurrent(db, uid, d, spec.id)
+  const current = () => caller() && db.getSetting(slot) === raw && stillCurrent(db, uid, d, spec.id)
   return {
     id: d.id, model: spec.id, dimension: spec.dimension,
     async request(body: Record<string, unknown> | FormData, signal: AbortSignal) {
@@ -43,7 +44,7 @@ export const pluginPrefix = "obp-"
 
 // Commands are public operator configuration. Neither the manifest nor the
 // dashboard supplies arguments, environment variables or executable paths.
-function desktopRuntime(name: string, protocol: "cli" | "acp") {
+function desktopRuntime(name: string, protocol: "cli" | "acp", sandbox: boolean) {
   try {
     const registry = JSON.parse(process.env.OPEN_BOT_PLUGIN_RUNTIMES || "{}")
     if (!registry || typeof registry !== "object" || Array.isArray(registry) || !Object.hasOwn(registry, name)) return null
@@ -52,7 +53,11 @@ function desktopRuntime(name: string, protocol: "cli" | "acp") {
     if (item?.protocol !== protocol || !Array.isArray(argv) || !argv.length || argv.length > 128 ||
       argv.some(arg => typeof arg !== "string" || /[\x00-\x1f\x7f]/.test(arg) || arg.length > 16384) ||
       !argv[0].startsWith("/") || JSON.stringify(argv).length > 32768) return null
-    return { protocol, argv: argv as string[] }
+    if (sandbox !== (item.execution === "sandbox") ||
+        (item.execution !== undefined && !["desktop","sandbox"].includes(item.execution))) return null
+    if (sandbox && item.image !== undefined &&
+        (typeof item.image !== "string" || !/^[a-z0-9][a-z0-9._:/@-]{0,254}$/.test(item.image))) return null
+    return { protocol, argv: argv as string[], sandbox, image: sandbox ? item.image as string | undefined : undefined }
   } catch { return null }
 }
 
@@ -63,31 +68,40 @@ function declarations(row: InstalledPlugin) {
     const source = p.protocol === "adapter" ? row.applied.inferenceAdapters?.[p.entry] : undefined
     if (p.protocol === "adapter" && (typeof source !== "string" || !source)) return []
     const digest = source && createHash("sha256").update(source).digest("hex")
-    const runtime = p.protocol === "cli" || p.protocol === "acp" ? desktopRuntime(p.runtime, p.protocol) : undefined
-    const baseUrl = p.runtime ? `desktop://${p.runtime}` : p.protocol === "adapter" ? p.baseUrl : p.baseUrl!.replace(/\/$/, "")
+    const runtime = p.protocol === "cli" || p.protocol === "acp" ? desktopRuntime(p.runtime, p.protocol, p.execution === "sandbox") : undefined
+    const sandbox = "execution" in p && p.execution === "sandbox"
+    const baseUrl = p.runtime ? `${sandbox ? "sandbox" : "desktop"}://${p.runtime}` : p.protocol === "adapter" ? p.baseUrl : p.baseUrl!.replace(/\/$/, "")
     const vault = p.auth.type === "api-key" ? p.auth.vault : null
+    const header = p.auth.type === "api-key" ? p.auth.header : undefined
+    const oauth = p.auth.type === "api-key" ? p.auth.oauth : undefined
+    const profile=oauth?oauthProfile(oauth,baseUrl):null
     const binding = createHash("sha256").update(JSON.stringify([
       row.id, row.pluginId, p.id, baseUrl, vault, !!p.discovery,
       ...(p.kind === "chat" ? [] : [p.kind, services[p.kind].path]),
       // Preserve existing Chat Completions consent and thread IDs.
       ...(p.protocol === "openai-compatible" ? [] : [p.protocol]),
+      ...(oauth ? [oauth] : []),
+      ...(header ? [header] : []),
+      ...(p.discovery && (p.discovery.path !== "/models" || p.discovery.list || p.discovery.id)
+        ? [p.discovery.path, p.discovery.list, p.discovery.id] : []),
       ...(digest ? [p.entry, digest] : []),
     ])).digest("hex")
     // A stale thread reference cannot silently follow an endpoint change.
     // A stable slot lets owners revoke even after the operator removes a command.
-    const revision = runtime ? createHash("sha256").update(JSON.stringify([binding, runtime.argv])).digest("hex") : binding
+    const revision = oauth ? createHash("sha256").update(JSON.stringify([binding,profile])).digest("hex") : runtime ? createHash("sha256").update(JSON.stringify([binding, runtime.argv, ...(runtime.image ? [runtime.image] : [])])).digest("hex") : binding
     const id = `${pluginPrefix}${row.pluginId}-${p.id}-${revision.slice(0, 24)}`
     // ':' cannot occur in a plugin vault permission or a built-in key slug.
-    return [{ id, slot: `inference:${binding}`, baseUrl, vault, p, source, digest, runtime, target: p.runtime ? `${baseUrl}#${revision}` : baseUrl }]
+    return [{ id, slot: `inference:${binding}`, baseUrl, vault, p, header, oauth, profile, source, digest, runtime, target: p.runtime || oauth ? `${baseUrl}#${revision}` : baseUrl }]
   })
 }
 
-function entries(db: Db, user: User) {
+function entries(db: Db, user: User, plugin?:string) {
   const chatLocked = teamWriteLocked(db, user.role)
-  return db.installedPlugins(user.id).flatMap(row => declarations(row).map(d => {
+  const rows=plugin?[db.installedPlugin(user.id,plugin)].filter((row):row is InstalledPlugin=>!!row):db.installedPlugins(user.id)
+  return rows.flatMap(row => declarations(row).map(d => {
     const locked = d.p.kind === "chat" ? chatLocked : teamMode(db) === "team"
     const saved = db.getUserKey(user.id, d.slot)
-    const authorized = d.runtime !== null && saved?.baseUrl === d.target && (!d.vault || !!saved.apiKey)
+    const authorized = (!d.oauth || !!d.profile) && d.runtime !== null && saved?.baseUrl === d.target && (!d.vault || !!saved.apiKey)
     const models = new Map<string, PluginProviderModel>()
     for (const m of d.p.models ?? []) models.set(m.id, m)
     if (authorized && d.p.discovery) {
@@ -97,10 +111,27 @@ function entries(db: Db, user: User) {
       }
     }
     return { ...d, models, authorized, locked, enabled: row.enabled, plugin: row.pluginId, userId: user.id,
-      staleGrant: !!d.p.runtime && !!saved && !authorized,
+      frameRevision:row.frameRevision, staleGrant: !!(d.p.runtime || d.oauth) && !!saved && !authorized,
       active: authorized && row.enabled && !locked && !user.disabled,
-      key: d.vault ? saved?.apiKey ?? "" : "", revision: saved?.updatedAt }
+      key: d.vault ? saved?.apiKey ?? "" : "", revision: d.oauth ? saved?.accountId : saved?.updatedAt }
   }))
+}
+
+// Public catalog deliberately projects only non-secret metadata. Provider
+// credentials and the adapter source stay in this module.
+export function connectorEntries(db:Db,user:User,only?:{plugin?:string;provider:string;model:string}) {
+  return entries(db,user,only?.plugin).filter(d=>d.active && (!only || only.provider===d.id)).flatMap(d => {
+    const mode = d.runtime ? (d.runtime.sandbox ? "sandbox" : "desktop") : "inference"
+    const wire = wires[d.p.protocol].path
+    const selected = d.p.kind === "chat" ? null : db.getSetting(serviceKey(user.id,d.p.kind))
+    return [...d.models.values()].filter(m=>!only || m.id===only.model).filter(m => d.p.kind === "chat" ||
+      selected === JSON.stringify({id:d.id,model:m.id})).map(m => ({
+        provider:d.id, model:m.id, kind:d.p.kind, destination:d.baseUrl, mode, wire,
+        revision:String(d.revision)+":"+d.frameRevision, plugin:d.plugin, name:d.p.name,
+        context:m.context, output:m.output, dimension:m.dimension,
+        capabilities:wire === "chat/completions" && !d.runtime ? m.capabilities : undefined,
+      }))
+  })
 }
 
 export function inferenceConfig(db: Db, user: User) {
@@ -184,20 +215,27 @@ function exchange(db: Db, d: Entry, body: Record<string, unknown> | null,
     return runExternal(d.userId, d.runtime, body, signal, probe, current)
   }
   const send = (payload: Record<string, unknown> | null, abort: AbortSignal) =>
-    dispatch(db, d, abort, current, (key, valid) => request(d.baseUrl, key, payload, probe, valid, abort, d.p.protocol))
+    dispatch(db, d, abort, current, (key, valid) => request(d.baseUrl, key, payload, probe, valid, abort, d.p.protocol, { header: d.header, discovery: d.p.discovery?.path }))
   if (d.p.protocol !== "adapter") return send(body, signal)
   if (!d.source || !body || !current()) throw Error("Unavailable adapter")
   return runAdapter(d.source, body, send, signal, probe)
 }
 
-export async function inferenceChat(db: Db, user: User, id: string, body: Record<string, unknown>, signal: AbortSignal, request = providerRequest, path = "chat/completions") {
-  const d = entries(db, user).find(e => e.id === id)
+export async function inferenceChat(db: Db, user: User, id: string, body: Record<string, unknown>, signal: AbortSignal, request = providerRequest, path = "chat/completions", caller=()=>true) {
+  let d = entries(db, user).find(e => e.id === id)
+  if (d?.active && d.profile) {
+    const before=d
+    try {
+      await refreshOAuth(db,d.profile,user.id,d.slot,()=>caller() && stillCurrent(db,user.id,before))
+      d=entries(db,user).find(e=>e.id===id && e.revision===before.revision)
+    } catch {return failure(403)}
+  }
   const model = body?.model
   if (!d?.active || d.p.kind !== "chat" || wires[d.p.protocol].path !== path || typeof model !== "string" || !d.models.has(model)) return failure(403)
   try {
     const payload = d.p.protocol === "openai-responses" ? { ...body, store: false } : body
     const secrets = d.vault ? poolSecrets(db,d) : []
-    const stream = await exchange(db, d, payload, false, () => stillCurrent(db, user.id, d, model), signal, request)
+    const stream = await exchange(db, d, payload, false, () => caller() && stillCurrent(db, user.id, d!, model), signal, request)
     if (body.stream) return new Response(stream, { headers: { "content-type": "text/event-stream" } })
     const data = await new Response(stream).json()
     if (!validReply(d.p.protocol, data) || secrets.some(key => JSON.stringify(data).includes(key))) return failure(502)
@@ -205,7 +243,7 @@ export async function inferenceChat(db: Db, user: User, id: string, body: Record
   } catch { return failure(502) }
 }
 
-export async function inferenceSettings(req: Request, db: Db, user: User, hub?: EventHub, request = providerRequest, sync = syncInference) {
+export async function inferenceSettings(req: Request, db: Db, user: User, hub?: EventHub, request = providerRequest, sync = syncInference, session="", valid=()=>true) {
   const status = (syncPending = false) => Response.json({ syncPending,
     selections: Object.keys(services).flatMap(kind => {
       const raw = db.getSetting(serviceKey(user.id, kind as ServiceKind))
@@ -214,14 +252,15 @@ export async function inferenceSettings(req: Request, db: Db, user: User, hub?: 
     kind: d.p.kind, path: d.p.kind === "chat" ? undefined : services[d.p.kind].path,
     id: d.id, plugin: d.plugin, name: d.p.name, baseUrl: d.baseUrl, vault: d.vault,
     protocol: d.p.protocol, entry: d.p.entry, digest: d.digest,
-    runtime: d.p.runtime, argv: d.runtime?.argv, staleGrant: d.staleGrant,
+    header:d.header, oauth:d.oauth, issuer:d.profile?.token, scope:d.profile?.scope, discoveryPath:d.p.discovery?.path, sandbox:d.runtime?.sandbox, image:d.runtime?.image, runtime: d.p.runtime, argv: d.runtime?.argv, staleGrant: d.staleGrant,
     discovery: !!d.p.discovery, models: [...d.models.keys()], enabled: d.enabled,
     locked: d.locked, authorized: d.authorized,
-    pool: d.active && d.vault ? poolStatus(db,d) : undefined,
+    pool: d.active && d.vault && !d.oauth ? poolStatus(db,d) : undefined,
   })) }, { headers: { "cache-control": "no-store" } })
   if (req.method === "GET") return status()
   if (req.method !== "POST" || req.headers.get("x-open-bot-provider") !== "1") return failure(403)
   const body = await req.json().catch(() => null)
+  if(!valid()) return failure(403)
   if (body?.action === "reset" && !user.disabled && typeof body.kind === "string" && Object.hasOwn(services, body.kind)) {
     const slot = serviceKey(user.id, body.kind)
     const raw = db.getSetting(slot)
@@ -229,7 +268,14 @@ export async function inferenceSettings(req: Request, db: Db, user: User, hub?: 
     db.setSetting(slot, "")
     return status()
   }
-  const d = entries(db, user).find(e => e.id === body?.id)
+  let d = entries(db, user).find(e => e.id === body?.id)
+  if (d?.active && d.profile && ["discover","test"].includes(body.action)) {
+    const before=d
+    try {
+      await refreshOAuth(db,d.profile,user.id,d.slot,()=>valid() && stillCurrent(db,user.id,before))
+      d=entries(db,user).find(e=>e.id===before.id && e.revision===before.revision)
+    } catch {return failure(403)}
+  }
   if (!d || body.baseUrl !== d.baseUrl) return failure(409)
   if (user.disabled || ((d.locked || !d.enabled) && body.action !== "revoke")) return failure(403)
   if (body.action === "select" && d.p.kind !== "chat") {
@@ -238,10 +284,23 @@ export async function inferenceSettings(req: Request, db: Db, user: User, hub?: 
     return status()
   }
   if (["addKey", "removeKey", "poolMode"].includes(body.action)) {
-    if (!d.active || !d.vault) return failure(403)
+    if (d.oauth || !d.active || !d.vault) return failure(403)
     return editPool(db,d,body) ? status() : failure(400)
   }
-  if (body.action === "authorize") {
+  if (body.action==="oauth-start" || body.action==="oauth-finish") {
+    if (!d.profile || !session) return failure(403)
+    try {
+      if(body.action==="oauth-start") return Response.json(await beginOAuth(d.profile,user.id,d.id,session),
+        {headers:{"cache-control":"no-store"}})
+      const value=await finishOAuth(d.profile,user.id,d.id,session,body.state)
+      if(!value) return failure(409)
+      const account=db.userById(user.id)
+      if(!valid() || !account || account.disabled || !entries(db,account).some(e=>e.id===body.id && e.enabled && !e.locked)) return failure(403)
+      db.setUserKey(user.id,d.slot,{...value,baseUrl:d.target,gatewaySlug:""})
+      db.setSetting(d.slot,"")
+    } catch {return failure(403)}
+  } else if (body.action === "authorize") {
+    if (d.oauth) return failure(403)
     if (d.runtime === null) return failure(409)
     const key = d.vault ? body.key : ""
     if (d.vault && (typeof key !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(key))) return failure(400)
@@ -254,6 +313,7 @@ export async function inferenceSettings(req: Request, db: Db, user: User, hub?: 
     })
     if (!saved) return failure(400)
   } else if (body.action === "revoke") {
+    cancelOAuth(user.id,d.id)
     clearPool(db, user.id, d.slot)
     db.clearUserKey(user.id, d.slot)
     db.setSetting(d.slot, "")
@@ -262,7 +322,7 @@ export async function inferenceSettings(req: Request, db: Db, user: User, hub?: 
     const discover = body.action === "discover"
     const model = d.models.keys().next().value
     if (discover ? !d.p.discovery : body.action !== "test" || !model) return failure(400)
-    const current = () => stillCurrent(db, user.id, d, discover ? undefined : model)
+    const current = () => stillCurrent(db, user.id, d!, discover ? undefined : model)
     try {
       const probe = d.p.protocol === "openai-responses"
         ? { model, input: "Hi", max_output_tokens: 16, stream: false, store: false }
@@ -272,10 +332,12 @@ export async function inferenceSettings(req: Request, db: Db, user: User, hub?: 
       const data = await new Response(stream).json()
       if (!current() || data?.error) return failure(502)
       if (!discover) return validReply(d.p.protocol, data) ? status() : failure(502)
-      if (!Array.isArray(data?.data)) return failure(502)
+      const rows = data?.[d.p.discovery?.list ?? "data"]
+      if (!Array.isArray(rows)) return failure(502)
       const ids = new Set<string>()
-      for (const row of data.data) {
-        if (validProviderModelId(row?.id) && !secrets.some(key => row.id.includes(key))) ids.add(row.id)
+      for (const row of rows) {
+        const id = row?.[d.p.discovery?.id ?? "id"]
+        if (validProviderModelId(id) && !secrets.some(key => id.includes(key))) ids.add(id)
         if (ids.size === 128) break
       }
       if (!ids.size) return failure(502)

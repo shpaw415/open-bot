@@ -21,6 +21,7 @@ Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link o
 
 | Building or releasing | Path |
 | --- | --- |
+| Add or use an AI connector | `../plugin-creator/ai-connectors.md` |
 | Create a plugin, scaffold a project or edit source code | `../plugin-creator/SKILL.md` |
 | Fit large assets into size limits with lazy loading or vendored npm files | `../plugin-creator/payloads.md` |
 | Get local council approval before running new or changed code | `../plugin-creator/review.md` |

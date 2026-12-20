@@ -148,6 +148,8 @@ import {
   isValidLanguage,
   SUPPORTED_LANGUAGES,
 } from "./language"
+import { oauthCallback } from "./connector-oauth"
+import { gatewayBase, grantPath, grantSettings, handleGateway } from "./ai-gateway"
 import { handleLlm } from "./llm"
 import {
   createLoginUrlScanner,
@@ -1707,6 +1709,11 @@ export function createServer(
       )
       const holdOpen = () => server.timeout(rawReq, 0)
       const dispatch = async (): Promise<Response | undefined> => {
+        if (url.pathname==="/api/providers/connector-callback" && req.method==="GET") return oauthCallback(url)
+        if (url.pathname.startsWith(gatewayBase+"/") && (req.headers.has("authorization") || req.headers.has("x-open-bot-page-token"))) {
+          return handleGateway(req,db,ai,async u=>(await connectedModels(u,db,true)).models,undefined,
+            uid=>allowPushRate("connector:"+uid,120,60000),holdOpen)
+        }
         if (url.pathname.startsWith("/llm/")) {
           holdOpen()
           return await handleLlm(req, url, ai, db, {
@@ -1826,6 +1833,7 @@ export function createServer(
             server,
             uiControl,
             uiSessionLookup,
+            ai,
           )
         if (url.pathname.startsWith("/desktop/"))
           return await desktopProxy(req, url, server, db)
@@ -2373,6 +2381,7 @@ async function api(
   server?: Bun.Server<SocketData>,
   uiControl?: UiControlHub,
   uiSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"],
+  ai?: AiConfig,
 ) {
   if (url.pathname === "/api/health") return json({ ok: true })
   if (url.pathname === "/api/auth/config" && req.method === "GET") {
@@ -5233,9 +5242,24 @@ async function api(
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
+  if (ai && (url.pathname===grantPath || url.pathname.startsWith(gatewayBase+"/"))) {
+    if (req.method!=="GET" && req.method!=="POST") return json({error:"invalid method"},405)
+    const csrf=csrfErrorForCookieMutation(req,url,rpInfoFor(req,url,db).origin)
+    if (csrf) return json({error:csrf},403)
+    if (!allowPushRate((url.pathname===grantPath ? "connector-grants:" : "connector:")+user.id,120,60000)) return json({error:"too many requests"},429)
+    holdOpen?.()
+    const catalog=async (u:User)=>(await connectedModels(u,db,true)).models
+    const valid=()=>userFrom(req,db)?.id===user.id
+    if (url.pathname===grantPath) return grantSettings(req,db,user,ai,catalog,valid)
+    const plugin=req.headers.get("x-open-bot-plugin-id")
+    if (!plugin) return json({error:"missing plugin"},403)
+    const check=desktopRequestCheck(req,user.id,desktopSessionHash(req),plugin)
+    return handleGateway(req,db,ai,catalog,{userId:user.id,plugin,valid:()=>{check?.();return valid()}})
+  }
   if (url.pathname === "/api/providers/plugins") {
     if (req.method === "POST") holdOpen?.()
-    return inferenceSettings(req, db, user, hub)
+    if (req.method==="POST" && csrfErrorForCookieMutation(req,url,rpInfoFor(req,url,db).origin)) return json({error:"csrf"},403)
+    return inferenceSettings(req,db,user,hub,undefined,undefined,sha256(readCookie(req)),()=>userFrom(req,db)?.id===user.id)
   }
   if (url.pathname === "/api/providers" && req.method === "GET") {
     const desktop = await ensure(user, db)

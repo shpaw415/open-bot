@@ -172,6 +172,10 @@ COPY scripts/ob-media.sh /usr/local/bin/ob-media
 COPY scripts/ob-api-key.sh /usr/local/bin/ob-api-key
 COPY --chmod=755 scripts/ob-secret.sh /usr/local/bin/ob-secret
 COPY scripts/ob-config.sh /usr/local/bin/ob-config
+COPY examples/inference-provider/ /opt/open-bot/templates/provider-http/
+COPY examples/ai-connector/ /opt/open-bot/templates/provider-adapter/
+COPY examples/inference-runtime/ /opt/open-bot/templates/provider-agent/
+COPY packages/plugin-kit/src/connector.ts /opt/open-bot/templates/provider-adapter/connector.ts
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
 COPY --from=plugin-dev-build /build/plugin-dev.js /opt/open-bot/plugin-dev.js
 COPY --from=plugin-dev-build /build/preview-frame.js /opt/open-bot/preview-frame.js

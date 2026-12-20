@@ -1,5 +1,9 @@
 # open-bot
 
+## AI connectors and scoped model access
+
+See [AI connectors](docs/ai-connectors.md) for `/api/ai/v1`, Config → Providers grants, operator runtime and OAuth registries, SDK examples and rollout. Keep grants separate from provider installation and from the desktop LLM token. Bind them to exact model, consumer revision and destination. A desktop turn always needs explicit, single-use consent. Never downgrade a sandbox request to desktop. Existing sandbox threads keep their own model restrictions. Run `TEST_ADAPTER_DOCKER=1 bun test apps/control/src/{ai-gateway,inference-adapter,cli-bridge/external}.test.ts` and the plugin-kit/server, dashboard and creator tests. Control, web, plugin SDK, CLI and seed docs ship together with `bun run update`. No migration. Marketplace disclosure ships separately.
+
 ## Optional dashboard Desktop Mode (2026-12-20)
 
 [Desktop Mode pilot and rollout](docs/desktop-mode.md) covers the authenticated `/desk` workspace. Keep Classic as the default and Linux Desktop at `/desktop`. The setup wizard and Compose default `OPEN_BOT_DESKTOP_MODE` to off. Control, web, plugin-kit and seed docs ship together with `bun run update`. Migration 0046 rotates `installed_plugins.frame_revision`. Keep the column and triggers on rollback. The host restores safe layout references paused, with per-window checkpoints and fresh grants only on explicit resume. Check `apps/web/src/desktop`, `apps/control/src/desk-frames.test.ts`, `packages/db/src/frame-revision.test.ts` and `scripts/verify-desktop.cjs` for the two-copy, revocation and recovery contracts.

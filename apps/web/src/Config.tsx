@@ -59,6 +59,7 @@ import { type NotifyPolicy, useNotifyPolicy } from "./notify-policy"
 import { ModelSelect } from "./ModelSelect"
 import { NotificationSettings } from "./NotificationSettings"
 import { Personalities } from "./Personalities"
+import { ConnectorAccess } from "./ConnectorAccess"
 import { PluginProviders } from "./PluginProviders"
 import { Plugins } from "./Plugins"
 import { Processes } from "./Processes"
@@ -645,7 +646,10 @@ function renderSection(
         <>
         <a href="/setup">{me.language === "fr" ? "Relancer la configuration guidée" : "Run guided setup"}</a>
         <ManagedAI fr={me.language === "fr"} onChanged={onChanged} />
+        <div data-ob-ui-protected="true">
+        <ConnectorAccess fr={me.language === "fr"} />
         <PluginProviders fr={me.language === "fr"} onChanged={onChanged} />
+        </div>
         <Providers
           language={me.language}
           onChanged={() => onChanged()}

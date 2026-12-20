@@ -1140,6 +1140,16 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     })
 
   const permissions = manifest.permissions
+  if (permissions?.ai?.length)
+    rows.push({icon:icons.plug,label:"AI model access",detail:permissions.ai.join(", ") + ". Requires a separate grant per model. Usage may incur charges."})
+  for (const provider of manifest.providers ?? []) {
+    const target=provider.runtime
+      ? (provider.execution==="sandbox"?"Offline sandbox":"Real desktop with file and network access")+" · "+provider.runtime
+      : provider.baseUrl
+    rows.push({icon:icons.plug,label:"AI connector · "+provider.name,
+      detail:[provider.kind,provider.protocol,target,provider.auth.type==="api-key" ? provider.auth.oauth ? "OAuth" : "API key" : "No broker key",
+        provider.discovery ? "Discovery "+provider.discovery.path : provider.models?.map(m=>m.id).join(", ")].join(" · ")})
+  }
   if (permissions?.voice === true)
     rows.push({
       icon: icons.message,

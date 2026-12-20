@@ -3,6 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { PluginProviders } from "./PluginProviders"
+import { ConnectorAccess } from "./ConnectorAccess"
 
 const own = !GlobalRegistrator.isRegistered
 if (own) GlobalRegistrator.register({ url: "http://localhost/" })
@@ -164,6 +165,43 @@ test("each destination shows its protocol and test cost before consent in both l
         expect(card.querySelector("button")?.textContent).toContain(fr ? "Autoriser cette adresse" : "Authorize destination")
       })
     }
+  } finally {
+    fetchMock.mockRestore()
+    await act(async () => root.unmount())
+  }
+})
+
+test("a desktop grant requires a separate confirmation and can be revoked", async () => {
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  const posts: object[] = []
+  const model = {id:"demo/chat", binding:"target", execution:"desktop", kind:"chat", destination:"real desktop"}
+  const grant = {id:"first", model:model.id, mode:model.execution, calls:0, tokens:0, expires:Date.now()+60000}
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation((async (_, init) => {
+    if (init?.body) {
+      posts.push(JSON.parse(String(init.body)))
+      return Response.json(posts.length===1 ? {token:"one-time",model:model.id} : {})
+    }
+    return Response.json({models:[model],consumers:[],grants:posts.length===1?[grant]:[]})
+  }) as typeof fetch)
+  const button = (label:string) => Array.from(host.querySelectorAll("button")).find(b=>b.textContent?.includes(label))!
+  try {
+    await act(async () => root.render(<ConnectorAccess fr={false} />))
+    await act(async () => button("Manage access").click())
+    const [, modelSelect, duration] = host.querySelectorAll("select")
+    await act(async () => {
+      modelSelect!.value = model.binding
+      modelSelect!.dispatchEvent(new Event("change", {bubbles:true}))
+    })
+    expect(button("Grant access").disabled).toBe(true)
+    expect(Array.from(duration!.options, o=>o.value)).toEqual(["5","15"])
+    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    await act(async () => button("Grant access").click())
+    expect(posts).toEqual([{action:"grant",plugin:null,binding:model.binding,minutes:15,confirmDesktop:true}])
+    expect(host.textContent).toContain("one-time")
+    await act(async () => button("Revoke").click())
+    expect(posts[1]).toEqual({action:"revoke",id:"first"})
+    expect(host.textContent).not.toContain("one-time")
   } finally {
     fetchMock.mockRestore()
     await act(async () => root.unmount())

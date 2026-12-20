@@ -124,6 +124,11 @@ function mount(
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost")
     requests.push({ url: url.pathname + url.search, body: init?.body })
+    if (url.pathname === "/api/ai/v1/chat/completions") {
+      const headers=new Headers(init?.headers)
+      if (headers.get("x-open-bot-plugin-id")!=="notes" || headers.has("authorization")) throw Error()
+      return Response.json({result:"received"})
+    }
     if (url.pathname === "/api/plugins/installed" && options.voiceInstall) return Response.json({
       plugins: [{ id: options.voiceInstall.id, pluginId: "notes", enabled: true,
         manifest: { permissions: { voice: options.voiceInstall.voice } } }],
@@ -535,8 +540,10 @@ test("only the mounted frame discovers host actions and accesses scoped JSON", a
       "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
       "window.open", "window.focus", "window.save", "window.restore", "window.status", "window.close",
       "pane.close", "pane.navigate", "pane.setWidth", "pane",
-      "agent", "agent.request", "resources", "resources.pickFile", "resources.share", "resources.drag", "packDb",
+      "agent", "agent.request", "resources", "resources.pickFile", "resources.share", "resources.drag", "ai", "packDb",
     ])
+    expect(await rpc("chat","ai-request",{op:"chat/completions",opts:{model:"instance/chat"}})).toMatchObject({ok:true,value:{result:"received"}})
+    expect(await rpc("escape","ai-request",{op:"../providers/grants"})).toMatchObject({ok:false})
     expect((await rpc("missing", "storage-get"))?.value).toBeNull()
     expect(await rpc("set", "storage-set", { value })).toMatchObject({ ok: true, value: undefined })
     expect((await rpc("keys", "storage-keys"))?.value).toEqual(["draft"])

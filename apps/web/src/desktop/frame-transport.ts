@@ -92,7 +92,7 @@ export function bindDesktopFrame(
         typeof data.id === "string" && data.id.length <= 128 ? data.id : ""
       const call =
         id &&
-        /^(pane-|db-|pack-db-|storage-|images-|ob-surface$|agent-request$|resource-(share|pickFolder|pickFile)$|apps-(list|list-intents|open|embed|verify-files|request)$|vault-request$)/.test(
+        /^(pane-|db-|ai-request$|pack-db-|storage-|images-|ob-surface$|agent-request$|resource-(share|pickFolder|pickFile)$|apps-(list|list-intents|open|embed|verify-files|request)$|vault-request$)/.test(
           data.type,
         )
       if (call && endpoint.pending.has(id)) return

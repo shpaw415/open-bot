@@ -1,6 +1,6 @@
 ---
 name: plugin-creator
-description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>, including Desktop Mode app windows. Start with SKILL.md, write DIRECTIVE.md and load only relevant cards.
+description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>, including AI connectors and Desktop Mode app windows. Start with SKILL.md, write DIRECTIVE.md and load only relevant cards.
 ---
 
 # Plugin creator
@@ -15,6 +15,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 
 | Feature / capability | Load only when needed |
 | --- | --- |
+| Add an AI provider, connect a custom protocol or consume a granted model | `ai-connectors.md` |
 | **Agent skills, personas & standing instructions** (`skills[]`, `personas[]`, `agentsMd`) | `shape.md`, `manifest.md` |
 | **Desktop CLI tools, scripts & system setup** (`tools[]`, `files[]`, `setup`) | `tools-cron.md` |
 | **Scheduled automations & lifecycle hooks** (`cron[]`, `hooks[]` — script/auto/endpoint) | `tools-cron.md` (+ `cron` / `processes` skill if running live) |

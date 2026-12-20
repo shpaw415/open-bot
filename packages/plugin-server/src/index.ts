@@ -1,3 +1,4 @@
+export type { PluginAi,AiSelection,AiRequest,AiModelInfo } from "./ai"
 export {
   type AuthTier,
   type CallerIdentity,

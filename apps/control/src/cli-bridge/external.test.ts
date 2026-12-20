@@ -101,3 +101,22 @@ time.sleep(47)`)
     docker("rm", "-f", fixture.stdout.toString().trim())
   }
 }, 30000)
+
+test.skipIf(!Bun.which("docker") || !docker("image","inspect",image).success)("disposable connector CLI and ACP use a fresh offline filesystem",async()=>{
+  const cli={protocol:"cli" as const,sandbox:true,image,argv:["/usr/bin/python3","-c",`
+import os,sys,json
+assert os.getuid()==65534 and os.getcwd()=="/tmp" and os.environ["HOME"]=="/tmp"
+assert not os.path.exists("/home/agent/.local/share/opencode/auth.json")
+assert len(open("/proc/net/route").readlines())==1
+assert not os.path.exists("/tmp/private-turn")
+open("/tmp/private-turn","w").close()
+print(json.load(sys.stdin)["model"])
+`]}
+  for (const model of ["a","b"]) {
+    const data=await new Response(await runExternal(user,cli,{messages,model},signal,true,current)).json()
+    expect(data.choices[0].message.content.trim()).toBe(model)
+  }
+  const runtime={protocol:"acp" as const,sandbox:true,image,argv:["/usr/bin/python3","-c",acp]}
+  const data=await new Response(await runExternal(user,runtime,{messages,model:"picked"},signal,true,current)).json()
+  expect(data.choices[0].message.content).toBe("picked")
+},30000)

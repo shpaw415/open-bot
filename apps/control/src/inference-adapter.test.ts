@@ -118,3 +118,16 @@ test("deadline ends a stuck request before send", async () => {
   }, signal())).rejects.toThrow("Inference adapter failed")
   expect(calls).toBe(0)
 })
+
+test.if(process.env.TEST_ADAPTER_DOCKER === "1")("versioned connector emits complete OpenAI replies and chunks",async()=>{
+  const source=await Bun.file(import.meta.dir+"/../../../examples/ai-connector/adapter.ts").text()
+  for (const stream of [false,true]) {
+    const result=await runAdapter(source,{model:"demo",messages:[],stream},async body=>{
+      expect(body).toEqual({model:"demo",conversation:[],stream})
+      return Response.json({answer:"ok",done:true}).body!
+    },signal(),true)
+    const text=await new Response(result).text()
+    expect(text).toContain('"content":"ok"')
+    expect(text.includes("data: [DONE]")).toBe(stream)
+  }
+},30000)
