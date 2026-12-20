@@ -122,22 +122,18 @@ test("the simulator advertises no intent capability and names why apps.request f
       (r) => (r as { type?: string }).type === "ob-capabilities",
     ) as { capabilities: string[] }
   ).capabilities
-  for (const name of [
-    "apps.request",
-    "apps.handle",
-    "apps.listIntents",
-    "apps.intents.v2",
-  ])
-    expect(caps).not.toContain(name)
-  // What it does implement stays advertised.
-  for (const name of [
-    "apps",
-    "apps.list",
-    "apps.open",
-    "apps.embed",
-    "apps.render",
-  ])
-    expect(caps).toContain(name)
+  expect(caps.toSorted()).toEqual([
+    "pane pane.navigate pane.setWidth pane.close",
+    "window window.open window.focus window.maximize window.close window.save window.restore window.status",
+    "apps apps.list apps.open apps.embed apps.render",
+    "storage storage.get storage.set storage.remove storage.keys",
+    "modal modal.open modal.getData modal.submit modal.close",
+    "floating floating.expand floating.collapse floating.resize floating.hide floating.onExpand floating.onCollapse floating.onVisibilityChange",
+    "fab fab.update fab.hide fab.show fab.reset",
+    "presence user user.presence",
+    "vault vault.request",
+    "resources resources.pickFile resources.pickFolder resources.share",
+  ].flatMap((group) => group.split(" ")).sort())
   for (const type of ["apps-request", "apps-list-intents"]) {
     await send({ type, id: type })
     expect(replies.at(-1)).toMatchObject({

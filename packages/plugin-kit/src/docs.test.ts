@@ -1009,6 +1009,8 @@ describe("docs drift", () => {
     )
     expect(card).toContain("split view of the same account")
     expect(card).toContain("has no peers by design")
+    expect(card).toContain("returns an unsubscribe function")
+    expect(card).toContain("Only `apps.request` and `apps.listIntents` answer `apps_unavailable`")
     expect(card).toContain("apps.open({ extension")
     expect(card).toContain("the user picks")
     expect(card).toContain("GET /api/plugins/file-handlers[?ext=csv]")
