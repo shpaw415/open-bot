@@ -535,7 +535,7 @@ test("only the mounted frame discovers host actions and accesses scoped JSON", a
       "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
       "window.open", "window.focus", "window.save", "window.restore", "window.status", "window.close",
       "pane.close", "pane.navigate", "pane.setWidth", "pane",
-      "agent", "agent.request", "resources", "resources.pickFile", "resources.share", "resources.drag",
+      "agent", "agent.request", "resources", "resources.pickFile", "resources.share", "resources.drag", "packDb",
     ])
     expect((await rpc("missing", "storage-get"))?.value).toBeNull()
     expect(await rpc("set", "storage-set", { value })).toMatchObject({ ok: true, value: undefined })
@@ -966,6 +966,7 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
         source: "open-bot-shell",
         type: "db-changed",
         seq: 5,
+        tables: ["notes"],
       })
     } finally {
       view.close()
