@@ -11,6 +11,8 @@ bun scripts/plugin-dev.ts test examples/workers/ledger
 
 Both reports should contain `mode: "worker"` and `deployment: "disabled"`. Inspect the intake route's target and the ledger service. Both declare `orders.v1.record`, accept a string ID and integer amount, and return a string receipt. Changing a binding or operation on the trigger without declaring it in the imports makes the intake check fail. The [contract test](../../packages/plugin-kit/src/worker.test.ts) also compares the two plugins, since checking a single checkout cannot select a provider.
 
+The [isolated adapter pilot](../../images/worker/README.md) runs these exact fixtures through Supabase using an explicit Docker build and separate test commands. It verifies proposed actions only.
+
 ## Contract
 
 - Declare one non-vendored file with `exec: false`. Point `worker.entry` at its name. The source is a single UTF-8 JavaScript or TypeScript module with a direct default function export and no imports. The checker parses the source without running it. It does not type-check business logic or prove the code is safe to run.

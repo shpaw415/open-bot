@@ -1,8 +1,8 @@
 # open-bot
 
-## Worker contracts, static preview only
+## Worker contracts and isolated adapter pilot
 
-See [the implementation plan](docs/open-bot-workers-plan.md) and [order examples](examples/workers/README.md). The running plugin API remains 1.1.0. Only explicit authoring checks accept 1.2.0 Worker contracts. Keep install, boot replay, pack and marketplace paths closed. Run `bun test packages/plugin-kit/src apps/control/src/worker-contract.test.ts scripts/{plugin-dev,ob-plugin,ob-plugin-dev}.test.ts` and `bun run typecheck`. Control and plugin-kit ship together via `bun run update`. Refresh the desktop CLI, schema and seed with `bun run images && bun run update`. No migration or runtime image is required for this stage.
+See [the implementation plan](docs/open-bot-workers-plan.md) and [order examples](examples/workers/README.md). The running plugin API remains 1.1.0. Only explicit authoring checks accept 1.2.0 Worker contracts. Keep install, boot replay, pack and marketplace paths closed. Run `bun test packages/plugin-kit/src apps/control/src/worker-contract.test.ts scripts/{plugin-dev,ob-plugin,ob-plugin-dev}.test.ts` and `bun run typecheck`. Control and plugin-kit ship together via `bun run update`. Refresh the desktop CLI, schema and seed with `bun run images && bun run update`. No migration or runtime image is required for normal operation. The [Stage 2 pilot](images/worker/README.md) has a separate pinned Docker build, opt-in integration suite and cost check. Keep it disconnected from plugin installation and production traffic.
 
 ## Provider sign-in from another device (2026-12-20)
 

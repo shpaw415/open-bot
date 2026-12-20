@@ -1,6 +1,6 @@
 # Open Bot Workers and website hosting implementation plan
 
-**Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Runtime execution and rollout remain pending.
+**Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Stage 2 runs trusted fixtures through an isolated adapter. Production execution and rollout remain pending.
 
 ## Outcome and decision
 
@@ -10,7 +10,7 @@ A [standalone website](#website-project-contract) can publish prebuilt files dir
 
 Start with **two trusted plugins in one Supabase process**. Order intake calls the ledger through Open Bot. Then add a **live room** whose clients stay connected while the entire Supabase container is stopped. The pilot is off by default, restricted to trusted local code on a personal instance. The choices below are proposed defaults. Existing Bun pages, public hooks, Classic, optional Desktop Mode, previews, lifecycle hooks and cron jobs keep their current behavior. In particular, `dashboard.pages.alwaysOn` still means while the desktop is running. No automatic porting or fallback to Linux. The no-wake promise covers Worker activity and website traffic. An unrelated login or online [hook](../apps/control/src/plugin-hooks.ts) may still start a desktop independently.
 
-**Stage 1 is available for review.** Run the [two static examples](../examples/workers/README.md) to inspect the proposed 1.2.0 contracts. The host stays on plugin API 1.1.0 and refuses deployment. Next, build the adapter in PR 2 and the lifecycle in PR 3. See the [delivery plan](#delivery-plan) and [release checklist](#pilot-release-checklist).
+**Stages 1 and 2 are available for review.** Run the [two static examples](../examples/workers/README.md) to inspect the proposed 1.2.0 contracts. The host stays on plugin API 1.1.0 and refuses deployment. Exercise the [adapter pilot](../images/worker/README.md) separately. Next, persist approved deployments and implement recovery in PR 3. See the [delivery plan](#delivery-plan) and [release checklist](#pilot-release-checklist).
 
 ### Runtime boundary
 
@@ -72,6 +72,17 @@ One earlier two-process run returned HTTP 503 after 60 commits and is excluded f
 In three local room trials a Bun gateway delivered ordered increments to two clients, answered heartbeats with the container removed and delivered the next increment after replacement. A repeated event returned its saved receipt without another worker call. The harness started the replacement explicitly. The gateway stayed alive. Automatic startup, control restart, authorization, alarms, multiple rooms and load remain unverified.
 
 **Integrated benchmarks are still required.** PR 6 includes real grants, broker and database processes, shared OpenViking, eviction and concurrent demand. PR 9 adds gateway memory, queues, fan-out, recovery and automatic runner startup. Count actual desktop wakes and touches in both.
+
+### Adapter cost check
+
+The [Stage 2 benchmark](../scripts/bench-worker.ts) ran the actual intake and ledger examples on Linux amd64 through the private supervisor channel. The host test driver forwarded each proposed order. Each row covers ten fresh containers built from the same cached image and 100 warm requests. Times cover both sequential handlers. Every call used a new isolate. Cold timing includes container creation, readiness and dispatch. Registration, transpilation, external HTTP, authorization and SQLite commits are excluded.
+
+| Container CPU cap | Cold median / p95 | Warm median / p95 | Median working set | Maximum peak |
+|---|---:|---:|---:|---:|
+| 1 CPU | 318 / 539 ms | 98 / 105 ms | 42.5 MiB | 61.8 MiB |
+| 2 CPUs | 310 / 475 ms | 48 / 60 ms | 43.7 MiB | 61.7 MiB |
+
+Use a two-CPU cap for the adapter pilot. Median cumulative cgroup throttling per trial fell from 1,837 to 89 ms. A separate one-CPU run measured 116 ms warm p95. Memory covers the runner container including Bun, measured 250 ms after its last order. The previous PSS measurements use another accounting method. With ten cold observations p95 is the maximum. Keep the full PR 6 latency and memory gates pending.
 
 ## What runs where
 
