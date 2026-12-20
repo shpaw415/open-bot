@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  bodyLimitResponse,
   LARGE_ROUTE_BODY_MAX,
   limitRequestBody,
   routeBodyLimitBytes,
@@ -30,15 +31,13 @@ describe("OpenViking route body limits", () => {
     // Past the tier the server's own maxRequestBodySize refuses (as server.ts sets it).
     const server = Bun.serve({
       port: 0,
+      hostname: "127.0.0.1",
       maxRequestBodySize: LARGE_ROUTE_BODY_MAX,
       async fetch(rawReq) {
         const bodyLimit = routeBodyLimitBytes(new URL(rawReq.url).pathname)
         const declared = Number(rawReq.headers.get("content-length") ?? "0")
         if (declared > bodyLimit) {
-          return Response.json(
-            { error: "request body too large", code: "body_too_large" },
-            { status: 413 },
-          )
+          return bodyLimitResponse(bodyLimit)
         }
         const { request } = limitRequestBody(rawReq, bodyLimit)
         const bytes = await request.arrayBuffer()
@@ -58,13 +57,18 @@ describe("OpenViking route body limits", () => {
         method: "POST",
         body: new Uint8Array(limit + 1),
       })
+      // Bun can reject this before dispatch with an empty 413.
       expect(over.status).toBe(413)
+      const refused = bodyLimitResponse(limit)
+      expect(refused.status).toBe(413)
+      expect((await refused.json()).error).toContain("140 MiB")
 
       const other = await fetch(`${base}/viking/api/v1/resources`, {
         method: "POST",
         body: new Uint8Array(35 * MIB),
       })
       expect(other.status).toBe(413)
+      expect((await other.json()).error).toContain("32 MiB")
     } finally {
       server.stop(true)
     }

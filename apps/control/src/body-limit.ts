@@ -70,6 +70,17 @@ export async function readBoundedJson<T = Record<string, unknown>>(
   return JSON.parse(text) as T
 }
 
+// Declared and streamed overflows use the same response. A refusal for
+// one payload must never be reused for a later request at the same URL.
+export function bodyLimitResponse(limit: number) {
+  const mib = limit / (1024 * 1024)
+  const label = Number.isInteger(mib) ? `${mib} MiB` : `${limit} bytes`
+  return Response.json(
+    { error: `request body too large (limit ${label})`, code: "body_too_large" },
+    { status: 413, headers: { "cache-control": "no-store" } },
+  )
+}
+
 // Wraps an incoming Request whose body is present in a byte-counting
 // TransformStream so even chunked requests routed to sub-handlers that call
 // req.json()/req.text() directly abort immediately past the route's ceiling.

@@ -40,13 +40,13 @@ Rules:
 
 ## Importing files, directories and repositories
 
-The OpenViking MCP has no native upload tool, so a local file goes through `openviking_add_resource` in three steps:
+On the shared OpenViking gateway, import a local file with `openviking_add_resource` in three steps. Personal desktops connect directly to OpenViking and may have different limits.
 
 1. Call `openviking_add_resource(path="/abs/file.pdf")` with the local `path` alone (optionally `to=` a `viking://` target, e.g. under `viking://resources/projects/<slug>/`). It answers an upload URL, it does not ingest anything yet.
-2. POST the bytes there: `curl -sS -F file=@/abs/file.pdf "<upload URL>"`. The file is ingested automatically; there is no second call. The URL expires after 10 minutes. Limit: 140 MiB per upload (larger answers `413`), so split or compress bigger files.
+2. POST the bytes there: `curl -sS -F file=@/abs/file.pdf "<upload URL>"`. The file is ingested automatically; there is no second call. The URL expires after 10 minutes. The entire multipart request must fit within 140 MiB, including form headers. On HTTP 413, split or compress the file.
 3. Read it back with `openviking_read` (or `openviking_find`) to confirm.
 
-A directory or repository cannot be uploaded as is. Archive it first and import the archive (`tar czf /tmp/docs.tgz -C /path/to dir`), or add its files one by one. For a Git repository, clone it locally (`git clone --depth 1 <url> /tmp/repo`), archive it, and import the archive.
+A directory or repository cannot be uploaded as is. Archive it first and import the archive (`tar czf /tmp/docs.tgz -C /path/to dir`), or add its files one by one. For a Git repository, clone it locally (`git clone --depth 1 <url> /tmp/repo`), export the tracked files with `git -C /tmp/repo archive --format=tar.gz -o /tmp/repo.tgz HEAD`, and import that archive. This excludes the Git history and untracked files.
 
 Never pass `add_type` (`git`, `local`, `url`) to `openviking_add_resource`: it is only for Connector sources and fails with "requires the Connector integration" when that integration is disabled. A plain http(s) URL as `path` needs no `add_type`.
 

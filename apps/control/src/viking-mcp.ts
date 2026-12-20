@@ -255,7 +255,7 @@ const MCP_TOOLS = [
     name: "add_resource",
     description:
       "Add a remote URL or local file resource to personal, company, or project space. " +
-      'A remote http(s) URL is fetched server-side. A local file `path` (without `add_type`) answers an upload URL: POST the file bytes there (multipart, field "file") and the file is ingested automatically, with no second call; the upload limit is ' +
+      'A remote http(s) URL is fetched server-side. A local file `path` (without `add_type`) answers an upload URL: POST the file bytes there (multipart, field "file") and the file is ingested automatically, with no second call; the limit for the entire multipart request is ' +
       UPLOAD_LIMIT_LABEL +
       ". " +
       "A directory cannot be uploaded: archive it first (tar czf) and upload the archive, or add the files one by one. " +
@@ -888,7 +888,7 @@ async function runTool(
         `  ${issued.uploadUrl}`,
         "",
         "The URL's token authorizes the upload (no API key needed); the server ingests the file automatically once received, with no second call.",
-        `Upload limit: ${UPLOAD_LIMIT_LABEL}. A directory or repository cannot be uploaded as is: archive it first (tar czf) and upload the archive. Do not pass add_type unless the Connector integration is enabled.`,
+        `Upload limit: ${UPLOAD_LIMIT_LABEL} for the entire multipart request. A directory or repository cannot be uploaded as is: archive it first (tar czf) and upload the archive. Do not pass add_type unless the Connector integration is enabled.`,
         `This upload URL expires at ${new Date(issued.expiresAt).toISOString()}.`,
       ].join("\n"),
     }

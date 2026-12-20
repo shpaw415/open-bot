@@ -329,6 +329,28 @@ describe("docs drift", () => {
 
   // #297: validate's verdict is its last line only. Every surface that tells
   // the agent how to read validate must name the outcomes.
+  test("the viking skill teaches the upload path, the archive rule and the limit", () => {
+    const skill = readFileSync(seedSkill("viking/SKILL.md"), "utf8")
+    expect(skill).toContain("openviking_add_resource(path=")
+    expect(skill).toContain("curl -sS -F file=@")
+    expect(skill).toContain("openviking_read")
+    expect(skill).toContain("tar czf")
+    expect(skill).toContain("git clone")
+    expect(skill).toContain("Never pass `add_type`")
+    expect(skill).toContain("only for Connector sources")
+    // The route's tier (apps/control/src/body-limit.ts: LARGE_ROUTE_BODY_MAX).
+    expect(skill).toContain("140 MiB")
+    expect(skill).toContain("entire multipart request")
+    expect(skill).toContain("archive --format=tar.gz")
+    const agents = readFileSync(
+      join(repoRoot, "images/opencode/seed/AGENTS.md"),
+      "utf8",
+    )
+    expect(agents).toContain(
+      "Load `viking` to import a file, directory or repository",
+    )
+  })
+
   test("the skills teach validate's single outcome line", () => {
     const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
     expect(cli).toContain('outcome="valid with warnings"')
@@ -997,23 +1019,4 @@ describe("docs drift", () => {
     expect(review).toContain("non-credentialed wildcard CORS")
   })
 
-  test("the viking skill teaches the upload path, the archive rule and the limit", () => {
-    const skill = readFileSync(seedSkill("viking/SKILL.md"), "utf8")
-    expect(skill).toContain("openviking_add_resource(path=")
-    expect(skill).toContain("curl -sS -F file=@")
-    expect(skill).toContain("openviking_read")
-    expect(skill).toContain("tar czf")
-    expect(skill).toContain("git clone")
-    expect(skill).toContain("Never pass `add_type`")
-    expect(skill).toContain("only for Connector sources")
-    // The route's tier (apps/control/src/body-limit.ts: LARGE_ROUTE_BODY_MAX).
-    expect(skill).toContain("140 MiB")
-    const agents = readFileSync(
-      join(repoRoot, "images/opencode/seed/AGENTS.md"),
-      "utf8",
-    )
-    expect(agents).toContain(
-      "Load `viking` to import a file, directory or repository",
-    )
-  })
 })
