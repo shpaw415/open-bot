@@ -18,9 +18,8 @@ export function isPlaceholderAuthor(author: unknown): boolean {
   )
 }
 
-// How much of a differing value a refusal shows, and how many validator
-// issues: enough to name the field, never a tool's source.
-const PREVIEW_CHARS = 80
+// These diagnostics reach API clients, terminals and install receipts.
+const MAX_PATH = 120
 export const ARCHIVE_ISSUES_SHOWN = 3
 
 export type ArchiveManifestVerdict =
@@ -31,7 +30,7 @@ export type ArchiveManifestVerdict =
       // The first differing field for a content difference
       // ("setup.commands[0]"); null when a side failed validation.
       path: string | null
-      // What the tag has, and what the reviewed manifest has, at that path.
+      // Structural summaries only. Neither side is safe to quote.
       archive: string | null
       expected: string | null
       // The failing side's validator issues, at most ARCHIVE_ISSUES_SHOWN.
@@ -44,19 +43,62 @@ export type ManifestDifference = {
   expected: string
 }
 
-function preview(value: unknown): string {
-  const text = JSON.stringify(value) ?? String(value)
-  return text.length > PREVIEW_CHARS
-    ? `${text.slice(0, PREVIEW_CHARS - 1)}…`
-    : text
+function summary(value: unknown): string {
+  if (value === undefined) return "(absent)"
+  if (value === null) return "null"
+  if (Array.isArray(value)) return `${value.length} item(s)`
+  if (typeof value === "object") return "an object"
+  return `a ${typeof value}`
 }
 
-const under = (path: string, key: string | number) =>
-  /^[A-Za-z_][A-Za-z0-9_]*$/.test(String(key))
-    ? path === "$"
-      ? String(key)
-      : `${path}.${key}`
-    : `${path}[${JSON.stringify(key)}]`
+// Free-form keys (especially in MCP config) and validator paths can contain
+// terminal controls, misleading Unicode or entire payloads. Keep only short
+// field names and array indices. Never compare using the displayed path.
+function diagnosticPath(path: string): string {
+  if (!path) return "manifest"
+  if (path.length > MAX_PATH) {
+    // Do not copy the beginning of an oversized untrusted key.
+    const prefix = path.slice(0, MAX_PATH - 3)
+    const end = prefix.lastIndexOf(".")
+    path = end > 0 ? `${prefix.slice(0, end)}...` : "[field]"
+  }
+  return /^[A-Za-z0-9_$.[\]-]+$/.test(path) ? path : "[field]"
+}
+
+function under(path: string, key: string | number): string {
+  if (typeof key === "number") return `${path}[${key}]`
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) return `${path}[field]`
+  return path === "$" ? key : `${path}.${key}`
+}
+
+// Validator messages can interpolate arbitrary input, including JSON parser
+// excerpts. Publish fixed descriptions only, even for secondary issues.
+function diagnosticIssues(issues: ManifestIssue[]): ManifestIssue[] {
+  return issues.slice(0, ARCHIVE_ISSUES_SHOWN).map(({ path, message }) => {
+    let description = "invalid value"
+    if (message.startsWith("unknown field ")) description = "unknown field"
+    if (message.startsWith("invalid JSON:")) description = "invalid JSON"
+    if (
+      message === "manifest is too large" ||
+      message === "manifest must be an object"
+    ) {
+      description = message
+    }
+    return { path: diagnosticPath(path), message: description }
+  })
+}
+
+function difference(
+  path: string,
+  left: unknown,
+  right: unknown,
+): ManifestDifference {
+  return {
+    path: diagnosticPath(path),
+    archive: summary(left),
+    expected: summary(right),
+  }
+}
 
 // The first place two values disagree, or null when they are the same JSON
 // (a key left undefined reads as absent on either side).
@@ -72,18 +114,15 @@ export function firstManifestDifference(
     left === null ||
     right === null
   ) {
-    return { path, archive: preview(left), expected: preview(right) }
+    return difference(path, left, right)
   }
   if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right)) {
-      return { path, archive: preview(left), expected: preview(right) }
-    }
-    if (left.length !== right.length) {
-      return {
-        path,
-        archive: `${left.length} item(s)`,
-        expected: `${right.length} item(s)`,
-      }
+    if (
+      !Array.isArray(left) ||
+      !Array.isArray(right) ||
+      left.length !== right.length
+    ) {
+      return difference(path, left, right)
     }
     for (let index = 0; index < left.length; index++) {
       const found = firstManifestDifference(
@@ -99,23 +138,16 @@ export function firstManifestDifference(
   const b = right as Record<string, unknown>
   for (const key of Object.keys(a)) {
     if (a[key] === undefined) continue
-    if (b[key] === undefined) {
-      return {
-        path: under(path, key),
-        archive: preview(a[key]),
-        expected: "(absent)",
-      }
+    if (!Object.hasOwn(b, key) || b[key] === undefined) {
+      return difference(under(path, key), a[key], undefined)
     }
     const found = firstManifestDifference(a[key], b[key], under(path, key))
     if (found) return found
   }
   for (const key of Object.keys(b)) {
-    if (b[key] === undefined || a[key] !== undefined) continue
-    return {
-      path: under(path, key),
-      archive: "(absent)",
-      expected: preview(b[key]),
-    }
+    if (b[key] === undefined || (Object.hasOwn(a, key) && a[key] !== undefined))
+      continue
+    return difference(under(path, key), undefined, b[key])
   }
   return null
 }
@@ -149,7 +181,7 @@ export function archiveManifestVerdict(
       path: null,
       archive: null,
       expected: null,
-      issues: reviewed.issues.slice(0, ARCHIVE_ISSUES_SHOWN),
+      issues: diagnosticIssues(reviewed.issues),
     }
   }
   const archive = parsePluginManifest(raw)
@@ -160,7 +192,7 @@ export function archiveManifestVerdict(
       path: null,
       archive: null,
       expected: null,
-      issues: archive.issues.slice(0, ARCHIVE_ISSUES_SHOWN),
+      issues: diagnosticIssues(archive.issues),
     }
   }
   // The tag's placeholder and the resolved author are not compared at all
