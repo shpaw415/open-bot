@@ -96,7 +96,7 @@ Every agent on OpenBot must know how the desktop, dashboard, and installed plugi
 - `intent` — Transfer data between live Desktop Mode windows or Classic split panes via OpenBot intents (openbot.apps.handle, listIntents, request). Covers the 5 canonical intents, 11 strict formats and negotiation.
 - `media` — File pictures, 3D models, videos, and other files into the dashboard Media vault. Use ob-media when the user should browse a set of files, or when a file is not embedded in chat.
 - `persona` — Create, clone, update, or remove a lasting bot personality, or list the team roster of personalities and their skill and MCP scopes to find who can take a task. Use ob-persona.
-- `plugin` — Find, install and maintain OpenBot plugins, including Desktop Mode apps. Use when a task needs a capability or involves the marketplace, plugin creation, publishing, setup, updates, removal or a [cron: …] plugin guard.
+- `plugin` — Route OpenBot plugin tasks to one guide. Use when a task needs a capability or involves installs, setup, troubleshooting, updates, Desktop Mode, development, publishing or a [cron: …] plugin guard.
 - `preview` — Serve a quick one-off page or mock from this desktop and embed it in the thread (not for OpenBot plugins — use plugin-creator for those). Hot-reloads between edits.
 - `project` — Add, list, rename, or remove a folder in the dashboard Projects list. Use ob-project when the user wants a desktop directory to show up as a project or be mentionable with @projects.
 - `research` — Research products, prices, or facts across the web when plain search or a fetch fails. Load before multi-source research, price checks, or when a fetch returns 403, 429, 404, a captcha, or a transport error.
