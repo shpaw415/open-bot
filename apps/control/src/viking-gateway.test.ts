@@ -626,6 +626,41 @@ describe("Shared OpenViking Gateway (REST + MCP + Admin)", () => {
         )
       const uploadHref = uploadMatch?.[0] ?? ""
       expect(uploadHref).toBeTruthy()
+      // The instruction itself teaches the directory, Connector and size rules.
+      const instruction = addJson.result.content[0]?.text ?? ""
+      expect(instruction).toContain("tar czf")
+      expect(instruction).toContain("add_type")
+      expect(instruction).toContain("Connector")
+      expect(instruction).toContain("140 MiB")
+
+      const toolsRes = await handleVikingMcp(
+        new Request(mcpUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer tok-alice",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/list",
+            params: {},
+          }),
+        }),
+        mcpUrl,
+        db,
+        opts,
+      )
+      const toolsJson = (await toolsRes.json()) as {
+        result: { tools: { name: string; description: string }[] }
+      }
+      const addTool = toolsJson.result.tools.find(
+        (t) => t.name === "add_resource",
+      )
+      expect(addTool?.description).toContain("upload URL")
+      expect(addTool?.description).toContain("tar czf")
+      expect(addTool?.description).toContain("only for Connector sources")
+      expect(addTool?.description).toContain("140 MiB")
 
       db.removeVikingProjectMember(alpha.id, alice.id)
       const uploadUrl = new URL(uploadHref)

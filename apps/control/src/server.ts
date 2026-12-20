@@ -105,6 +105,7 @@ import { cookieSecure, names, trustProxy, webDist } from "./env"
 import type { EventHub, EventsSocketData, Upstream } from "./events"
 import {
   AUTH_BODY_MAX,
+  bodyLimitResponse,
   DEFAULT_JSON_BODY_MAX,
   LARGE_ROUTE_BODY_MAX,
   limitRequestBody,
@@ -1687,10 +1688,7 @@ export function createServer(
       ) {
         const contentLength = Number(rawReq.headers.get("content-length") ?? "0")
         if (Number.isFinite(contentLength) && contentLength > bodyLimit) {
-          return Response.json(
-            { error: "request body too large", code: "body_too_large" },
-            { status: 413 },
-          )
+          return bodyLimitResponse(bodyLimit)
         }
       }
       const { request: req, tracker: bodyTracker } = limitRequestBody(
@@ -1837,18 +1835,12 @@ export function createServer(
       try {
         const res = await dispatch()
         if (bodyTracker.exceeded) {
-          return Response.json(
-            { error: "request body too large", code: "body_too_large" },
-            { status: 413 },
-          )
+          return bodyLimitResponse(bodyLimit)
         }
         return res
       } catch (error) {
         if (bodyTracker.exceeded) {
-          return Response.json(
-            { error: "request body too large", code: "body_too_large" },
-            { status: 413 },
-          )
+          return bodyLimitResponse(bodyLimit)
         }
         return httpErrorResponse(error)
       }
