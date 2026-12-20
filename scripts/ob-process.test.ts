@@ -266,31 +266,36 @@ function rowPath(home: string, id: string) {
   return join(home, ".open-bot", "processes", `${id}.json`)
 }
 
+async function restartUnderJob(dir: string, id: string) {
+  // Let the job print its phase, then take the whole group down the way a
+  // container restart does (SIGKILL: the runner cannot land its marker)
+  // and mark the row as belonging to an earlier boot.
+  await Bun.sleep(700)
+  const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
+    pid: number
+    pgid: number
+    boot?: string
+    argv: string[]
+  }
+  expect(row.boot).toMatch(/^[0-9]+$/)
+  try {
+    process.kill(-row.pgid, "SIGKILL")
+  } catch {
+    process.kill(row.pid, "SIGKILL")
+  }
+  writeFileSync(
+    rowPath(dir, id),
+    JSON.stringify({ ...row, boot: `${row.boot}0` }),
+  )
+  return row
+}
+
 test("a job killed by a desktop restart leaves a tombstone and never reads as success (#291)", async () => {
   const dir = home()
   try {
     const id = await start(dir, "campaign", "echo phase-2; sleep 60")
-    // Let the job print its phase, then take the whole group down the way a
-    // container restart does (SIGKILL: the runner cannot land its marker)
-    // and mark the row as belonging to an earlier boot.
-    await Bun.sleep(700)
-    const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
-      pid: number
-      pgid: number
-      boot?: string
-      argv: string[]
-    }
-    expect(row.boot).toMatch(/^[0-9]+$/)
+    const row = await restartUnderJob(dir, id)
     expect(row.argv).toEqual(["sh", "-c", "echo phase-2; sleep 60"])
-    try {
-      process.kill(-row.pgid, "SIGKILL")
-    } catch {
-      process.kill(row.pid, "SIGKILL")
-    }
-    writeFileSync(
-      rowPath(dir, id),
-      JSON.stringify({ ...row, boot: `${row.boot}0` }),
-    )
     // No verb has swept yet: `lost` finds the tombstone on its own (it used
     // to depend on a `list` having run first).
     const lostFirst = JSON.parse((await run(dir, ["lost", "--json"])).stdout)
@@ -380,21 +385,7 @@ test("the tombstone never depends on which verb runs first (#291)", async () => 
     const dir = home()
     try {
       const id = await start(dir, "first", "echo phase-9; sleep 60")
-      await Bun.sleep(700)
-      const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
-        pid: number
-        pgid: number
-        boot?: string
-      }
-      try {
-        process.kill(-row.pgid, "SIGKILL")
-      } catch {
-        process.kill(row.pid, "SIGKILL")
-      }
-      writeFileSync(
-        rowPath(dir, id),
-        JSON.stringify({ ...row, boot: `${row.boot}0` }),
-      )
+      await restartUnderJob(dir, id)
       const takesId = verb === "wait" || verb === "stop" || verb === "kill"
       const first = await run(dir, takesId ? [verb, id] : [verb])
       expect(first.code).toBe(0)
@@ -784,6 +775,140 @@ function envLog(home: string, id: string) {
   return readFileSync(join(ENV_DIR(home), "logs", `${id}.log`), "utf8")
 }
 
+test("start --env requires a command after -- before it creates a log", async () => {
+  const dir = home()
+  try {
+    for (const flags of [[], ["--name", "missing"]]) {
+      for (const command of [[], ["EXTRA=value"]]) {
+        const result = await run(dir, [
+          "start",
+          ...flags,
+          "--env",
+          "MODE=test",
+          "--env=PORT=8080",
+          "--",
+          ...command,
+        ])
+        expect(result.code).toBe(1)
+        expect(result.stderr.startsWith("usage: ob-process start")).toBe(true)
+        expect(existsSync(join(ENV_DIR(dir), "logs"))).toBe(false)
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the command alone gets --env, even for the runner's own names and PATH", async () => {
+  const dir = home()
+  try {
+    const result = await run(dir, [
+      "start",
+      "--env=marker=one",
+      "--env=job_id=two",
+      "--env=job_name=three",
+      "--env=rc=four",
+      "--env=PATH=/missing",
+      "--",
+      "/bin/sh",
+      "-c",
+      'echo "$marker $job_id $job_name $rc $PATH"; /bin/sleep 1; exit 23',
+    ])
+    expect(result.code).toBe(0)
+    const { id } = JSON.parse(result.stdout)
+    const waited = await run(dir, ["wait", id, "--timeout", "10"])
+    expect(envLog(dir, id)).toBe("one two three four /missing\n")
+    expect(JSON.parse(waited.stdout)).toMatchObject({ id, exitCode: 23 })
+    const marker = JSON.parse(readFileSync(finishedPath(dir, id), "utf8"))
+    expect(marker).toMatchObject({ id, exitCode: 23, estimated: false })
+    expect(marker.finishedAt).toBeGreaterThan(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 15_000)
+
+test("start keeps --env output in the log on immediate exit", async () => {
+  const dir = home()
+  try {
+    const result = await run(dir, [
+      "start",
+      "--env=LABEL=private-output",
+      "--",
+      "sh",
+      "-c",
+      'echo "$LABEL"; exit 3',
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("status 3")
+    expect(result.stderr).not.toContain("private-output")
+    const id = result.stderr.match(/ob-process log (p-[0-9a-f]+)/)?.[1]
+    expect(envLog(dir, id ?? "")).toBe("private-output\n")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("restart keeps --env for relaunch without quoting the job's output in diagnostics", async () => {
+  const dir = home()
+  try {
+    const started = await run(dir, [
+      "start",
+      "--env=LABEL=private-phase",
+      "--",
+      "sh",
+      "-c",
+      'echo "$LABEL"; [ "$OB_TEST_RELAUNCH_FAIL" = yes ] && exit 4; sleep 60',
+    ])
+    expect(started.code).toBe(0)
+    const { id } = JSON.parse(started.stdout)
+    await restartUnderJob(dir, id)
+    expect(envLog(dir, id)).toBe("private-phase\n")
+    const lost = await run(dir, ["lost", "--json"])
+    expect(JSON.parse(lost.stdout)).toMatchObject([{ id, lastPhase: null }])
+    const marker = JSON.parse(readFileSync(finishedPath(dir, id), "utf8"))
+    expect(marker).toMatchObject({
+      killedBy: "desktop_restart",
+      env: { LABEL: "private-phase" },
+      lastPhase: null,
+    })
+    // A marker already on disk may still contain a log line.
+    writeFileSync(
+      finishedPath(dir, id),
+      JSON.stringify({ ...marker, lastPhase: "private-phase" }),
+    )
+    const history = await run(dir, ["history", "--json"])
+    expect(JSON.parse(history.stdout)[0]).toMatchObject({
+      id,
+      envNames: ["LABEL"],
+    })
+    const failed = await run(dir, ["relaunch", id], {
+      OB_TEST_RELAUNCH_FAIL: "yes",
+    })
+    expect(JSON.parse(failed.stdout)).toMatchObject({ code: "start_failed" })
+    for (const result of [
+      lost,
+      history,
+      failed,
+      await run(dir, ["lost"]),
+      await run(dir, ["lost", "--json"]),
+      await run(dir, ["wait", id]),
+    ]) {
+      expect(result.stdout + result.stderr).not.toContain("private-phase")
+    }
+    const relaunched = await run(dir, ["relaunch", id])
+    expect(relaunched.code).toBe(0)
+    const next = JSON.parse(relaunched.stdout)
+    try {
+      expect(next.relaunchOf).toBe(id)
+      expect(envLog(dir, next.id)).toBe("private-phase\n")
+    } finally {
+      await run(dir, ["stop", next.id])
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
 test("start --env hands the job its variables, byte for byte, and prints none of them", async () => {
   const dir = home()
   try {
@@ -955,7 +1080,7 @@ test("64 entries and an 8 KiB value are accepted", async () => {
   }
 }, 30_000)
 
-test("relaunch replays a job's --env, from a finished, a stopped and a lost job", async () => {
+test("relaunch replays --env after completion and stop, and refuses an unreadable record", async () => {
   const dir = home()
   try {
     const started = await run(dir, [

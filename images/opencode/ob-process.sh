@@ -262,7 +262,9 @@ for path in sorted(glob.glob(os.path.join(reg, "*.json"))):
             # not read as success. A row written before the marker existed
             # carries no boot and retires as an ordinary exit.
             marker["killedBy"] = "desktop_restart"
-            marker["lastPhase"] = last_phase(log_path)
+            # A job can echo any part of a --env value, even across lines.
+            # Keep its output in the log, out of notices and listings.
+            marker["lastPhase"] = None if row.get("env") else last_phase(log_path)
         write_json(marker_path, marker)
     else:
         # The runner's own marker carries no launch record: merge it, so
@@ -330,7 +332,13 @@ if [ "${1:-}" = "start" ]; then
         ;;
     esac
   done
-  [ "$#" -ge 1 ] || usage
+  # The trailing assignments are not a command. Even after --, env
+  # consumes a command containing = as another assignment and, with no
+  # command left, would print the entire environment to the job log.
+  [ "$#" -gt "$env_n" ] || usage
+  if [ "$env_n" -gt 0 ]; then
+    case "$1" in "" | *=*) usage ;; esac
+  fi
   # A relative path binary resolves against this cwd, which the detached
   # process inherits. Fail fast with the cwd named instead of an instant
   # background death that only shows up as "module not found" in the log.
@@ -381,49 +389,34 @@ if [ "${1:-}" = "start" ]; then
   # leader, so pgid-based kill/stop still reach the whole group.
   # env -u keeps OB_RELAUNCH_OF (the tag `relaunch` passes to this verb)
   # out of the job's own environment.
-  runner='
-    marker=$1; job_id=$2; job_name=$3
-    shift 3
-    # Catch TERM so a group-wide stop that the child handles still lets this
-    # runner observe and record the child'\''s real exit status (#245); an
-    # escalating KILL is uncatchable and leaves the marker to `stop`.
-    trap ":" TERM
-    rc=0
-    "$@" || rc=$?
-    printf "{\"id\":\"%s\",\"name\":\"%s\",\"exitCode\":%s,\"signal\":\"\",\"finishedAt\":%s,\"estimated\":false}\n" \
-      "$job_id" "$job_name" "$rc" "$(date +%s)" > "$marker" 2>/dev/null || true
-    exit "$rc"
-  '
-  # A job's --env assignments (#392) reach it through `env`, which reads
-  # them ahead of the command it runs. They were collected as parameters
-  # of their own behind the command, so the parameters are rebuilt in the
-  # order `env` wants — the assignments, the runner with its arguments,
-  # then the command — and the spawn expands them as they are: a value is
-  # never split into words, globbed or expanded. The command comes first,
-  # so it turns to the back first; `for` expands its list before the first
-  # `set --` empties the parameters. In a function, so `start`'s own
-  # parameters stay the command and the assignments for the registry row
-  # written below.
+  # Only the command gets --env. The runner needs its own PATH for date,
+  # and its bookkeeping variables must never overwrite the job's values.
+  # Rotate the command behind the assignments here so the registry still
+  # sees the original parameters. Each value stays a single argument.
   spawn_runner() {
-    i=$#
-    while [ "$i" -gt "$env_n" ]; do
-      set -- "$@" "$1"
-      shift
-      i=$((i - 1))
-    done
-    first=1
-    for arg in "$@"; do
-      if [ "$first" -eq 1 ]; then
-        set --
-        first=0
-      fi
-      if [ "$#" -eq "$env_n" ]; then
-        set -- "$@" sh -c "$runner" ob-process-runner \
-          "$REG/finished/$id.json" "$id" "$name"
-      fi
-      set -- "$@" "$arg"
-    done
-    setsid env -u OB_RELAUNCH_OF "$@" >>"$log" 2>&1 </dev/null &
+    if [ "$env_n" -gt 0 ]; then
+      i=$#
+      while [ "$i" -gt "$env_n" ]; do
+        set -- "$@" "$1"
+        shift
+        i=$((i - 1))
+      done
+      set -- env -- "$@"
+    fi
+    setsid env -u OB_RELAUNCH_OF sh -c '
+      marker=$1; job_id=$2; job_name=$3
+      shift 3
+      # Catch TERM so a group-wide stop that the child handles still lets this
+      # runner observe and record the child'\''s real exit status (#245); an
+      # escalating KILL is uncatchable and leaves the marker to `stop`.
+      trap ":" TERM
+      rc=0
+      "$@" || rc=$?
+      printf "{\"id\":\"%s\",\"name\":\"%s\",\"exitCode\":%s,\"signal\":\"\",\"finishedAt\":%s,\"estimated\":false}\n" \
+        "$job_id" "$job_name" "$rc" "$(date +%s)" > "$marker" 2>/dev/null || true
+      exit "$rc"
+    ' ob-process-runner "$REG/finished/$id.json" "$id" "$name" \
+      "$@" >>"$log" 2>&1 </dev/null &
     pid=$!
   }
   spawn_runner "$@"
@@ -434,8 +427,13 @@ if [ "${1:-}" = "start" ]; then
     # (#76 — the old message dropped both and deleted the log).
     exit_status=unknown
     if wait "$pid" 2>/dev/null; then exit_status=0; else exit_status=$?; fi
-    echo "the process id $id exited immediately (status $exit_status, cwd $(pwd -P)). Full log: $log (read it with: ob-process log $id). Last log lines:" >&2
-    tail -n 5 "$log" >&2 || true
+    echo "the process id $id exited immediately (status $exit_status, cwd $(pwd -P)). Full log: $log (read it with: ob-process log $id)." >&2
+    # relaunch also forwards this diagnostic. An explicit log read is
+    # the only way to see output that might include the job's --env.
+    if [ "$env_n" -eq 0 ]; then
+      echo "Last log lines:" >&2
+      tail -n 5 "$log" >&2 || true
+    fi
     exit 1
   fi
   # pgrp (field 5) and starttime (field 22) come from /proc; the stored
@@ -961,7 +959,7 @@ if marker is not None:
             {
                 "state": "lost",
                 "killedBy": marker["killedBy"],
-                "lastPhase": marker.get("lastPhase"),
+                "lastPhase": None if marker.get("env") else marker.get("lastPhase"),
                 "relaunch": f"ob-process relaunch {job_id}",
             },
         )
@@ -1368,6 +1366,8 @@ if os.environ.get("OB_JSON") == "1":
     # `history` names the variables and never prints what they hold.
     for row in rows:
         env = row.pop("env", None)
+        if env and "lastPhase" in row:
+            row["lastPhase"] = None
         if isinstance(env, dict):
             row["envNames"] = sorted(str(key) for key in env)
     print(json.dumps(rows))
@@ -1472,7 +1472,7 @@ out = [
         "cmd": row.get("cmd", ""),
         "cwd": row.get("cwd", ""),
         "finishedAt": row.get("finishedAt"),
-        "lastPhase": row.get("lastPhase"),
+        "lastPhase": None if row.get("env") else row.get("lastPhase"),
         "relaunch": f"ob-process relaunch {row.get('id')}",
     }
     for row in rows
