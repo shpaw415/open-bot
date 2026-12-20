@@ -34,6 +34,7 @@ import {
 import { useBackLayer, usePaneNav } from "./back-nav"
 import { listenFrame, sendToFrame } from "./desktop/frame-transport"
 import { desktopMintGeneration, retireFrame, type DesktopGrant } from "./desktop/frame-lease"
+import { packEventFilter } from "./desktop/pack-events"
 import { useDesktopFrame } from "./desktop/use-desktop-frame"
 import { HomeScreen } from "./home-screen"
 import { useEventStream, useMobile } from "./hooks"
@@ -1865,7 +1866,9 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   }, [hasDatabase, tab.pluginId, identity, postToFrame, dbHandle])
   useEffect(() => {
     if (!polling || (!hasDatabase && !hasPackDbWatch)) return
-    return subscribe((event) => {
+    const canNotify = dbHandle ? packEventFilter(tab.pluginId, dbHandle) : undefined
+    let stopped = false
+    const unsubscribe = subscribe((event) => {
       if (["plugins.changed", "packs.changed", "team.changed"].includes(event.type ?? "")) {
         void dbRef.current?.sync(dbHandle).catch(() => {})
         return
@@ -1883,7 +1886,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             }
           | undefined
         if (changed?.packId && changed?.dbId) {
-          postToFrame({
+          const deliver = () => postToFrame({
             source: "open-bot-shell",
             type: "pack-db-changed",
             packId: changed.packId,
@@ -1894,6 +1897,11 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             ...(changed.source ? { changeSource: changed.source } : {}),
             ...(typeof changed.at === "number" ? { at: changed.at } : {}),
           })
+          if (!desktopRef.current) deliver()
+          else if (canNotify) void canNotify(changed.packId, changed.dbId).then((allowed) => {
+            const { peer } = bridgeHost.current
+            if (allowed && !stopped && peer?.shown() && peer.handle() === dbHandle) deliver()
+          })
         }
         return
       }
@@ -1902,6 +1910,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (changed?.pluginId === tab.pluginId)
         void dbRef.current?.sync(dbHandle).catch(() => {})
     })
+    return () => {
+      stopped = true
+      unsubscribe()
+    }
   }, [subscribe, hasDatabase, hasPackDbWatch, tab.pluginId, postToFrame, polling, dbHandle])
   // A stream that came back may have missed a change while it was down.
   useEffect(() => {
