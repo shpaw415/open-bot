@@ -195,6 +195,10 @@ import {
   isPluginDbPagePath,
   isPluginDbPath,
 } from "./plugin-db"
+import {
+  handlePluginFileHandlers,
+  isPluginFileHandlersPath,
+} from "./plugin-file-handlers"
 import { dispatchPluginLifecycle } from "./plugin-hooks"
 import { handlePluginInteractions } from "./plugin-interactions"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
@@ -2476,6 +2480,9 @@ async function api(
   if (isPluginDbPagePath(url.pathname)) {
     if (url.pathname.endsWith("/events")) holdOpen?.()
     return handlePluginDbPage(req, url, db, hub)
+  }
+  if (isPluginFileHandlersPath(url.pathname)) {
+    return handlePluginFileHandlers(req, url, db)
   }
   if (isPluginPackDbPath(url.pathname)) {
     if (url.pathname.endsWith("/events")) holdOpen?.()

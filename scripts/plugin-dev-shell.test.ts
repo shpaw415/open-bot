@@ -114,6 +114,41 @@ test("single Bun bundle boots safely, enforces production sandbox, and only acce
   expect(requests).toHaveLength(0)
 })
 
+test("the simulator advertises no intent capability and names why apps.request fails", async () => {
+  const { send, replies } = simulate(devShell(options))
+  await send({ type: "ob-ready" })
+  const caps = (
+    replies.find(
+      (r) => (r as { type?: string }).type === "ob-capabilities",
+    ) as { capabilities: string[] }
+  ).capabilities
+  expect(caps.toSorted()).toEqual([
+    "pane pane.navigate pane.setWidth pane.close",
+    "window window.open window.focus window.maximize window.close window.save window.restore window.status",
+    "apps apps.list apps.open apps.embed apps.render",
+    "storage storage.get storage.set storage.remove storage.keys",
+    "modal modal.open modal.getData modal.submit modal.close",
+    "floating floating.expand floating.collapse floating.resize floating.hide floating.onExpand floating.onCollapse floating.onVisibilityChange",
+    "fab fab.update fab.hide fab.show fab.reset",
+    "presence user user.presence",
+    "vault vault.request",
+    "resources resources.pickFile resources.pickFolder resources.share",
+  ].flatMap((group) => group.split(" ")).sort())
+  for (const type of ["apps-request", "apps-list-intents"]) {
+    await send({ type, id: type })
+    expect(replies.at(-1)).toMatchObject({
+      id: type,
+      ok: false,
+      error: {
+        code: "apps_unavailable",
+        message: expect.stringContaining(
+          "no peer app; open a second app in a split view in the installed dashboard",
+        ),
+      },
+    })
+  }
+})
+
 test("storage uses host thread, DB receives raw message and notifies after write", async () => {
   const { send, requests, replies, el } = simulate(devShell(options))
   el("thread").value = "dev-b"
