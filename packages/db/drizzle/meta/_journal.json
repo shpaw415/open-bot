@@ -330,6 +330,13 @@
       "when": 1797743650934,
       "tag": "0046_desktop_frame_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1797803142446,
+      "tag": "0047_clear_question_history",
+      "breakpoints": true
     }
   ]
 }

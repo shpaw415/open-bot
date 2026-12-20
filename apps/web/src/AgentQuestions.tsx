@@ -981,16 +981,38 @@ function QuestionHistory({
 }: {
   onOpenThread?: (id: string) => void
 }) {
-  const { revision } = useQuestions()
+  const { revision, lang } = useQuestions()
+  const en = lang === "en"
   const [rows, setRows] = useState<SettledQuestion[] | null>(null)
   const [failed, setFailed] = useState(false)
+  const [clear, setClear] = useState<"idle" | "confirm" | "saving" | "error">(
+    "idle",
+  )
+  const saving = clear === "saving"
+  async function clearHistory() {
+    setClear("saving")
+    try {
+      await api("/api/questions/history", {
+        method: "POST",
+        body: JSON.stringify({ action: "clear" }),
+      })
+      setRows([])
+      setClear("idle")
+    } catch {
+      setClear("error")
+    }
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision reloads the settled requests after every inbox change
   useEffect(() => {
+    // Discard pre-clear reads and pick up any new answers after the write.
+    if (saving) return
     let live = true
     api<{ items: SettledQuestion[] }>("/api/questions/history")
       .then((response) => {
         if (!live) return
-        setRows(Array.isArray(response?.items) ? response.items : [])
+        const items = Array.isArray(response?.items) ? response.items : []
+        setRows(items)
+        if (!items.length) setClear("idle")
         setFailed(false)
       })
       .catch(() => {
@@ -999,11 +1021,55 @@ function QuestionHistory({
     return () => {
       live = false
     }
-  }, [revision])
-  if (!rows) return <p>{failed ? "Historique indisponible." : "Chargement…"}</p>
-  if (!rows.length) return <p>Aucune demande traitée pour l’instant.</p>
+  }, [revision, saving])
+  if (!rows && failed)
+    return <p>{en ? "History unavailable." : "Historique indisponible."}</p>
+  if (!rows) return <p>{en ? "Loading…" : "Chargement…"}</p>
+  if (!rows.length)
+    return (
+      <p aria-live="polite">
+        {en ? "History is empty." : "L’historique est vide."}
+      </p>
+    )
+  const confirmLabel = en ? "Clear all" : "Tout vider"
+  const savingLabel = en ? "Clearing…" : "En cours…"
   return (
     <>
+      <div className="ob-history-actions">
+        {clear === "idle" ? (
+          <Button size="small" onClick={() => setClear("confirm")}>
+            {en ? "Clear history" : "Vider l’historique"}
+          </Button>
+        ) : (
+          <>
+            <span>
+              {en
+                ? "Clear all requests from history? Pending requests and conversations will stay as they are."
+                : "Vider tout l’historique ? Les demandes à traiter et les conversations seront conservées."}
+            </span>
+            {clear === "error" && (
+              <span role="alert">
+                {en
+                  ? "Couldn’t clear history. Please try again."
+                  : "Impossible de vider l’historique. Réessayez."}
+              </span>
+            )}
+            <Button disabled={saving} onClick={() => setClear("idle")}>
+              {en ? "Cancel" : "Annuler"}
+            </Button>
+            <Button
+              className="ob-request-reject"
+              variant="outlined"
+              disabled={saving}
+              onClick={(event) => {
+                if (event.isTrusted) void clearHistory()
+              }}
+            >
+              {saving ? savingLabel : confirmLabel}
+            </Button>
+          </>
+        )}
+      </div>
       {rows.map((q) => {
         const en = q.spec.helpMode === "en"
         return (

@@ -30,7 +30,7 @@ test("0046 upgrades existing installs and preserves revisions through unrelated 
       DROP TRIGGER installed_plugins_revision_replace;
       DROP TRIGGER installed_plugins_revision_enabled;
       ALTER TABLE installed_plugins DROP COLUMN frame_revision;
-      DELETE FROM __drizzle_migrations WHERE created_at = 1797743650934;
+      DELETE FROM __drizzle_migrations WHERE created_at >= 1797743650934;
     `)
     raw.close()
     const upgraded = openDatabase(path)

@@ -903,6 +903,14 @@ export type {
 } from "./schema"
 export type AgentQuestion = typeof agentQuestions.$inferSelect
 
+function visibleQuestionHistory(userId: string) {
+  return and(
+    eq(agentQuestions.userId, userId),
+    sql`${agentQuestions.state} <> 'pending'`,
+    eq(agentQuestions.historyCleared, false),
+  )
+}
+
 export type CronNotice = {
   id: string
   userId: string
@@ -4727,8 +4735,15 @@ export function openDatabase(path: string) {
         )
         .all()
     },
-    // Every request the user no longer owes an answer to, newest outcome
-    // first: the dashboard's request history.
+    // Keep the underlying answers for approval checks, deduplication and
+    // delivery. Clear the whole history, including rows beyond the read limit.
+    clearQuestionHistory(userId: string) {
+      orm
+        .update(agentQuestions)
+        .set({ historyCleared: true })
+        .where(visibleQuestionHistory(userId))
+        .run()
+    },
     questionHistory(userId: string) {
       const {
         id,
@@ -4752,12 +4767,7 @@ export function openDatabase(path: string) {
           answeredAt,
         })
         .from(agentQuestions)
-        .where(
-          and(
-            eq(agentQuestions.userId, userId),
-            sql`${agentQuestions.state} <> 'pending'`,
-          ),
-        )
+        .where(visibleQuestionHistory(userId))
         .orderBy(desc(answeredAt), desc(createdAt))
         .limit(100)
         .all()

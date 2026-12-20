@@ -1,0 +1,1 @@
+ALTER TABLE `agent_questions` ADD `history_cleared` integer DEFAULT false NOT NULL;

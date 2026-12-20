@@ -4023,6 +4023,25 @@ html[data-theme="light"] .ob-council-receipt-label {
   color: var(--ob-text-2);
 }
 
+.ob-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px var(--inset);
+  border-bottom: 1px solid var(--ob-border);
+}
+
+.ob-history-actions > span {
+  flex-basis: 100%;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.ob-history-actions [role="alert"] {
+  color: var(--ob-danger);
+}
+
 .ob-request-list .ob-question {
   margin: 0;
   padding: var(--inset);

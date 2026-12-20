@@ -794,6 +794,9 @@ export const agentQuestions = sqliteTable(
     createdAt: integer("created_at").notNull(),
     expiresAt: integer("expires_at").notNull(),
     shownAt: integer("shown_at"),
+    historyCleared: integer("history_cleared", { mode: "boolean" })
+      .notNull()
+      .default(false),
     state: text("state", {
       enum: [
         "pending",
