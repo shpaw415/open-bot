@@ -44,6 +44,26 @@ ob-preview up --session SESSION --entry /home/agent/workspace/app/server.ts
 
 `bun --hot` reloads that file between edits. Keep asset URLs relative. If the preview keeps serving old code after a rebuild (generated imports can outlive the hot reload), run `ob-preview restart --session SESSION` — plain `up` on a live preview is a no-op. Static previews resolve Cloudflare-Pages-style clean routes (`/menu` serves `menu.html`), and preview servers appear in `ob-process list` like any managed process.
 
+## A dev server that is already running (frame-master, Next, Vite, any backend)
+
+The static server answers GET and HEAD only. For an app with its own dev server, run that server as a separate job and have the preview proxy to it:
+
+```sh
+ob-process start --name dev -- bun run dev          # listens on 127.0.0.1:3000
+ob-preview up --session SESSION /home/agent/workspace/app --proxy http://127.0.0.1:3000 --spa
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--proxy URL` | Pass every request to the dev server (any method, streamed bodies, WebSockets; HMR works). Only `http://127.0.0.1:PORT` or `http://localhost:PORT` — no path, no other host, no https, and not a preview port (4700-4719); anything else is refused (exit 2). The preview keeps its own port, so the embed needs nothing more. |
+| `--spa` | An extensionless path the dev server does not know (404) answers with `index.html` of DIR, for a client-side router. Also works on a plain static folder. |
+
+- A path the dev server answers 404 for falls back to the file of the same name in DIR; otherwise the dev server's own 404 stands. The folder never shadows a route the dev server answers.
+- DIR is still required (it holds the fallback files and is watched for the reload socket); `--proxy` does not combine with `--entry`.
+- The dev server is **not** the preview's process: `ob-preview down` stops the preview only, and `ob-process stop` stops the dev server. Start the dev server first, or the preview answers `502` (`proxy_upstream_unreachable`, the preview's own answer — not the control plane's `preview_upstream_unreachable`) until it listens; `up` says so on stderr.
+- `ob-preview status` prints `proxy=<url> upstream=<status>` beside the preview's own `http=`; `restart` replays `--proxy` and `--spa`, and a second `up` with a different target replaces the preview.
+- Bind the dev server so `127.0.0.1` (or `localhost`) reaches it, and keep its asset URLs relative or root-absolute to the preview, never `http://localhost:3000/...`.
+
 ## How the chat embed proxies your server
 
 The embed is a control-plane iframe that forwards every request to your port

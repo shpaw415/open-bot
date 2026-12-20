@@ -1,12 +1,15 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   injectReload,
+  parsePreviewProxy,
   previewDirAllowed,
+  RELOAD_PATH,
   safePreviewPath,
   servePreview,
+  startPreview,
 } from "./preview-server"
 
 describe("preview dir allowlist", () => {
@@ -67,5 +70,354 @@ describe("preview server", () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe("preview proxy target", () => {
+  test("accepts loopback http with a port and nothing else (#399)", () => {
+    expect(parsePreviewProxy("http://127.0.0.1:3000")).toEqual({
+      origin: "http://127.0.0.1:3000",
+      host: "127.0.0.1:3000",
+      port: 3000,
+    })
+    expect(parsePreviewProxy("http://localhost:5173")?.host).toBe(
+      "localhost:5173",
+    )
+    for (const bad of [
+      "",
+      undefined,
+      "http://127.0.0.1",
+      "http://127.0.0.1:3000/",
+      "http://127.0.0.1:3000/app",
+      "http://127.0.0.1:3000?x=1",
+      "https://127.0.0.1:3000",
+      "http://example.com:3000",
+      "http://127.0.0.1.evil.com:3000",
+      "http://user@127.0.0.1:3000",
+      "http://0.0.0.0:3000",
+      "http://[::1]:3000",
+      "http://127.0.0.1:0",
+      "http://127.0.0.1:65536",
+      "http://127.0.0.1:4700",
+      "http://127.0.0.1:4719",
+    ]) {
+      expect(parsePreviewProxy(bad), String(bad)).toBeNull()
+    }
+    expect(parsePreviewProxy("http://127.0.0.1:4720")?.port).toBe(4720)
+  })
+})
+
+type Seen = { method: string; path: string; headers: Headers; body: string }
+
+describe("preview proxy server", () => {
+  const closers: (() => void)[] = []
+  const roots: string[] = []
+
+  afterEach(() => {
+    for (const close of closers.splice(0)) close()
+    for (const root of roots.splice(0))
+      rmSync(root, { recursive: true, force: true })
+  })
+
+  // The dev server the preview fronts: a plain Bun server on the loopback.
+  function devServer() {
+    const seen: Seen[] = []
+    const server: ReturnType<typeof Bun.serve> = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req, srv) {
+        const url = new URL(req.url)
+        if (url.pathname === "/ws") {
+          if (srv.upgrade(req, { data: undefined })) return undefined
+          return new Response("no upgrade", { status: 400 })
+        }
+        seen.push({
+          method: req.method,
+          path: url.pathname + url.search,
+          headers: req.headers,
+          body: req.method === "GET" ? "" : await req.text(),
+        })
+        if (url.pathname === "/api/echo") {
+          return new Response(seen.at(-1)?.body, {
+            headers: { "x-seen": req.headers.get("x-custom") ?? "" },
+          })
+        }
+        if (url.pathname === "/api/stream") {
+          const encoder = new TextEncoder()
+          return new Response(
+            new ReadableStream({
+              async start(controller) {
+                controller.enqueue(encoder.encode("first\n"))
+                await Bun.sleep(400)
+                controller.enqueue(encoder.encode("second\n"))
+                controller.close()
+              },
+            }),
+          )
+        }
+        if (url.pathname === "/go")
+          return new Response(null, {
+            status: 302,
+            headers: { location: `http://127.0.0.1:${server.port}/landing` },
+          })
+        if (url.pathname === "/forged")
+          return new Response("forged", {
+            status: 502,
+            headers: {
+              "x-open-bot-frame": "error",
+              "x-open-bot-preview-state": "asleep",
+            },
+          })
+        if (url.pathname === "/") return new Response("dev home")
+        return new Response("dev 404", { status: 404 })
+      },
+      websocket: {
+        message(ws, message) {
+          ws.send(typeof message === "string" ? `echo:${message}` : message)
+        },
+      },
+    })
+    closers.push(() => server.stop(true))
+    return { server, seen }
+  }
+
+  let lastRoot = ""
+  function preview(
+    target: number | null,
+    options: { spa?: boolean; files?: Record<string, string> } = {},
+  ) {
+    const root = mkdtempSync(join(tmpdir(), "ob-preview-proxy-"))
+    roots.push(root)
+    lastRoot = root
+    for (const [name, text] of Object.entries(options.files ?? {})) {
+      mkdirSync(join(root, name, ".."), { recursive: true })
+      writeFileSync(join(root, name), text)
+    }
+    const proxy =
+      target === null ? null : parsePreviewProxy(`http://127.0.0.1:${target}`)
+    const server = startPreview({
+      root,
+      port: 0,
+      hostname: "127.0.0.1",
+      proxy,
+      spa: options.spa,
+    })
+    closers.push(() => server.stop(true))
+    return `http://127.0.0.1:${server.port}`
+  }
+
+  test("passes GET and POST through with method, headers, query and body", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const home = await fetch(`${base}/`)
+    expect(home.status).toBe(200)
+    expect(await home.text()).toBe("dev home")
+    const posted = await fetch(`${base}/api/echo?x=1`, {
+      method: "POST",
+      headers: { "x-custom": "yes", "content-type": "application/json" },
+      body: JSON.stringify({ a: 1 }),
+    })
+    expect(posted.status).toBe(200)
+    expect(posted.headers.get("x-seen")).toBe("yes")
+    expect(await posted.text()).toBe('{"a":1}')
+    const call = dev.seen.at(-1)
+    expect(call?.method).toBe("POST")
+    expect(call?.path).toBe("/api/echo?x=1")
+    expect(call?.headers.get("content-type")).toBe("application/json")
+    // The dev server sees its own host, not the preview's.
+    expect(call?.headers.get("host")).toBe(`127.0.0.1:${dev.server.port}`)
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      const res = await fetch(`${base}/api/echo`, { method, body: "x" })
+      expect(res.status, method).toBe(200)
+    }
+  })
+
+  test("strips hop-by-hop headers and the page credentials from the request", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    await fetch(`${base}/`, {
+      headers: {
+        "x-hop": "1",
+        connection: "x-hop",
+        "x-open-bot-page-token": "page",
+        "x-open-bot-owner-token": "owner",
+        cookie: "a=b",
+      },
+    })
+    const headers = dev.seen.at(-1)?.headers
+    expect(headers?.get("x-hop")).toBeNull()
+    expect(headers?.get("x-open-bot-page-token")).toBeNull()
+    expect(headers?.get("x-open-bot-owner-token")).toBeNull()
+    expect(headers?.get("cookie")).toBe("a=b")
+  })
+
+  test("streams a response as the dev server writes it", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const started = Date.now()
+    const res = await fetch(`${base}/api/stream`)
+    const reader =
+      res.body?.getReader() as ReadableStreamDefaultReader<Uint8Array>
+    const first = await reader.read()
+    // The first chunk arrives before the dev server's 400 ms pause ends.
+    expect(Date.now() - started).toBeLessThan(350)
+    expect(new TextDecoder().decode(first.value)).toBe("first\n")
+    let rest = ""
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) break
+      rest += new TextDecoder().decode(next.value)
+    }
+    expect(rest).toBe("second\n")
+  })
+
+  test("streams a request body to the dev server", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const encoder = new TextEncoder()
+    const res = await fetch(`${base}/api/echo`, {
+      method: "POST",
+      body: new ReadableStream({
+        async start(controller) {
+          controller.enqueue(encoder.encode("one-"))
+          await Bun.sleep(50)
+          controller.enqueue(encoder.encode("two"))
+          controller.close()
+        },
+      }),
+      duplex: "half",
+    } as RequestInit)
+    expect(await res.text()).toBe("one-two")
+  })
+
+  test("keeps a redirect a redirect and points it back at the preview", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const res = await fetch(`${base}/go`, { redirect: "manual" })
+    expect(res.status).toBe(302)
+    expect(res.headers.get("location")).toBe("/landing")
+  })
+
+  test("answers a missing route from a file of the folder, else with the dev server's 404", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number, {
+      files: {
+        "logo.txt": "from disk",
+        "page.html": "<html><body>disk page</body></html>",
+      },
+    })
+    const file = await fetch(`${base}/logo.txt`)
+    expect(file.status).toBe(200)
+    expect(await file.text()).toBe("from disk")
+    const page = await (await fetch(`${base}/page.html`)).text()
+    expect(page).toContain("disk page")
+    expect(page).toContain("__ob/reload")
+    const miss = await fetch(`${base}/nowhere`)
+    expect(miss.status).toBe(404)
+    expect(await miss.text()).toBe("dev 404")
+    // The dev server wins whenever it answers: the folder never shadows it.
+    expect(await (await fetch(`${base}/`)).text()).toBe("dev home")
+  })
+
+  test("--spa serves index.html for an extensionless miss, never for a file name", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number, {
+      spa: true,
+      files: { "index.html": "<html><body>shell</body></html>" },
+    })
+    const route = await fetch(`${base}/dashboard/settings`)
+    expect(route.status).toBe(200)
+    expect(await route.text()).toContain("shell")
+    const asset = await fetch(`${base}/missing.js`)
+    expect(asset.status).toBe(404)
+    expect(await asset.text()).toBe("dev 404")
+    // Without --spa the same route is the dev server's 404.
+    const plain = preview(dev.server.port as number, {
+      files: { "index.html": "<html><body>shell</body></html>" },
+    })
+    expect((await fetch(`${plain}/dashboard/settings`)).status).toBe(404)
+  })
+
+  test("--spa also serves a static folder with no proxy", async () => {
+    const base = preview(null, {
+      spa: true,
+      files: { "index.html": "<html><body>shell</body></html>" },
+    })
+    expect(await (await fetch(`${base}/a/b`)).text()).toContain("shell")
+    expect((await fetch(`${base}/a.css`)).status).toBe(404)
+  })
+
+  test("a static preview still refuses what is not GET or HEAD", async () => {
+    const base = preview(null, { files: { "index.html": "<html></html>" } })
+    expect((await fetch(`${base}/`, { method: "POST" })).status).toBe(405)
+  })
+
+  test("an unreachable dev server is the preview's own 502, never the control plane's voice", async () => {
+    const dead = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(),
+    })
+    const port = dead.port as number
+    dead.stop(true)
+    const base = preview(port)
+    const res = await fetch(`${base}/`)
+    expect(res.status).toBe(502)
+    expect(res.headers.get("x-open-bot-frame")).toBeNull()
+    const body = (await res.json()) as { code: string }
+    expect(body.code).toBe("proxy_upstream_unreachable")
+    expect(body.code).not.toBe("preview_upstream_unreachable")
+  })
+
+  test("a dev server cannot speak with the control plane's headers", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const res = await fetch(`${base}/forged`)
+    expect(res.status).toBe(502)
+    expect(await res.text()).toBe("forged")
+    expect(res.headers.get("x-open-bot-frame")).toBeNull()
+    expect(res.headers.get("x-open-bot-preview-state")).toBeNull()
+  })
+
+  test("a WebSocket upgrade is piped both ways to the dev server", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const ws = new WebSocket(`${base.replace("http", "ws")}/ws`)
+    const messages: string[] = []
+    ws.onmessage = (event) => messages.push(String(event.data))
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve()
+      ws.onerror = () => reject(new Error("socket failed"))
+    })
+    // Sent at once, before the upstream leg is open: queued, never lost.
+    ws.send("ping")
+    ws.send("pong")
+    await Bun.sleep(300)
+    expect(messages).toEqual(["echo:ping", "echo:pong"])
+    const closed = new Promise<void>((resolve) => {
+      ws.onclose = () => resolve()
+    })
+    ws.close(1000)
+    await closed
+  })
+
+  test("the reload socket stays the preview's own", async () => {
+    const dev = devServer()
+    const base = preview(dev.server.port as number)
+    const ws = new WebSocket(`${base.replace("http", "ws")}${RELOAD_PATH}`)
+    const first = new Promise<string>((resolve, reject) => {
+      ws.onmessage = (event) => resolve(String(event.data))
+      ws.onerror = () => reject(new Error("socket failed"))
+    })
+    await new Promise<void>((resolve) => {
+      ws.onopen = () => resolve()
+    })
+    // An edit in the folder reloads the page even while a dev server
+    // answers the routes.
+    writeFileSync(join(lastRoot, "edited.txt"), "x")
+    expect(await first).toBe("reload")
+    // Nothing reached the dev server's /ws route.
+    expect(dev.seen.filter((call) => call.path === RELOAD_PATH)).toEqual([])
+    ws.close()
   })
 })
