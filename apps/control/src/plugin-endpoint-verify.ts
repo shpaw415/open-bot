@@ -1,24 +1,12 @@
 import type { Db, InstalledPlugin } from "@open-bot/db"
-import { type PluginManifest, isPublicRoutePattern } from "@open-bot/plugin-kit"
+import { isPublicRoutePattern, type PluginManifest } from "@open-bot/plugin-kit"
+import { readBoundedJson } from "./body-limit"
 import { httpErrorResponse } from "./http-error"
 import { uiBuildId } from "./plugin-pages"
 import { handlePluginWebhook } from "./plugin-webhooks"
-import { redactSecrets } from "./watchdog-rules"
 
-// `ob-plugin endpoint <id> --verify` (#416, #417, #403): one answer that says
-// whether the public endpoint is reached the way this control plane answers
-// it. The reports behind it — a route that 404s from the internet and works
-// internally, a 405 on the first GET of a cold wake — all pointed at what
-// sits in front of the instance (a proxy storing an old 404, a second control
-// plane), and nothing could tell that from a plugin's own bug in one step.
-// So the control plane does what a person would: it reads the dashboard
-// build through the public origin and compares it with its own (another
-// build means the origin routes to another installation), then asks the
-// plugin's first public route twice — once through its own handler, once
-// through the public origin — and prints the two statuses side by side. The
-// answer never carries a secret: a secured install's secret is sent through
-// the public origin only once that origin is proven to be this instance.
-
+// A build hash describes public content. Even a match cannot authenticate
+// an installation, so only the in-process request may use a webhook secret.
 export const ENDPOINT_VERIFY_BUILD_TIMEOUT_MS = 5_000
 export const ENDPOINT_VERIFY_ROUTE_TIMEOUT_MS = 20_000
 
@@ -68,16 +56,12 @@ export type EndpointVerifyInput = {
 const seconds = (ms: number) =>
   ms < 1000 ? `${ms}ms` : `${Math.round(ms / 1000)}s`
 
-// What went wrong with a request, in one line an agent can act on: a
-// timeout by name, anything else by its own words (scrubbed — the answer
-// reaches a prompt).
 function requestFailure(error: unknown, budget: number) {
   const name = error instanceof Error ? error.name : ""
   if (name === "TimeoutError" || name === "AbortError") {
     return `did not answer within ${seconds(budget)}`
   }
-  const message = error instanceof Error ? error.message : String(error)
-  return `could not be reached (${redactSecrets(message).slice(0, 160)})`
+  return "could not be reached"
 }
 
 // Runs `work` under `budget`: null when the budget ends first. The work
@@ -170,10 +154,15 @@ export async function verifyPluginEndpoint(
         signal: AbortSignal.timeout(timeouts.build),
         redirect: "manual",
       })
-      const body = (await res.json().catch(() => null)) as {
-        build?: unknown
-      } | null
-      if (!res.ok || typeof body?.build !== "string") {
+      const body = await readBoundedJson<{ build?: unknown }>(res, 1024).catch(
+        () => null,
+      )
+      if (!res.bodyUsed) void res.body?.cancel().catch(() => {})
+      if (
+        !res.ok ||
+        typeof body?.build !== "string" ||
+        !/^[a-f0-9]{16}$/.test(body.build)
+      ) {
         build.error = `/api/build answered ${res.status} with no build id`
       } else {
         build.public = body.build
@@ -182,13 +171,11 @@ export async function verifyPluginEndpoint(
     } catch (error) {
       build.error = `/api/build ${requestFailure(error, timeouts.build)}`
     }
-    if (build.matches) {
-      // Nothing to say: the origin is this instance.
-    } else if (build.public !== null) {
+    if (!build.matches && build.public !== null) {
       notes.push(
-        `the public origin serves another installation's dashboard build (${build.public}; this control plane is ${local}) — it routes to another open-bot: keep one control plane behind it and point the origin at this one, then verify again`,
+        `the public origin serves a different dashboard build (${build.public}; this control plane is ${local}) — check for a stale cache or routing to a different installation`,
       )
-    } else {
+    } else if (!build.matches) {
       notes.push(
         `this control plane could not be recognised through the public origin: ${build.error} — check that the origin reaches this instance`,
       )
@@ -216,23 +203,15 @@ export async function verifyPluginEndpoint(
 
   let publicHit: EndpointVerify["public"] = null
   if (route !== null && publicOrigin) {
-    // A secured install's secret goes through the public origin only once
-    // that origin is proven to be this instance: the mismatch above is
-    // exactly the case where it would reach someone else's.
-    if (row.webhookToken && !build.matches) {
+    if (row.webhookToken) {
       notes.push(
-        "the public request was skipped: this install is secured, and its secret is not sent to an origin that was not proven to be this instance — fix the origin, then verify again",
+        "Public route skipped for a secured endpoint. A build match cannot authenticate the server. Verify the origin before testing it manually.",
       )
     } else {
-      const headers: Record<string, string> = {}
-      if (row.webhookToken) {
-        headers["x-open-bot-webhook-secret"] = row.webhookToken
-      }
       try {
         const res = await fetchImpl(
           `${publicOrigin}/hooks/${row.userId}/${row.pluginId}${route}`,
           {
-            headers,
             signal: AbortSignal.timeout(timeouts.route),
             redirect: "manual",
           },
@@ -250,11 +229,11 @@ export async function verifyPluginEndpoint(
   if (internal && publicHit) {
     if (internal.status !== publicHit.status) {
       notes.push(
-        `the public origin answers ${publicHit.status} where this control plane answers ${internal.status} — something in front of the instance is storing or rewriting /hooks answers: disable its cache for /hooks/ (at least for non-2xx answers), keep one control plane behind it, purge it, then verify again`,
+        `the public origin answers ${publicHit.status} where this control plane answers ${internal.status} — check whether a proxy is storing or rewriting /hooks answers: disable its cache for /hooks/ (at least for non-2xx answers), keep one control plane behind it, purge it, then verify again`,
       )
     } else if (internal.status >= 400) {
       notes.push(
-        `both paths answer ${internal.status}: the route itself is refused here — check that ${route} is in dashboard.pages.publicRoutes and that the page server serves it (the same answer from both sides says the edge is not the cause)`,
+        `both paths answer ${internal.status}: the route itself is refused here — check that ${route} is in dashboard.pages.publicRoutes and that the page server serves it`,
       )
     }
   }

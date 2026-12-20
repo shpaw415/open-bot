@@ -3521,18 +3521,20 @@ export function handlePlugins(
   if (endpointVerify && req.method === "GET") {
     keepAlive()
     const pluginId = decodeURIComponent(endpointVerify[1] ?? "")
+    const diagnostic = (body: unknown, status = 200) =>
+      Response.json(body, { status, headers: { "cache-control": "private, no-store" } })
     const row = db.installedPlugin(user.id, pluginId)
     // Not the generic "not found": an older control plane answers that to
     // this path, and the CLI tells the two apart by it.
-    if (!row) return json({ error: `${pluginId} is not installed` }, 404)
+    if (!row) return diagnostic({ error: `${pluginId} is not installed` }, 404)
     if (!publicPagesEnabled(row.manifest as PluginManifest)) {
-      return json({ error: "this plugin has no webhook surface" }, 400)
+      return diagnostic({ error: "this plugin has no webhook surface" }, 400)
     }
     return verifyPluginEndpoint({
       db,
       row,
-      publicOrigin: instancePublicOrigin(db),
-    }).then(json)
+      publicOrigin: normalizePublicOrigin(instancePublicOrigin(db)) ?? "",
+    }).then(diagnostic)
   }
 
   const reviewPoll = path === "/api/plugins/review" && req.method === "GET"

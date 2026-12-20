@@ -2637,6 +2637,7 @@ describe("webhook endpoint routes", () => {
     }
     // Not the generic "not found": the CLI reads that as an older plane.
     const missing = await ask("unknown")
+    expect(missing?.headers.get("cache-control")).toBe("private, no-store")
     expect(missing?.status).toBe(404)
     expect(await missing?.json()).toEqual({ error: "unknown is not installed" })
 
@@ -2650,6 +2651,7 @@ describe("webhook endpoint routes", () => {
     for (const agent of [true, false]) {
       const res = await ask("hook-pro", agent)
       expect(res?.status).toBe(200)
+      expect(res?.headers.get("cache-control")).toBe("private, no-store")
       const text = await res!.text()
       expect(text).not.toContain("s3cret-hook")
       expect(JSON.parse(text)).toMatchObject({

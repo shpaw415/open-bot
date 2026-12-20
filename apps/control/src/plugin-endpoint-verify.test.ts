@@ -67,7 +67,7 @@ const run = (
     db: {} as never,
     row,
     publicOrigin: options.publicOrigin ?? ORIGIN,
-    localBuild: options.localBuild ?? "localbuild0123456",
+    localBuild: options.localBuild ?? "0123456789abcdef",
     fetch: net.fetch,
     internal: async (route) => {
       internalStatuses.push(1)
@@ -117,7 +117,7 @@ describe("verifyPluginEndpoint", () => {
       install({ publicRoutes: ["/api/info"] }),
       {
         answers: {
-          [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
+          [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef"),
           [`${ORIGIN}/hooks/u1/hook-pro/api/info`]: new Response("info"),
         },
       },
@@ -127,8 +127,8 @@ describe("verifyPluginEndpoint", () => {
       publicOrigin: ORIGIN,
       build: {
         matches: true,
-        local: "localbuild0123456",
-        public: "localbuild0123456",
+        local: "0123456789abcdef",
+        public: "0123456789abcdef",
       },
       route: "/api/info",
       internal: { status: 200 },
@@ -148,21 +148,21 @@ describe("verifyPluginEndpoint", () => {
   test("another installation's build is named, and nothing verifies against it", async () => {
     const { answer } = await run(install({}), {
       answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("otherbuild9876543"),
+        [`${ORIGIN}/api/build`]: buildAnswer("abcdef0123456789"),
         [`${ORIGIN}/hooks/u1/hook-pro/`]: new Response("info"),
       },
     })
     expect(answer.build).toEqual({
       matches: false,
-      local: "localbuild0123456",
-      public: "otherbuild9876543",
+      local: "0123456789abcdef",
+      public: "abcdef0123456789",
     })
     expect(answer.route).toBe("/")
     expect(answer.ok).toBe(false)
     expect(answer.notes).toHaveLength(1)
-    expect(answer.notes[0]).toContain("another installation's dashboard build")
-    expect(answer.notes[0]).toContain("otherbuild9876543")
-    expect(answer.notes[0]).toContain("localbuild0123456")
+    expect(answer.notes[0]).toContain("a different dashboard build")
+    expect(answer.notes[0]).toContain("abcdef0123456789")
+    expect(answer.notes[0]).toContain("0123456789abcdef")
   })
 
   test("a status that differs between the two sides names the intermediary", async () => {
@@ -170,7 +170,7 @@ describe("verifyPluginEndpoint", () => {
     // from the internet while the control plane answers 200.
     const cached = await run(install({}), {
       answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
+        [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef"),
         [`${ORIGIN}/hooks/u1/hook-pro/`]: new Response("not found", {
           status: 404,
         }),
@@ -188,10 +188,10 @@ describe("verifyPluginEndpoint", () => {
     // The other way round is just as wrong: an answer from the internet
     // that this control plane never gave.
     const foreign = await run(
-      install({}, true),
+      install({}),
       {
         answers: {
-          [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
+          [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef"),
           [`${ORIGIN}/hooks/u1/hook-pro/`]: new Response(null, {
             status: 302,
           }),
@@ -207,7 +207,7 @@ describe("verifyPluginEndpoint", () => {
   test("the same refusal from both sides is the route's own, not the edge's", async () => {
     const { answer } = await run(install({ publicRoutes: ["/api/info"] }), {
       answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
+        [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef"),
         [`${ORIGIN}/hooks/u1/hook-pro/api/info`]: new Response("no", {
           status: 404,
         }),
@@ -231,7 +231,7 @@ describe("verifyPluginEndpoint", () => {
     expect(answer.publicOrigin).toBe("")
     expect(answer.build).toEqual({
       matches: false,
-      local: "localbuild0123456",
+      local: "0123456789abcdef",
       public: null,
       error: "no public origin is configured",
     })
@@ -246,7 +246,7 @@ describe("verifyPluginEndpoint", () => {
     const { answer, asked, internalStatuses } = await run(
       install({ publicRoutes: ["/share/*", "/dl-signed/*"] }),
       {
-        answers: { [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456") },
+        answers: { [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef") },
       },
     )
     expect(answer.route).toBeNull()
@@ -258,36 +258,43 @@ describe("verifyPluginEndpoint", () => {
     expect(answer.notes[0]).toContain("no exact route")
   })
 
-  test("a secured install's secret travels only to an origin proven to be this instance", async () => {
-    const proven = await run(install({ publicRoutes: ["/api/info"] }, true), {
-      answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
-        [`${ORIGIN}/hooks/u1/hook-pro/api/info`]: new Response("info"),
-      },
-    })
-    expect(proven.answer.ok).toBe(true)
-    expect(proven.asked[0]?.headers).toEqual({})
-    expect(proven.asked[1]?.headers).toEqual({
-      "x-open-bot-webhook-secret": SECRET,
-    })
+  test("even a matching dashboard build never receives a webhook secret", async () => {
+    for (const build of ["0123456789abcdef", "abcdef0123456789", "none"]) {
+      const { answer, asked } = await run(
+        install({ publicRoutes: ["/api/info"] }, true),
+        {
+          answers: { [`${ORIGIN}/api/build`]: buildAnswer(build) },
+        },
+      )
+      expect(asked).toEqual([{ url: `${ORIGIN}/api/build`, headers: {} }])
+      expect(answer.public).toBeNull()
+      expect(answer.internal).toEqual({ status: 200 })
+      expect(answer.ok).toBe(false)
+      expect(answer.notes.join(" ")).toContain("secured endpoint")
+      expect(JSON.stringify(answer)).not.toContain(SECRET)
+    }
+  })
 
-    const unproven = await run(install({ publicRoutes: ["/api/info"] }, true), {
-      answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("otherbuild9876543"),
-      },
-    })
-    expect(unproven.asked.map((call) => call.url)).toEqual([
-      `${ORIGIN}/api/build`,
-    ])
-    expect(unproven.answer.public).toBeNull()
-    expect(unproven.answer.internal).toEqual({ status: 200 })
-    expect(unproven.answer.notes.join("\n")).toContain(
-      "its secret is not sent to an origin that was not proven",
-    )
-    // The answer itself never carries it, whatever happened.
-    expect(JSON.stringify([proven.answer, unproven.answer])).not.toContain(
-      SECRET,
-    )
+  test("untrusted build replies are bounded and cannot inject diagnostics", async () => {
+    for (const response of [
+      buildAnswer("bad\nline"),
+      new Response("not json"),
+      new Response(
+        JSON.stringify({
+          build: "0123456789abcdef",
+          padding: "x".repeat(1024),
+        }),
+      ),
+      buildAnswer("none"),
+    ]) {
+      const { answer } = await run(install({}), {
+        answers: { [`${ORIGIN}/api/build`]: response },
+      })
+      expect(answer.build.matches).toBe(false)
+      expect(answer.build.public).toBeNull()
+      expect(answer.build.error).toContain("no build id")
+      expect(JSON.stringify(answer)).not.toContain("bad")
+    }
   })
 
   test("an unreachable public origin is reported, not thrown", async () => {
@@ -296,13 +303,13 @@ describe("verifyPluginEndpoint", () => {
         [`${ORIGIN}/api/build`]: new Error("Unable to connect"),
         [`${ORIGIN}/hooks/u1/hook-pro/`]: new Error("Unable to connect"),
       },
-      localBuild: "localbuild0123456",
+      localBuild: "0123456789abcdef",
     })
     expect(answer.build).toEqual({
       matches: false,
-      local: "localbuild0123456",
+      local: "0123456789abcdef",
       public: null,
-      error: "/api/build could not be reached (Unable to connect)",
+      error: "/api/build could not be reached",
     })
     // An open install is still asked through the origin, and the origin
     // still cannot be reached: said, with the budget.
@@ -315,7 +322,7 @@ describe("verifyPluginEndpoint", () => {
   test("a public origin that times out is named with its budget", async () => {
     const { answer } = await run(install({}), {
       answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
+        [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef"),
         // What fetch throws when AbortSignal.timeout fires.
         [`${ORIGIN}/hooks/u1/hook-pro/`]: Object.assign(
           new Error("timed out"),
@@ -324,7 +331,7 @@ describe("verifyPluginEndpoint", () => {
           },
         ),
       },
-      localBuild: "localbuild0123456",
+      localBuild: "0123456789abcdef",
       timeouts: { build: 100, route: 100 },
     })
     expect(answer.public).toBeNull()
@@ -336,7 +343,7 @@ describe("verifyPluginEndpoint", () => {
   test("a control plane request that outlives its budget is reported as unanswered", async () => {
     const { answer } = await run(install({ publicRoutes: ["/api/info"] }), {
       answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
+        [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef"),
         [`${ORIGIN}/hooks/u1/hook-pro/api/info`]: new Response("info"),
       },
       internal: () => new Promise(() => {}) as Promise<Response | undefined>,
@@ -351,7 +358,7 @@ describe("verifyPluginEndpoint", () => {
   test("a cold start the control plane is still waiting on reads as its own status", async () => {
     const { answer } = await run(install({}), {
       answers: {
-        [`${ORIGIN}/api/build`]: buildAnswer("localbuild0123456"),
+        [`${ORIGIN}/api/build`]: buildAnswer("0123456789abcdef"),
         [`${ORIGIN}/hooks/u1/hook-pro/`]: new Response("starting", {
           status: 503,
         }),

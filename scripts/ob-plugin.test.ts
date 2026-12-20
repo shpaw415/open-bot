@@ -512,6 +512,9 @@ test("ob-plugin endpoint --verify prints the human lines and one JSON line", asy
     expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
       "/api/plugins/installed/hook-pro/endpoint/verify",
     )
+    const args = readFileSync(join(home, "curl.args"), "utf8").split("\n")
+    expect(args[args.indexOf("-m") + 1]).toBe("75")
+    expect(args).not.toContain("-d")
     const lines = result.stdout.trim().split("\n")
     expect(lines).toContain("origin: https://open.test")
     expect(lines).toContain("build: match (abc123)")

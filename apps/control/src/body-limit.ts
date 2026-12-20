@@ -10,7 +10,7 @@ export const LARGE_ROUTE_BODY_MAX = 140 * 1024 * 1024
 // Transfer-Encoding: chunked requests (which omit Content-Length) abort
 // immediately instead of buffering up to Bun's global maxRequestBodySize.
 export async function readBoundedBytes(
-  req: Request,
+  req: Request | Response,
   maxBytes = DEFAULT_JSON_BODY_MAX,
   code = "body_too_large",
   message = "request body too large",
@@ -53,7 +53,7 @@ export async function readBoundedBytes(
 }
 
 export async function readBoundedText(
-  req: Request,
+  req: Request | Response,
   maxBytes = DEFAULT_JSON_BODY_MAX,
 ): Promise<string> {
   const bytes = await readBoundedBytes(req, maxBytes)
@@ -62,12 +62,23 @@ export async function readBoundedText(
 }
 
 export async function readBoundedJson<T = Record<string, unknown>>(
-  req: Request,
+  req: Request | Response,
   maxBytes = DEFAULT_JSON_BODY_MAX,
 ): Promise<T> {
   const text = await readBoundedText(req, maxBytes)
   if (!text) return {} as T
   return JSON.parse(text) as T
+}
+
+// Declared and streamed overflows use the same response. A refusal for
+// one payload must never be reused for a later request at the same URL.
+export function bodyLimitResponse(limit: number) {
+  const mib = limit / (1024 * 1024)
+  const label = Number.isInteger(mib) ? `${mib} MiB` : `${limit} bytes`
+  return Response.json(
+    { error: `request body too large (limit ${label})`, code: "body_too_large" },
+    { status: 413, headers: { "cache-control": "no-store" } },
+  )
 }
 
 // Wraps an incoming Request whose body is present in a byte-counting
