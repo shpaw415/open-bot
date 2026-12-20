@@ -55,7 +55,7 @@ import { KeyVault, VaultShortcut } from "./KeyVault"
 import { ManagedAI } from "./ManagedAI"
 import { McpView } from "./McpView"
 import { Model3dProvider } from "./Model3dProvider"
-import { readNotifyPolicy } from "./notify-policy"
+import { type NotifyPolicy, useNotifyPolicy } from "./notify-policy"
 import { ModelSelect } from "./ModelSelect"
 import { NotificationSettings } from "./NotificationSettings"
 import { Personalities } from "./Personalities"
@@ -107,14 +107,17 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
 
 /**
  * The overview's note for the Notifications card: how many types are muted,
- * read from the copy the shell loaded at sign-in (the overview fetches nothing).
+ * read from the copy the shell holds (the overview fetches nothing; the
+ * store's own subscription repaints the note when the server's copy lands).
  */
-function mutedNotifyLabel(fr: boolean): string {
-  const muted = Object.values(readNotifyPolicy().types).filter(
+function mutedNotifyLabel(policy: NotifyPolicy, fr: boolean): string {
+  const muted = Object.values(policy.types).filter(
     (allowed) => allowed === false,
   ).length
   if (muted === 0) return ""
-  return fr ? `${muted} type${muted > 1 ? "s" : ""} coupé${muted > 1 ? "s" : ""}` : `${muted} muted`
+  return fr
+    ? `${muted} type${muted > 1 ? "s" : ""} coupé${muted > 1 ? "s" : ""}`
+    : `${muted} muted`
 }
 
 /** One short line per section — what it decides, not an app inventory. */
@@ -784,6 +787,7 @@ export function Config({
   onChanged: (profile?: Me) => void
 }) {
   const team = useTeamMode()
+  const notifyPolicy = useNotifyPolicy()
   const readOnly = !!team.unavailable || (team.mode === "team" && me.role !== "admin")
   const locked = readOnly && team.lockModelPicker
   const [query, setQuery] = useState("")
@@ -812,7 +816,7 @@ export function Config({
       chat: locked ? "Modèle géré par l’équipe" : model,
       providers: readOnly ? "Géré par l’équipe" : "",
       memory: team.mode === "team" ? "Gérée par l’équipe" : "",
-      notifications: mutedNotifyLabel(me.language === "fr"),
+      notifications: mutedNotifyLabel(notifyPolicy, me.language === "fr"),
     }
     return (
       <div

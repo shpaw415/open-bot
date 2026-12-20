@@ -85,7 +85,6 @@ test("overview is passive; a clean model pane follows changes from a sibling pan
 
 test("the overview notes how many notification types are muted, and still fetches nothing but the team rules", async () => {
   resetNotifyPolicyStore()
-  acceptNotifyPolicy({ types: { reply: false, cron: false } })
   const original = globalThis.fetch
   const calls: string[] = []
   resetTeamModeCache()
@@ -111,8 +110,15 @@ test("the overview notes how many notification types are muted, and still fetche
       ),
     )
     expect(host.textContent).toContain("Notifications")
-    expect(host.textContent).toContain("2 types coupés")
+    // Nothing muted yet: no note — and still nothing fetched but the team rules.
+    expect(host.textContent).not.toContain("coupé")
     expect(calls.every((url) => url.endsWith("/api/keys"))).toBe(true)
+    // The server's copy lands after the first render (a direct load of the
+    // overview): the note follows it, with no re-render of the shell's own.
+    await act(async () => {
+      acceptNotifyPolicy({ types: { reply: false, cron: false } })
+    })
+    expect(host.textContent).toContain("2 types coupés")
     // English accounts read English, and an untouched policy notes nothing.
     acceptNotifyPolicy({ types: { reply: false } })
     await act(async () =>
