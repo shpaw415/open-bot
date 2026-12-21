@@ -535,6 +535,10 @@ Third-party code requires dedicated placement and independent isolation approval
 
 ### 23 · Limited rollout and release decision
 
+**Release on hold.** The [operator procedure](../images/worker/README.md#limited-rollout-and-release-decision) and [preflight](../scripts/verify-worker-release.ts) check a clean candidate, pinned images and separate required integration runs. The [monitor](../scripts/worker-release.ts) checks a trusted supervisor’s live observations for one owner. It stops on identity changes, missing minutes, a failed check, an error or a desktop wake. A completed day requires human review. No release command opens ingress.
+
+The [load incident hold](#stage-16-load-checks) still applies. The target DNS, TLS and proxy tests, supervised rollback, live telemetry and continuous 24-hour run remain outstanding. Test-clock coverage only verifies how the monitor evaluates records. Keep marketplace distribution disabled independently of this decision.
+
 Run the full CI matrix, the [Worker and binding end-to-end suite](#19a--worker-and-binding-end-to-end-tests), [Worker verification](../images/worker/README.md#release-verification), [room verification](../images/worker/README.md#room-release-verification) and [hosting checks](standalone-sites.md#hosting-operations-and-release-checks) with the release image and no skipped required tests. Exercise external DNS, TLS, proxy limits and rollback. Record image IDs, load, latency, memory, errors and wake counts throughout a 24-hour endurance run. Start with one trusted owner. Enable HTTP first, then objects, then sockets. Stop expansion on any missed gate, revoke affected traffic and record the decision before retrying.
 
 ## Pilot release checklist

@@ -7,9 +7,10 @@ import { asserted } from "./worker-e2e/evidence"
 import { verifyE2E } from "./worker-e2e/verify"
 import {
   checkRoomReport,
-  verifyOrderSamples,
   type DesktopReport,
+  desktopImages,
   type OrderReport,
+  verifyOrderSamples,
   workerGates,
 } from "./worker-gates"
 import { diskPressure } from "./worker-pressure"
@@ -129,7 +130,10 @@ try {
   } else if (mode === "--benchmark") {
     const desktop = JSON.parse(
       await run(["scripts/bench-worker-desktop.ts"]),
-    ) as DesktopReport
+    ) as DesktopReport & { images: Record<string, string> }
+    console.log(
+      JSON.stringify({ desktopImages: desktopImages(desktop.images) }),
+    )
     const output = await run(
       [
         "test",
@@ -152,8 +156,10 @@ try {
       "workers",
       ["apps/control/src/workers", "apps/control/src/worker-contract.test.ts"],
       [
-        "apps/control/src/workers",
-        "apps/control/src/worker-contract.test.ts",
+        "a marketplace response cannot activate",
+        "rollback quarantines deployed code",
+        "real Supabase room serializes",
+        "two real sockets survive",
       ],
       { TEST_WORKER_DOCKER: "1" },
     )
@@ -173,7 +179,12 @@ try {
         "room client frames",
       ],
     )
-    await run(["scripts/bench-worker-desktop.ts", "--verify"])
+    const desktop = JSON.parse(
+      await run(["scripts/bench-worker-desktop.ts", "--verify"]),
+    )
+    console.log(
+      JSON.stringify({ desktopImages: desktopImages(desktop.images) }),
+    )
   }
 } finally {
   try {

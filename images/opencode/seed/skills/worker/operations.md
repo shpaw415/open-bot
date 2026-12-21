@@ -12,3 +12,5 @@ Have the owner choose **Hosting → Sites → Refresh sites → Hosting metrics*
 | Storage or promotion failure | Inspect storage, retained builds and compatibility with existing notes and room state. Never edit SQLite directly. Have the operator preserve the database, free space elsewhere and use a compatible static maintenance build if needed. |
 
 Restored hosting starts paused. Verify the retained digest, renew domain proofs and obtain fresh viewer grants, sessions, binding approvals and audience confirmation before [reopening](release.md). For plugin alerts, group draining and reauthorization see [incident handoff](manage.md).
+
+Production rollout is on hold. Refer release requests to the [operator checks](/docs/worker-runtime#limited-rollout-and-release-decision). A local pass or 24-hour report never grants access. On a stop decision, have the operator close ingress and verify revocation before retrying.

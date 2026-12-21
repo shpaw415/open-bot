@@ -192,6 +192,58 @@ On Linux, control locks `DATA_DIR/.worker-instance.lock` before restoring or ope
 
 To stop the check, set `OPEN_BOT_WORKERS=0` and restart. SIGTERM and SIGINT close listeners and cancel active work. Shutdown waits for every runner retirement before releasing ownership. Compose allows 140 seconds for the 135-second control shutdown deadline. Investigate any incomplete shutdown and verify reconciliation on the next boot. Follow [stop or downgrade](#stop-or-downgrade) before rolling back a pilot.
 
+## Limited rollout and release decision
+
+**Current decision — hold.** No production Worker route is open. The [Stage 16 load incidents](../../docs/open-bot-workers-plan.md#stage-16-load-checks) need a documented resolution. A local pass cannot establish external DNS, target TLS or a day of reliable service. This procedure is for one trusted owner on an independently supervised pilot. Marketplace distribution stays disabled.
+
+### Collect local evidence
+
+Use a clean, reviewed checkout on a dedicated Linux amd64 test host. Follow the [release verification prerequisites](#release-verification) and [browser setup](#end-to-end-binding-checks). Keep the reports outside the checkout. Use a private operator account with a persistent home directory.
+
+```sh
+export TEST_WORKER_IMAGE="$(docker image inspect --format '{{.Id}}' "$REVIEWED_WORKER_IMAGE")"
+reports=$(mktemp -d)
+bun --no-env-file scripts/verify-worker-release.ts preflight > "$reports/preflight.json"
+```
+
+Set `REVIEWED_WORKER_IMAGE` to the reviewed local image before running the commands. Record the resolved ID against the release record. The command never builds, pulls or deploys an image. Do not run other builds or benchmarks on the host during verification.
+
+The [preflight](../../scripts/verify-worker-release.ts) runs type checks, the full suite with each test file isolated, legacy and marketplace compatibility, Worker and physical desktop checks, the binding suite, static and dynamic hosting, and isolation under disk pressure. It runs the order and both room benchmarks on a quiet disk and with concurrent writes. The ordinary suite includes opt-in skips. The required release runs check executed cases or complete measured samples. The commit and Worker, desktop, computer and OpenViking image IDs must stay fixed.
+
+- **hold** or a failed command means keep the pilot closed. Gate names go to standard error. Rerun the affected verifier privately for diagnostics. Record every failure, including intermittent failures, before trying a new candidate.
+- **awaiting-target** means the local matrix passed. It grants no access. The report expires after 24 hours. The original and an exclusive use marker live under `~/.local/state/open-bot/worker-releases/`. Attach `<run>.bindings.json` and `<run>.sites.json` from that directory to the release record. These retain the redacted assertions, six desktop observations and hosting measurements. Use one supervisor on this host. A stopped or interrupted run requires a fresh preflight.
+
+### Exercise the target
+
+Keep traffic restricted to the test owner. Before the first measured interval, the operator must verify and archive evidence for every check below.
+
+| Check | Required evidence |
+| --- | --- |
+| `trustedOwner`, `ownerWorkflow` | One authorized owner with matching revision and explicit grants. Test keyboard and mobile approval, rollback and refusal for a second account. |
+| `loadIncidentsResolved` | Root cause, corrective change and repeat measurements for previous failures under representative load. A passing retry alone is insufficient. |
+| `externalDns`, `externalTls` | From outside the target network, check authoritative and public resolver answers, connection to the intended proxy, hostname, chain, expiry and rejection of an unknown host. |
+| `proxyLimits` | Test route and header preservation, oversized HTTP bodies and socket frames, connection and idle limits, reconnect and ordered replay over the real proxy. |
+| `rollback`, `revocation` | Close admission during a write, confirm credentials and sockets lose authority, preserve committed effects and replay cursors, restore paused and require fresh approval. Verify zero desktop wakes. |
+
+The operator supplies these attestations and live metrics through a trusted, private feed. Open Bot does not provision a target, authenticate that feed or operate the external proxy. Never use guest telemetry, a saved transcript or a test fixture to authorize traffic.
+
+### Monitor one owner
+
+Connect the target supervisor's newline-delimited JSON stream to standard input. The supervisor must close admission on loss of the monitor, malformed output or a missed deadline, even if the monitor cannot write a final line. The monitor emits observations and decisions only. Changing production flags or grants is outside this command.
+
+```sh
+bun --no-env-file scripts/verify-worker-release.ts monitor "$reports/preflight.json" > "$reports/decision.jsonl"
+```
+
+Use the [record types](../../scripts/worker-release.ts). Each record fits on one ASCII line of at most 4,096 characters. Use UTC Unix milliseconds. Never transmit session tokens, user names, DNS names, URLs, headers, bodies or logs.
+
+1. Send `{scope,start,checks}` within five seconds of `start`. Copy `candidate` and `run` from the report into `scope`. Add the target `controlImage` as a full `sha256:…` ID and `owner` and `target` as opaque UUIDv4 identifiers that the supervisor binds to the single deployment. Supply all eight check names above as boolean fields of `checks`.
+2. Send one `{scope,end,phase,traffic,peakWorkingBytes,errors,wakes,healthy}` per complete minute, using identical scope and consecutive end times beginning at `start + 60000`. Deliver each sample within 15 seconds of the boundary. Count actual failures and desktop wakes. Report the peak working set in bytes. Lose health immediately if a check or approval no longer holds.
+3. Begin with `http`. Only after a successful interval and explicit operator approval, add `objects`, then `sockets`. Keep measuring every earlier surface. Each active key in `traffic` needs `requests` and `warmP95Ms` for that minute. Require real load, warm p95 below 100 ms, positive memory observations, zero errors and zero wakes.
+4. Record every decision. `observing` keeps the current limits in force. A complete 1,440-minute run reaching sockets yields `review` for a human release decision. It does not authorize expansion. Retain the report, independent observations and decision together.
+
+On `stop-and-revoke`, monitor exit before review or any missing evidence, close ingress, stop alarm claims, disconnect sockets and revoke the affected grants. Drain only the owned runners. Follow [stop or downgrade](#stop-or-downgrade). Preserve state, receipts and pending deliveries. Confirm access is refused and no desktop woke. Record the incident and the verified rollback before a new run.
+
 ## Release verification
 
 Run the isolated verifier with the exact image you intend to provision. It exercises the same [supervisor](../../apps/control/src/workers/supervisor.ts) through a temporary listener, including a crash after committing a room command.

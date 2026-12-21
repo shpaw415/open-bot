@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import {
   checkRoomReport,
-  workerGates,
   desktopImages,
   verifyOrderSamples,
+  workerGates,
 } from "./worker-gates"
 import { summarize } from "./worker-metrics"
 
