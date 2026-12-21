@@ -23,7 +23,7 @@ const ME: Me = {
   model: { providerID: "openai", modelID: "gpt-5", thinkingEffort: "" },
 } as Me
 
-const NOW = 1_800_000_000_000
+const NOW = Date.now() - 22 * 3_600_000
 const SESSIONS = [
   "Première conversation",
   "Deuxième conversation très longue",
@@ -79,6 +79,12 @@ function installFakes() {
     if (path === "/api/opencode/session" && method === "GET")
       return okJson(SESSIONS)
     if (path === "/api/opencode/session/status") return okJson({})
+    if (path === "/api/personas")
+      return okJson({
+        personas: [{ id: "creator", name: "Open-bot Plugin Creator" }],
+      })
+    if (path === "/api/personas/threads")
+      return okJson({ threads: [{ sessionId: "ses_0", personaId: "creator" }] })
     if (path === "/api/thread-dirs") return okJson({ dirs: DIRS })
     if (path === "/api/thread-dirs/assignments")
       return okJson({ threads: [{ sessionId: "ses_0", dirId: "dir_a" }] })
@@ -150,6 +156,15 @@ function ruleBody(css: string, selector: string): string {
 describe("history list scroll box", () => {
   const css = readFileSync(join(import.meta.dir, "app.css"), "utf8")
 
+  test("revealing the menu shortens the context without wrapping the time", () => {
+    const subtitle = ruleBody(css, ".ob-thread-subtitle")
+    expect(subtitle).toMatch(/display:\s*flex\b/)
+    expect(subtitle).toMatch(/white-space:\s*nowrap\b/)
+    const context = ruleBody(css, ".ob-thread-context")
+    expect(context).toMatch(/overflow:\s*hidden\b/)
+    expect(context).toMatch(/text-overflow:\s*ellipsis\b/)
+  })
+
   test("the folder actions' reveal stays clipped, so the buttons never pass the header's edge", () => {
     let found = 0
     for (
@@ -200,7 +215,7 @@ describe("history list scroll box", () => {
         realMatchMedia
     })
 
-    test("scrolls vertically only and clips horizontally", async () => {
+    test("clips horizontally and keeps the time outside the truncated label", async () => {
       const { createRoot } = await reactDomPromise
       container = document.createElement("div")
       document.body.appendChild(container)
@@ -224,6 +239,16 @@ describe("history list scroll box", () => {
       expect(scroller.style.overflow).toBe("")
       expect(scroller.querySelector("ul.MUI_List_Root")).not.toBeNull()
       expect(scroller.querySelector(".ob-folder-actions")).not.toBeNull()
+      const subtitle = scroller.querySelector(
+        ".ob-folder-items .ob-thread-subtitle",
+      )
+      assert(subtitle)
+      expect(subtitle.querySelector(".ob-thread-context")?.textContent).toBe(
+        "Open-bot Plugin Creator",
+      )
+      expect(subtitle.lastElementChild?.textContent).toContain(
+        "il y a 22 heures",
+      )
     })
   })
 })

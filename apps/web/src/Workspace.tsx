@@ -796,9 +796,16 @@ function IdeThreadBar({
   )
 }
 
-/** fr-CA relative time via the shared Intl formatter (was EN "25h ago"). */
-function formatAgo(ts: number): string {
-  return formatFrAgo(ts)
+function threadSubtitle(label: string, ts: number) {
+  const ago = formatFrAgo(ts)
+  return (
+    <span className="ob-thread-subtitle">
+      <span className="ob-thread-context" title={label}>
+        {label}
+      </span>
+      {ago && <span> · {ago}</span>}
+    </span>
+  )
 }
 
 function formatWhen(ts: number | null): string {
@@ -1435,12 +1442,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
               ) : null}
             </span>
           }
-          secondary={`${personaLabel(item.id)} · ${formatAgo(threadTime(item))}`}
+          secondary={threadSubtitle(personaLabel(item.id), threadTime(item))}
           SlotProps={{
             primary: {
               className: "ob-thread-primary",
             } as never,
-            secondary: { noWrap: true } as never,
           }}
         />
         {busySince.has(item.id) ? (
@@ -1618,11 +1624,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
                 const title = threadDraftTitle(item) || THREAD.untitled
                 const dirLabel = item.dirId ? dirNameById.get(item.dirId) : ""
                 const pending = isDraftPendingSync(item.id)
-                const subParts = [
+                const draftContext = [
                   personaName(item.personaId),
                   ...(dirLabel && !item.sandboxProfile ? [dirLabel] : []),
-                  formatAgo(item.updatedAt),
-                ]
+                ].join(" · ")
                 return (
                   <Box
                     key={`draft:${item.id}`}
@@ -1666,12 +1671,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
                             ) : null}
                           </span>
                         }
-                        secondary={subParts.join(" · ")}
+                        secondary={threadSubtitle(draftContext, item.updatedAt)}
                         SlotProps={{
                           primary: {
                             className: "ob-thread-primary",
                           } as never,
-                          secondary: { noWrap: true } as never,
                         }}
                       />
                     </ListItemButton>
