@@ -8,6 +8,7 @@ import { auditBinding, auditDispatch, queued } from "./audit"
 import type { deploymentService } from "./deployments"
 import { digest, unavailable } from "./placement"
 import { type Endpoint, type Selection, workerRegistry } from "./registry"
+import { controlResources } from "./resources"
 
 // Only authenticated host ingress may construct a trigger. No guest request,
 // token or HTTP headers are forwarded between services.
@@ -44,7 +45,13 @@ export function workerBroker(
   // At most one entry per admitted writer. Only share a completion signal,
   // never another request's authority, response or input.
   const writing = new Map<string, Promise<void>>()
+  const draining = new Set<string>()
+  const keyOf = (user: string, plugin: string) => JSON.stringify([user, plugin])
+  const isDraining = (user: string, plugin: string) =>
+    draining.has(keyOf(user, plugin))
   const pending = new Set<{
+    plugins: string[]
+    done: ReturnType<typeof Promise.withResolvers<void>>
     user: string
     grant: string
     abort: AbortController
@@ -65,11 +72,16 @@ export function workerBroker(
       signal.aborted ||
       !Number.isFinite(timeoutMs) ||
       timeoutMs <= 0 ||
-      timeoutMs > 10000 ||
-      pending.size >= 64 ||
-      [...pending].filter((job) => job.user === user).length >= 16
+      timeoutMs > 10000
     )
       throw busy()
+    if (
+      pending.size >= 64 ||
+      [...pending].filter((job) => job.user === user).length >= 16
+    ) {
+      controlResources.refuse(user, "queue")
+      throw busy()
+    }
     const { source, target, route, service, spec, fields, grantId, check } =
       registry.resolve(user, consumer, path)
     if (
@@ -79,6 +91,8 @@ export function workerBroker(
       !validReceiptRow(route.input ?? fields, input)
     )
       throw invalid()
+    const plugins = [source.plugin, target.plugin]
+    if (plugins.some((p) => isDraining(user, p))) throw busy()
     auditBinding(source.revision, target.revision, grantId)
     const message = structuredClone(input)
     const receipt = digest(
@@ -102,7 +116,13 @@ export function workerBroker(
           : [message.id, message.amount],
       ),
     )
-    const job = { user, grant: grantId, abort: new AbortController() }
+    const job = {
+      user,
+      plugins,
+      done: Promise.withResolvers<void>(),
+      grant: grantId,
+      abort: new AbortController(),
+    }
     const combined = AbortSignal.any([
       signal,
       job.abort.signal,
@@ -228,6 +248,7 @@ export function workerBroker(
         }
         unsubscribe()
         pending.delete(job)
+        job.done.resolve()
       })
       return await Promise.race([work, stopped.promise])
     } finally {
@@ -244,6 +265,8 @@ export function workerBroker(
     try {
       return await execute(request, signal, lookup, timeoutMs)
     } catch (error) {
+      if (error instanceof HttpError && error.code === "plugin_db_full")
+        controlResources.refuse(request.user, "storage")
       if (
         error instanceof HttpError &&
         (error.code === "worker_input" || error.code === "worker_conflict")
@@ -253,12 +276,55 @@ export function workerBroker(
     }
   }
   return {
+    isDraining,
+    // Fence admission to either end of the chain. Existing deliveries can
+    // finish both hops and settle their ledger writes, even on caller abort.
+    async drain(
+      user: string,
+      plugins: string[],
+      disconnect: () => Promise<void>,
+    ) {
+      const keys = plugins.map((p) => keyOf(user, p))
+      if (keys.some((k) => draining.has(k))) throw busy()
+      for (const key of keys) draining.add(key)
+      const timeout = Promise.withResolvers<never>()
+      const timer = setTimeout(() => timeout.reject(busy()), 10000)
+      try {
+        const jobs = [...pending].filter(
+          (j) => j.user === user && j.plugins.some((p) => plugins.includes(p)),
+        )
+        await Promise.race([
+          Promise.all(jobs.map((j) => j.done.promise)),
+          timeout.promise,
+        ])
+        clearTimeout(timer)
+        await disconnect()
+      } finally {
+        clearTimeout(timer)
+        for (const key of keys) draining.delete(key)
+      }
+    },
     discover: registry.discover,
     discovery: registry.discovery,
     // Capture authority before reading an untrusted, possibly slow body.
-    pin(user: string, consumer: Endpoint, path: string) {
+    pin(
+      user: string,
+      consumer: Endpoint,
+      path: string,
+      placement: (endpoint: Endpoint) => string | undefined,
+    ) {
       runtime.stopped.throwIfAborted()
-      return registry.resolve(user, consumer, path).check
+      const { source, target, check } = registry.resolve(user, consumer, path)
+      if (isDraining(user, source.plugin) || isDraining(user, target.plugin))
+        throw busy()
+      // The body may arrive after a drain and a fresh placement of the
+      // same revisions under the same grant. Never transfer that request.
+      const from = placement(source),
+        to = placement(target)
+      return () => {
+        check()
+        if (placement(source) !== from || placement(target) !== to) throw busy()
+      }
     },
     async deliveries(
       user: string,

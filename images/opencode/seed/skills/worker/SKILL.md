@@ -17,7 +17,7 @@ Static hosting needs operator setup. Supabase Workers, dynamic site APIs and roo
 - [Durable Objects](rooms.md) — migrate a counter, track occupancy and peak, schedule resets.
 - [Plugin WebSockets](socket.md) — declare live rooms, reconnect and revoke sessions.
 - [Review and test](checks.md) — validate source, review grants and interpret static reports.
-- [Manage a deployment](manage.md) — handoff, staging, grants, rollback and deletion.
+- [Manage a deployment](manage.md) — handoff, grants, incident alerts, drain, rollback and restore.
 
 ## Standalone sites · open-bot.app.json
 

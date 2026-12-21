@@ -34,6 +34,7 @@ The [resource manager](../../apps/control/src/workers/resources.ts) counts plugi
 | Simultaneous handler calls | 8 | 16 |
 | Waiting calls | 24 | 64 |
 | Reply frame reservations per rolling 60 seconds | 1,024 | 4,096 |
+| Runner starts per rolling 60 seconds | 64 | 256 |
 | Guest network access | None | None |
 
 CPU and memory are ceilings derived from the per-container cgroup limits. A runner consumes its entire reservation from launch through confirmed removal, including idle time. A failed removal keeps the slot charged until control restarts and reconciles orphans. A waiting group can displace an idle runner or stop a busy group accepting more work while its active calls finish. Cancelling the waiting request lets the busy group accept work again. Each member runs at most one call at a time. A dedicated deployment therefore runs one call, even with spare host capacity.
@@ -69,6 +70,35 @@ Only the admin owner of the isolated pilot can deploy a Worker. Open **Config �
 7. **Delete Worker.** Discard any pending candidate and pause the deployment first. Confirm the paused revision and digest. Deletion removes both releases, room state and the installation's private ledger. Back up first if you need the data. If cleanup is pending, ask the operator to check runner removal and retired ledger cleanup before reinstalling.
 
 The protected panel uses `GET /api/worker-pilot` for state and same-origin, session-authenticated POST commands for decisions. The browser never supplies an owner, checkout path, runtime image or grant scope. Source travels only in the upload request. The overview and operation journal omit it.
+
+## Operations and incident response
+
+On the isolated listener, the admin owner opens **Config → Plugins → Installed → Worker deployments → Worker operations**. Choose **Refresh** for a new sample. This reads host counters, file sizes and stored state without starting a runner or waking Linux. Warnings appear above the summary even when it is collapsed. They stay in the protected panel. There is no external alert delivery.
+
+### Read the counters
+
+| Signal | Scope and response |
+| --- | --- |
+| Calls and cold starts | The rolling 60-second limits are 1,024 dispatches and 64 starts per owner, 4,096 and 256 per controller. These bound work, with no monetary pricing. A new webhook normally spends two calls. A committed replay spends none. Private tests, room handlers, alarms and dynamic site runners share the owner's budget. Failed launches and cancelled dispatches still count. Wait for the window to advance before retrying. Warm calls can continue at the start limit. |
+| Capacity and memory | Plugin groups count each placement once. Reservations include site runners, startup, idle time and removal. An owner has two slots of 512 MiB and two CPUs each. The controller has four slots. Working memory sums local systemd Docker cgroup v2 usage less inactive file cache. A missing sample makes the total unavailable. A failed removal holds capacity until operator reconciliation. |
+| Queue and failures | Current runner waiters share a 24-slot owner queue and a 64-slot controller queue. The longest wait covers charged calls in the window. Failed calls count runner attempts that produced no accepted proposal. A warning stays on the affected group's cards for 60 seconds while placed, even after its runner retires. Check the receipt separately for the outcome of a database write. |
+| Refusals | Check the categories for calls, starts, queue admission, site budget, authenticated HTTP limits, sockets and storage. Counts use the latest 4,096 refusals across the controller and can undercount during a flood. Restart clears in-memory counters. Inspect [site metrics](../../docs/standalone-sites.md#hosting-operations-and-release-checks) for site-specific traffic. |
+| Storage and sockets | Bundle bytes include staged, active and previous payloads. SQLite shows private Worker ledger file sizes including WAL and shared memory. Allow extra disk space for backups, indexes and control SQLite. Room and log totals include retained state. Check failed alarms and [log retention](#storage-and-recovery) before retrying. Socket count and buffered bytes cover current plugin room connections on this listener. Reconnect a slow client from its last committed cursor. |
+
+### Contain a failed deployment
+
+1. Refresh and compare **Last deployment** with the installed revision and reviewed digest. A validation failure precedes the write. Check approval, stage expiry, parent revision and placement. A transaction failure calls for a disk and database health check. If completion is unknown after restart, verify which bundle is active before making another decision. Preserve the old release and matching data.
+2. Identify the affected group from its warning and peer list. For planned maintenance, pause the sender and choose **Drain group** on either webhook or provider. This blocks new deliveries through either member and waits up to ten seconds for admitted work, including SQLite writes. Success removes the placement. Timeout reopens admission. Refresh after an interruption. A stale confirmation cannot disconnect a replacement. Existing credentials and grants can still read committed receipts.
+3. For immediate containment, **Disconnect process** interrupts the whole displayed group. **Pause** disables the affected installation and invalidates its authority. To stop a sender, choose **Close endpoint** or **Revoke access**. For rooms, revoke memberships and cancel outstanding alarms before disconnecting. Check that sockets have closed. Keep unaffected groups serving. On cleanup failure, stop the affected listener and verify removal of its owned runners before restarting.
+4. For a bad release, follow [rollback](#owner-deployment-lifecycle). Verify both the code and stored state are compatible. Migrated rooms require a compatible v2 release. Retry an uncertain delivery only with its original event ID and identical input after checking the receipt.
+
+### Recover a backup
+
+1. Close ingress, drain or pause installations, stop writers and preserve the current control database and private ledgers together. Use a matching offline backup. Follow [ledger recovery](#broker-and-sqlite-pilot) to restore control first and each reserved private database next. Resolve inventory mismatches before starting service.
+2. Keep external traffic closed. Verify paused installations, expected digests and stored room and ledger totals. Old secrets and grants must fail. Resume each verified revision explicitly. Issue a fresh secret, confirm the exact consumer, provider, table and method, then approve placement. Reauthorize each room, socket, decrement permission and alarm separately as applicable.
+3. Check a known receipt or committed cursor in the protected panel. Use a controlled event to verify one write and a replay with no duplicate effect. Reopen only the verified route. Run the [end-to-end suite](#end-to-end-binding-checks) on a disposable host for the full rehearsal.
+
+For incident reports, share only counters, fixed warnings and the time window. Keep screenshots of installation cards, identifiers, event bodies, credentials, source, guest errors and raw logs private.
 
 ## Deployment recovery pilot
 

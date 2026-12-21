@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
 import type { workerGrants } from "./schema"
+import { WorkerStorageCapacity } from "./worker-capacity"
 
 export type WorkerGrant = typeof workerGrants.$inferSelect
 
@@ -96,7 +97,7 @@ export function workerGrantStore(sql: Database) {
             if (
               sql.query("SELECT 1 FROM worker_ledgers LIMIT 1 OFFSET 15").get()
             )
-              throw Error("Worker ledger quota exceeded")
+              throw new WorkerStorageCapacity("Worker ledger quota exceeded")
             sql.run(
               "INSERT INTO worker_ledgers(installation,user_id,table_name,contract) VALUES(?,?,?,?)",
               [g.provider, user, table, contract],

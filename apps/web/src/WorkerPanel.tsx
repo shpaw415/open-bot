@@ -16,6 +16,7 @@ import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import Stack from "./stack"
 import { WorkerImport } from "./WorkerImport"
+import { WorkerOperations } from "./WorkerOperations"
 import { WorkerRooms } from "./WorkerRooms"
 
 const url = "/api/worker-pilot"
@@ -213,7 +214,9 @@ export function WorkerPanel({
           ? t("Idle", "En veille")
           : placement.health === "running"
             ? t("Running", "En marche")
-            : placement.health
+            : placement.health === "draining"
+              ? t("Draining", "Arrêt en cours")
+              : placement.health
     const provider = overview?.installed.find(
       (p) => p.plugin === grant?.provider.plugin,
     )
@@ -255,6 +258,14 @@ export function WorkerPanel({
               </>
             )}
           </Typography>
+          {placement?.recentFailure && (
+            <Alert severity="warning">
+              {t(
+                "A call in this group failed in the last 60 seconds.",
+                "Un appel de ce groupe a échoué dans les 60 dernières secondes.",
+              )}
+            </Alert>
+          )}
           {peers && (
             <Alert severity="info">
               {t(
@@ -379,13 +390,26 @@ export function WorkerPanel({
                 )}
               </>
             )}
+            {plugins &&
+              overview?.operations &&
+              placement &&
+              !item.rooms &&
+              !item.blocked &&
+              placement.health !== "draining" &&
+              control(
+                t("Drain group", "Arrêter après les appels"),
+                { op: "drain", target, connection },
+                `${[plugin, ...placement.peers].join(", ")}
+${t("Block new deliveries and wait up to 10 seconds for current writes. Success removes placement. A timeout reopens admission.", "Bloquer les nouvelles livraisons et attendre les écritures pendant 10 secondes au maximum. Le placement est retiré en cas de succès. Le trafic reprend si le délai expire.")}`,
+              )}
             {item.rooms?.some((r) => r.granted)
               ? null
               : placement
                 ? control(
                     t("Disconnect process", "Déconnecter le processus"),
                     { op: "disconnect", target, connection },
-                    peers || plugin,
+                    `${[plugin, ...placement.peers].join(", ")}
+${t("Interrupt current calls immediately.", "Interrompre immédiatement les appels en cours.")}`,
                   )
                 : item.enabled &&
                   !item.rooms &&
@@ -510,6 +534,9 @@ export function WorkerPanel({
             "Les Workers s’exécutent à la demande sans réveiller le bureau Linux.",
           )}
         </Typography>
+        {plugins && overview?.operations && (
+          <WorkerOperations sample={overview.operations} t={t} />
+        )}
         {plugins && overview?.discardable && (
           <WorkerImport
             busy={busy || !!pending}

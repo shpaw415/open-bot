@@ -190,6 +190,24 @@ export async function deliver(
         h.audit.recent().find((e) => e.trigger === "order" && e.status === 200),
       )
       expect(first.starts).toBe(placement === "shared" ? 1 : 2)
+      const sample = required((await h.state()).operations)
+      expect(sample.calls).toBeGreaterThanOrEqual(2)
+      expect(sample.starts).toBeGreaterThanOrEqual(first.starts)
+      expect(sample.groups).toBe(first.starts)
+      expect(sample.reservations).toBeGreaterThan(0)
+      expect(sample.reservedMiB).toBe(sample.reservations * 512)
+      if (sample.workingBytes !== null)
+        expect(sample.workingBytes).toBeGreaterThan(0)
+      expect(sample.storage.ledgerBytes).toBeGreaterThan(0)
+      for (const value of [
+        sender.secret,
+        body.receipt,
+        account,
+        "station-log",
+        "unit-4",
+        required(route.grant).id,
+      ])
+        expect(JSON.stringify(sample).includes(value)).toBeFalse()
       expect(ledger(h, account)).toMatchObject([
         {
           station: "UNIT-4",

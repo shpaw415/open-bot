@@ -47,6 +47,7 @@ export function auditOwner(operation: string, revision?: string) {
       "share",
       "dedicate",
       "disconnect",
+      "drain",
       "rotate",
       "clear",
       "disable",

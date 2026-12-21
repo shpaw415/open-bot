@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import type { workerBundles, workerDeployments } from "./schema"
 import { pauseSiteSnapshot } from "./sites"
+import { WorkerStorageCapacity } from "./worker-capacity"
 import { workerGrantStore } from "./worker-grants"
 
 type Bundle = typeof workerBundles.$inferSelect
@@ -65,6 +66,34 @@ export function workerStore(sql: Database) {
   }
   return {
     ...workerGrantStore(sql),
+    usage(user: string) {
+      // Sum each installation's maintained log counter once, even with
+      // multiple rooms. Include paused rooms and retired ledger reservations.
+      const storage = sql
+        .query<
+          {
+            bundleBytes: number
+            rooms: number
+            entries: number
+            failedAlarms: number
+          },
+          [string]
+        >(`WITH owned AS (
+        SELECT id FROM installed_plugins WHERE user_id=?1
+      ) SELECT
+        (SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) FROM worker_bundles WHERE user_id=?1) AS bundleBytes,
+        (SELECT count(*) FROM worker_rooms_v1 JOIN owned ON installation=owned.id) AS rooms,
+        (SELECT coalesce(sum(entries),0) FROM worker_room_usage_v1 JOIN owned ON scope='i:'||owned.id) AS entries,
+        (SELECT count(*) FROM worker_room_alarms_v1 JOIN owned ON installation=owned.id WHERE status='failed') AS failedAlarms`)
+        .get(user)
+      if (!storage) throw changed()
+      const ledgers = sql
+        .query<{ installation: string }, [string]>(
+          "SELECT installation FROM worker_ledgers WHERE user_id=? LIMIT 16",
+        )
+        .all(user)
+      return { storage, ledgers }
+    },
     quarantine: () => sql.transaction(() => quarantine(sql)).immediate(),
     bundle,
     discard(user: string, plugin: string, id: string, digest: string) {
@@ -137,7 +166,7 @@ export function workerStore(sql: Database) {
             size + usage.total > limits.instance ||
             size + usage.own > limits.installation
           )
-            throw Error("Worker bundle quota exceeded")
+            throw new WorkerStorageCapacity("Worker bundle quota exceeded")
           sql.run(
             `INSERT INTO worker_bundles(id,user_id,plugin_id,digest,payload,phase,parent_revision,created_at)
           VALUES(?,?,?,?,?,'staged',?,?)`,

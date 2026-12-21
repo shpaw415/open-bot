@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process"
+import { workingBytes } from "./memory"
 import { type Prepared, unavailable } from "./placement"
 import { workerLimits } from "./resources"
 
 export interface Runner {
+  memoryBytes?(): number | undefined
   readonly ready: Promise<void>
   readonly alive: boolean
   invoke(slot: number, body: unknown): Promise<unknown>
@@ -92,6 +94,7 @@ export function launch(
     string,
     { resolve: (v: unknown) => void; reject: (e: Error) => void }
   >()
+  let runningId: string | undefined
   let child: ReturnType<typeof attach> | undefined
   let stopping: Promise<void> | undefined
   const created = docker(
@@ -218,6 +221,7 @@ export function launch(
   async function start() {
     const id = await created
     if (stopping || !containerId.test(id)) throw unavailable()
+    runningId = id
     child = attach(id)
     child.once("error", failed)
     child.once("close", failed)
@@ -233,6 +237,15 @@ export function launch(
   })
   return {
     ready,
+    memoryBytes() {
+      if (!runningId || stopping) return
+      try {
+        return workingBytes(runningId)
+      } catch {
+        // Control may have no view of the daemon's cgroup namespace.
+        return undefined
+      }
+    },
     get alive() {
       return !stopping
     },

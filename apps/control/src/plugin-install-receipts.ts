@@ -93,6 +93,14 @@ export function workerOperation(db: Db, userId: string, id?: string) {
   if (!row) return
   return {
     id: row.id,
+    failure:
+      row.state !== "failed"
+        ? undefined
+        : row.result?.code === "worker_commit"
+          ? ("commit" as const)
+          : row.result?.code === "worker_validation"
+            ? ("validation" as const)
+            : ("deployment" as const),
     state:
       row.state === "running" && row.epoch !== epoch
         ? ("unknown" as const)

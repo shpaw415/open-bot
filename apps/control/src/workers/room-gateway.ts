@@ -1,4 +1,9 @@
-import { type Db, type ObjectReceipt, RoomEventConflict } from "@open-bot/db"
+import {
+  type Db,
+  type ObjectReceipt,
+  RoomEventConflict,
+  WorkerStorageCapacity,
+} from "@open-bot/db"
 import type { WorkerRef } from "../../../../packages/plugin-kit/src/worker-pilot"
 import {
   isRoomClientFrame,
@@ -8,6 +13,7 @@ import { workerAudit } from "./audit"
 import type { WorkerPilot } from "./http"
 import type { workerObjects } from "./objects"
 import { unavailable } from "./placement"
+import { controlResources } from "./resources"
 import { type RoomAccess, roomAuth } from "./room-auth"
 import { roomFeed } from "./room-feed"
 
@@ -103,7 +109,10 @@ function connection(
     if (typeof message !== "string") return finish(1003)
     if (message.length > 1024 || Buffer.byteLength(message) > 1024)
       return finish(1009)
-    if (!frames()) return finish(1013)
+    if (!frames()) {
+      controlResources.refuse(scope.user, "sockets")
+      return finish(1013)
+    }
     let frame: unknown
     try {
       frame = JSON.parse(message)
@@ -126,8 +135,10 @@ function connection(
     expires = performance.now() + 45000
     if (frame.type === "ping") return send({ type: "pong" })
     const { eventId, amount } = frame
-    if (pending >= 4 || !commands() || !admit())
+    if (pending >= 4 || !commands() || !admit()) {
+      controlResources.refuse(scope.user, "sockets")
       return send({ type: "error", eventId, code: "retry" })
+    }
     pending++
     try {
       const result = await audit.room(
@@ -147,6 +158,8 @@ function connection(
       )
       send({ type: "receipt", eventId, sequence: result.sequence })
     } catch (error) {
+      if (error instanceof WorkerStorageCapacity)
+        controlResources.refuse(scope.user, "storage")
       if (!signal.aborted)
         send({
           type: "error",
@@ -242,7 +255,7 @@ export function roomGateway(db: Db, pilot: WorkerPilot, objects: Objects) {
   }
   pilot.service.stopped.addEventListener("abort", shutdown, { once: true })
   function upgrade(req: Request, peer: string | undefined, accept: Upgrade) {
-    if (closed || clients.size >= 32) return false
+    if (closed) return false
     try {
       const access = roomAuth(
         db,
@@ -252,9 +265,12 @@ export function roomGateway(db: Db, pilot: WorkerPilot, objects: Objects) {
         (session, scope, period) => {
           const all = [...clients.values()]
           return (
-            starts() &&
-            all.filter((c) => c.session === session).length < 8 &&
-            all.filter((c) => c.matches(scope, scope.room, period)).length < 16
+            (all.length < 32 &&
+              starts() &&
+              all.filter((c) => c.session === session).length < 8 &&
+              all.filter((c) => c.matches(scope, scope.room, period)).length <
+                16) ||
+            controlResources.refuse(scope.user, "sockets")
           )
         },
       )
@@ -284,6 +300,16 @@ export function roomGateway(db: Db, pilot: WorkerPilot, objects: Objects) {
     upgrade,
     sweep,
     shutdown,
+    usage() {
+      sweep()
+      return {
+        sockets: clients.size,
+        backlogBytes: [...clients.values()].reduce(
+          (sum, c) => sum + c.backlog(),
+          0,
+        ),
+      }
+    },
     status(target: WorkerRef, room: string, period: string | null) {
       const connections = [...clients.values()]
         .filter((c) => c.matches(target, room, period) && c.valid())

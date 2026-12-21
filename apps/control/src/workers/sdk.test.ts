@@ -254,7 +254,10 @@ dockerTest(
       await h.cleanup()
       h = harness(true, { snapshot: basename(snapshot) })
       h.db.workers.recover()
-      const installed = (await h.state()).installed
+      const { installed, operations } = await h.state()
+      expect(operations?.groups).toBe(0)
+      expect(operations?.storage.ledgerBytes).toBeGreaterThan(0)
+      expect(JSON.stringify(operations)).not.toContain("UNIT-4")
       expect(installed).toHaveLength(2)
       for (const item of installed) {
         expect(item.enabled).toBeFalse()

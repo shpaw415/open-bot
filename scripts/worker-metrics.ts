@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { workingBytes } from "../apps/control/src/workers/memory"
 
 export function summarize(values: number[]) {
   if (!values.length || !values.every((v) => Number.isFinite(v) && v >= 0))
@@ -9,20 +9,8 @@ export function summarize(values: number[]) {
   return { n: values.length, p50: at(0.5), p95: at(0.95), max: at(1) }
 }
 
-// Local systemd Docker daemon, cgroup v2. Exclude reclaimable file cache.
 export function workingMiB(id: string) {
-  if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Expected full Docker ID")
-  const read = (file: string) =>
-    readFileSync(
-      `/sys/fs/cgroup/system.slice/docker-${id}.scope/memory.${file}`,
-      "utf8",
-    )
-  const usage =
-    Number(read("current")) -
-    Number(read("stat").match(/^inactive_file (\d+)$/m)?.[1])
-  if (!Number.isFinite(usage) || usage <= 0)
-    throw Error("Invalid cgroup sample")
-  return usage / 2 ** 20
+  return workingBytes(id) / 2 ** 20
 }
 
 export function docker(...args: string[]) {

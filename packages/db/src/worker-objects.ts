@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite"
+import { WorkerStorageCapacity } from "./worker-capacity"
 
 type Binding = { user: string; plugin: string; revision: string }
 export class RoomEventConflict extends Error {}
-export class RoomLogCapacity extends Error {}
+export class RoomLogCapacity extends WorkerStorageCapacity {}
 export const roomLogLimits = {
   installation: 196608,
   global: 524288,
@@ -74,7 +75,7 @@ type Listing = {
 const identifier = (s: string) =>
   typeof s === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(s)
 const unavailable = () => Error("Room unavailable")
-const quota = () => Error("Room quota exceeded")
+const quota = () => new WorkerStorageCapacity("Room quota exceeded")
 const retryWindow = 86400000
 
 // Each owner-only period grants increment and optionally decrement and reset.

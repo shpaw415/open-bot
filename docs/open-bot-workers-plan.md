@@ -523,7 +523,9 @@ Each row includes 20 cold commands interleaved with 100 warm commands. A separat
 
 ### 21 · Operations and incident response
 
-Expose per-owner health, calls, memory, starts, queueing, storage, sockets and quota refusals. Add redacted alerts, cost ceilings and procedures for draining, disabling, restoring and reauthorizing an installation. Verify the operator can diagnose a failed deploy, isolate one unhealthy group and recover a backup without disclosing user data.
+**Implemented in the isolated pilot.** The [operations panel and incident procedures](../images/worker/README.md#operations-and-incident-response) cover per-owner health, calls, cold starts, queueing, measured and reserved memory, storage, sockets and quota refusals. Rolling dispatch and launch ceilings apply across plugin and site pools. Alerts use fixed host messages. The owner can drain a specific webhook or provider group, disconnect immediately or pause an installation.
+
+The [binding suite](#19a--worker-and-binding-end-to-end-tests) checks failed deployment diagnosis, group isolation, a slow upload crossing replacement, pending writes during drain, redacted usage and recovery from a paired control and ledger backup with fresh authorization. Counters reset with the controller. Production ingress remains closed pending the release gates.
 
 ### 22 · Marketplace distribution
 

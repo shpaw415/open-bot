@@ -11,4 +11,4 @@ Have the owner choose **Hosting → Sites → Refresh sites → Hosting metrics*
 | Slow after idle | A fresh command may restart Supabase. Pings and replay do not. Mean static processing time excludes public network latency. Restarting the gateway clears its traffic counters. |
 | Storage or promotion failure | Inspect storage, retained builds and compatibility with existing notes and room state. Never edit SQLite directly. Have the operator preserve the database, free space elsewhere and use a compatible static maintenance build if needed. |
 
-Restored hosting starts paused. Verify the retained digest, renew domain proofs and obtain fresh viewer grants, sessions, binding approvals and audience confirmation before [reopening](release.md). For plugin incidents see [deployment recovery](manage.md).
+Restored hosting starts paused. Verify the retained digest, renew domain proofs and obtain fresh viewer grants, sessions, binding approvals and audience confirmation before [reopening](release.md). For plugin alerts, group draining and reauthorization see [incident handoff](manage.md).

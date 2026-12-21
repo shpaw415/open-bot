@@ -11,6 +11,13 @@ import {
 // Keep destructive fault injection in separate disposable fixtures, outside
 // the browser's happy path. An absent or skipped assertion fails the release.
 const required = [
+  "owner operations count shared capacity",
+  "a retired unhealthy group stays identifiable",
+  "group drain waits for a committed receipt and fences new work",
+  "group drain waits for a committed receipt and fences replacement",
+  "placement replacement while a request body",
+  "failed atomic promotion keeps active",
+  "storage refusals expose only a counter",
   "object storage must be ready",
   "v2 alarm retries retain peak",
   "v2 retention gaps restore count",

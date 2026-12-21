@@ -54,6 +54,13 @@ test("two owner sessions receive one committed event, only the sender gets a rec
     expect((await b.next("batch")).sequence).toBe(1)
     const receipt = await a.next("receipt")
     expect(receipt).toEqual({ type: "receipt", eventId: "evt-1", sequence: 1 })
+    const usage = (await h.state()).operations
+    expect(usage).toMatchObject({
+      sockets: 2,
+      backlogBytes: 0,
+      storage: { rooms: 1, entries: 1 },
+    })
+    expect(JSON.stringify(usage)).not.toContain(one.connection)
     b.send(command)
     expect(await b.next("receipt")).toEqual(receipt)
     b.send({ ...command, amount: 2 })
@@ -130,6 +137,7 @@ test("closed pilots, unauthorized upgrades, invalid frames and excess connection
     const eight = Array.from({ length: 8 }, () => connect(h))
     await Promise.all(eight.map((c) => c.join()))
     expect(await connect(h).closed).toBe(1006)
+    expect((await h.state()).operations?.refusals.sockets).toBeGreaterThan(0)
     expect(dispatch).not.toHaveBeenCalled()
   } finally {
     dispatch.mockRestore()

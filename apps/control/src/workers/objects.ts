@@ -6,12 +6,14 @@ import type {
   ObjectScope,
   ObjectSnapshot,
 } from "@open-bot/db"
+import { WorkerStorageCapacity } from "@open-bot/db"
 import type { WorkerRef } from "../../../../packages/plugin-kit/src/worker-pilot"
 import { auditCommit, auditFanout, queued } from "./audit"
 import type { deploymentService } from "./deployments"
 import { lockSidecar } from "./lease"
 import { digest, objectProposal, unavailable } from "./placement"
 import { workerRegistry } from "./registry"
+import { controlResources } from "./resources"
 
 function entityQueue() {
   const tails = new Map<string, { done: Promise<void>; size: number }>()
@@ -21,7 +23,10 @@ function entityQueue() {
     const key = JSON.stringify([scope.user, scope.plugin, scope.room])
     const size = sizes.get(scope.plugin) ?? 0
     const tail = tails.get(key)
-    if (total >= 64 || size >= 24 || (tail?.size ?? 0) >= 8) throw unavailable()
+    if (total >= 64 || size >= 24 || (tail?.size ?? 0) >= 8) {
+      controlResources.refuse(scope.user, "queue")
+      throw unavailable()
+    }
     const dequeued = queued()
     const turn = tail ?? { done: Promise.resolve(), size: 0 }
     const before = turn.done
@@ -224,11 +229,15 @@ export function workerObjects(
             () => {},
             AbortSignal.any([stopped, AbortSignal.timeout(10000)]),
           )
-        } catch {
+        } catch (error) {
+          if (error instanceof WorkerStorageCapacity)
+            controlResources.refuse(user, "storage")
           if (!stopped.aborted) db.objects.fail(delivery)
         }
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof WorkerStorageCapacity)
+        controlResources.refuse(user, "storage")
       // A replaced delivery or a full queue needs no write. The next scan
       // will see any still-due alarm. Keep stored content out of logs.
     } finally {

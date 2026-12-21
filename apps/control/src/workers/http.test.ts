@@ -251,55 +251,67 @@ test("a stale or malformed candidate cannot hide live controls", async () => {
   }
 })
 
-test("grant replacement while a request body is streaming cannot transfer an order", async () => {
-  const h = harness()
-  try {
-    const first = await h.activate()
-    const { secret } = await h.run({ op: "rotate", target: ref(first) })
-    const current = await h.intake()
-    const target = ref(current),
-      provider = required(current.route?.providers[0])
-    await h.run({ op: "bind", target, provider })
-    const grant = required((await h.intake()).route?.grant).id
-    const http = workerHttp(h.db, {} as never, {
-      owner: user,
-      origin,
-      proxyIp: "127.0.0.1",
-      service: h.service,
-    })
-    const started = Promise.withResolvers<void>(),
-      gate = Promise.withResolvers<void>()
-    const req = new Request(origin + path, {
-      method: "POST",
-      headers: {
-        ...headers,
-        "x-original-uri": path,
-        "x-open-bot-worker-secret": secret,
-        "x-open-bot-event-id": "slow",
-        "content-type": "application/json",
-      },
-      body: new ReadableStream({
-        async pull(controller) {
-          started.resolve()
-          await gate.promise
-          controller.enqueue(new TextEncoder().encode(JSON.stringify(input)))
-          controller.close()
+for (const change of ["grant", "placement"])
+  test(`${change} replacement while a request body is streaming cannot transfer an order`, async () => {
+    const h = harness()
+    try {
+      const first = await h.activate()
+      const { secret } = await h.run({ op: "rotate", target: ref(first) })
+      const current = await h.intake()
+      const target = ref(current),
+        provider = required(current.route?.providers[0])
+      await h.run({ op: "bind", target, provider })
+      const grant = required((await h.intake()).route?.grant).id
+      if (change === "placement")
+        await h.run({ op: "share", target, provider, grant })
+      const http = workerHttp(h.db, {} as never, {
+        owner: user,
+        origin,
+        proxyIp: "127.0.0.1",
+        service: h.service,
+      })
+      const started = Promise.withResolvers<void>(),
+        gate = Promise.withResolvers<void>()
+      const req = new Request(origin + path, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "x-original-uri": path,
+          "x-open-bot-worker-secret": secret,
+          "x-open-bot-event-id": "slow",
+          "content-type": "application/json",
         },
-      }),
-    })
-    const dispatch = spyOn(h.service, "dispatch")
-    const response = http(req, new URL(req.url), "127.0.0.1", () => null)
-    await started.promise
-    await h.run({ op: "revoke", target, grant })
-    await h.run({ op: "bind", target, provider })
-    gate.resolve()
-    expect((await response).status).toBe(503)
-    expect(dispatch).not.toHaveBeenCalled()
-    dispatch.mockRestore()
-  } finally {
-    await h.cleanup()
-  }
-})
+        body: new ReadableStream({
+          async pull(controller) {
+            started.resolve()
+            await gate.promise
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(input)))
+            controller.close()
+          },
+        }),
+      })
+      const dispatch = spyOn(h.service, "dispatch")
+      const response = http(req, new URL(req.url), "127.0.0.1", () => null)
+      await started.promise
+      if (change === "placement") {
+        await h.run({
+          op: "drain",
+          target,
+          connection: required((await h.intake()).placement).id,
+        })
+        await h.run({ op: "share", target, provider, grant })
+      } else {
+        await h.run({ op: "revoke", target, grant })
+        await h.run({ op: "bind", target, provider })
+      }
+      gate.resolve()
+      expect((await response).status).toBe(503)
+      expect(dispatch).not.toHaveBeenCalled()
+      dispatch.mockRestore()
+    } finally {
+      await h.cleanup()
+    }
+  })
 
 test("raw Worker targets cannot traverse to legacy routes or the dashboard", async () => {
   const h = harness()

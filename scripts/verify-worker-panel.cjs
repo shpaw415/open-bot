@@ -81,7 +81,49 @@ const live = {
         case "https://panel.test/api/worker-pilot": {
           if (req.method() === "GET")
             return route.fulfill({
-              json: { installed: [item, live], staged: [], discardable: [] },
+              json: {
+                installed: [item, live],
+                staged: [],
+                discardable: [],
+                operations: {
+                  alerts: ["quota"],
+                  calls: 7,
+                  starts: 2,
+                  failures: 0,
+                  maxQueueMs: 38,
+                  refusals: {
+                    calls: 0,
+                    starts: 1,
+                    queue: 0,
+                    site: 0,
+                    http: 0,
+                    sockets: 0,
+                    storage: 0,
+                  },
+                  queued: 0,
+                  reservations: 1,
+                  reservedMiB: 512,
+                  workingBytes: null,
+                  cleanupFailed: 0,
+                  limits: {
+                    calls: 1024,
+                    starts: 64,
+                    queued: 24,
+                    reservations: 2,
+                  },
+                  groups: 1,
+                  draining: 0,
+                  sockets: 0,
+                  backlogBytes: 0,
+                  storage: {
+                    bundleBytes: 3000,
+                    ledgerBytes: 510000,
+                    rooms: 1,
+                    entries: 1,
+                    failedAlarms: 0,
+                  },
+                },
+              },
             })
           const op = req.postDataJSON().action.op
           calls.push(op)
@@ -157,6 +199,9 @@ const live = {
         true,
       )
     const button = (name) => page.getByRole("button", { name, exact: true })
+    await page.getByText(/Worker operations/).tap()
+    await page.getByText(/Working memory unavailable/).waitFor()
+    await fits()
     await page.getByText("Import a reviewed Worker").tap()
     await page.getByLabel("Closed council ID").fill("plugin-review:demo")
     await page.getByLabel("Optional files").setInputFiles([

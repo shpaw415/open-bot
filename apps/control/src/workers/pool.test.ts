@@ -45,6 +45,7 @@ function harness(
     (_instance, _image, plan) => {
       started.push(plan.account)
       return {
+        memoryBytes: () => 3145728,
         ready: Promise.resolve(),
         alive: true,
         async invoke(_slot, body) {
@@ -541,6 +542,7 @@ for (const ownerLimit of [true, false])
       await Bun.sleep(2)
       expect(a.stopped).toEqual(["a"])
       expect(b.started).toEqual([])
+      expect(resources.usage("a").workingBytes).toBeNull()
       retiring.resolve()
       await Promise.all([waiting, refill])
       expect(b.calls).toEqual([3])
@@ -645,5 +647,86 @@ test("a failed launch spends its frame and releases its runner reservation", asy
     expect(other.stopped).toEqual([])
   } finally {
     await Promise.all([pool.shutdown(), other.pool.shutdown()])
+  }
+})
+
+test("owner operations count shared capacity once and refuse excess starts before eviction", async () => {
+  let now = 0
+  const resources = workerResources(() => now)
+  const h = harness({ processes: 1 }, resources)
+  try {
+    const group = h.pool.register(fixture("a", ["ledger", "peer"]))
+    const blocked = h.pool.register(fixture("b"))
+    await run(group, 1)
+    await group.invoke("peer", { id: 2 }, signal)
+    expect(resources.usage("a")).toMatchObject({
+      calls: 2,
+      starts: 1,
+      reservations: 1,
+      reservedMiB: 512,
+      workingBytes: 3145728,
+      queued: 0,
+      failures: 0,
+    })
+    for (let i = 0; i < workerLimits.startsPerOwner; i++)
+      resources.charge("b", true, 25)(i !== 0)
+    await expect(run(blocked, 3)).rejects.toThrow()
+    expect(resources.usage("b")).toMatchObject({
+      maxQueueMs: 25,
+      failures: 1,
+      workingBytes: 0,
+      reservations: 0,
+      refusals: { starts: 1 },
+    })
+    expect(resources.usage("a").refusals.starts).toBe(0)
+    expect(h.stopped).toEqual([])
+    expect(resources.allows("b", false)).toBeTrue()
+    now = 60000
+    expect(resources.usage("b")).toMatchObject({
+      calls: 0,
+      starts: 0,
+      maxQueueMs: 0,
+      failures: 0,
+      refusals: { starts: 0 },
+    })
+    await run(blocked, 4)
+    expect(h.stopped).toEqual(["a"])
+  } finally {
+    await h.pool.shutdown()
+  }
+})
+
+test("a retired unhealthy group stays identifiable while an independent group serves", async () => {
+  const resources = workerResources()
+  const h = harness({}, resources)
+  const bad = h.pool.register(fixture())
+  const good = h.pool.register(fixture("a", ["other"], "other"))
+  const stop = new AbortController()
+  const gate = Promise.withResolvers<void>()
+  h.blocked.set(4, gate.promise)
+  try {
+    const active = run(bad, 4, stop.signal)
+    const queued = run(bad, 5)
+    expect(resources.usage("a").queued).toBe(1)
+    stop.abort()
+    await Promise.all([
+      expect(active).rejects.toThrow(),
+      expect(queued).rejects.toThrow(),
+    ])
+    await good.invoke("other", { id: 1 }, signal)
+    expect(resources.usage("a")).toMatchObject({
+      queued: 0,
+      failures: 1,
+      calls: 2,
+      starts: 2,
+    })
+    expect(bad.recentFailure()).toBeTrue()
+    expect(good.recentFailure()).toBeFalse()
+    await bad.revoke()
+    await good.invoke("other", { id: 2 }, signal)
+    expect(good.health()).toBe("running")
+  } finally {
+    gate.resolve()
+    await h.pool.shutdown()
   }
 })

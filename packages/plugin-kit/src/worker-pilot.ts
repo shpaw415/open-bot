@@ -21,7 +21,12 @@ export type WorkerStatus = WorkerRef & {
   digest: string
   enabled: boolean
   blocked?: boolean
-  placement?: { id: string; peers: string[]; health: string }
+  placement?: {
+    id: string
+    peers: string[]
+    health: string
+    recentFailure?: true
+  }
   cleanupPending: boolean
   socket?: true
   roomVersion?: 1 | 2
@@ -77,7 +82,52 @@ export type WorkerPreview = {
   role: "webhook" | "provider" | "orders" | "ledger" | "rooms" | "live"
 }
 export type WorkerDiscard = { plugin: string; id: string; digest: string }
+export type WorkerAlert =
+  | "validation"
+  | "commit"
+  | "deployment"
+  | "interrupted"
+  | "blocked"
+  | "cleanup"
+  | "quota"
+  | "dispatch"
+  | "alarm"
+  | "runner"
+export type WorkerOperations = {
+  alerts: WorkerAlert[]
+  calls: number
+  starts: number
+  failures: number
+  maxQueueMs: number
+  refusals: Record<
+    "calls" | "starts" | "queue" | "site" | "http" | "sockets" | "storage",
+    number
+  >
+  queued: number
+  reservations: number
+  reservedMiB: number
+  workingBytes: number | null
+  cleanupFailed: number
+  limits: {
+    calls: number
+    starts: number
+    queued: number
+    reservations: number
+  }
+  groups: number
+  draining: number
+  sockets: number
+  backlogBytes: number
+  storage: {
+    bundleBytes: number
+    ledgerBytes: number | null
+    rooms: number
+    entries: number
+    failedAlarms: number
+  }
+}
 export type WorkerOverview = {
+  operations?: WorkerOperations
   latest?: { id: string; state: "unknown" | "running" | "failed" | "completed" }
   discardable?: WorkerDiscard[]
   previous?: WorkerCandidate[]
@@ -129,7 +179,14 @@ export type WorkerCommand =
   | { op: "revoke" | "receipts"; target: WorkerRef; grant: string }
   | { op: "share"; target: WorkerRef; grant: string; provider: WorkerRef }
   | {
-      op: "dedicate" | "disconnect" | "rotate" | "clear" | "disable" | "resume"
+      op:
+        | "drain"
+        | "dedicate"
+        | "disconnect"
+        | "rotate"
+        | "clear"
+        | "disable"
+        | "resume"
       target: WorkerRef
       connection?: string
     }

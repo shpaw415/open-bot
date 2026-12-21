@@ -89,6 +89,7 @@ export type {
   ObjectScope,
   ObjectSnapshot,
 } from "./worker-objects"
+export { WorkerStorageCapacity } from "./worker-capacity"
 export { RoomEventConflict, RoomLogCapacity } from "./worker-objects"
 export { pauseWorkerSnapshot } from "./workers"
 

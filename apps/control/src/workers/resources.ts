@@ -11,12 +11,26 @@ export const workerLimits = Object.freeze({
   frameBytes: 256 * 1024,
   framesPerMinute: 4096,
   framesPerOwner: 1024,
+  startsPerMinute: 256,
+  startsPerOwner: 64,
 })
 
+type Refusal =
+  | "calls"
+  | "starts"
+  | "queue"
+  | "site"
+  | "http"
+  | "sockets"
+  | "storage"
 type Lease = {
   account: string
   pool: symbol
-  runner?: { idle: () => boolean; close: () => void }
+  runner?: {
+    memoryBytes?: () => number | undefined
+    idle: () => boolean
+    close: () => void
+  }
   retiring?: boolean
   waiter?: symbol
 }
@@ -26,7 +40,15 @@ type Lease = {
 export function workerResources(now = () => performance.now()) {
   const leases = new Set<Lease>()
   const waiting = new Map<symbol, { account: string; wake: () => void }>()
-  const frames: { account: string; at: number }[] = []
+  const frames: {
+    account: string
+    at: number
+    cold: boolean
+    waitMs: number
+    failed: boolean
+  }[] = []
+  let starts = 0
+  const denials: { account: string; at: number; reason: Refusal }[] = []
   const counts = new Map<string, number>()
   function wake(preferred?: symbol) {
     const pumps = new Set<() => void>()
@@ -40,8 +62,10 @@ export function workerResources(now = () => performance.now()) {
       waiting.size >= workerLimits.queue ||
       [...waiting.values()].filter((w) => w.account === account).length >=
         workerLimits.perOwner
-    )
+    ) {
+      refuse(account, "queue")
       throw Error("Worker unavailable")
+    }
     const key = Symbol()
     waiting.set(key, { account, wake: pump })
     return {
@@ -117,25 +141,101 @@ export function workerResources(now = () => performance.now()) {
   }
   // Charge a full reply frame before dispatch, even for errors and timeouts.
   // Bounded by the aggregate limit, independent of account or revision churn.
-  function allows(account: string) {
+  function expire() {
     const cutoff = now() - 60_000
     while (frames.length && frames[0].at <= cutoff) {
       const oldest = frames[0]
       frames.shift()
+      if (oldest.cold) starts--
       const n = (counts.get(oldest.account) ?? 1) - 1
       if (n) counts.set(oldest.account, n)
       else counts.delete(oldest.account)
     }
-    return (
-      frames.length < workerLimits.framesPerMinute &&
-      (counts.get(account) ?? 0) < workerLimits.framesPerOwner
+  }
+  // Refusal telemetry is best effort. Bound it separately so a flood can
+  // never erase charged work or grow a map of inactive owner identities.
+  function refuse(account: string, reason: Refusal) {
+    if (denials.length >= workerLimits.framesPerMinute) denials.shift()
+    denials.push({ account, at: now(), reason })
+    return false
+  }
+  function allows(account: string, cold = false) {
+    expire()
+    if (
+      frames.length >= workerLimits.framesPerMinute ||
+      (counts.get(account) ?? 0) >= workerLimits.framesPerOwner
     )
+      return refuse(account, "calls")
+    if (
+      cold &&
+      (starts >= workerLimits.startsPerMinute ||
+        (starts >= workerLimits.startsPerOwner &&
+          frames.filter((f) => f.cold && f.account === account).length >=
+            workerLimits.startsPerOwner))
+    )
+      return refuse(account, "starts")
+    return true
   }
-  function charge(account: string) {
-    frames.push({ account, at: now() })
+  function charge(account: string, cold = false, waitMs = 0) {
+    const frame = {
+      account,
+      at: now(),
+      cold,
+      waitMs: Math.ceil(waitMs),
+      failed: false,
+    }
+    frames.push(frame)
+    if (cold) starts++
     counts.set(account, (counts.get(account) ?? 0) + 1)
+    return (ok: boolean) => {
+      frame.failed = !ok
+    }
   }
-  return { queue, reserve, allows, charge }
+  function usage(account: string) {
+    expire()
+    const owned = [...leases].filter((l) => l.account === account)
+    let workingBytes: number | null = 0
+    for (const lease of owned) {
+      const bytes = lease.runner?.memoryBytes?.()
+      if (bytes === undefined) {
+        workingBytes = null
+        break
+      }
+      workingBytes += bytes
+    }
+    const recent = frames.filter((f) => f.account === account)
+    const refusals = {
+      calls: 0,
+      starts: 0,
+      queue: 0,
+      site: 0,
+      http: 0,
+      sockets: 0,
+      storage: 0,
+    }
+    const cutoff = now() - 60_000
+    for (const d of denials)
+      if (d.at > cutoff && d.account === account) refusals[d.reason]++
+    return {
+      calls: recent.length,
+      starts: recent.filter((f) => f.cold).length,
+      failures: recent.filter((f) => f.failed).length,
+      maxQueueMs: Math.max(0, ...recent.map((f) => f.waitMs)),
+      refusals,
+      queued: [...waiting.values()].filter((w) => w.account === account).length,
+      reservations: owned.length,
+      cleanupFailed: owned.filter((l) => !l.runner && !l.retiring).length,
+      reservedMiB: owned.length * workerLimits.memoryMiB,
+      workingBytes,
+      limits: {
+        calls: workerLimits.framesPerOwner,
+        starts: workerLimits.startsPerOwner,
+        queued: workerLimits.perOwner,
+        reservations: workerLimits.perAccount,
+      },
+    }
+  }
+  return { queue, reserve, allows, charge, refuse, usage }
 }
 
 export const controlResources = workerResources()

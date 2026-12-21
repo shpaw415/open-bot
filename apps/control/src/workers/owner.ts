@@ -16,6 +16,7 @@ import { auditBinding, auditOwner } from "./audit"
 import type { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
 import type { workerObjects } from "./objects"
+import { workerOperations } from "./operations"
 import { digest, unavailable } from "./placement"
 import { pilotRole } from "./registry"
 import type { roomGateway } from "./room-gateway"
@@ -130,6 +131,8 @@ export function workerOwner(
       placement: service.placement({ user, ...target }),
       cleanupPending: service.cleanupPending(user, plugin),
     }
+    if (result.placement && broker.isDraining(user, plugin))
+      result.placement.health = "draining"
     if (manifest.worker.objects?.length) {
       if (!objects) throw unavailable()
       result.roomVersion = manifest.worker.objects[0].version
@@ -220,13 +223,15 @@ export function workerOwner(
         /* pending or incompatible */
       }
     }
+    const operation = workerOperation(db, user)
     return {
+      operations: workerOperations(db, user, installed, rooms, operation),
       staged,
       installed,
       unavailable,
       previous,
       discardable: db.workers.pending(user),
-      latest: workerOperation(db, user),
+      latest: operation && { id: operation.id, state: operation.state },
     }
   }
   async function command(
@@ -413,6 +418,7 @@ export function workerOwner(
     }
     if (
       action.op === "disable" ||
+      action.op === "drain" ||
       action.op === "disconnect" ||
       action.op === "rotate" ||
       action.op === "clear"
@@ -426,7 +432,19 @@ export function workerOwner(
       }
       checked()
       if (action.op === "disable") await service.disable(identity, checked)
-      else if (action.op === "disconnect") {
+      else if (action.op === "drain") {
+        const placement = service.placement(identity)
+        if (!placement || status(identity.plugin).rooms) throw unavailable()
+        await broker.drain(
+          user,
+          [identity.plugin, ...placement.peers],
+          async () => {
+            signal.throwIfAborted()
+            checked()
+            await service.disconnect(identity)
+          },
+        )
+      } else if (action.op === "disconnect") {
         if (status(identity.plugin).rooms?.some((r) => r.granted))
           throw unavailable()
         await service.disconnect(identity)

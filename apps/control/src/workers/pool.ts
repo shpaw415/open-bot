@@ -41,6 +41,7 @@ type Group = {
   cleanupFailed?: boolean
   revocation?: Promise<void>
   idle?: Timer
+  recentFailureUntil?: number
   blockedUntil: number
   revoked: boolean
 }
@@ -58,6 +59,8 @@ type Job = {
   body: unknown
   deadline: number
   authorize?: () => void
+  entered: number
+  complete?: (ok: boolean) => void
   ticket: symbol
   started: (ms: number) => void
   dequeued: () => void
@@ -177,12 +180,16 @@ export function workerPool(
         continue
       }
       const account = g.plan.account
-      if (
-        !jobs.includes(job) ||
-        performance.now() >= job.deadline ||
-        (job.budget && !job.budget.allows(!g.runner)) ||
-        !resources.allows(account)
-      ) {
+      if (!jobs.includes(job) || performance.now() >= job.deadline) {
+        job.finish()
+        continue
+      }
+      if (job.budget && !job.budget.allows(!g.runner)) {
+        resources.refuse(account, "site")
+        job.finish()
+        continue
+      }
+      if (!resources.allows(account, !g.runner)) {
         job.finish()
         continue
       }
@@ -193,6 +200,7 @@ export function workerPool(
           pool,
           limits,
           {
+            memoryBytes: () => g.runner?.memoryBytes?.(),
             idle: () => !!g.runner && !g.running.size,
             close: () => {
               void close(g)
@@ -205,7 +213,11 @@ export function workerPool(
           continue
         }
         g.reservation = reservation
-        resources.charge(account)
+        job.complete = resources.charge(
+          account,
+          true,
+          performance.now() - job.entered,
+        )
         job.dequeued()
         job.budget?.charge(true)
         try {
@@ -226,7 +238,11 @@ export function workerPool(
           continue
         }
       } else {
-        resources.charge(account)
+        job.complete = resources.charge(
+          account,
+          false,
+          performance.now() - job.entered,
+        )
         job.dequeued()
         job.budget?.charge(false)
       }
@@ -254,20 +270,26 @@ export function workerPool(
         group.revoked ||
         group.blockedUntil > Date.now() ||
         signal.aborted ||
-        slot < 0 ||
+        slot < 0
+      )
+        throw unavailable()
+      if (
         jobs.length >= limits.queue ||
         same.length >= limits.perGroup ||
         same.filter((j) => j.slot === slot).length >= limits.perSlot ||
         jobs.filter((j) => j.group.plan.account === group.plan.account)
           .length >= limits.perOwner
-      )
+      ) {
+        resources.refuse(group.plan.account, "queue")
         throw unavailable()
+      }
       const body = payload(group.plan.slots[slot], input)
       const entered = performance.now()
       const ticket = resources.queue(group.plan.account, pump)
       const leave = queued()
       let waiting = true
       const job: Job = {
+        entered,
         budget,
         group,
         slot,
@@ -303,6 +325,9 @@ export function workerPool(
           job.dequeued()
           jobs.splice(index, 1)
         }
+        if (job.complete && !result)
+          group.recentFailureUntil = performance.now() + 60_000
+        job.complete?.(!!result)
         clearTimeout(timer)
         signal.removeEventListener("abort", cancel)
         if (result) resolve(result)
@@ -355,6 +380,8 @@ export function workerPool(
       groups.set(plan.key, group)
       return {
         key: plan.key,
+        recentFailure: () =>
+          (group.recentFailureUntil ?? 0) > performance.now(),
         health() {
           if (group.revoked) return "revoked"
           if (group.cleanupFailed) return "failed"

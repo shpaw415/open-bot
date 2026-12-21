@@ -613,3 +613,62 @@ test("occupancy migration discloses the peak, revision and separate method and a
     },
   )
 })
+
+test("owner sees quota, unknown memory and confirms the exact group drain", async () => {
+  const operations = {
+    alerts: ["quota"],
+    calls: 7,
+    starts: 2,
+    failures: 0,
+    maxQueueMs: 38,
+    refusals: {
+      calls: 0,
+      starts: 1,
+      queue: 0,
+      site: 0,
+      http: 0,
+      sockets: 0,
+      storage: 0,
+    },
+    queued: 0,
+    reservations: 1,
+    reservedMiB: 512,
+    workingBytes: null,
+    cleanupFailed: 0,
+    limits: { calls: 1024, starts: 64, queued: 24, reservations: 2 },
+    groups: 1,
+    draining: 0,
+    sockets: 0,
+    backlogBytes: 0,
+    storage: {
+      bundleBytes: 3000,
+      ledgerBytes: 510000,
+      rooms: 1,
+      entries: 1,
+      failedAlarms: 0,
+    },
+  }
+
+  await mount(
+    { operations, installed: [item], staged: [], unavailable: 0 },
+    async (el, click, requests) => {
+      expect(el.textContent).toContain("Une limite a été atteinte")
+      expect(el.textContent).toContain("Mémoire utilisée indisponible")
+      expect(el.textContent).toContain("Démarrages à froid 2/64")
+      let prompt = ""
+      window.confirm = (message) => {
+        prompt = String(message)
+        return true
+      }
+      await click("Arrêter après les appels")
+      expect(prompt).toContain(provider.plugin)
+      expect(requests).toContain(
+        JSON.stringify({
+          confirmed: true,
+          action: { op: "drain", target, connection: item.placement.id },
+        }),
+      )
+    },
+    true,
+  )
+})

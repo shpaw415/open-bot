@@ -1,4 +1,5 @@
 import type { Db } from "@open-bot/db"
+import { HttpError } from "../http-error"
 import { personalMutation } from "../pack-state"
 import { reapWorkerLedgers } from "../plugin-db"
 import { startInstall } from "../plugin-install-receipts"
@@ -24,6 +25,7 @@ export type Binding = { user: string; plugin: string; revision: string }
 type Live = {
   id: string
   members: Binding[]
+  recentFailure: () => boolean
   health: () => string
   revoke: () => Promise<void>
   invoke: (
@@ -122,7 +124,11 @@ export function deploymentService(
     )
   }
 
-  function activate(decision: Decision, authorize?: () => void) {
+  function activate(
+    decision: Decision,
+    authorize?: () => void,
+    committing?: () => void,
+  ) {
     const {
       user,
       plugin,
@@ -164,6 +170,7 @@ export function deploymentService(
         )
           throw unavailable()
       } else assertReviewed(db, snapshot)
+      committing?.()
       const { name, version } = snapshot.manifest
       const now = Date.now()
       // Legacy binaries only ever see inert metadata. No file, snapshot path,
@@ -294,6 +301,7 @@ export function deploymentService(
       id: crypto.randomUUID(),
       members: bindings,
       health: handle.health,
+      recentFailure: handle.recentFailure,
       async revoke() {
         retired = true
         await handle.revoke()
@@ -333,11 +341,11 @@ export function deploymentService(
       const source =
         "export default function check(input, env) { return env.receipt(input) }"
       const handle = pool.register({
-        account: "probe",
+        account: ":startup-probe",
         generation: "startup",
         members: [
           {
-            account: "probe",
+            account: ":startup-probe",
             installation: "probe",
             revision: "startup",
             authority: "probe",
@@ -380,6 +388,7 @@ export function deploymentService(
           .filter((m) => m.plugin !== plugin)
           .map((m) => m.plugin),
         health: active.health(),
+        ...(active.recentFailure() ? { recentFailure: true as const } : {}),
       }
     },
     async disconnect({ user, plugin, revision }: Binding) {
@@ -451,7 +460,18 @@ export function deploymentService(
         async () => {
           if (pluginInstallPolicy(db) === "manual" && !fixed.ownerConfirmed)
             throw unavailable()
-          const row = await activate(fixed, authorize)
+          let committing = false
+          const row = await activate(fixed, authorize, () => {
+            committing = true
+          }).catch(() => {
+            // The receipt survives restarts. Never persist a thrown message
+            // from validation, SQLite or a private filesystem.
+            throw new HttpError(
+              409,
+              "Worker deployment failed",
+              committing ? "worker_commit" : "worker_validation",
+            )
+          })
           return Response.json({
             plugin: {
               pluginId: row.pluginId,

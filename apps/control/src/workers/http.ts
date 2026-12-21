@@ -1,5 +1,10 @@
 import { timingSafeEqual } from "node:crypto"
-import { type Db, RoomLogCapacity, type User } from "@open-bot/db"
+import {
+  type Db,
+  RoomLogCapacity,
+  type User,
+  WorkerStorageCapacity,
+} from "@open-bot/db"
 import { csrfErrorForCookieMutation } from "../backup-api"
 import { readBoundedBytes } from "../body-limit"
 import type { EventHub } from "../events"
@@ -10,6 +15,7 @@ import type { deploymentService } from "./deployments"
 import { workerObjects } from "./objects"
 import { workerOwner } from "./owner"
 import { digest, unavailable } from "./placement"
+import { controlResources } from "./resources"
 import { roomGateway } from "./room-gateway"
 
 // Only an isolated listener may opt in before the release verification stage.
@@ -126,6 +132,10 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
       ? roomGateway(db, { ...pilot, audit }, objects)
       : undefined
   const dashboard = workerOwner(db, service, broker, owner, objects, rooms)
+  function refused(reason: "http" | "storage") {
+    controlResources.refuse(owner, reason)
+    return limited()
+  }
   const admit = rate(120),
     manage = rate(120)
   const eligible = (u?: User | null) =>
@@ -166,7 +176,7 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
           return missingWorker()
         if (req.headers.has("origin") && req.headers.get("origin") !== origin)
           return reply(403)
-        if (!manage()) return limited()
+        if (!manage()) return refused("http")
         if (req.method === "GET") return reply(200, dashboard.overview())
         if (req.method !== "POST") return reply(405, {}, { allow: "GET, POST" })
         if (csrfErrorForCookieMutation(req, url, origin)) return reply(403)
@@ -219,10 +229,16 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
       )
         return missingWorker()
       if (req.method !== "POST") return reply(405, {}, { allow: "POST" })
-      if (!admit()) return limited()
+      if (!admit()) return refused("http")
       const deadline = performance.now() + 10000
       const consumer = { plugin, revision: row.frameRevision }
-      const pinned = broker.pin(owner, consumer, path)
+      const pinned = broker.pin(
+        owner,
+        consumer,
+        path,
+        ({ plugin, revision }) =>
+          service.placement({ user: owner, plugin, revision })?.id,
+      )
       const ingressCheck = () => {
         if (!eligible(db.userById(owner))) throw unavailable()
         pinned()
@@ -255,7 +271,9 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
       )
       return reply(200, result)
     } catch (error) {
-      if (error instanceof RoomLogCapacity) return limited()
+      if (error instanceof RoomLogCapacity) return refused("storage")
+      if (error instanceof WorkerStorageCapacity)
+        controlResources.refuse(owner, "storage")
       if (
         error instanceof HttpError &&
         [400, 409, 413, 415].includes(error.status)
