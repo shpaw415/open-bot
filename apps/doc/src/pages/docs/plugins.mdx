@@ -7,7 +7,20 @@ import { DocsShell } from "../../components/DocsShell";
 
 A plugin can give the assistant new tools and give you an app for the same task. In the [Stock Dashboard example](https://github.com/shpaw415/open-bot/tree/main/examples/stock-dashboard), you can edit inventory in **Apps** and mention an item in chat. Install a private plugin locally or browse the [marketplace](/docs/marketplace).
 
-## Inline chat previews
+## What can a plugin add?
+
+| Where | What you can do |
+| --- | --- |
+| [Apps](/docs/plugins#dashboard-pages) | Open a custom app, check a summary made of built-in cards or arrange app windows in optional [Desktop Mode](/docs/plugins#desktop-mode). |
+| [Chat](/docs/plugins#composer-mentions) | Mention a record with `@`, open a [panel beside a conversation](/docs/plugins#chat-actions-thread-context-and-the-synced-database) or choose an [inline preview](/docs/plugins#inline-chat-previews) for a reply. |
+| [Workspace](/docs/plugins#workspace) | Pin a panel, see progress on Home or in the status tray and find plugin commands in search. |
+| [Files](/docs/plugins#open-and-share-files) | Open a CSV from a chat attachment or send a copy to a compatible app after reviewing the request. |
+| [Assistant](/docs/ob-plugin) | Add skills, personas, MCP tools and scheduled jobs. Grant a specific model through [AI connectors](/docs/plugins#ai-connectors). |
+| [Team](/docs/team#team-sharing) | Distribute a version through a Team Pack. Authorized plugins can also share a [pack database](https://github.com/shpaw415/open-bot/blob/main/docs/pack-shared-databases.md) and receive live updates. |
+
+To build a private app, start a conversation with **Open-bot Plugin Creator**. For example, ask it to build a stock tracker with a low-stock widget on Home and a button that opens the reorder list beside chat. Review the requested permissions before installing. You can keep the plugin local or [submit it to the marketplace](/docs/marketplace).
+
+<h2 id="inline-chat-previews" className="scroll-mt-24">Inline chat previews</h2>
 
 With a compatible plugin installed, choose it on an assistant code block to preview a diagram or interactive component. You can still inspect and copy the source. The plugin receives matching assistant blocks for that language in the open conversation, including earlier replies as they come into view. Choose **Stop sharing** or leave the conversation to end sharing.
 
@@ -60,7 +73,7 @@ Every plugin project ships a repo-root `CONFIG.md` — the configuration guide t
 
 What goes in it: what the plugin needs configured, each setting and what to ask the user, each `vaultCreate` slug and where the user gets the key, the ask → fill → verify order (using `ob-plugin settings` / `ob-plugin vault` — never echo secret values), and how to verify the plugin works. It ships with the release tarball, is extracted by the control plane at install, and lands on the desktop as `~/.config/open-bot/plugin-<id>.CONFIG.md`; the agent prints it with `ob-plugin guide <id>`. Lifecycle follows the plugin: overwritten on upgrade, restored on enable and boot re-sync, removed on disable/uninstall. Because it is agent-facing instructions, the marketplace security review reads CONFIG.md on every publish as a prompt-injection surface.
 
-## Dashboard pages
+<h2 id="dashboard-pages" className="scroll-mt-24">Dashboard pages</h2>
 
 Require an exact, nonempty `OPEN_BOT_PAGE_TOKEN` match on protected routes. Never accept `dev-preview` as a credential or disable checks for an unset token. The preview relay supplies fresh credentials for plugin entries under `~/plugins-create/`. Owner routes additionally require `OPEN_BOT_PAGE_OWNER_TOKEN`.
 
@@ -89,7 +102,7 @@ The proxy strips cookies/auth toward the plugin and injects `x-open-bot-page-tok
 | The server exited during startup | `502 plugin_page` "exited during startup", as soon as that is known — not at the budget. |
 | Right after a failed start | `503 plugin_page_backoff` + `Retry-After`, retryable, and nothing is spawned. |
 
-## Composer @mentions
+<h2 id="composer-mentions" className="scroll-mt-24">Composer @mentions</h2>
 
 A plugin with a page server can add dynamic entries to the chat composer's `@` menu. `dashboard.mentions[]` (max 4, requires `dashboard.pages`) declares `{section, label?, path?}` — users type `@<section>/<name>` (e.g. `@stock/Widget`). The page server answers `GET <path>` (default `/mentions`) with `{items: [...]}` (max 100; ≤ 5 aliases each). The composer lists the section when the menu opens; send-time resolution injects the same "Message references:" line as the built-in sections, and a down server degrades to a graceful "list is unavailable". Sections must not shadow the built-in ones (`personas`, `cron`, `skills`, `projects`, `reports`, `plugins`).
 
@@ -105,7 +118,7 @@ Choose **Config → Plugins → Dashboard theme** or ask the agent to apply an i
 
 App frames receive live colors as `--ob-background`, `--ob-surface`, `--ob-border`, `--ob-text`, `--ob-muted`, `--ob-accent`, `--ob-primary`. Use CSS fallbacks until the first update. For drawing code read `openbot.theme.mode` (initially null) and `openbot.theme.tokens`; `openbot.theme.onChange(listener)` returns an unsubscribe function.
 
-## Workspace, Home widgets and progress
+<h2 id="workspace" className="scroll-mt-24">Workspace, Home widgets and progress</h2>
 
 Open **Workspace** at the bottom of the dashboard to put an app next to the current page. **Pin** makes its command the default for the split-screen button. Choose the left or right side and 30%, 40% or 50% of the available width, or ask the assistant: “Keep Stock notes on the left and leave more room for chat.” The preference applies when you next open the panel. On phones the pane switcher shows one side at a time. **Undo** restores the previous choice.
 
@@ -116,7 +129,7 @@ Add a command to `dashboard.contributions` using `workspace.dock`, `home.widget`
 - `await openbot.window.save(value)` stores up to 16,384 serialized JSON characters in this browser tab, per account, installation, app tab, action and thread. `await openbot.window.restore()` reads it; `save(null)` clears it. Handle unavailable storage and use the synced database for permanent records.
 - With `permissions.notifications`, `ob-plugin notify stock-dashboard Sync --command inventory --tag sync --progress 50 "Checking stock"` updates one bell entry. Reuse the tag at 100 to announce completion. The command must belong to the plugin and work without a conversation. Each update counts towards the 30/hour limit. For frequent updates use `window.status` on the bridge.
 
-## Desktop Mode
+<h2 id="desktop-mode" className="scroll-mt-24">Desktop Mode</h2>
 
 On an instance with `OPEN_BOT_DESKTOP_MODE=1`, choose **Apps → Desktop Mode** or open `/desk`. Use **New window** to run two copies of the same app tab. The workspace allows eight windows, including one Chat and up to three copies per app tab. Phones show one window at a time. Classic and Linux Desktop remain available.
 
@@ -124,7 +137,7 @@ After `await openbot.system.info()`, check `openbot.supports("window.setDirty")`
 
 A same-tab reload parks each window until **Resume**. Checkpoints and window storage are separate per copy. Save only non-sensitive state such as a filter. Validate it when restoring. A launch with private context resumes on the default app page without the original context or checkpoint. Save edits durably in your app before leaving. Expired or revoked documents can lose unsaved edits.
 
-## Open and share files
+<h2 id="open-and-share-files" className="scroll-mt-24">Open and share files</h2>
 
 From a chat file preview, choose **Open with / Send to** or drag that button onto a compatible app. **Preferred app** puts a viewer first when you follow a matching file link. You can still preview in Open-bot, cancel, or undo a preference change. Each transfer requires a choice of destination.
 
@@ -156,7 +169,7 @@ In a regular conversation, highlight a passage and use **… → Share selection
 - Set `agentRequests: true` on the thread action to call `openbot.agent.request(text, {resultType: "stock-note"})`. The user can edit or cancel the request (up to 8,000 characters; two-minute review). An accepted request returns a `sent` or `queued` status. A timeout or `unconfirmed` response calls for checking the conversation before trying again.
 - `resultType` is optional. It asks the assistant for a `plugin-card` block, for example `{"plugin":"stock-dashboard","type":"stock-note","data":{"note":"Order twelve boxes"}}`. To offer actions, give the corresponding `textbox.renderers[]` entry a `commands` array of up to four distinct thread command IDs. The renderer matches both plugin and type. The user reviews the fields before sharing them with the app. Validate incoming data before using it. A plain-text reply can still be shared through the message menu.
 
-## Chat actions, thread context and the synced database
+<h2 id="chat-actions-thread-context-and-the-synced-database" className="scroll-mt-24">Chat actions, thread context and the synced database</h2>
 
 For a count on a quick action, add `"badge": true` to that action. Implement `GET /api/action-badge?action=<action-id>` on the plugin page server with the usual page authentication. Return a small JSON object like `{"count":3}` (nonnegative integer, at most 1024 bytes, within 3 seconds). Zero or an unavailable count hides the badge; counts over 99 display as `99+`. With `context: ["thread"]`, the server receives the current conversation ID in `x-open-bot-thread` **before the panel opens**. Use the same filters as the panel. Keep the request read-only: visible chats refresh on plugin database changes and every 30 seconds.
 

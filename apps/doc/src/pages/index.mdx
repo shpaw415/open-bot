@@ -1,4 +1,4 @@
-import { DesktopDemo } from "../components/DesktopDemo";
+import { DesktopDemo, PluginDemo } from "../components/ProductDemo";
 import { FeatureGrid } from "../components/FeatureGrid";
 
 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -22,6 +22,9 @@ import { FeatureGrid } from "../components/FeatureGrid";
         <a href="/docs" className="rounded-lg border border-border px-3 py-3 text-sm sm:px-5 font-semibold hover:bg-card-hover">
           {"Read the docs"}
         </a>
+        <a href="#plugins" className="px-2 py-2 text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
+          {"Explore plugins ↓"}
+        </a>
       </div>
     </div>
     <DesktopDemo />
@@ -40,6 +43,29 @@ import { FeatureGrid } from "../components/FeatureGrid";
       <p>{"Your supplier switched from cases of 12 to cases of 24. Did the unit price go up? Show open-bot how to check, then save the steps as a skill in Teach Mode."}</p>
       <p className="text-muted">{"Schedule the check for Monday mornings. Choose whether to approve each run or let it run automatically, even with your browser closed. Ask follow-up questions in the conversation where the reports arrive."}</p>
     </div>
+  </section>
+
+  <section id="plugins" className="grid scroll-mt-20 items-center gap-8 border-b border-border py-12 sm:py-16 lg:grid-cols-2 lg:gap-12">
+    <div>
+      <h2 className="text-balance text-2xl font-bold tracking-tight sm:text-3xl">
+        {"One plugin can add a whole app"}
+      </h2>
+      <p className="mt-4 leading-relaxed">
+        {"A plugin can give you a dashboard and teach the assistant how to work with it. With Stock Dashboard, edit inventory in Apps, mention an item with "}
+        <code className="rounded bg-card px-1.5 py-0.5 text-sm">{"@stock"}</code>
+        {" in chat and keep notes beside each conversation."}
+      </p>
+      <ul className="mt-5 space-y-3 leading-relaxed text-muted">
+        <li><strong className="text-foreground">{"Customize the workspace. "}</strong>{"Add Home widgets, file viewers, chat actions and interactive previews inside replies."}</li>
+        <li><strong className="text-foreground">{"Extend the assistant. "}</strong>{"Package skills, personas and MCP tools with scheduled jobs or webhooks that connect to other services."}</li>
+        <li><strong className="text-foreground">{"Build your own. "}</strong>{"Describe an app to the built-in Plugin Creator. Install it privately, share it through a Team Pack or submit it for marketplace review."}</li>
+      </ul>
+      <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 text-sm font-semibold underline decoration-accent underline-offset-4">
+        <a href="https://market.open-bot.app" className="hover:decoration-2">{"Browse the marketplace"}</a>
+        <a href="/docs/plugins" className="hover:decoration-2">{"Explore the plugin guide →"}</a>
+      </div>
+    </div>
+    <PluginDemo />
   </section>
 
   <section className="py-12 sm:py-16">
@@ -65,9 +91,9 @@ import { FeatureGrid } from "../components/FeatureGrid";
           description: "Try an unfamiliar script in a temporary workspace. Choose the tools and network access it gets, then export the files you want to keep.",
         },
         {
-          title: "Plugin apps and chat previews",
-          href: "/docs/plugins",
-          description: "Edit stock in a dashboard and mention a product in chat. A plugin can also turn a reply into a diagram you can inspect alongside its source.",
+          title: "Interactive replies",
+          href: "/docs/plugins#inline-chat-previews",
+          description: "Choose a plugin to render diagrams or interactive controls inside a conversation. Inspect the original code or stop sharing at any time.",
         },
         {
           title: "Model access for your tools",

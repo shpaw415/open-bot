@@ -1,39 +1,67 @@
 import { useState } from "react"
 
-// Still frames from assets/demos/desktop-takeover.webp, paced by the reader.
-const views = [
+// Still frames from assets/demos, paced by the reader.
+const desktop = [
   {
     label: "Desktop",
-    image: "./static/price-check.webp",
+    image: "/static/price-check.webp",
     alt: "The supplier’s price list beside a chat report showing three increases above 5%.",
     caption:
       "Ask open-bot to compare two price lists. Check the numbers against the supplier’s site beside the chat.",
   },
   {
     label: "Take control",
-    image: "./static/handoff.webp",
+    image: "/static/handoff.webp",
     alt: "The assistant is paused while the user completes two-factor verification in the supplier portal.",
     caption:
       "When the portal asks you to verify your identity, take control, sign in and hand the same browser back.",
   },
   {
     label: "Teach Mode",
-    image: "./static/teach-mode.webp",
+    image: "/static/teach-mode.webp",
     alt: "The price-check skill in Teach Mode with editable steps for comparing unit prices and saving a CSV.",
     caption:
       "Teach open-bot to compare prices per unit, flag missing pack sizes and save increases above 5% to a CSV.",
   },
 ]
 
+const stock = [
+  {
+    label: "Stock app",
+    image: "/static/stock-app.webp",
+    alt: "The Stock app lists four products with quantities and controls to add or remove items.",
+    caption:
+      "In the Stock Dashboard example, open a CSV from chat, preview a row and choose Add to put the item in stock.",
+  },
+  {
+    label: "Summary",
+    image: "/static/stock-summary.webp",
+    alt: "The Summary tab shows the same four products in an open-bot table with a count above it.",
+    caption:
+      "The same plugin feeds a built-in counter and table. Summary refreshes every ten seconds, so you can check quantities without opening the editor.",
+  },
+]
+
 export function DesktopDemo() {
+  return <ProductDemo label="Supplier price check example" views={desktop} />
+}
+
+export function PluginDemo() {
+  return <ProductDemo label="Stock Dashboard plugin example" views={stock} />
+}
+
+function ProductDemo({
+  label,
+  views,
+}: {
+  label: string
+  views: typeof desktop
+}) {
   const [selected, select] = useState(0)
   return (
     <figure className="min-w-0">
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xl shadow-black/10">
-        <fieldset
-          aria-label="Supplier price check example"
-          className="flex border-b border-border"
-        >
+        <fieldset aria-label={label} className="flex border-b border-border">
           {views.map(({ label }, index) => (
             <button
               key={label}
