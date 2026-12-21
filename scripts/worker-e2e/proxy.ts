@@ -66,7 +66,7 @@ export async function withEdge<T>(
     if (panel.exitCode) throw Error("Panel build failed")
     writeFileSync(
       join(dir, "index.html"),
-      '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/panel.css"><div id="root"></div><script src="/panel.js"></script>',
+      '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/panel.css"><div id="root"></div><script src="/panel.js"></script>',
     )
     async function start(control: number, site?: number) {
       if (proxy) throw Error("Edge already started")
