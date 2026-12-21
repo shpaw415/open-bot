@@ -31,14 +31,14 @@ const stock = [
     image: "/static/stock-app.webp",
     alt: "The Stock app lists four products with quantities and controls to add or remove items.",
     caption:
-      "In the Stock Dashboard example, open a CSV from chat, preview a row and choose Add to put the item in stock.",
+      "With the Stock Dashboard plugin, edit inventory in Apps, mention an item with @stock in chat and keep notes beside the conversation.",
   },
   {
     label: "Summary",
     image: "/static/stock-summary.webp",
     alt: "The Summary tab shows the same four products in an open-bot table with a count above it.",
     caption:
-      "The same plugin feeds a built-in counter and table. Summary refreshes every ten seconds, so you can check quantities without opening the editor.",
+      "Stock Dashboard also supplies this built-in summary. It refreshes every ten seconds so you can check quantities without opening the editor.",
   },
 ]
 

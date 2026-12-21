@@ -7,7 +7,7 @@ export const siteConfig = {
 
   /** Short description of your project */
   description:
-    "Self-host open-bot, an AI assistant with its own Linux desktop. Learn how to take control, teach repeatable tasks and share tools with your team.",
+    "Self-host an AI workstation built around plugins. Install apps, build tools with Plugin Creator and teach your assistant tasks on its Linux desktop.",
 
   /** The base URL of your site (used for SEO and social sharing) */
   url: "https://docs.open-bot.app",
@@ -29,6 +29,8 @@ export const siteConfig = {
   nav: [
     { label: "Home", href: "/" },
     { label: "Docs", href: "/docs" },
+    { label: "Plugins", href: "/docs/plugins" },
+    { label: "Marketplace", href: "https://market.open-bot.app" },
   ],
 
   /** Footer navigation sections */

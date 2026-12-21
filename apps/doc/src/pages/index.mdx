@@ -3,69 +3,73 @@ import { FeatureGrid } from "../components/FeatureGrid";
 
 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
 
-  <section className="grid items-center gap-10 py-12 sm:py-16 lg:grid-cols-[5fr_6fr] lg:gap-14 lg:py-20">
+  <section id="plugins" className="grid scroll-mt-20 items-center gap-8 pt-10 pb-8 sm:py-12 lg:grid-cols-[5fr_6fr] lg:gap-14 lg:py-16">
     <div>
       <p className="mb-4 flex items-center gap-3 text-sm font-semibold text-muted">
         <span className="h-px w-8 bg-accent" aria-hidden="true" />
-        {"open-bot · Self-hosted AI"}
+        {"open-bot · Self-hosted Linux desktop"}
       </p>
-      <h1 className="max-w-xl text-balance text-[clamp(1.875rem,9vw,2.25rem)] leading-tight font-bold tracking-tight sm:text-5xl xl:text-6xl">
-        {"An AI assistant with its own Linux desktop"}
+      <h1 className="max-w-xl text-balance text-[clamp(1.8rem,8.25vw,2.25rem)] font-bold tracking-tight sm:text-5xl lg:text-[4vw] xl:text-[3.25rem] leading-[1.12]">
+        {"An AI workstation built around plugins"}
       </h1>
       <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
-        {"Watch open-bot browse the web, edit files and run apps on your server. Take over from your browser to sign in, then let it continue on the same screen."}
+        {"One plugin can add an app to your dashboard, commands to chat and tools for your assistant to work with the same data."}
       </p>
       <div className="mt-7 flex flex-wrap items-center gap-3">
-        <a href="/docs/setup" className="rounded-lg bg-violet-700 px-3 py-3 text-sm sm:px-5 font-semibold text-white hover:bg-violet-800">
+        <a href="https://market.open-bot.app" className="rounded-lg bg-violet-700 px-3 py-3 text-sm font-semibold text-white hover:bg-violet-800 sm:px-5">
+          {"Browse plugins"}
+        </a>
+        <a href="/docs/setup" className="rounded-lg border border-border px-3 py-3 text-sm font-semibold hover:bg-card-hover sm:px-5">
           {"Install open-bot"}
         </a>
-        <a href="/docs" className="rounded-lg border border-border px-3 py-3 text-sm sm:px-5 font-semibold hover:bg-card-hover">
-          {"Read the docs"}
-        </a>
-        <a href="#plugins" className="px-2 py-2 text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
-          {"Explore plugins ↓"}
-        </a>
       </div>
+      <a href="/docs/plugins#plugin-creator" className="mt-5 inline-block text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
+        {"Build your own with Plugin Creator →"}
+      </a>
     </div>
-    <DesktopDemo />
+    <PluginDemo />
   </section>
 
-  <section className="grid gap-5 rounded-2xl border border-accent/30 bg-accent/5 p-6 sm:p-8 lg:grid-cols-[2fr_3fr] lg:gap-12">
+  <section className="rounded-2xl border border-accent/30 bg-accent/5 p-6 sm:p-8">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">{"What can a plugin add?"}</h2>
+      <a href="/docs/plugins" className="text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
+        {"Explore the plugin guide →"}
+      </a>
+    </div>
+    <div className="mt-6 grid gap-6 md:grid-cols-3 sm:gap-8">
+      <div>
+        <h3 className="font-semibold">{"Apps for your workspace"}</h3>
+        <p className="mt-2 leading-relaxed text-muted">{"Edit records in a dashboard, open a file in a custom viewer or check a Home widget without opening the app."}</p>
+      </div>
+      <div>
+        <h3 className="font-semibold">{"Tools for your assistant"}</h3>
+        <p className="mt-2 leading-relaxed text-muted">{"Give the assistant skills and MCP tools. Run a check on a schedule or connect an outside service with a webhook."}</p>
+      </div>
+      <div>
+        <h3 className="font-semibold">{"Actions inside chat"}</h3>
+        <p className="mt-2 leading-relaxed text-muted">{"Mention an item, open a notes panel that follows the conversation or turn a reply into an interactive diagram."}</p>
+      </div>
+    </div>
+    <p className="mt-6 border-t border-accent/20 pt-5 leading-relaxed">
+      {"Keep a plugin private, distribute it to colleagues in a "}
+      <a className="font-semibold underline decoration-accent underline-offset-4 hover:decoration-2" href="/docs/team#team-sharing">{"Team Pack"}</a>
+      {" or submit it for "}
+      <a className="font-semibold underline decoration-accent underline-offset-4 hover:decoration-2" href="/docs/marketplace">{"marketplace review"}</a>
+      {"."}
+    </p>
+  </section>
+
+  <section className="grid items-center gap-8 border-b border-border py-12 sm:py-16 lg:grid-cols-2 lg:gap-12">
     <div>
-      <h2 className="text-balance text-2xl font-bold tracking-tight sm:text-3xl">
-        {"Turn a price check into a weekly report"}
-      </h2>
-      <a href="/docs/dashboard#teach-mode" className="mt-4 inline-block text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
+      <h2 className="text-balance text-2xl font-bold tracking-tight sm:text-3xl">{"Turn a price check into a weekly report"}</h2>
+      <p className="mt-4 leading-relaxed">{"Your supplier switched from cases of 12 to cases of 24. Did the unit price go up? Watch open-bot visit the supplier portal on its Linux desktop. Take over to sign in, then hand the browser back."}</p>
+      <p className="mt-3 leading-relaxed text-muted">{"Show open-bot how to compare unit prices in Teach Mode. Save the steps as a skill and schedule a Monday report. Approve each run or let it run automatically with your browser closed."}</p>
+      <a href="/docs/dashboard#teach-mode" className="mt-5 inline-block text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
         {"How Teach Mode works →"}
       </a>
     </div>
-    <div className="space-y-3 leading-relaxed">
-      <p>{"Your supplier switched from cases of 12 to cases of 24. Did the unit price go up? Show open-bot how to check, then save the steps as a skill in Teach Mode."}</p>
-      <p className="text-muted">{"Schedule the check for Monday mornings. Choose whether to approve each run or let it run automatically, even with your browser closed. Ask follow-up questions in the conversation where the reports arrive."}</p>
-    </div>
-  </section>
-
-  <section id="plugins" className="grid scroll-mt-20 items-center gap-8 border-b border-border py-12 sm:py-16 lg:grid-cols-2 lg:gap-12">
-    <div>
-      <h2 className="text-balance text-2xl font-bold tracking-tight sm:text-3xl">
-        {"One plugin can add a whole app"}
-      </h2>
-      <p className="mt-4 leading-relaxed">
-        {"A plugin can give you a dashboard and teach the assistant how to work with it. With Stock Dashboard, edit inventory in Apps, mention an item with "}
-        <code className="rounded bg-card px-1.5 py-0.5 text-sm">{"@stock"}</code>
-        {" in chat and keep notes beside each conversation."}
-      </p>
-      <ul className="mt-5 space-y-3 leading-relaxed text-muted">
-        <li><strong className="text-foreground">{"Customize the workspace. "}</strong>{"Add Home widgets, file viewers, chat actions and interactive previews inside replies."}</li>
-        <li><strong className="text-foreground">{"Extend the assistant. "}</strong>{"Package skills, personas and MCP tools with scheduled jobs or webhooks that connect to other services."}</li>
-        <li><strong className="text-foreground">{"Build your own. "}</strong>{"Describe an app to the built-in Plugin Creator. Install it privately, share it through a Team Pack or submit it for marketplace review."}</li>
-      </ul>
-      <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 text-sm font-semibold underline decoration-accent underline-offset-4">
-        <a href="https://market.open-bot.app" className="hover:decoration-2">{"Browse the marketplace"}</a>
-        <a href="/docs/plugins" className="hover:decoration-2">{"Explore the plugin guide →"}</a>
-      </div>
-    </div>
-    <PluginDemo />
+    <DesktopDemo />
   </section>
 
   <section className="py-12 sm:py-16">
@@ -115,8 +119,9 @@ import { FeatureGrid } from "../components/FeatureGrid";
       <p className="mt-2 max-w-lg leading-relaxed text-muted">
         {"With Git, Bun and Docker Compose v2 installed, run the setup wizard. Connect your first chat model in Config → Providers."}
       </p>
-      <div className="mt-4 flex gap-5 text-sm font-semibold underline decoration-accent underline-offset-4">
+      <div className="mt-4 flex flex-wrap gap-5 text-sm font-semibold underline decoration-accent underline-offset-4">
         <a href="/docs/setup" className="hover:decoration-2">{"Setup guide"}</a>
+        <a href="/docs" className="hover:decoration-2">{"Read the docs"}</a>
         <a href="https://github.com/shpaw415/open-bot" className="hover:decoration-2">{"View on GitHub"}</a>
       </div>
     </div>
