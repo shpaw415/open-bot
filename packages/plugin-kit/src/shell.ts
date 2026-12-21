@@ -29,6 +29,8 @@ type FloatingOptions = {
   color?: string
   position?: (typeof corners)[number]
   draggable?: boolean
+  enabledByDefault?: boolean
+  enabledWhen?: { setting: string; equals: boolean }
   visibility?: FloatingVisibility
 }
 export type PluginFloating = Surface & FloatingOptions & {
@@ -122,11 +124,23 @@ export function readablePalette(value: unknown): value is ShellPalette {
   )
 }
 
+/** Both validation and the dashboard must resolve exactly one public switch. */
+export function floatingSetting(configs: unknown, key: string) {
+  if (!Array.isArray(configs)) return
+  const fields = configs.filter(c => c?.key === key)
+  const field: unknown = fields[0]
+  if (
+    fields.length === 1 && record(field) && field.type === "bool" && !field.secret &&
+    typeof field.def === "string" && typeof field.label === "string"
+  ) return { def: field.def, label: field.label }
+}
+
 export function validateShell(
   dashboard: Record<string, unknown>,
   issues: ManifestIssue[],
   textbox?: unknown,
   allowModals = false,
+  configs: unknown = [],
 ) {
   const error = (path: string, message: string) => {
     issues.push({ path: `dashboard.${path}`, message })
@@ -243,6 +257,16 @@ export function validateShell(
       error(`${path}.position`, "Expected a corner")
     if (item.draggable !== undefined && typeof item.draggable !== "boolean")
       error(`${path}.draggable`, "Expected a boolean")
+    if (item.enabledByDefault !== undefined && typeof item.enabledByDefault !== "boolean")
+      error(`${path}.enabledByDefault`, "Expected a boolean")
+    const rule = item.enabledWhen
+    if (rule !== undefined) {
+      if (!record(rule) || typeof rule.setting !== "string" || typeof rule.equals !== "boolean") {
+        error(`${path}.enabledWhen`, "Expected a setting key and a boolean equals value")
+      } else if (!floatingSetting(configs, rule.setting)) {
+        error(`${path}.enabledWhen.setting`, "Reference one declared, non-secret bool setting")
+      }
+    }
     const v = item.visibility
     if (v === undefined || v === "global") return
     if (!record(v)) return error(`${path}.visibility`, "Expected global or a visibility filter")
@@ -341,7 +365,7 @@ export function validateShell(
     }
     const key = `${item.slot}:${item.command}`
     if (item.slot === "floating.action") floatingOptions(item, path)
-    else if (["icon", "color", "position", "draggable", "visibility"].some(k => item[k] !== undefined))
+    else if (["icon", "color", "position", "draggable", "visibility", "enabledByDefault", "enabledWhen"].some(k => item[k] !== undefined))
       error(path, "Floating options require floating.action")
     if (
       item.slot === "home.widget" ||

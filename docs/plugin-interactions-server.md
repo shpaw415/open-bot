@@ -43,6 +43,15 @@ ob-plugin fab reset notes inbox
 
 Without `--wait`, open returns a request ID and status reads once. Wait polls once a second; interrupted waits can resume by ID. Avoid replaying an unconfirmed open.
 
+## Floating controls in Classic
+
+Both `dashboard.floating[]` and `dashboard.contributions[]` with `slot: "floating.action"` start enabled unless the manifest says otherwise. There are two ways to opt in.
+
+- **User setting.** Declare a non-secret `bool` config such as `{"key":"show_orb","label":"Show assistant","type":"bool","def":"false"}`. Add `"enabledWhen":{"setting":"show_orb","equals":true}` to the widget or action. The saved setting takes priority over the config default. Clearing the setting restores that default. A condition takes priority over `enabledByDefault`. A mismatch or empty value removes the control and its frame.
+- **Runtime.** Without a condition, `"enabledByDefault":false` keeps the control dormant until `await ctx.openbot.fab.show(id)`. Use `await ctx.openbot.fab.hide(id)` to hide it and `await ctx.openbot.fab.reset(id)` to clear all overrides. An active Classic frame can use `openbot.fab.show(id)` and `openbot.fab.hide(id)` too.
+
+A runtime hide remains in effect across setting changes until shown or reset. A show cannot bypass the setting, page/thread restrictions or a user's local hide. The separate `openbot.floating.hide()` saves a local hide under Plugins → Installed → Floating controls & pop-ups. See the [creator guide](../images/opencode/seed/skills/plugin-creator/reference/shell-surfaces.md#opt-in-and-runtime-visibility-in-classic) for a manifest fragment.
+
 ## Wire contract
 
 `POST /api/plugins/interactions` with `application/json`, using the dashboard cookie, desktop agent bearer or `x-open-bot-page-token` scoped to the enabled installation. Operations:

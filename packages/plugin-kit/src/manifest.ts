@@ -2653,7 +2653,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   if (input.textbox !== undefined) validateTextbox(input.textbox, issues)
-  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox, modals)
+  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox, modals, configs)
 
   if (input.opencode !== undefined) {
     const opencode = input.opencode

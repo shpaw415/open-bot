@@ -6,7 +6,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
-import type { PluginFloating as Spec } from "../../../packages/plugin-kit/src/shell"
+import {
+  floatingSetting,
+  type PluginFloating as Spec,
+} from "../../../packages/plugin-kit/src/shell"
 import { useBackLayer } from "./back-nav"
 import { SurfaceFrame } from "./PluginSurfaces"
 import type { InstalledPluginInfo as Plugin } from "./plugin-ui"
@@ -20,7 +23,12 @@ const corners = [
 ] as const
 type Corner = (typeof corners)[number]
 type Size = { width: number; height: number }
-type Item = Spec & { plugin: Plugin; key: string; corner: Corner }
+type Item = Spec & {
+  plugin: Plugin
+  key: string
+  corner: Corner
+  setting?: ReturnType<typeof floatingSetting>
+}
 type Settings = { account: string; plugins: Plugin[] }
 type Props = Settings & {
   fr?: boolean
@@ -111,10 +119,13 @@ function useLayout({ account, plugins }: Settings) {
         const position = prefs.positions[key] ?? spec.position
         const corner =
           position && corners.includes(position) ? position : corners[0]
-        if (!items.has(key)) items.set(key, { ...spec, plugin, key, corner })
+        const setting = spec.enabledWhen
+          ? floatingSetting(plugin.manifest.configs, spec.enabledWhen.setting)
+          : undefined
+        if (!items.has(key))
+          items.set(key, { ...spec, plugin, key, corner, setting })
       }
-      for (const spec of (dashboard as { floating?: Spec[] }).floating ?? [])
-        add(spec)
+      for (const spec of dashboard.floating ?? []) add(spec)
       for (const c of dashboard.contributions ?? []) {
         if (c.slot === "floating.action") {
           add({ ...c, id: c.command, title: commandTitle(plugin, c.command) })
@@ -162,7 +173,7 @@ export function FloatingPreferences({ account, plugins }: Settings) {
               Reset layout
             </button>
           </div>
-          {ordered.map(({ key, title, plugin, corner, icon }, i) => (
+          {ordered.map(({ key, title, plugin, corner, icon, ...spec }, i) => (
             <div key={key}>
               <label>
                 <input
@@ -178,6 +189,15 @@ export function FloatingPreferences({ account, plugins }: Settings) {
                 <span>
                   {icon} {title}
                   <small>{plugin.name}</small>
+                  {spec.setting && spec.enabledWhen ? (
+                    <small>
+                      Shown when “{spec.setting.label}” is{" "}
+                      {spec.enabledWhen.equals ? "on" : "off"} in plugin
+                      settings.
+                    </small>
+                  ) : spec.enabledByDefault === false ? (
+                    <small>Appears when the plugin requests it.</small>
+                  ) : null}
                 </span>
               </label>
               <select
@@ -239,6 +259,16 @@ export function FloatingPreferences({ account, plugins }: Settings) {
   )
 }
 
+// A saved setting takes precedence over its config default. A runtime show
+// can opt a dormant widget in, but must respect the user's setting.
+function enabled(item: Item, patch: Record<string, unknown>) {
+  const { enabledWhen: rule, plugin } = item
+  if (!rule) return item.enabledByDefault !== false || patch.visible === true
+  if (!item.setting) return false
+  const value = plugin.settings?.[rule.setting] ?? item.setting.def
+  return value === String(rule.equals)
+}
+
 function permits(
   { visibility: rule }: Spec,
   page: string,
@@ -263,16 +293,20 @@ function Layer(props: Props) {
   const [open, setOpen] = useState<string | null>(null)
   const entries = ordered
     .filter((item) => !prefs.hidden.includes(item.key))
-    .map((item) => {
+    .flatMap((item) => {
       const patch =
         widgets.find(
           (w) => w.pluginId === item.plugin.pluginId && w.id === item.id,
         )?.patch ?? {}
-      return {
-        item,
-        patch,
-        visible: patch.visible !== false && permits(item, page, thread),
-      }
+      // Unmount disabled controls, including any already-running iframe.
+      if (!enabled(item, patch)) return []
+      return [
+        {
+          item,
+          patch,
+          visible: patch.visible !== false && permits(item, page, thread),
+        },
+      ]
     })
   const active = entries.some((e) => e.visible && e.item.key === open)
   const count = entries.filter((e) => e.visible).length
