@@ -7,7 +7,7 @@ description: Build and manage Open Bot Workers, webhook APIs, SQLite receipts, D
 
 Open only the matching guide below, relative to `~/.config/opencode/skills/worker/`. Read another only when the task crosses features. The bundled `examples/` are for copying into new projects.
 
-Static hosting needs operator setup. Supabase Workers, dynamic site APIs and rooms are isolated pilots. Agents prepare files and static checks. Owners control site uploads, activation and grants. Operators stage plugin Workers and approve dynamic site builds. Never request secrets or probe live endpoints.
+Static hosting needs operator setup. Supabase Workers, dynamic site APIs and rooms are isolated pilots. Agents prepare files and static checks. Owners import, stage and deploy reviewed Workers and sites. Operators approve dynamic site builds. Never request secrets or probe live endpoints.
 
 ## Plugin Workers · open-bot.plugin.json
 
@@ -17,7 +17,7 @@ Static hosting needs operator setup. Supabase Workers, dynamic site APIs and roo
 - [Durable Objects](rooms.md) — update a room counter and schedule reset alarms.
 - [Plugin WebSockets](socket.md) — declare live rooms, reconnect and revoke sessions.
 - [Review and test](checks.md) — validate source, review grants and interpret static reports.
-- [Manage a deployment](manage.md) — status, owner approval, secrets, isolation and recovery.
+- [Manage a deployment](manage.md) — handoff, staging, grants, rollback and deletion.
 
 ## Standalone sites · open-bot.app.json
 

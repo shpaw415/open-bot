@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { Db, InstalledPlugin, User } from "@open-bot/db"
 import { parsePluginManifest } from "@open-bot/plugin-kit"
 import intake from "../../../examples/workers/intake/open-bot.plugin.json"
+import { sha256 } from "./passwords"
 import { handlePlugins } from "./plugins"
 import {
   assertPluginCompatible,
@@ -100,7 +101,7 @@ test("author review checks the same Worker manifest and declared file in the fro
         return answer(
           JSON.stringify([
             [
-              ["open-bot.plugin.json", "abc"],
+              ["open-bot.plugin.json", sha256(raw)],
               ["worker.ts", "def"],
             ],
             null,
@@ -114,6 +115,10 @@ test("author review checks the same Worker manifest and declared file in the fro
     await expect(pluginRevision("u", path)).rejects.toThrow("disabled")
     const source = await pluginRevision("u", path, false, "author")
     expect(source.manifest.worker?.entry).toBe("worker.ts")
+    snapshot = `${raw}\n`
+    await expect(pluginRevision("u", path, false, "author")).rejects.toThrow(
+      "regular checkout files",
+    )
     snapshot = JSON.stringify({ ...intake, version: "0.1.1" })
     await expect(pluginRevision("u", path, false, "author")).rejects.toThrow(
       "regular checkout files",

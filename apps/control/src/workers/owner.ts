@@ -1,21 +1,29 @@
 import { randomBytes } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import type { Db } from "@open-bot/db"
 import { workerDescriptor } from "@open-bot/plugin-kit/worker"
 import type {
   WorkerCandidate,
   WorkerCommand,
   WorkerOverview,
+  WorkerPreview,
   WorkerRef,
   WorkerStatus,
 } from "../../../../packages/plugin-kit/src/worker-pilot"
-import { installReceipt } from "../plugin-install-receipts"
+import { workerOperation } from "../plugin-install-receipts"
 import { auditBinding, auditOwner } from "./audit"
 import type { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
 import type { workerObjects } from "./objects"
 import { digest, unavailable } from "./placement"
+import { pilotRole } from "./registry"
 import type { roomGateway } from "./room-gateway"
-import { verifyBundle } from "./stage"
+import {
+  assertReviewed,
+  buildBundle,
+  reviewedWorker,
+  verifyBundle,
+} from "./stage"
 
 type Service = ReturnType<typeof deploymentService>
 type Broker = ReturnType<typeof workerBroker>
@@ -43,12 +51,21 @@ export function workerOwner(
   objects?: ReturnType<typeof workerObjects>,
   rooms?: ReturnType<typeof roomGateway>,
 ) {
-  function candidate(plugin: string): WorkerCandidate {
-    const bundle = db.workers.bundle(user, plugin, "staged")
-    if (!bundle || bundle.createdAt < Date.now() - 86400000) throw unavailable()
+  let importing = false
+  function candidate(plugin: string, rollback = false): WorkerCandidate {
+    if (typeof plugin !== "string") throw unavailable()
+    const bundle = db.workers.bundle(
+      user,
+      plugin,
+      rollback ? "previous" : "staged",
+    )
+    const parent = db.installedPlugin(user, plugin)?.frameRevision ?? null
     if (
-      (db.installedPlugin(user, plugin)?.frameRevision ?? null) !==
-      bundle.parentRevision
+      !bundle ||
+      (rollback
+        ? !parent || db.workers.bundle(user, plugin, "staged")
+        : bundle.createdAt < Date.now() - 86400000 ||
+          parent !== bundle.parentRevision)
     )
       throw unavailable()
     const { manifest } = verifyBundle(
@@ -58,11 +75,13 @@ export function workerOwner(
       plugin,
       service.image,
     )
-    const room = manifest.worker?.objects?.length
+    if (!manifest.worker) throw unavailable()
+    pilotRole(workerDescriptor(manifest.worker), manifest.dashboard?.database)
+    const room = manifest.worker.objects?.length
     if ((room && !objects) || (manifest.worker?.socket && !rooms))
       throw unavailable()
-    const connection = bundle.parentRevision
-      ? service.placement({ user, plugin, revision: bundle.parentRevision })?.id
+    const connection = parent
+      ? service.placement({ user, plugin, revision: parent })?.id
       : undefined
     return {
       plugin,
@@ -71,7 +90,7 @@ export function workerOwner(
       ...(room ? { namespace: "rooms.v1" as const } : {}),
       digest: bundle.digest,
       id: bundle.id,
-      parent: bundle.parentRevision,
+      parent,
       connection,
     }
   }
@@ -182,21 +201,27 @@ export function workerOwner(
         })
       }
     }
-    return { staged, installed, unavailable }
-  }
-  async function progress(id: string) {
-    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
-      throw unavailable()
-    const result = (await installReceipt(db, user, id).json()) as {
-      operation?: { state?: string }
-    }
-    if (
-      !["running", "completed", "failed"].includes(
-        result.operation?.state ?? "",
+    const previous: WorkerCandidate[] = []
+    for (const current of installed) {
+      if (
+        current.blocked ||
+        !db.workers.bundle(user, current.plugin, "previous")
       )
-    )
-      throw unavailable()
-    return { state: result.operation?.state }
+        continue
+      try {
+        previous.push(candidate(current.plugin, true))
+      } catch {
+        /* pending or incompatible */
+      }
+    }
+    return {
+      staged,
+      installed,
+      unavailable,
+      previous,
+      discardable: db.workers.pending(user),
+      latest: workerOperation(db, user),
+    }
   }
   async function command(
     action: WorkerCommand,
@@ -207,9 +232,80 @@ export function workerOwner(
     auditOwner(action.op)
     if (action.op === "progress") {
       exact(action, "op operationId")
-      return progress(action.operationId)
+      if (
+        typeof action.operationId !== "string" ||
+        !/^[a-f0-9-]{36}$/.test(action.operationId)
+      )
+        throw unavailable()
+      const progress = workerOperation(db, user, action.operationId)
+      if (!progress) throw unavailable()
+      return { state: progress.state }
     }
-    if (action.op === "activate") {
+    if (action.op === "inspect" || action.op === "stage") {
+      exact(action, action.op === "stage" ? "op preview source" : "op source")
+      const { source } = action
+      exact(source, source.upload ? "council upload" : "council")
+      if (source.upload) exact(source.upload, "filename manifest source")
+      if (importing) throw unavailable()
+      importing = true
+      try {
+        const snapshot = await reviewedWorker(db, user, source)
+        const { manifest, revision } = snapshot
+        const plugin = manifest.id
+        const parent = db.installedPlugin(user, plugin)?.frameRevision ?? null
+        if (!manifest.worker) throw unavailable()
+        const role = pilotRole(
+          workerDescriptor(manifest.worker),
+          manifest.dashboard?.database,
+        )
+        if ((role === "rooms" && !objects) || (role === "live" && !rooms))
+          throw unavailable()
+        const authorize = () => {
+          check()
+          signal.throwIfAborted()
+          assertReviewed(db, snapshot)
+          const row = db.installedPlugin(user, plugin)
+          if (
+            (row?.frameRevision ?? null) !== parent ||
+            (row && !row.applied.worker) ||
+            db.workers.bundle(user, plugin, "staged")
+          )
+            throw unavailable()
+        }
+        authorize()
+        const { digest } = buildBundle(snapshot, service.image)
+        const preview: WorkerPreview = {
+          plugin,
+          revision,
+          parent,
+          version: manifest.version,
+          digest,
+          role,
+        }
+        auditOwner(action.op, digest)
+        if (action.op === "inspect") return { preview }
+        if (!isDeepStrictEqual(action.preview, preview)) throw unavailable()
+        const sample =
+          role === "live" || role === "rooms"
+            ? { room: "sample", count: 0, amount: 1, alarm: false }
+            : { id: "sample", amount: 2 }
+        await service.stage(snapshot, digest, sample, authorize)
+        return {}
+      } finally {
+        importing = false
+      }
+    }
+    if (action.op === "discard") {
+      exact(action, "candidate op")
+      exact(action.candidate, "digest id plugin")
+      const { plugin, id, digest } = action.candidate
+      if ([plugin, id, digest].some((v) => typeof v !== "string"))
+        throw unavailable()
+      auditOwner(action.op, digest)
+      db.workers.discard(user, plugin, id, digest)
+      return {}
+    }
+    if (action.op === "activate" || action.op === "rollback") {
       exact(action, "candidate op operationId")
       exact(
         action.candidate,
@@ -226,7 +322,8 @@ export function workerOwner(
           .filter(Boolean)
           .join(" "),
       )
-      const c = candidate(action.candidate.plugin)
+      const rollback = action.op === "rollback"
+      const c = candidate(action.candidate.plugin, rollback)
       if (
         c.socket !== action.candidate.socket ||
         c.namespace !== action.candidate.namespace ||
@@ -242,7 +339,12 @@ export function workerOwner(
       auditOwner(action.op, c.digest)
       const res = service.install(
         action.operationId,
-        { user, ...c, ownerConfirmed: true },
+        {
+          user,
+          ...c,
+          ownerConfirmed: true,
+          ...(rollback ? { rollback: true as const } : {}),
+        },
         () => {
           check()
           if (
@@ -257,7 +359,33 @@ export function workerOwner(
       return { state: "running" }
     }
     exact(action.target, "plugin revision")
+    if (
+      typeof action.target.plugin !== "string" ||
+      typeof action.target.revision !== "string"
+    )
+      throw unavailable()
     const identity = { user, ...ref(action.target) }
+    if (action.op === "remove") {
+      exact(action, "digest op target")
+      const { plugin, revision } = identity
+      const verify = () => {
+        check()
+        const row = db.installedPlugin(user, plugin)
+        if (
+          !row?.applied.worker ||
+          row.enabled ||
+          row.frameRevision !== revision ||
+          row.applied.worker.digest !== action.digest ||
+          service.placement(identity) ||
+          db.workers.bundle(user, plugin, "staged")
+        )
+          throw unavailable()
+      }
+      verify()
+      auditOwner(action.op, revision)
+      if (!(await service.remove(identity, verify))) throw unavailable()
+      return { cleanupPending: service.cleanupPending(user, plugin) }
+    }
     if (
       action.op === "disable" ||
       action.op === "disconnect" ||

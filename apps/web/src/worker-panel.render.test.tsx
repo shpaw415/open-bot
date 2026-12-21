@@ -72,6 +72,7 @@ async function mount(
         })
       case "rotate":
         return Response.json({ secret: "disclosed-once" })
+      case "rollback":
       case "activate":
         if (refusal === "rejected")
           return Response.json({ error: "stale" }, { status: 409 })
@@ -108,7 +109,12 @@ async function mount(
         if (!btn) throw Error(`No button ${label}`)
         await act(async () => {
           btn.click()
-          await Bun.sleep(label === "Activer la version vérifiée" ? 260 : 20)
+          await Bun.sleep(
+            label === "Activer la version vérifiée" ||
+              label.startsWith("Revenir à")
+              ? 260
+              : 20,
+          )
         })
       },
       requests,
@@ -429,6 +435,65 @@ test("French activation and grant confirmations disclose owner WebSocket access"
       expect(prompts).toHaveLength(2)
       for (const p of prompts) expect(p).toContain("WebSocket")
       expect(requests.some((s) => s.startsWith("{"))).toBeFalse()
+    },
+    true,
+  )
+})
+
+test("Endpoints warns about an interrupted promotion after reload", async () => {
+  const id = crypto.randomUUID()
+  await mount(
+    { installed: [item], staged: [], latest: { id, state: "unknown" } },
+    async (el, _, requests) => {
+      expect(el.textContent).toContain("Interrupted")
+      expect(el.textContent).toContain(id)
+      expect(requests.some((r) => r.includes('"activate"'))).toBeFalse()
+    },
+  )
+})
+
+test("rollback, discard and permanent removal submit only confirmed versions", async () => {
+  const previous = {
+    plugin: item.plugin,
+    id: "previous",
+    parent: item.revision,
+    digest: "9".repeat(64),
+    version: "0.8.0",
+  }
+  const pending = {
+    id: "pending",
+    digest: "c".repeat(64),
+    plugin: "pending-worker",
+  }
+  const paused = { ...item, enabled: false, placement: undefined }
+  await mount(
+    {
+      installed: [paused],
+      staged: [],
+      previous: [previous],
+      discardable: [pending],
+    },
+    async (el, click, requests) => {
+      expect(
+        el.querySelector("[data-ob-ui-protected] input[name=council]"),
+      ).toBeTruthy()
+      window.confirm = () => false
+      await click("Supprimer le Worker")
+      expect(requests.some((r) => r.includes('"remove"'))).toBeFalse()
+      window.confirm = () => true
+      await click("Supprimer la version préparée")
+      await click("Revenir à v0.8.0")
+      await click("Supprimer le Worker")
+      const actions = requests
+        .filter((r) => r.startsWith("{"))
+        .map((r) => JSON.parse(r).action)
+      expect(actions[0]).toEqual({ op: "discard", candidate: pending })
+      expect(actions[1]).toMatchObject({ op: "rollback", candidate: previous })
+      expect(actions.at(-1)).toEqual({
+        op: "remove",
+        target,
+        digest: item.digest,
+      })
     },
     true,
   )

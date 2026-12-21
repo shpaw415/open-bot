@@ -23,7 +23,7 @@ The [isolated adapter pilot](../../images/worker/README.md) runs these exact fix
 - A [live room](live-room/open-bot.plugin.json) adds the owner-only WebSocket contract to that counter. Open Bot manages the socket and renders the client.
 - Desktop features, pages and other permissions are unavailable in these manifests. The [implementation plan](../../docs/open-bot-workers-plan.md) describes subsequent stages.
 
-On an updated authoring desktop, use `ob-plugin validate DIR` and follow the normal council review before `ob-plugin test DIR`. The latter checks the approved revision. Live preview, execution via `ob-plugin council test`, installation and publishing remain disabled for Workers.
+On an updated authoring desktop, use `ob-plugin validate DIR` and follow the normal council review before `ob-plugin test DIR`. The latter checks the approved revision. Live preview, execution via `ob-plugin council test`, ordinary plugin installation and marketplace publishing remain disabled for Workers. Use the [owner deployment controls](../../images/worker/README.md#owner-deployment-lifecycle) for the isolated pilot.
 
 ## Room counter
 
@@ -39,7 +39,7 @@ Run `bun scripts/plugin-dev.ts test examples/workers/live-room` to inspect `desc
 
 For the interactive example use an isolated pilot with objects and sockets enabled. The CLI only checks the declaration.
 
-1. Have the operator stage the reviewed `live-room` bundle. As the owner, confirm its WebSocket permission at activation and authorize the room `demo` with its reset alarm.
+1. Stage the reviewed `live-room` bundle in Config → Plugins → Installed. As the owner, confirm its WebSocket permission at activation and authorize the room `demo` with its reset alarm.
 2. Sign in to the same owner account in two separate browser profiles. In each profile open the Worker panel and choose **Join room** for `demo`. Only the host renders the controls.
 3. Select **Add 1** in one profile. Both counters should show the new value. Refresh the panel to inspect each connection and its queued bytes. After a minute of inactivity both counters should return to zero.
 4. Choose **Disconnect client** for one connection. This ends the selected socket. Both sessions still have permission to join. Revoke the room grant to end access for both sessions and pause the alarm.
@@ -58,7 +58,7 @@ bun test apps/web/src/worker-panel.render.test.tsx
 
 The listener tests supply the reviewed fixtures and simulate the trusted TLS proxy. They exercise the following flow once in a shared Supabase process and once in dedicated processes. The dashboard tests use simulated responses. The normal server keeps the pilot closed.
 
-1. In the pilot, the admin owner opens Config → Plugins and confirms both staged versions. A frozen bundle can activate while Linux sleeps. Reading a checkout during authoring requires a running desktop.
+1. In the pilot, the admin owner [imports and stages](../../images/worker/README.md#owner-deployment-lifecycle) the reviewed intake and ledger separately, then confirms both versions. A frozen bundle can activate while Linux sleeps. Reading a checkout during authoring requires a running desktop.
 2. In Config → Endpoints, create the intake secret first. Save it privately when displayed. Changing a credential changes the revision and retires the old grant and placement.
 3. Authorize the intake’s `LEDGER.record` binding to the displayed ledger revision. Approve sharing only for trusted code, or select a dedicated process for each plugin.
 4. An external sender uses the exact displayed HTTPS URL, `POST`, `Content-Type: application/json`, `X-Open-Bot-Worker-Secret` and a stable `X-Open-Bot-Event-Id`. The test order is `{"id":"sample","amount":2}`. A successful response contains only the receipt. Retrying with the same ID and order returns that receipt. Changing the amount under the same ID returns 409.

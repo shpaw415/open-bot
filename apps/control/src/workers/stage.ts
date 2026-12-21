@@ -1,5 +1,6 @@
 import type { Db } from "@open-bot/db"
 import { type PluginManifest, parsePluginManifest } from "@open-bot/plugin-kit"
+import type { WorkerSource } from "../../../../packages/plugin-kit/src/worker-pilot"
 import { personalMutation } from "../pack-state"
 import { approvedSource } from "../plugin-council"
 import { readLocalPluginFiles } from "../plugin-local"
@@ -188,8 +189,8 @@ async function typecheck(entry: string, source: string) {
   if ((await child.exited) !== 0) throw Error("Worker type check failed")
 }
 
-// Host-only input, never a route or a manifest flag. Approval precedes even
-// the offline probe. It has no broker and shares the instance process cap.
+// Only a verified capture can reach this probe. Require the owner-approved
+// digest before execution. No broker access, shared instance process cap.
 export async function stageWorker(
   db: Db,
   snapshot: Snapshot,
@@ -198,6 +199,7 @@ export async function stageWorker(
   sample: unknown,
   probe: (member: Approval, sample: unknown) => Promise<void>,
   stopped: AbortSignal,
+  authorize?: () => void,
 ) {
   const copy = structuredClone(snapshot)
   if (captured.get(snapshot) !== digest(JSON.stringify(copy)))
@@ -208,6 +210,7 @@ export async function stageWorker(
   } = copy
   return personalMutation(db, user, id, async () => {
     stopped.throwIfAborted()
+    authorize?.()
     assertReviewed(db, copy)
     const row = db.installedPlugin(user, id)
     if (
@@ -221,9 +224,12 @@ export async function stageWorker(
     if (built.digest !== operatorDigest) throw unavailable()
     const m = built.placement.members[0]
     await typecheck(m.entry, m.source)
+    stopped.throwIfAborted()
+    authorize?.()
     await probe(m, sample)
     stopped.throwIfAborted()
     return db.atomic(() => {
+      authorize?.()
       assertReviewed(db, copy)
       if (db.installedPlugin(user, id)?.frameRevision !== row?.frameRevision)
         throw unavailable()
@@ -235,4 +241,62 @@ export async function stageWorker(
       )
     })
   })
+}
+
+// A two-file release can travel through the owner's browser without a
+// desktop. Reconstruct the exact checkout inventory used by pluginRevision.
+// Additional files require a frozen desktop capture instead.
+export async function reviewedWorker(
+  db: Db,
+  user: string,
+  source: WorkerSource,
+) {
+  const { council, upload } = source
+  if (typeof council !== "string" || !/^[a-zA-Z0-9:_-]{1,128}$/.test(council))
+    throw unavailable()
+  const review = reviewForCouncil(db, user, council)
+  if (
+    !review?.approvedAt ||
+    db.councilById(council, user) ||
+    !/^\/home\/agent\/plugins-create\/[a-z0-9][a-z0-9-]{1,62}$/.test(
+      review.path,
+    )
+  )
+    throw unavailable()
+  if (!upload) return captureWorker(db, user, review.path, council)
+  const { manifest: raw, filename, source: code } = upload
+  if (
+    typeof raw !== "string" ||
+    typeof code !== "string" ||
+    typeof filename !== "string" ||
+    Buffer.from(raw).toString() !== raw ||
+    Buffer.from(code).toString() !== code
+  )
+    throw unavailable()
+  const parsed = parsePluginManifest(raw, "author")
+  if (
+    !parsed.ok ||
+    !parsed.manifest.worker ||
+    parsed.manifest.files?.length !== 1 ||
+    parsed.manifest.files[0].source !== filename ||
+    filename.includes("/") ||
+    filename === "open-bot.plugin.json"
+  )
+    throw unavailable()
+  const files = [
+    ["open-bot.plugin.json", digest(raw)],
+    [filename, digest(code)],
+  ].sort(([a], [b]) => (a < b ? -1 : 1))
+  const snapshot = {
+    user,
+    path: review.path,
+    council,
+    approvedAt: review.approvedAt,
+    revision: digest(JSON.stringify(files)),
+    manifest: parsed.manifest,
+    source: code,
+  }
+  assertReviewed(db, snapshot)
+  captured.set(snapshot, digest(JSON.stringify(snapshot)))
+  return snapshot
 }

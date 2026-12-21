@@ -67,6 +67,22 @@ export function workerStore(sql: Database) {
     ...workerGrantStore(sql),
     quarantine: () => sql.transaction(() => quarantine(sql)).immediate(),
     bundle,
+    discard(user: string, plugin: string, id: string, digest: string) {
+      if (
+        !sql.run(
+          "DELETE FROM worker_bundles WHERE user_id=? AND plugin_id=? AND phase='staged' AND id=? AND digest=?",
+          [user, plugin, id, digest],
+        ).changes
+      )
+        throw changed()
+    },
+    pending(user: string) {
+      return sql
+        .query<{ plugin: string; id: string; digest: string }, [string]>(
+          "SELECT plugin_id AS plugin,id,digest FROM worker_bundles WHERE user_id=? AND phase='staged' ORDER BY plugin_id",
+        )
+        .all(user)
+    },
     candidates(user: string) {
       return sql
         .query<{ plugin: string }, [string, number]>(
@@ -140,11 +156,22 @@ export function workerStore(sql: Database) {
       installation: string,
       revision: string,
       authority: string,
+      rollback = false,
     ) {
-      sql.run(
-        "DELETE FROM worker_bundles WHERE user_id=? AND plugin_id=? AND phase='previous'",
-        [user, plugin],
-      )
+      if (rollback) {
+        if (
+          bundle(user, plugin, "staged") ||
+          !sql.run(
+            "UPDATE worker_bundles SET phase='staged' WHERE user_id=? AND plugin_id=? AND id=? AND phase='previous'",
+            [user, plugin, id],
+          ).changes
+        )
+          throw changed()
+      } else
+        sql.run(
+          "DELETE FROM worker_bundles WHERE user_id=? AND plugin_id=? AND phase='previous'",
+          [user, plugin],
+        )
       sql.run(
         "UPDATE worker_bundles SET phase='previous' WHERE user_id=? AND plugin_id=? AND phase='active'",
         [user, plugin],

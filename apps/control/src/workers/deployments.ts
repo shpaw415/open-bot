@@ -18,6 +18,7 @@ type Decision = {
   digest: string
   parent: string | null
   ownerConfirmed: true
+  rollback?: true
 }
 export type Binding = { user: string; plugin: string; revision: string }
 type Live = {
@@ -76,7 +77,11 @@ export function deploymentService(
       throw unavailable()
     return row
   }
-  function release(user: string, plugin: string, phase: "staged" | "active") {
+  function release(
+    user: string,
+    plugin: string,
+    phase: "staged" | "active" | "previous",
+  ) {
     const bundle = db.workers.bundle(user, plugin, phase)
     if (!bundle) throw unavailable()
     const snapshot = verifyBundle(
@@ -128,22 +133,37 @@ export function deploymentService(
     } = decision
     return change(user, plugin, () => {
       authorize?.()
-      const { bundle, snapshot } = release(user, plugin, "staged")
+      const { bundle, snapshot } = release(
+        user,
+        plugin,
+        decision.rollback ? "previous" : "staged",
+      )
       const old = db.installedPlugin(user, plugin)
       if (
         !ownerConfirmed ||
         bundle.id !== id ||
         bundle.digest !== expected ||
-        bundle.parentRevision !== parent ||
+        (!decision.rollback && bundle.parentRevision !== parent) ||
         (old?.frameRevision ?? null) !== parent ||
         (old &&
           (!old.applied.worker ||
             !Object.hasOwn(old.manifest, "worker") ||
             !db.workers.deployment(old.id))) ||
-        bundle.createdAt < Date.now() - 86400000
+        (!decision.rollback && bundle.createdAt < Date.now() - 86400000)
       )
         throw unavailable()
-      assertReviewed(db, snapshot)
+      // A previous release already passed review and the private probe. Its
+      // checkout may have been replaced in the rolling review history.
+      if (decision.rollback) {
+        if (!old || !parent || db.workers.bundle(user, plugin, "staged"))
+          throw unavailable()
+        const active = release(user, plugin, "active")
+        if (
+          old.applied.worker?.digest !== active.bundle.digest ||
+          db.workers.deployment(old.id)?.bundleId !== active.bundle.id
+        )
+          throw unavailable()
+      } else assertReviewed(db, snapshot)
       const { name, version } = snapshot.manifest
       const now = Date.now()
       // Legacy binaries only ever see inert metadata. No file, snapshot path,
@@ -202,6 +222,7 @@ export function deploymentService(
         row.id,
         row.frameRevision,
         crypto.randomUUID(),
+        decision.rollback,
       )
       return row
     })
@@ -387,6 +408,7 @@ export function deploymentService(
       snapshot: Parameters<typeof stageWorker>[1],
       operatorDigest: string,
       sample: unknown,
+      authorize?: () => void,
     ) =>
       stageWorker(
         db,
@@ -403,12 +425,18 @@ export function deploymentService(
             members: [{ ...m, installation }],
           })
           try {
-            await probe.invoke(installation, value, AbortSignal.timeout(10000))
+            await probe.invoke(
+              installation,
+              value,
+              AbortSignal.timeout(10000),
+              authorize,
+            )
           } finally {
             await probe.revoke()
           }
         },
         stopped,
+        authorize,
       ),
     placementKey: (bindings: Binding[], group?: string) =>
       prepare(roster(bindings, group), image).key,
@@ -420,10 +448,9 @@ export function deploymentService(
         fixed.user,
         operationId,
         { local: true, worker: fixed },
-        async (progress) => {
+        async () => {
           if (pluginInstallPolicy(db) === "manual" && !fixed.ownerConfirmed)
             throw unavailable()
-          progress("activating_worker")
           const row = await activate(fixed, authorize)
           return Response.json({
             plugin: {
@@ -437,6 +464,7 @@ export function deploymentService(
             },
           })
         },
+        "activating_worker",
       )
     },
     disable({ user, plugin, revision }: Binding, authorize?: () => void) {
@@ -483,11 +511,12 @@ export function deploymentService(
         return db.workers.rotate(row.id, revision, endpointDigest)
       })
     },
-    remove({ user, plugin, revision }: Binding) {
+    remove({ user, plugin, revision }: Binding, authorize?: () => void) {
       return change(
         user,
         plugin,
         () => {
+          authorize?.()
           const row = current(user, plugin, revision)
           const removed = db.deleteInstalledPlugin(user, plugin)
           return { removed, id: row.id }

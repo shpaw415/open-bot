@@ -28,23 +28,33 @@ type Loaded = Endpoint & {
   spec?: PluginDatabase
 }
 
-function contract(source: Loaded, target: Loaded) {
-  const route = source.descriptor.routes[0]
-  const service = target.descriptor.services[0]
-  const spec = target.spec
+const orderMethod = {
+  interface: "orders.v1",
+  name: "record",
+  request: { id: "string", amount: "integer" },
+  response: { receipt: "string" },
+} as const
+
+function orderRoute(descriptor: Descriptor) {
+  const route = descriptor.routes[0]
+  if (
+    descriptor.routes.length !== 1 ||
+    descriptor.imports.length !== 1 ||
+    route.method !== "POST" ||
+    route.path !== "/orders" ||
+    !workerMethodMatches(route.target, orderMethod)
+  )
+    throw unavailable()
+  return route
+}
+
+function orderProvider(descriptor: Descriptor, spec?: PluginDatabase) {
+  const service = descriptor.services[0]
   const issues: Parameters<typeof validatePluginDatabase>[2] = []
   if (
-    source.installation === target.installation ||
-    !route ||
-    !service ||
+    descriptor.services.length !== 1 ||
     service.effect !== "database.receipt" ||
-    !workerMethodMatches(route.target, service) ||
-    !workerMethodMatches(service, {
-      interface: "orders.v1",
-      name: "record",
-      request: { id: "string", amount: "integer" },
-      response: { receipt: "string" },
-    }) ||
+    !workerMethodMatches(service, orderMethod) ||
     !spec ||
     !validatePluginDatabase(spec, "dashboard.database", issues) ||
     issues.length ||
@@ -53,7 +63,24 @@ function contract(source: Loaded, target: Loaded) {
     !receiptTable(spec.tables[0])
   )
     throw unavailable()
-  return { route, service, spec }
+  return { service, spec }
+}
+
+// A valid authoring manifest can describe more than this pilot can serve.
+export function pilotRole(descriptor: Descriptor, spec?: PluginDatabase) {
+  if (descriptor.objects.length) return descriptor.socket ? "live" : "rooms"
+  if (descriptor.services.length) {
+    orderProvider(descriptor, spec)
+    return "ledger"
+  }
+  orderRoute(descriptor)
+  return "orders"
+}
+
+function contract(source: Loaded, target: Loaded) {
+  if (source.installation === target.installation) throw unavailable()
+  const route = orderRoute(source.descriptor)
+  return { route, ...orderProvider(target.descriptor, target.spec) }
 }
 
 // Control-only registry. Expose only compatible same-account choices. Install

@@ -42,13 +42,34 @@ export type WorkerCandidate = {
   socket?: true
   connection?: string
 }
+export type WorkerSource = {
+  council: string
+  upload?: { manifest: string; filename: string; source: string }
+}
+export type WorkerPreview = {
+  plugin: string
+  version: string
+  revision: string
+  digest: string
+  parent: string | null
+  role: "orders" | "ledger" | "rooms" | "live"
+}
+export type WorkerDiscard = { plugin: string; id: string; digest: string }
 export type WorkerOverview = {
+  latest?: { id: string; state: "unknown" | "running" | "failed" | "completed" }
+  discardable?: WorkerDiscard[]
+  previous?: WorkerCandidate[]
   unavailable: number
   staged: WorkerCandidate[]
   installed: WorkerStatus[]
 }
 type RoomTarget = { target: WorkerRef; room: string; period: string }
 export type WorkerCommand =
+  | { op: "inspect"; source: WorkerSource }
+  | { op: "stage"; source: WorkerSource; preview: WorkerPreview }
+  | { op: "discard"; candidate: WorkerDiscard }
+  | { op: "rollback"; candidate: WorkerCandidate; operationId: string }
+  | { op: "remove"; target: WorkerRef; digest: string }
   | {
       op: "grantRoom"
       target: WorkerRef

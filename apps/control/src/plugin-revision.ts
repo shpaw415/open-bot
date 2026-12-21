@@ -149,7 +149,7 @@ export async function checkoutRevision(
   if (
     !parsed.ok ||
     JSON.stringify(parsed.manifest) !== JSON.stringify(loaded.manifest) ||
-    !files.has("open-bot.plugin.json") ||
+    files.get("open-bot.plugin.json") !== sha256(raw) ||
     loaded.manifest.files?.some((f) => !files.has(f.source))
   ) {
     await discardSnapshot(userId, snapshot ?? undefined)

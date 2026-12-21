@@ -72,7 +72,15 @@ function alternate(req: Request) {
     )
   )
 }
-async function json(req: Request) {
+function decodeBody(bytes: Uint8Array) {
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+  } catch {
+    throw new HttpError(400, "Invalid JSON", "invalid_json")
+  }
+}
+
+async function json(req: Request, limit = 8192) {
   if (
     !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(
       req.headers.get("content-type") ?? "",
@@ -82,16 +90,21 @@ async function json(req: Request) {
     throw new HttpError(415, "Unsupported type", "content_type")
   const bytes = await readBoundedBytes(
     req,
-    8192,
+    limit,
     undefined,
     undefined,
     AbortSignal.any([req.signal, AbortSignal.timeout(5000)]),
   )
-  try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
-  } catch {
-    throw new HttpError(400, "Invalid JSON", "invalid_json")
-  }
+  const body = decodeBody(bytes)
+  if (
+    bytes.byteLength > 8192 &&
+    !(
+      (body?.action?.op === "inspect" || body?.action?.op === "stage") &&
+      body.action.source?.upload
+    )
+  )
+    throw new HttpError(413, "Worker request too large", "body_limit")
+  return body
 }
 
 export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
@@ -157,7 +170,7 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         if (req.method === "GET") return reply(200, dashboard.overview())
         if (req.method !== "POST") return reply(405, {}, { allow: "GET, POST" })
         if (csrfErrorForCookieMutation(req, url, origin)) return reply(403)
-        const body = await json(req)
+        const body = await json(req, 512 * 1024)
         if (
           !body ||
           body.confirmed !== true ||

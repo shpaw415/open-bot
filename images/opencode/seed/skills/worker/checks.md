@@ -13,6 +13,6 @@ ob-plugin validate "$DIR" &&
 ```
 
 3. Require `ok: true`, `mode: "worker"`, `execution: "static"` and `deployment: "disabled"`. Compare the reported revision, descriptor and `requiresOwnerGrant` with the directive. Check the consumer and provider separately. Inspect `descriptor.objects` for rooms and `descriptor.socket` for live rooms.
-4. Report what passed, outstanding grants and the [operator handoff](manage.md). Static success checks declarations and parses the frozen module. It cannot prove handler behavior, service compatibility or live availability.
+4. Report the revision, `councilId` from `ob-plugin council show "$DIR" --json`, outstanding grants and the [owner handoff](manage.md). Static success checks declarations and parses the frozen module. It cannot prove handler behavior, service compatibility or live availability.
 
 An unverified result needs a working control connection. If Worker authoring is unknown, check the desktop CLI, schema and control versions together. Keep API 1.3.0 on the Worker manifest. Never bypass rejection by downgrading the version. Skip `ob-plugin council test`, dev preview, install, packs and marketplace publishing for Workers.

@@ -7,16 +7,24 @@ import type {
   WorkerCommand,
   WorkerDelivery,
   WorkerOverview,
+  WorkerPreview,
   WorkerStatus,
 } from "../../../packages/plugin-kit/src/worker-pilot"
 import { ApiHttpError, api } from "./api"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import Stack from "./stack"
+import { WorkerImport } from "./WorkerImport"
 import { WorkerRooms } from "./WorkerRooms"
 
 const url = "/api/worker-pilot"
-type Reply = { secret?: string; state?: string; deliveries?: WorkerDelivery[] }
+type Reply = {
+  preview?: WorkerPreview
+  cleanupPending?: boolean
+  secret?: string
+  state?: string
+  deliveries?: WorkerDelivery[]
+}
 const ref = ({ plugin, revision }: WorkerStatus) => ({ plugin, revision })
 
 function submit(action: WorkerCommand, signal: AbortSignal) {
@@ -39,6 +47,8 @@ export function WorkerPanel({
 }) {
   const [overview, setOverview] = useState<WorkerOverview>()
   const [pending, setPending] = useState<string>()
+  const [interrupted, setInterrupted] = useState<string>()
+  const [cleanup, setCleanup] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const [secret, setSecret] = useState<{ plugin: string; value: string }>()
@@ -85,10 +95,16 @@ export function WorkerPanel({
     let submitted = false
     try {
       if (action) {
-        if (action.op === "activate") setPending(action.operationId)
+        if (action.op === "activate" || action.op === "rollback")
+          setPending(action.operationId)
         let result = await submit(action, signal)
         submitted = true
-        if (action.op === "activate") {
+        if (action.op === "inspect") return result.preview
+        if (action.op === "remove") {
+          setCleanup(!!result.cleanupPending)
+          if (!signal.aborted) void onInstalled?.()
+        }
+        if (action.op === "activate" || action.op === "rollback") {
           for (let n = 0; n < 6 && result.state === "running"; n++) {
             await new Promise((resolve) => setTimeout(resolve, 200))
             if (signal.aborted) return
@@ -98,10 +114,18 @@ export function WorkerPanel({
             )
           }
         }
-        if (action.op === "activate" || action.op === "progress") {
+        if (
+          action.op === "activate" ||
+          action.op === "rollback" ||
+          action.op === "progress"
+        ) {
           if (result.state === "running") return
           setPending(undefined)
-          if (result.state !== "completed") throw Error("activation incomplete")
+          setInterrupted(
+            result.state === "unknown" ? action.operationId : undefined,
+          )
+          if (result.state !== "completed" && result.state !== "unknown")
+            throw Error("activation incomplete")
           if (!signal.aborted) void onInstalled?.()
         }
         if (signal.aborted) return
@@ -112,11 +136,13 @@ export function WorkerPanel({
       }
       await load(signal)
     } catch (err) {
+      if (action?.op === "inspect") return
       // A rejected submission has no receipt. A dropped response might.
       if (
         err instanceof ApiHttpError &&
         err.status < 500 &&
-        ((!submitted && action?.op === "activate") ||
+        ((!submitted &&
+          (action?.op === "activate" || action?.op === "rollback")) ||
           (action?.op === "progress" && err.status === 409))
       )
         setPending(undefined)
@@ -137,7 +163,10 @@ export function WorkerPanel({
     return (
       <Button
         size="small"
-        disabled={busy || (!!pending && action.op === "activate")}
+        disabled={
+          busy ||
+          (!!pending && (action.op === "activate" || action.op === "rollback"))
+        }
         onClick={() => void run(action, `${label} · ${id}\n\n${detail}`)}
       >
         {label}
@@ -153,6 +182,8 @@ export function WorkerPanel({
     "Le processus et ses voisins s’arrêteront. Autorisez de nouveau le placement et l’accès.",
   )
   function card(item: WorkerStatus) {
+    const previous = overview?.previous?.find((c) => c.plugin === item.plugin)
+    const staged = overview?.discardable?.some((c) => c.plugin === item.plugin)
     const { route, placement, plugin } = item
     const grant = route?.grant
     const target = ref(item)
@@ -202,7 +233,13 @@ export function WorkerPanel({
           </Stack>
           <Typography variant="caption">
             {plugin} · {t("Deployment", "Déploiement")}{" "}
-            <code>{item.digest.slice(0, 12)}</code>
+            <code>{item.digest}</code>
+            {plugins && (
+              <>
+                {" "}
+                · <code>{item.revision}</code>
+              </>
+            )}
           </Typography>
           {peers && (
             <Alert severity="info">
@@ -334,6 +371,42 @@ export function WorkerPanel({
                     { op: "dedicate", target },
                     item.digest,
                   )}
+            {plugins &&
+              previous &&
+              control(
+                `${t("Roll back to ", "Revenir à ")}v${previous.version}`,
+                {
+                  op: "rollback",
+                  candidate: previous,
+                  operationId: crypto.randomUUID(),
+                },
+                [
+                  previous.socket ? socketPermission : "",
+                  previous.namespace ?? "",
+                  previous.digest,
+                  t(
+                    "This activates the previous code and keeps current data.",
+                    "Le code précédent sera activé et les données actuelles seront conservées.",
+                  ),
+                  reset,
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+              )}
+            {plugins &&
+              !item.enabled &&
+              !placement &&
+              !staged &&
+              control(
+                t("Delete Worker", "Supprimer le Worker"),
+                { op: "remove", target, digest: item.digest },
+                t(
+                  "Permanently delete this installation, both releases, room data and its private ledger?",
+                  "Supprimer définitivement cette installation, les deux versions, les données des salons et son registre privé ?",
+                ) +
+                  "\n" +
+                  item.digest,
+              )}
             {item.enabled
               ? control(
                   t("Pause", "Suspendre"),
@@ -406,6 +479,56 @@ export function WorkerPanel({
             "Les Workers s’exécutent à la demande sans réveiller le bureau Linux.",
           )}
         </Typography>
+        {plugins && overview?.discardable && (
+          <WorkerImport
+            busy={busy || !!pending}
+            t={t}
+            inspect={(source) => run({ op: "inspect", source })}
+            stage={async (source, preview) => {
+              await run({ op: "stage", source, preview })
+            }}
+          />
+        )}
+        {cleanup && (
+          <Alert severity="warning">
+            {t(
+              "Deleted. Ask the operator to check pending cleanup.",
+              "Suppression effectuée. Demandez à l’administrateur de vérifier le nettoyage en attente.",
+            )}
+          </Alert>
+        )}
+        {interrupted && interrupted !== overview?.latest?.id && (
+          <Alert severity="warning">
+            {t(
+              "Interrupted. Check the installed revision before retrying.",
+              "Interrompu. Vérifiez la révision installée avant de réessayer.",
+            )}{" "}
+            · <code>{interrupted}</code>
+          </Alert>
+        )}
+        {overview?.latest && !pending && (
+          <Alert
+            severity={
+              overview.latest.state === "unknown" ||
+              overview.latest.state === "failed"
+                ? "warning"
+                : "info"
+            }
+          >
+            {t("Last deployment", "Dernier déploiement")} ·{" "}
+            <code>{overview.latest.id}</code> ·{" "}
+            {overview.latest.state === "unknown"
+              ? t(
+                  "Interrupted. Check the installed revision before retrying.",
+                  "Interrompu. Vérifiez la révision installée avant de réessayer.",
+                )
+              : overview.latest.state === "running"
+                ? t("In progress", "En cours")
+                : overview.latest.state === "completed"
+                  ? t("Completed", "Terminé")
+                  : t("Failed", "Échec")}
+          </Alert>
+        )}
         {secret && (
           <div data-ob-secret="" data-ob-ui-sensitive="true">
             <Alert severity="warning">
@@ -466,6 +589,17 @@ export function WorkerPanel({
             )}
           </Alert>
         )}
+        {plugins &&
+          overview?.discardable?.map((c) => (
+            <div key={c.id} style={{ overflowWrap: "anywhere" }}>
+              {c.plugin} · <code>{c.digest.slice(0, 12)}</code>{" "}
+              {control(
+                t("Discard staged bundle", "Supprimer la version préparée"),
+                { op: "discard", candidate: c },
+                c.digest,
+              )}
+            </div>
+          ))}
         {overview?.staged.map((c) => (
           <Paper
             variant="outlined"

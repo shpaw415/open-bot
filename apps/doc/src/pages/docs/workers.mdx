@@ -42,6 +42,7 @@ The agent can prepare files and explain the checks. You control promotion, audie
 
 A Worker is a small JavaScript or TypeScript handler. The self-hosted Supabase Edge Runtime runs the code. Open Bot checks the active revision and grants, holds secrets, and validates proposed changes before applying them. Dedicated processes are the default. An operator can explicitly group trusted workloads under one owner. Site and plugin groups stay separate.
 
+- **Worker owners** can [import a reviewed release, stage it privately, deploy, roll back or delete it](/docs/worker-runtime#owner-deployment-lifecycle) in the isolated pilot.
 - **Plugin authors** can [check a Worker manifest](/docs/ob-plugin#worker-authoring-preview), then follow an [order from intake to SQLite receipt](/docs/worker-examples#order-walkthrough).
 - **Website authors** can declare exact JSON routes and a member-only `/live` socket in the site manifest. See the [site handler and data limits](/docs/standalone-sites#handler-and-data-limits).
 - **Room developers** can try a [durable counter](/docs/worker-examples#room-counter) or [two browser sessions](/docs/worker-examples#live-room-with-two-sessions). Control keeps the connection, cursor and replay history while the Worker is idle. A new increment can restart it.

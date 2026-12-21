@@ -15,7 +15,7 @@ import {createRoot} from "react-dom/client"
 import {WorkerPanel} from "../src/WorkerPanel"
 import {ThemeModeProvider} from "../src/theme"
 import "../src/app.css"
-createRoot(document.getElementById("root")).render(<ThemeModeProvider><WorkerPanel/></ThemeModeProvider>)
+createRoot(document.getElementById("root")).render(<ThemeModeProvider><WorkerPanel plugins/></ThemeModeProvider>)
 `,
 )
 execFileSync("bun", [
@@ -89,10 +89,29 @@ const live = {
         case "https://panel.test/api/worker-pilot": {
           if (req.method() === "GET")
             return route.fulfill({
-              json: { installed: [item, live], staged: [] },
+              json: { installed: [item, live], staged: [], discardable: [] },
             })
           const op = req.postDataJSON().action.op
           calls.push(op)
+          if (op === "inspect" || op === "stage") {
+            const { source, preview } = req.postDataJSON().action
+            assert.equal(source.council, "plugin-review:demo")
+            assert.equal(source.upload.filename, "worker.ts")
+            assert.equal(source.upload.source, "reviewed")
+            if (op === "stage") assert.equal(preview.digest, "f".repeat(64))
+            return route.fulfill({
+              json: {
+                preview: {
+                  plugin: "demo",
+                  version: "1",
+                  digest: "f".repeat(64),
+                  revision: "e".repeat(64),
+                  role: "orders",
+                  parent: null,
+                },
+              },
+            })
+          }
           return route.fulfill({
             json:
               op === "rotate"
@@ -146,6 +165,26 @@ const live = {
         true,
       )
     const button = (name) => page.getByRole("button", { name, exact: true })
+    await page.getByText("Import a reviewed Worker").tap()
+    await page.getByLabel("Closed council ID").fill("plugin-review:demo")
+    await page.getByLabel("Optional files").setInputFiles([
+      {
+        name: "open-bot.plugin.json",
+        mimeType: "application/json",
+        buffer: Buffer.from("{}"),
+      },
+      {
+        name: "worker.ts",
+        mimeType: "text/plain",
+        buffer: Buffer.from("reviewed"),
+      },
+    ])
+    await button("Check review").focus()
+    await page.keyboard.press("Enter")
+    await page.getByText("f".repeat(64)).waitFor()
+    await fits()
+    await button("Test and stage privately").tap()
+    await button("Test and stage privately").waitFor({ state: "detached" })
     await button("View receipts").tap()
     await page.getByText("c".repeat(64)).waitFor()
     await fits()
@@ -170,7 +209,7 @@ const live = {
     )
     await page.keyboard.press("Space")
     await secret.waitFor({ state: "detached" })
-    assert.deepEqual(calls, ["receipts", "rotate"])
+    assert.deepEqual(calls, ["inspect", "stage", "receipts", "rotate"])
     assert.deepEqual(errors, [])
     console.log("Worker panel mobile and keyboard checks passed")
   } finally {
