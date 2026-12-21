@@ -178,7 +178,7 @@ export function pauseSiteSnapshot(sql: Database) {
     verify(sql, id, hasPrograms)
   if (hasPrograms)
     sql.exec("UPDATE site_rooms SET cursor_key=lower(hex(randomblob(32)))")
-  // Pre-0051 backups contain no domain or visitor reservations.
+  // Pre-0052 backups contain no domain or visitor reservations.
   if (
     sql
       .query(

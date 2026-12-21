@@ -28,6 +28,9 @@ test("0046 upgrades existing installs and preserves revisions through unrelated 
     raw.exec(`
       DROP TRIGGER worker_room_pause;
       DROP TRIGGER worker_revision;
+      DROP TRIGGER chat_renderer_delete;
+      DROP TRIGGER chat_renderer_replace;
+      DROP TABLE chat_renderer_files;
       DROP TRIGGER installed_plugins_revision_insert;
       DROP TRIGGER installed_plugins_revision_replace;
       DROP TRIGGER installed_plugins_revision_enabled;

@@ -4466,7 +4466,15 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   max-width: 100%;
 }
 
-.ob-thread-title {
+.ob-thread-subtitle {
+  display: flex;
+  gap: 0.25em;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ob-thread-title,
+.ob-thread-context {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5924,3 +5932,38 @@ body.ob-home-dragging iframe {
 .ob-workspace-narrow .ob-join-preview-button {
   height: 78px;
 }
+
+.ob-bubble-assistant:has(.ob-renderer) {
+  width: 100%;
+  box-sizing: border-box;
+}
+.ob-renderer-viewport {
+  max-height: 800px;
+  overflow: auto;
+}
+.ob-renderer {
+  margin-block: 0.65em;
+  padding: 8px 10px;
+  border: 1px solid rgba(127, 127, 127, 0.28);
+  border-radius: 10px;
+}
+.ob-renderer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.ob-renderer-bar span { flex: 1 1 auto; }
+.ob-renderer-bar button {
+  border: 1px solid rgba(127, 127, 127, 0.36);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ob-renderer-bar button:hover { background: rgba(127, 127, 127, 0.15); }
+.ob-renderer summary { cursor: pointer; font-size: 12px; }

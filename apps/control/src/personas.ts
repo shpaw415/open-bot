@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { Db, User } from "@open-bot/db"
 import { MCP_NAME_PATTERN, SLUG_PATTERN } from "@open-bot/plugin-kit"
 import { type CatalogDirView, catalogDirView } from "./catalog-dirs"
@@ -214,7 +215,11 @@ export function parseMcpList(
   const parsed = parseNameList(input, {
     label: "mcp servers",
     pattern: MCP_NAME_PATTERN,
-    max: MCP_MAX,
+    // The runtime memory plugin does not consume a configured MCP slot.
+    max: Array.isArray(input) && input.length === MCP_MAX + 1 &&
+      input.some((name) => typeof name === "string" && name.trim() === "openviking")
+      ? MCP_MAX + 1
+      : MCP_MAX,
     emptyMeans: "none",
     invalid: (name) =>
       `"${name}" is not an MCP server name — use letters, digits, dots, hyphens, or underscores`,
@@ -271,6 +276,13 @@ export function mcpDenyRules(
     }))
 }
 
+// OpenViking is registered by the desktop plugin at runtime, outside
+// opencode.json. Include it in the picker, clones and both tool policies.
+async function personaMcpNames(userId: string) {
+  const configured = Object.keys(await readMcpConfig(userId))
+  return [...new Set([...configured, "openviking"])]
+}
+
 // Built-in personas: the locked base is computed live — seed skills from the
 // desktop disk plus every configured MCP server without a plugin owner — and
 // extended by the stored extras. The Assistant skips the skill half entirely
@@ -306,7 +318,7 @@ async function builtinScopeRules(
   }
   let mcpRules: ScopeRule[]
   try {
-    const configured = Object.keys(await readMcpConfig(userId))
+    const configured = await personaMcpNames(userId)
     if (persona.mcpNone) {
       mcpRules = mcpDenyRules([], configured)
     } else {
@@ -318,7 +330,7 @@ async function builtinScopeRules(
       )
     }
   } catch {
-    return skillRules
+    mcpRules = persona.mcpNone ? mcpDenyRules([], ["openviking"]) : []
   }
   if (skillRules === null && mcpRules.length === 0) return null
   return [...(skillRules ?? []), ...mcpRules]
@@ -341,9 +353,9 @@ export async function personaScope(
   if (effectiveMcp === null) return skillRuleset(persona)
   let configured: string[]
   try {
-    configured = Object.keys(await readMcpConfig(userId))
+    configured = await personaMcpNames(userId)
   } catch {
-    return skillRuleset(persona)
+    configured = ["openviking"]
   }
   const ruleset = skillRuleset(persona)
   const mcpRules = mcpDenyRules(effectiveMcp, configured)
@@ -570,29 +582,24 @@ export type HarnessScope = {
   mcp: string[] | null
 }
 
-// The scope for a few seconds: computing it reads the desktop (the seed
-// skills, the MCP config), and every prompt of a persona-bound thread
-// asks for it beside the rules it already applies.
-const HARNESS_SCOPE_TTL_MS = 30_000
-const harnessScopes = new Map<string, { at: number; scope: HarnessScope }>()
-
+// Refresh the built-in catalog on each turn. Plugin ownership and the
+// desktop MCP config can change without an edit to the persona itself.
 export async function personaHarnessScope(
   db: Db,
   userId: string,
   persona: PersonaView | null,
 ): Promise<HarnessScope> {
   if (!persona) return { skills: null, mcp: null }
-  const key = `${userId}\0${JSON.stringify(persona)}`
-  const remembered = harnessScopes.get(key)
-  if (remembered && Date.now() - remembered.at < HARNESS_SCOPE_TTL_MS)
-    return remembered.scope
   const scope = await computeHarnessScope(db, userId, persona)
-  harnessScopes.set(key, { at: Date.now(), scope })
+  if (!persona.builtin) return scope
+  // A failed probe must not silently grant all plugin skills and servers.
+  if (scope.skills === null && !builtinLoadsAllSkills(persona))
+    scope.skills = persona.skillsExtra ?? []
+  if (scope.mcp === null)
+    scope.mcp = [...new Set([...(persona.mcpExtra ?? []), "openviking"])]
   return scope
 }
 
-// The same reading the ruleset gets (`personaScope`): a failed probe
-// degrades to unrestricted, never blocks the prompt.
 async function computeHarnessScope(
   db: Db,
   userId: string,
@@ -613,17 +620,15 @@ async function computeHarnessScope(
       skills = null
     }
   }
+  if (persona.mcpNone) return { skills, mcp: [] }
   let mcp: string[] | null = null
   try {
-    const configured = Object.keys(await readMcpConfig(userId))
-    if (persona.mcpNone) mcp = []
-    else {
-      const owners = pluginMcpOwners(db, userId)
-      mcp = [
-        ...configured.filter((name) => !owners.has(name)),
-        ...(persona.mcpExtra ?? []),
-      ]
-    }
+    const configured = await personaMcpNames(userId)
+    const owners = pluginMcpOwners(db, userId)
+    mcp = [
+      ...configured.filter((name) => !owners.has(name)),
+      ...(persona.mcpExtra ?? []),
+    ]
   } catch {
     mcp = null
   }
@@ -650,9 +655,15 @@ export async function personaSystemLine(
   persona: PersonaView | null,
 ): Promise<string | null> {
   const line = personaSystem(persona)
-  if (!line) return null
+  if (!line || !persona) return null
+  const revision = createHash("sha256")
+    .update(JSON.stringify([persona.id, line]))
+    .digest("hex")
   const tag = harnessScopeTag(await personaHarnessScope(db, userId, persona))
-  return tag ? `${line}\n\n${tag}` : line
+  const text = line.replaceAll("<open-bot-persona-", "&lt;open-bot-persona-")
+  return [`<open-bot-persona-revision value="${revision}"/>`, text, tag]
+    .filter(Boolean)
+    .join("\n\n")
 }
 
 export function mergeSystem(existing: unknown, line: string): string {
@@ -965,7 +976,7 @@ export async function skillCatalog(
   const mcp: { name: string; plugin: string | null; dirId: string | null }[] =
     []
   try {
-    for (const name of Object.keys(await readMcpConfig(userId)))
+    for (const name of await personaMcpNames(userId))
       mcp.push({
         name,
         plugin: owners.get(name)?.name ?? null,
@@ -1172,7 +1183,7 @@ async function clonePersona(
   if ("error" in parsed) return json({ error: parsed.error }, 400)
 
   // Snapshot the actual allowed names, not a plugin's ownership or a built-in's
-  // null placeholders. Never persist the prompt path's fail-open fallback.
+  // null placeholders. Never persist a partial snapshot after a failed probe.
   const scope = await computeHarnessScope(db, user.id, source)
   if (source.builtin) {
     if (source.mcpNone) scope.mcp = []

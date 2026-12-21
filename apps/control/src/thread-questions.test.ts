@@ -165,7 +165,8 @@ function world() {
       return new Response("not found", { status: 404 })
     },
   })
-  const hub = { emit: mock(() => {}) } as never
+  const emit = mock(() => {})
+  const hub = { emit } as never
   const control = createServer(db, {} as never, "127.0.0.1", hub, {
     port: 0,
   })
@@ -192,6 +193,7 @@ function world() {
     db,
     daemon,
     hub,
+    emit,
     base,
     cookie,
     ask: (args = ASK, token = "agent") => cli(port, token, args),
@@ -205,6 +207,90 @@ function world() {
     },
   }
 }
+
+test("clearing history syncs across sessions and preserves pending requests and approvals", async () => {
+  const w = world()
+  const { db } = w
+  const path = "/api/questions/history"
+  const now = Date.now()
+  db.createSession({
+    id: "laptop",
+    userId: "u",
+    tokenHash: sha256("laptop"),
+    expiresAt: now + 60000,
+  })
+  const laptopHistory = async () => {
+    const res = await fetch(w.base + path, { headers: w.cookie("laptop") })
+    expect(res.status).toBe(200)
+    return (await res.json()).items
+  }
+  const add = (id: string, userId = "u", source = "thread") =>
+    db.createAgentQuestion({
+      id,
+      userId,
+      source,
+      runId: id,
+      messageId: id,
+      threadId: SESSION,
+      label: "Report",
+      spec: {
+        kind: "approval",
+        title: "Publish",
+        question: "Publish?",
+        context: "",
+        options: [],
+        recommended: null,
+      },
+      createdAt: now,
+      expiresAt: now + 60000,
+    })
+  try {
+    for (let i = 0; i < 101; i++) {
+      add(String(i), "u", "cron")
+      db.answerQuestion(String(i), "u", null)
+    }
+    add("in-flight")
+    db.answerQuestion("in-flight", "u", "Approved once")
+    add("pending")
+    add("private", "other")
+    db.answerQuestion("private", "other", null)
+    const clear = { action: "clear" }
+    for (const [name, value] of [
+      ["authorization", "Bearer agent"],
+      ["sec-fetch-site", "cross-site"],
+      ["content-type", "text/plain"],
+    ] as const) {
+      const response = await fetch(w.base + path, {
+        method: "POST",
+        headers: {
+          ...w.cookie("phone"),
+          "content-type": "application/json",
+          [name]: value,
+        },
+        body: JSON.stringify(clear),
+      })
+      expect(response.status).toBe(403)
+    }
+    expect((await w.post(path, "phone", {})).status).toBe(400)
+    expect(await laptopHistory()).toHaveLength(100)
+    expect((await w.post(path, "phone", clear)).status).toBe(200)
+    expect(w.emit).toHaveBeenCalledWith("u", { type: "questions.changed" })
+    expect(await laptopHistory()).toEqual([])
+    expect(db.questionHistory("other").map((q) => q.id)).toEqual(["private"])
+    expect(db.undeliveredThreadAnswers()).toMatchObject([
+      { id: "in-flight", answer: "Approved once", state: "answered" },
+    ])
+    expect(db.questionInbox("u", false).questions.map((q) => q.id)).toEqual([
+      "pending",
+    ])
+    setSystemTime(now + 10000)
+    db.answerQuestion("pending", "u", null)
+    expect(await laptopHistory()).toMatchObject([{ id: "pending" }])
+  } finally {
+    setSystemTime()
+    await w.close()
+  }
+})
 
 for (const [lang, index, label, instruction] of [
   ["en", 0, "Show me how", "do not perform it"],

@@ -1,3 +1,4 @@
+import { HarnessSteps } from "./harness-steps"
 import { trimDashboardEvent } from "./messages-trim"
 import { type SessionBusyTracker, sessionBusyTracker } from "./session-busy"
 import { revokeUiControlUser } from "./ui-control-hub"
@@ -94,6 +95,7 @@ export function createSseParser(onEvent: (event: HubEvent) => void, delta?: (eve
 }
 
 type Pump = {
+  harness: HarnessSteps
   sockets: Set<HubSocket>
   presence: Map<HubSocket, ClientPresence>
   abort: AbortController
@@ -137,6 +139,7 @@ export class EventHub {
     let pump = this.users.get(userId)
     if (!pump) {
       const created: Pump = {
+        harness: new HarnessSteps(),
         sockets: new Set(),
         presence: new Map(),
         abort: new AbortController(),
@@ -235,6 +238,10 @@ export class EventHub {
     this.deliver(userId, event)
   }
 
+  harnessSteps(userId: string) {
+    return this.users.get(userId)?.harness
+  }
+
   private deliver(userId: string, event: HubEvent) {
     const pump = this.users.get(userId)
     if (!pump) return
@@ -265,6 +272,7 @@ export class EventHub {
       return
     }
     const created: Pump = {
+      harness: new HarnessSteps(),
       sockets: new Set(),
       presence: new Map(),
       abort: new AbortController(),
@@ -335,7 +343,7 @@ export class EventHub {
               } catch {
                 // observers are best-effort; forwarding never depends on them
               }
-              this.deliver(userId, enriched)
+              this.deliver(userId, pump.harness.observe(enriched))
             },
             (event) => {
               try {
@@ -343,6 +351,8 @@ export class EventHub {
               } catch {
                 // delta observers are best-effort; never drop the stream
               }
+              const activity = pump.harness.delta(event)
+              if (activity) this.deliver(userId, activity)
             },
           )
           for await (const chunk of response.body) {

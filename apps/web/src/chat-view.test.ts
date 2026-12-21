@@ -714,6 +714,7 @@ test("user-role wakes quoting assistant markers never hijack handoff, preview, o
   ])
   expect(cronBubbles).toHaveLength(1)
   expect(cronBubbles[0]?.info?.role).toBe("assistant")
+  expect(cronBubbles[0]?.rendererExcluded).toBe(true)
   expect(cronBubbles[0]?.preview).toBe(true)
   expect(cronBubbles[0]?.previewPath).toBe("/report")
   expect(cronBubbles[0]?.council).toBe("daily-audit")

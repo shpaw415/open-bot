@@ -1,16 +1,8 @@
-// CLI bridge — runs inside the desktop container (bun, entrypoint
-// supervisor loop), serving an OpenAI-compatible API on 127.0.0.1:4760
-// that opencode calls as the claude-code / muse-code / antigravity custom
-// providers. Each chat request spawns the CLI headless (claude -p
-// stream-json, muse exec --json, agy --output-format stream-json) in
-// /home/agent/workspace with the flattened thread history and streams its
-// text back as chat completion chunks. Aborting the HTTP request
-// (opencode's stop button) kills the CLI process.
-//
-// The bridge never sees credentials: every CLI reads its own
-// subscription login under HOME. Runs are logged (no prompt content) to
-// ~/.open-bot/cli-bridge.log.
+// The desktop bridge exposes each CLI harness to OpenCode as a chat
+// provider. Prefer the conversation protocol, with optional one-shot
+// transports for CLIs that support them. Tool events are display only.
 
+import { createHash } from "node:crypto"
 import {
   appendFileSync,
   cpSync,
@@ -23,6 +15,7 @@ import {
 } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { acpActivity, activityWriter, headlessActivity } from "./activity"
 import {
   type AcpHooks,
   AntigravityAuthError,
@@ -33,11 +26,13 @@ import {
 } from "./antigravity"
 import {
   continuationOf,
+  handoffOf,
   replyFingerprint,
   resentOf,
   threadMessages,
 } from "./conversation"
 import { harnessTransports, rememberedHarnessModels } from "./harness"
+import { claudeScope, museScopeArgs, skillFilePrompt } from "./launch-scope"
 import {
   bridgeMcpServers,
   CLI_BRIDGE_PORT,
@@ -50,7 +45,6 @@ import {
   cliProviders,
   completionBody,
   completionChunk,
-  disallowedSkills,
   flattenMessages,
   localTitle,
   looksLoggedOut,
@@ -131,7 +125,7 @@ function tempFile(tag: string, ext: string, bytes: Uint8Array | string) {
     "/tmp",
     `ob-cli-bridge-${tag}-${process.pid}-${Math.floor(Math.random() * 1e9)}.${ext}`,
   )
-  writeFileSync(path, bytes)
+  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" })
   return path
 }
 
@@ -260,23 +254,18 @@ function prepareClaude(
   ]
   if (route.model.cliModel) args.push("--model", route.model.cliModel)
   if (effort) args.push("--effort", effort)
-  if (flat.system) {
-    const file = tempFile("system", "txt", flat.system)
+  const scoped = claudeScope(flat.system, env, scope)
+  args.push(...scoped.args)
+  if (scoped.prompt) {
+    const file = tempFile("system", "txt", scoped.prompt)
     temps.push(file)
     args.push("--system-prompt-file", file)
   }
-  // A persona's scope: only its MCP servers, and its skill list held by
-  // refusing the loader for every mirrored skill outside it.
   const mcp = claudeMcpConfig(config, env, scope?.mcp)
-  if (mcp) args.push("--mcp-config", mcp)
-  if (scope?.skills) {
-    const refused = disallowedSkills(
-      env.HOME ?? "",
-      ".claude/skills",
-      scope.skills,
-    )
-    if (refused.length)
-      args.push("--disallowedTools", ...refused.map((name) => `Skill(${name})`))
+  if (mcp) {
+    const file = tempFile("claude-mcp", "json", mcp)
+    temps.push(file)
+    args.push("--mcp-config", file)
   }
   let prompt = flat.prompt
   flat.images.forEach((image, index) => {
@@ -403,8 +392,8 @@ function prepareAntigravity(
 // harness keeps its own context — the files it read, the commands it
 // ran — and a follow-up turn is one small prompt instead of the
 // flattened thread and a cold start. Which conversation a request
-// belongs to is read off the thread itself (conversation.ts): opencode
-// names no thread on the wire. Each harness is spoken to over its own
+// belongs to is read from the dashboard session ID in the system prompt
+// and the turns it holds (conversation.ts). Each harness uses its own
 // protocol (session.ts, harness.ts, antigravity.ts).
 //
 // Nothing here is certain to work on every harness version, so a turn
@@ -430,8 +419,6 @@ type SessionConversation = {
   hooks: AcpHooks
   busy: boolean
   lastUsed: number
-  // The ACP tool calls already reported on the running turn.
-  seenTools: Set<string>
   // The skills a scoped agent was refused on the running turn.
   refused: string[]
 }
@@ -567,7 +554,8 @@ type SessionAsk = SessionOpenOptions & {
 function sessionKeyFor(
   provider: CliRoute["provider"],
   opts: SessionOpenOptions,
-  threadSessionId = "",
+  threadSessionId: string,
+  skills: string[],
 ) {
   const base =
     provider.session?.kind === "acp"
@@ -575,47 +563,57 @@ function sessionKeyFor(
       : (provider.session?.kind &&
           HARNESS_TRANSPORTS[provider.session.kind]?.sessionKey?.(opts)) ||
         ""
-  return threadSessionId ? `${threadSessionId}\0${base}` : base
+  // Startup instructions outlive individual requests. Track only stable
+  // inputs, since the rest of the system prompt includes transient context.
+  // Never retain credentials in the session key or print it in logs.
+  const persona =
+    /<open-bot-persona-revision value="([a-f0-9]+)"\/>/.exec(
+      opts.systemPrompt,
+    )?.[1] ??
+    /For this thread only, answer as [\s\S]*?This does not replace desktop, memory, or safety rules\./.exec(
+      opts.systemPrompt,
+    )?.[0]
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        threadSessionId,
+        base,
+        persona,
+        // A session holds these instructions at startup even while the
+        // dashboard is using another provider.
+        opts.systemPrompt
+          .split("\n")
+          .filter((line) =>
+            /^(This thread's active local project is |Company shared OpenViking is active|The user holds this screen\.)/.test(
+              line,
+            ),
+          ),
+        skills,
+        // Omitting effort on a reused Codex thread preserves the previous
+        // override. Reopen on a switch between default and explicit effort.
+        opts.effort !== undefined,
+        bridgeMcpServers(opts.config, opts.env, opts.scope?.mcp),
+        opencodeSkillPaths(opts.config),
+      ]),
+    )
+    .digest("hex")
 }
 
 // Opens the provider's session on its own protocol.
-async function openSession(
-  provider: CliRoute["provider"],
-  opts: SessionAsk,
-  threadSessionId = "",
-): Promise<{
-  session: SessionHandle
-  systemPromptAppended: boolean
-  key: string
-}> {
-  const base: SessionOpenOptions = {
-    env: opts.env,
-    cwd: opts.cwd,
-    config: opts.config,
-    systemPrompt: opts.systemPrompt,
-    model: opts.model,
-    effort: opts.effort,
-    scope: opts.scope,
-  }
+async function openSession(provider: CliRoute["provider"], opts: SessionAsk) {
   const kind = provider.session?.kind
   const transport = kind ? HARNESS_TRANSPORTS[kind] : undefined
-  if (transport) {
-    const opened = await transport.open(base)
-    return {
-      ...opened,
-      key: sessionKeyFor(provider, base, threadSessionId),
-    }
-  }
+  if (transport) return transport.open(opts)
   // A scoped thread asks before each tool call: the agent reads its
   // skills as files, so the calls that reach into one outside the
   // persona's list are the ones refused.
   const scopedSkills = opts.scope?.skills
   const gate = scopedSkills ? skillGate(opts.env, scopedSkills) : undefined
   const opened = await openAntigravitySession({
-    ...base,
-    hooks: opts.hooks,
+    ...opts,
     ...(scopedSkills ? { skipPermissions: false } : {}),
     mcp: opts.scope?.mcp,
+    skills: scopedSkills,
     refuseToolCall: gate
       ? (toolCall) => {
           const reason = gate(toolCall)
@@ -628,7 +626,6 @@ async function openSession(
   return {
     session: acpHandle(opened.session),
     systemPromptAppended: opened.systemPromptAppended,
-    key: sessionKeyFor(provider, base, threadSessionId),
   }
 }
 
@@ -682,14 +679,22 @@ async function runSession(
   config: unknown,
   pool: ConversationPool,
   effort: string | undefined,
-  scope: PersonaScope | undefined,
+  flat: ReturnType<typeof flattenMessages>,
+  skills: string[],
 ): Promise<RunOutcome> {
+  opts.sweep?.()
   let conversations = pool.get(route.provider.id)
   if (!conversations) {
     conversations = []
     pool.set(route.provider.id, conversations)
   }
-  const flat = flattenMessages(body.messages)
+  const scope = opts.scope
+  // Older ACP agents take the system prompt in the first user turn.
+  // Include the scoped skill paths there as well as in session/new.
+  if (route.provider.id === "antigravity" && scoped(scope)) {
+    const root = join(opts.env.HOME || homedir(), CLI_SKILL_ROOTS.antigravity)
+    flat.system = skillFilePrompt(flat.system, root, scope?.skills ?? skills)
+  }
   const thread = threadMessages(body.messages)
   const ask = {
     model: route.model.cliModel,
@@ -699,27 +704,45 @@ async function runSession(
   const threadSessionId = threadSessionIdFromSystem(flat.system)
   const key = sessionKeyFor(
     route.provider,
-    { ...ask } as SessionOpenOptions,
+    {
+      ...ask,
+      env: opts.env,
+      cwd: opts.workspace,
+      config,
+      systemPrompt: flat.system,
+    },
     threadSessionId,
+    skills,
   )
   const usable = conversations.filter(
     (item) => !item.session?.live || item.key === key,
   )
-  const continued = continuationOf(conversationView(usable), thread)
+  const view = conversationView(usable)
+  const continued = continuationOf(view, thread)
   // The same thread a live session already holds is a client's retry of
   // a turn it aborted: that session is asked for the turn again.
-  const resent = continued ? null : resentOf(conversationView(usable), thread)
-  const picked = continued ?? resent
+  const resent = continued ? null : resentOf(view, thread)
+  // A longer prefix alone cannot identify an unbound caller. Only catch
+  // up a named dashboard thread with an unchanged launch configuration.
+  const handoff =
+    threadSessionId && !continued && !resent ? handoffOf(view, thread) : null
+  const picked = continued ?? resent ?? handoff
   let conversation: SessionConversation
   let prompt: SessionBlock[] = []
   if (picked) {
     conversation = usable[picked.conversation] as SessionConversation
-    prompt = contentBlocks(
-      (picked.message as { content?: unknown } | null)?.content,
-    )
-    if (opts.trace) opts.trace.acp = continued ? "continued" : "resent"
+    if ("after" in picked) {
+      const messages = body.messages as unknown[]
+      const missing = messages.slice(messages.indexOf(picked.after) + 1)
+      prompt = catchUpBlocks(flattenMessages(missing, true), true)
+      if (opts.trace) opts.trace.acp = "handoff"
+    } else {
+      prompt = contentBlocks(
+        (picked.message as { content?: unknown } | null)?.content,
+      )
+      if (opts.trace) opts.trace.acp = continued ? "continued" : "resent"
+    }
   } else {
-    opts.sweep?.()
     const idle = conversations.filter((item) => !item.busy)
     while (conversations.length >= MAX_CONVERSATIONS && idle.length > 0) {
       const oldest = idle.shift() as SessionConversation
@@ -735,7 +758,6 @@ async function runSession(
       hooks: {},
       busy: true,
       lastUsed: Date.now(),
-      seenTools: new Set(),
       refused: [],
     }
     conversations.push(conversation)
@@ -747,28 +769,12 @@ async function runSession(
     const update = (params as { update?: Record<string, unknown> } | null)
       ?.update
     if (!update) return
-    // A tool call is reported once, when it starts (and again if it
-    // fails): the thread sees the agent working.
     if (
       update.sessionUpdate === "tool_call" ||
       update.sessionUpdate === "tool_call_update"
     ) {
-      const call = update as {
-        toolCallId?: unknown
-        title?: unknown
-        status?: unknown
-      }
-      const id = typeof call.toolCallId === "string" ? call.toolCallId : ""
-      const title = typeof call.title === "string" ? call.title.trim() : ""
-      if (!title) return
-      if (call.status === "failed") {
-        if (!id || conversation.seenTools.has(id))
-          conversation.session?.onActivity?.(`[tool] failed: ${title}`)
-        return
-      }
-      if (id && conversation.seenTools.has(id)) return
-      if (id) conversation.seenTools.add(id)
-      conversation.session?.onActivity?.(`[tool] ${title}`)
+      const emit = conversation.session?.onActivity
+      if (emit) acpActivity(update, emit)
       return
     }
     if (update.sessionUpdate !== "agent_message_chunk") return
@@ -777,36 +783,38 @@ async function runSession(
       return
     conversation.session?.onDelta?.(chunk.text)
   }
-  conversation.seenTools.clear()
   conversation.refused.length = 0
   // Whether this turn opens the session the conversation will run on.
-  const fresh = !picked || conversation.session === null
+  let fresh = !picked || conversation.session === null
 
   let streamed = ""
   let sawDelta = false
-  let activity = 0
+  const activity = activityWriter(handlers.onActivity)
   conversation.busy = true
   let settle: (() => void) | undefined
   try {
+    if (
+      conversation.session?.canContinue &&
+      !(await conversation.session.canContinue())
+    ) {
+      await closeConversation(conversation)
+      if (opts.trace) opts.trace.acp = "new"
+      fresh = true
+    }
+    if (handlers.signal.aborted) throw new BridgeError(499, "request aborted")
     if (fresh) {
-      const opened = await openSession(
-        route.provider,
-        {
-          env: opts.env,
-          cwd: opts.workspace,
-          config,
-          systemPrompt: flat.system,
-          hooks: conversation.hooks,
-          refused: conversation.refused,
-          ...ask,
-        },
-        threadSessionId,
-      )
+      const opened = await openSession(route.provider, {
+        env: opts.env,
+        cwd: opts.workspace,
+        config,
+        systemPrompt: flat.system,
+        hooks: conversation.hooks,
+        refused: conversation.refused,
+        ...ask,
+      })
       conversation.session = opened.session
-      conversation.key = opened.key
+      conversation.key = key
       prompt = catchUpBlocks(flat, opened.systemPromptAppended)
-      // The harness now holds the whole thread, the new user turn included.
-      conversation.turns = thread.map((item) => item.turn.fp)
     }
     const session = conversation.session as SessionHandle
     if (route.model.cliModel) await session.setModel?.(route.model.cliModel)
@@ -815,10 +823,7 @@ async function runSession(
       streamed += text
       handlers.onDelta(text)
     }
-    session.onActivity = (line) => {
-      activity++
-      handlers.onActivity?.(line)
-    }
+    session.onActivity = activity.emit
 
     // A prompt ends its turn on cancel; a harness that does not answer
     // it loses its process, and the turn with it.
@@ -835,15 +840,12 @@ async function runSession(
       settled = true
       handlers.signal.removeEventListener("abort", onCancel)
     }
-    const result = await session.prompt(prompt).finally(() => settle?.())
+    // Whether sent as full history, missed exchanges or a single follow-up,
+    // the session now has all user turns. A cancelled prompt can be retried
+    // on the same session without replaying intermediate work.
+    conversation.turns = thread.map((item) => item.turn.fp)
+    const result = await session.prompt(prompt, ask).finally(() => settle?.())
     if (handlers.signal.aborted || result.stopReason === "cancelled") {
-      // A continued turn already delivered its user prompt to the live
-      // harness; record its fingerprint so a retry matches `resentOf`
-      // instead of double-sending as a brand-new continuation.
-      if (continued) {
-        const sent = thread.at(-1)?.turn.fp
-        if (sent) conversation.turns.push(sent)
-      }
       throw new BridgeError(499, "request aborted")
     }
     // An agent refused a skill often gives up without a word: the
@@ -857,11 +859,6 @@ async function runSession(
       handlers.onDelta(refusal)
     }
     if (sawDelta) {
-      // Only a continued session received a new user turn beyond what
-      // conversation.turns already holds; both fresh and resent already
-      // recorded that user turn fingerprint.
-      const sent = continued ? thread.at(-1)?.turn.fp : undefined
-      if (sent) conversation.turns.push(sent)
       conversation.turns.push(
         replyFingerprint(streamed) ?? `${conversation.turns.length}`,
       )
@@ -869,7 +866,7 @@ async function runSession(
     }
     // Once tool activity already ran and streamed reasoning frames, never fall
     // back to headless re-execution (which would duplicate side-effecting tools).
-    if (activity > 0)
+    if (activity.size > 0)
       throw new BridgeError(
         502,
         `${route.provider.label} ended the turn without a reply`,
@@ -900,7 +897,7 @@ async function runSession(
     if (handlers.signal.aborted && !(error instanceof BridgeError))
       throw new BridgeError(499, "request aborted")
     // A reply or tool activity already streaming cannot be taken back: the turn fails.
-    if ((sawDelta || activity > 0) && !(error instanceof AcpUnavailable))
+    if (sawDelta || activity.size > 0)
       throw error instanceof BridgeError
         ? error
         : new BridgeError(502, describe(error))
@@ -911,7 +908,7 @@ async function runSession(
     // skills list opencode shows its own agent was left out.
     if (opts.trace) opts.trace.systemChars = flat.system.length
     if (opts.trace)
-      opts.trace.mcpServers = Object.keys(
+      opts.trace.configuredMcpServers = Object.keys(
         scopeMcpServers(bridgeMcpServers(config, opts.env), opts.scope?.mcp),
       ).length
     if (opts.trace && scoped(opts.scope))
@@ -921,7 +918,7 @@ async function runSession(
       ]
         .filter(Boolean)
         .join(",")
-    if (opts.trace && activity) opts.trace.tools = activity
+    if (opts.trace && activity.size) opts.trace.tools = activity.size
     if (conversation.session) {
       conversation.session.onDelta = undefined
       conversation.session.onActivity = undefined
@@ -1024,12 +1021,14 @@ async function runCli(
       : undefined
   const config = readOpencodeConfig(runOpts.env)
   // Skills first: the CLI inventories its skill roots at startup.
+  let skills: string[] = []
   try {
-    syncCliSkills({
-      home: runOpts.env.HOME || homedir(),
-      config,
-      only: route.provider.id,
-    })
+    skills =
+      syncCliSkills({
+        home: runOpts.env.HOME || homedir(),
+        config,
+        only: route.provider.id,
+      })[route.provider.id]?.sort() ?? []
   } catch {
     // discovery degrades to the transcript; never fail the turn
   }
@@ -1049,7 +1048,8 @@ async function runCli(
         config,
         pool,
         effort,
-        runOpts.scope,
+        flat,
+        skills,
       )
       if (runOpts.trace) runOpts.trace.transport = session.kind
       return outcome
@@ -1057,11 +1057,9 @@ async function runCli(
       // Only a turn that never started streaming may change horses.
       if (error instanceof BridgeError) throw error
       if (session.kind === "codex") throw new BridgeError(502, describe(error))
-      // Antigravity's headless run cannot honor a scope: its MCP servers
-      // are a file every run shares and it skips permissions. A scoped
-      // thread fails with the session's error rather than run outside it.
-      if (route.provider.id === "antigravity" && scoped(runOpts.scope))
-        throw new BridgeError(502, describe(error))
+      // A scoped startup failure may be a rejected isolation setting.
+      // Retrying with another transport must never bypass it.
+      if (scoped(runOpts.scope)) throw new BridgeError(502, describe(error))
       if (runOpts.trace) runOpts.trace.acpError = describe(error).slice(0, 240)
     }
   }
@@ -1109,9 +1107,21 @@ async function runCli(
     bridgeMcpServers(config, runOpts.env),
     runOpts.scope?.mcp,
   )
+  const scopeArgs = await museScopeArgs(
+    bin,
+    runOpts.workspace,
+    runOpts.env,
+    runOpts.scope,
+  )
   const dropped = new Set<string>()
   for (;;) {
     const plan = museMcpPlan(servers, dropped)
+    if (plan.names.length + dropped.size !== Object.keys(servers).length)
+      throw new BridgeError(
+        502,
+        "Muse exec cannot address this MCP server name. Use the default Muse session transport.",
+      )
+    plan.args.push(...scopeArgs)
     let emitted = 0
     try {
       return await runOnce(
@@ -1121,6 +1131,10 @@ async function runCli(
         runOpts,
         {
           signal: handlers.signal,
+          onActivity: (line) => {
+            emitted++
+            handlers.onActivity?.(line)
+          },
           onDelta: (text) => {
             emitted++
             handlers.onDelta(text)
@@ -1175,6 +1189,7 @@ async function runOnce(
     }
   }
   handlers.signal.addEventListener("abort", onAbort, { once: true })
+  const activity = activityWriter(handlers.onActivity)
   const parse = LINE_PARSERS[route.provider.id] ?? parseNothing
   let streamed = ""
   let sawDelta = false
@@ -1209,15 +1224,20 @@ async function runOnce(
       while (at >= 0) {
         const line = buffer.slice(0, at)
         buffer = buffer.slice(at + 1)
-        if (route.provider.id === "claude-code" && line.includes("rate_limit")) {
+        if (
+          route.provider.id === "claude-code" &&
+          line.includes("rate_limit")
+        ) {
           try {
             const raw: unknown = JSON.parse(line)
             const snap = parseClaudeRateLimitPayload(raw, Date.now(), "passive")
-            if (snap) recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
+            if (snap)
+              recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
           } catch {
             // non-json line
           }
         }
+        headlessActivity(route.provider.id, line, activity.emit)
         const event = parse(line)
         if (!event && line.trim()) {
           stdoutTail = `${stdoutTail}${line}\n`.slice(-2000)
@@ -1241,6 +1261,7 @@ async function runOnce(
     }
     eat(decoder.decode())
     if (buffer.trim()) {
+      headlessActivity(route.provider.id, buffer, activity.emit)
       const event = parse(buffer)
       if (event?.result) result = event.result
     }

@@ -285,6 +285,16 @@ describe("staticPreScan ($0 pre-filter)", () => {
 })
 
 describe("assessPluginRisk", () => {
+  test("renderers need review even for a tiny script edit", () => {
+    for (const isDiffReview of [false, true]) {
+      const risk = assessPluginRisk({
+        ...MANIFEST,
+        chat: { renderers: [{ id: "diagram", languages: ["mermaid"], entry: "view.html", scripts: ["app.js"] }] },
+      }, { reviewedPayloadChars: 30, staticSignalsCount: 0, isDiffReview, securitySurfaceChanged: false })
+      expect(risk.tier).toBe("medium")
+      expect(risk.reasons).toContain("chat.renderers")
+    }
+  })
   test("assigns low effort to simple declarative plugins and small non-executable diffs", () => {
     expect(
       assessPluginRisk(MANIFEST, {

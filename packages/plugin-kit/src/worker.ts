@@ -4,7 +4,7 @@ import type { WorkerSocket } from "./worker-room"
 
 export * from "./worker-room"
 
-export const WORKER_API_VERSION = "1.2.0"
+export const WORKER_API_VERSION = "1.3.0"
 export const WORKER_FIELDS_MAX = 16
 export const WORKER_ITEMS_MAX = 8
 export const WORKER_STRING_BYTES = 1024

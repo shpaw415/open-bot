@@ -97,6 +97,7 @@ test("refresh wins over slow list and opening a project clears the previous file
   const root = createRoot(host)
   const result = () =>
     Response.json({
+      canCreateShared: true,
       projects: [
         {
           id: "demo",
@@ -122,8 +123,8 @@ test("refresh wins over slow list and opening a project clears the previous file
             active: true,
             search: "?file=old.ts",
             backOr: () => {},
-            pushSearch: (patch) => {
-              changes.push(patch)
+            pushSearch: (patch, opts) => {
+              changes.push(opts?.pathname ?? patch)
               return true
             },
           }}
@@ -141,9 +142,14 @@ test("refresh wins over slow list and opening a project clears the previous file
     const button = host.querySelector<HTMLButtonElement>(
       '[aria-label="Ouvrir Demo"]',
     )
+    const manage = [...host.querySelectorAll("button")].find(
+      (item) => item.textContent === "Gérer les projets d’équipe",
+    )
+    expect(manage).toBeTruthy()
+    await act(async () => manage?.click())
     expect(button).toBeTruthy()
     await act(async () => button?.click())
-    expect(changes).toEqual([{ id: "demo", file: null }])
+    expect(changes).toEqual(["/config/team-projects", { id: "demo", file: null }])
   } finally {
     await act(async () => root.unmount())
     host.remove()

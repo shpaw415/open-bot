@@ -1,6 +1,6 @@
 # Open Bot Workers and website hosting implementation plan
 
-**Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Stage 2 runs trusted fixtures through an isolated adapter. Stage 3 adds persistent deployments and recovery to the internal pilot. Stage 4 connects trusted handlers through the broker and commits orders to SQLite. Stage 5 adds an isolated listener and owner controls. Stage 6 verifies the HTTP pilot and adds shutdown and downgrade controls. Stage 7 implements owner-only durable counters, alarm delivery and replay in the isolated pilot. Stage 8 adds an owner-only WebSocket gateway and a two-session demo. Stage 9 verifies restart recovery, pressure limits and cost for live rooms. Stage 10 adds an opt-in [static site pilot](standalone-sites.md) with a separate loopback listener. Stage 11 adds operator-managed TLS, custom domain verification and private viewers. Stage 12 adds an isolated [dynamic site pilot](standalone-sites.md#dynamic-site-pilot). Stage 13 adds [hosting operations and release checks](standalone-sites.md#hosting-operations-and-release-checks). Production Worker execution and general rollout remain pending.
+**Pilot and production plan** · Original baseline `35d44280`. Stage 14 integrates main at `31d7dba5`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Stage 2 runs trusted fixtures through an isolated adapter. Stage 3 adds persistent deployments and recovery to the internal pilot. Stage 4 connects trusted handlers through the broker and commits orders to SQLite. Stage 5 adds an isolated listener and owner controls. Stage 6 verifies the HTTP pilot and adds shutdown and downgrade controls. Stage 7 implements owner-only durable counters, alarm delivery and replay in the isolated pilot. Stage 8 adds an owner-only WebSocket gateway and a two-session demo. Stage 9 verifies restart recovery, pressure limits and cost for live rooms. Stage 10 adds an opt-in [static site pilot](standalone-sites.md) with a separate loopback listener. Stage 11 adds operator-managed TLS, custom domain verification and private viewers. Stage 12 adds an isolated [dynamic site pilot](standalone-sites.md#dynamic-site-pilot). Stage 13 adds [hosting operations and release checks](standalone-sites.md#hosting-operations-and-release-checks). See [production readiness](#production-readiness) for Stages 14–23. Production Worker execution remains disabled.
 
 ## Outcome and decision
 
@@ -10,7 +10,7 @@ A [standalone website](#website-project-contract) can publish prebuilt files dir
 
 Start with **two trusted plugins in one Supabase process**. Order intake calls the ledger through Open Bot. Then add a **live room** whose clients stay connected while the entire Supabase container is stopped. The pilot is off by default, restricted to trusted local code on a personal instance. The choices below are proposed defaults. Existing Bun pages, public hooks, Classic, optional Desktop Mode, previews, lifecycle hooks and cron jobs keep their current behavior. In particular, `dashboard.pages.alwaysOn` still means while the desktop is running. No automatic porting or fallback to Linux. The no-wake promise covers Worker activity and website traffic. An unrelated login or online [hook](../apps/control/src/plugin-hooks.ts) may still start a desktop independently.
 
-**Stages 1–13 are available for review.** Try the [standalone site walkthrough](standalone-sites.md) independently of Workers. Run the [static authoring checks](../examples/workers/README.md) to inspect the proposed 1.2.0 contracts. The host stays on plugin API 1.1.0 and refuses deployment. Exercise the [adapter pilot](../images/worker/README.md) separately. Exercise [deployment recovery](../images/worker/README.md#deployment-recovery-pilot) with the same isolated harness. Run the [broker pilot](../images/worker/README.md#broker-and-sqlite-pilot) for real SQLite commits. Try the [authenticated order walkthrough](../examples/workers/README.md#order-walkthrough) and the [release verification commands](../images/worker/README.md#release-verification). See the [delivery plan](#delivery-plan) and [release checklist](#pilot-release-checklist).
+**Stages 1–13 are available for review.** Try the [standalone site walkthrough](standalone-sites.md) independently of Workers. Run the [static authoring checks](../examples/workers/README.md) to inspect the proposed 1.3.0 contracts. The host stays on plugin API 1.2.0 and refuses deployment. Exercise the [adapter pilot](../images/worker/README.md) separately. Exercise [deployment recovery](../images/worker/README.md#deployment-recovery-pilot) with the same isolated harness. Run the [broker pilot](../images/worker/README.md#broker-and-sqlite-pilot) for real SQLite commits. Try the [authenticated order walkthrough](../examples/workers/README.md#order-walkthrough) and the [release verification commands](../images/worker/README.md#release-verification). See the [delivery plan](#delivery-plan) and [release checklist](#pilot-release-checklist).
 
 ### Runtime boundary
 
@@ -175,7 +175,7 @@ The [consumer manifest](../examples/workers/intake/open-bot.plugin.json) binds a
 
 ```json
 {
-  "compatibility": { "minApiVersion": "1.2.0" },
+  "compatibility": { "minApiVersion": "1.3.0" },
   "files": [{ "name": "worker.ts", "source": "worker.ts", "exec": false }],
   "worker": {
     "entry": "worker.ts",
@@ -232,7 +232,7 @@ Two disposable containers ran as a non-root user with a read-only root, read-onl
 
 ### 3 · Immutable deployment and recovery
 
-**Implemented in the internal pilot.** [Migration 0047](../packages/db/drizzle/0047_worker_deployments.sql) keeps immutable modules inside the control snapshot. The [deployment service](../apps/control/src/workers/deployments.ts) accepts trusted host decisions only. No public activation, service grants or business writes are exposed. [Lifecycle tests](../apps/control/src/workers/deployments.test.ts) cover interrupted activation, stale decisions, backup, recovery and offline execution. The pilot bounds retained bundle bytes. PR 4 adds a separate ledger reservation and a SQLite page limit.
+**Implemented in the internal pilot.** [Migration 0048](../packages/db/drizzle/0048_worker_deployments.sql) keeps immutable modules inside the control snapshot. The [deployment service](../apps/control/src/workers/deployments.ts) accepts trusted host decisions only. No public activation, service grants or business writes are exposed. [Lifecycle tests](../apps/control/src/workers/deployments.test.ts) cover interrupted activation, stale decisions, backup, recovery and offline execution. The pilot bounds retained bundle bytes. PR 4 adds a separate ledger reservation and a SQLite page limit.
 
 - Separate authoring from serving. Existing [local checkout installation](../apps/control/src/plugins.ts) can wake Linux to read `--path`. Disclose that at authoring time. Use [revision snapshots](../apps/control/src/plugin-revision.ts) to freeze reviewed input, then stage a bounded, host-owned artifact. Start with a single reviewed TypeScript or JavaScript ES module plus the host adapter. Type-check at staging and run it offline against the pinned Edge Runtime. Use pinned, isolated build tooling for future dependency graphs, with allowlisted imports and no user build hooks. Bind approval to the staged module graph, adapter, runtime and declared access. Never reread a checkout on dispatch. Enforce per-installation and instance-wide disk budgets for staging, retained releases and ledger data. Reserve space before accepting new writes. Existing duplicate receipts must remain readable at quota. Never silently prune a business key to make room.
 - Reuse install policy, review evidence, [recoverable receipts](../apps/control/src/plugin-install-receipts.ts) and the update lock. In [plugins-apply](../apps/control/src/plugins-apply.ts), separate payload ownership once for install, boot replay, re-enable, config sync and cleanup. Exclude Worker-only code from desktop tools, page startup, vault mirroring and desktop restore. Activation from a staged bundle, enable, disable and removal must work asleep.
@@ -241,7 +241,7 @@ Two disposable containers ran as a non-root user with a read-only root, read-onl
 
 ### 4 · Broker, service registry and SQLite
 
-**Implemented in the internal pilot.** The [registry](../apps/control/src/workers/registry.ts) checks one versioned order method. The [broker](../apps/control/src/workers/broker.ts) accepts trusted host decisions, runs both handlers and returns the committed receipt. [Migration 0048](../packages/db/drizzle/0048_worker_grants.sql) adds grant generations and storage reservations. The [broker tests](../apps/control/src/workers/broker.test.ts) exercise a cold burst of 16 copies in a shared Supabase process and a dedicated handoff under a one-process limit. Stage 5 exercises the route, credential validation and owner UI separately.
+**Implemented in the internal pilot.** The [registry](../apps/control/src/workers/registry.ts) checks one versioned order method. The [broker](../apps/control/src/workers/broker.ts) accepts trusted host decisions, runs both handlers and returns the committed receipt. [Migration 0049](../packages/db/drizzle/0049_worker_grants.sql) adds grant generations and storage reservations. The [broker tests](../apps/control/src/workers/broker.test.ts) exercise a cold burst of 16 copies in a shared Supabase process and a dedicated handoff under a one-process limit. Stage 5 exercises the route, credential validation and owner UI separately.
 
 - Split pure authorization, live grant lookup, dispatch, process supervision and storage adapters. Avoid a generic internal HTTP proxy or a second web router. Use a sealed Worker caller alongside existing callers, never synthetic page, desktop or session credentials. Key discovery to the current account. Service replacement requires explicit rebinding.
 - Extract the shared [plugin DB access path](../apps/control/src/plugin-db.ts) that resolves ownership and composes checks, queued operations, restore generation and change publication. Add the current invocation checks before queue admission, immediately before dispatch and after execution. Keep existing DB workers and cursor updates. Never give a guest DB file paths. Add the two-plugin fixture and test without any desktop present.
@@ -267,7 +267,7 @@ Two disposable containers ran as a non-root user with a read-only root, read-onl
 
 ### 7 · Durable Objects in Open Bot
 
-The [Stage 7 pilot](../images/worker/README.md#durable-room-pilot) implements one closed namespace, [rooms.v1](../examples/workers/room-counter), with a dedicated on-demand placement. Control accepts the owner’s commands through the protected pilot listener. The [coordinator](../apps/control/src/workers/objects.ts) serializes work per room and the [private store](../packages/db/src/worker-objects.ts) persists state, receipts, batches and alarms. Migration 0049 ships with the pilot. Stage 8 adds socket transport. Stage 9 gates release.
+The [Stage 7 pilot](../images/worker/README.md#durable-room-pilot) implements one closed namespace, [rooms.v1](../examples/workers/room-counter), with a dedicated on-demand placement. Control accepts the owner’s commands through the protected pilot listener. The [coordinator](../apps/control/src/workers/objects.ts) serializes work per room and the [private store](../packages/db/src/worker-objects.ts) persists state, receipts, batches and alarms. Migration 0050 ships with the pilot. Stage 8 adds socket transport. Stage 9 gates release.
 
 The following requirements apply to the coordinator and future extensions. This is an Open Bot SDK contract inspired by [Durable Objects](https://developers.cloudflare.com/durable-objects/). It runs on the existing host without a Cloudflare account. Start with a single control writer. Refuse a second active writer until durable leases and fencing have been tested.
 
@@ -319,7 +319,7 @@ Run the room with a real gateway, broker, SQLite and pinned runtime. Keep the de
 
 ### 10 · Standalone website hosting
 
-**Stage 10 pilot.** See the [operator guide](standalone-sites.md), [sample](../examples/sites/field-notes/open-bot.app.json) and [listener tests](../apps/control/src/sites/hosting.test.ts). Control uses migration 0050 for site-owned snapshots with separate quotas, immutable files, promotion history and paused backup recovery. It shares the control database and backup path with Worker deployments. Static sites have their own owner and grant checks and no plugin or runner dependency. The CLI can upload drafts. The owner uses the dashboard to preview and promote. Stage 10 restricted private viewing to the owner. Stage 11 extends live sites to invited accounts. Public assets revalidate on every use, including fingerprinted files, so that a change to private access takes effect on the next request.
+**Stage 10 pilot.** See the [operator guide](standalone-sites.md), [sample](../examples/sites/field-notes/open-bot.app.json) and [listener tests](../apps/control/src/sites/hosting.test.ts). Control uses migration 0051 for site-owned snapshots with separate quotas, immutable files, promotion history and paused backup recovery. It shares the control database and backup path with Worker deployments. Static sites have their own owner and grant checks and no plugin or runner dependency. The CLI can upload drafts. The owner uses the dashboard to preview and promote. Stage 10 restricted private viewing to the owner. Stage 11 extends live sites to invited accounts. Public assets revalidate on every use, including fingerprinted files, so that a change to private access takes effect on the next request.
 
 **First release goal.** Publish a prebuilt website to a dedicated HTTPS origin. Shut down the authoring desktop, remove the checkout, stop Supabase and restart control. A visitor can still load the site without an Open Bot account. A site needs an owner in Open Bot, but no plugin installation, marketplace listing, dashboard frame or desktop page server.
 
@@ -346,7 +346,7 @@ Here `version` selects the manifest format. Control assigns a stable site ID ind
 
 ### 11 · Domains, HTTPS and visitor access
 
-**Implemented pilot.** See [operator setup](standalone-sites.md#operator-setup) and [private viewers](standalone-sites.md#private-viewers). Setup and [Compose](../deploy/compose.yml) default hosting to off. Compose uses separate Unix sockets for the operator’s TLS proxy. The proxy issues and renews certificates. Control checks the exported leaves, unique reservations, site-specific TXT proof and exact CNAME. Migration 0051 stores reservations, account grants and bounded audit records. After restore, reauthorize domains and viewers. A separate visitor sign-in issues a single-use code without a dashboard session or desktop hooks. The following requirements also apply to future dynamic routes and sockets.
+**Implemented pilot.** See [operator setup](standalone-sites.md#operator-setup) and [private viewers](standalone-sites.md#private-viewers). Setup and [Compose](../deploy/compose.yml) default hosting to off. Compose uses separate Unix sockets for the operator’s TLS proxy. The proxy issues and renews certificates. Control checks the exported leaves, unique reservations, site-specific TXT proof and exact CNAME. Migration 0052 stores reservations, account grants and bounded audit records. After restore, reauthorize domains and viewers. A separate visitor sign-in issues a single-use code without a dashboard session or desktop hooks. The following requirements also apply to future dynamic routes and sockets.
 
 Reserve a registrable domain separate from the dashboard, sign-in and plugin frame origins for platform-hosted sites. Keep `OPEN_BOT_PUBLIC_URL`, `OPEN_BOT_PAGES_ORIGIN` and the existing [dashboard redirect rules](../apps/control/src/origin-guard.ts) unchanged. Only the site listener may serve uploaded content.
 
@@ -357,7 +357,7 @@ Reserve a registrable domain separate from the dashboard, sign-in and plugin fra
 
 ### 12 · Dynamic websites and live connections
 
-**Implemented in the isolated pilot.** See the [operator walkthrough](standalone-sites.md#dynamic-site-pilot), [mixed project](../examples/sites/field-notes-live/open-bot.app.json) and [integration tests](../apps/control/src/sites/hosting.test.ts). Migration 0052 separates private source from visitor files and retains site notes, a durable main counter and 128 events per site. An operator pins each revision, digest and audience. The pilot supports bounded JSON, a site-wide read-only notes binding and member-only increments. Idle eviction leaves sockets with the gateway. Static hosting remains independent. Normal startup rejects dynamic uploads and promotion pending the Stage 6 and 9 gates. Server-rendered HTML and broader bindings remain future work.
+**Implemented in the isolated pilot.** See the [operator walkthrough](standalone-sites.md#dynamic-site-pilot), [mixed project](../examples/sites/field-notes-live/open-bot.app.json) and [integration tests](../apps/control/src/sites/hosting.test.ts). Migration 0053 separates private source from visitor files and retains site notes, a durable main counter and 128 events per site. An operator pins each revision, digest and audience. The pilot supports bounded JSON, a site-wide read-only notes binding and member-only increments. Idle eviction leaves sockets with the gateway. Static hosting remains independent. Normal startup rejects dynamic uploads and promotion pending the Stage 6 and 9 gates. Server-rendered HTML and broader bindings remain future work.
 
 The following mixed site serves a built SPA, a JSON endpoint and a live room. A site with just a Worker and declared routes can also serve an API without an assets directory. The Stage 1 plugin schema stays unchanged.
 
@@ -407,6 +407,55 @@ Apply each gate below before enabling the corresponding feature. Ship archive de
 | Deployment recovery | Race promotions, interrupt uploads, fill the disk, revoke access mid-request and roll back across incompatible data versions. Restore paused, reverify hostnames and reauthorize bindings. Test that expired previews and retired builds cannot reclaim traffic. |
 
 Measure static time to first byte, cache hits, bandwidth, storage, active connections, Worker cold starts, queue time and denials by site. Set retention and spending limits before general access. Keep visitor data out of routine metrics. Test the gates with local infrastructure before offering operator-managed public domains.
+
+## Production readiness
+
+Stages 14–23 move the private pilots toward an opt-in release. Each stage has an exit check. A stage can land with traffic disabled. The [HTTP](#integrated-http-pilot) and [room](#live-room-measurements) release holds still apply. Static hosting remains independently configurable.
+
+### 14 · Integrate the pilot with main
+
+**Integration branch.** Preserve the released chat renderer contract and its migration while carrying forward the Worker and site work. Keep the existing homepage, agent skills, desktop plugins and team workflows. Run security, steering and code quality reviews against the combined tree.
+
+- **Plugin contract.** Keep ordinary plugin API 1.2.0 and renderer validation intact. Reserve 1.3.0 for explicit Worker authoring. Reject mixed renderer and Worker declarations, older Worker manifests, and ordinary Worker installation or publishing even if a caller lowers the API floor. Keep setup requests inert. Neither a new schema nor a successful static check authorizes execution.
+- **Database.** Keep main’s [0047 renderer migration](../packages/db/drizzle/0047_chat_renderer_files.sql) and its timestamp. Worker deployments, grants and rooms now use 0048–0050. Sites, domain access and site programs use 0051–0053. The migrator tracks the latest timestamp. Early pilot databases replay compatible additive steps. Later pilot databases can skip 0047, so [0054](../packages/db/drizzle/0054_worker_api_transition.sql) installs the missing renderer storage and cleanup triggers idempotently. Never edit a deployed migration journal by hand.
+- **Upgrade.** Stop pilot listeners and runners, back up control and private ledgers together, and test restoration on a copy. Ship the merged schema, control, plugin-kit, web and seed files together. Run `bun run images && bun run update` for the desktop refresh. Migration 0054 pauses previous Worker installations and invalidates grants, endpoint credentials, pending candidates and room authorization. It preserves installed bundles, ledger records, counters, receipts and site content. Change the checkout's Worker API floor to 1.3.0, repeat council review, restage and obtain fresh owner grants in the isolated pilot. Never rewrite a frozen approval or reuse an old credential.
+- **Exit.** Verify fresh databases, renderer-only databases and every prior pilot migration boundary, then reopen each database. Check renderer cleanup, unchanged ordinary installs and site content, paused old authority and no repeat rotation. Run the manifest, Worker, hosting, agent and renderer suites, docs build and workspace typecheck. On rollback keep migrations and triggers, leave incompatible deployments paused and follow the [downgrade procedure](../images/worker/README.md#stop-or-downgrade).
+
+### 15 · Production supervisor
+
+Connect normal control startup to a separately provisioned, pinned Supabase image behind default-off switches. Validate the image and host capabilities, acquire the instance lease, recover storage and reconcile owned runners before admitting calls. Enforce bounded startup, idle eviction, cancellation and ordered shutdown. Test unavailable images, competing controllers, restarts and failed cleanup. HTTP, rooms and sockets must fail closed independently with zero desktop wake.
+
+### 16 · Storage and sustained load
+
+Measure queueing, runner start, SQLite commit and fan-out separately on the target host under representative disk pressure. Address the 4,096-row installation limit with explicit retention, quotas, compaction and backpressure that preserve the advertised retry window. Keep commit before acknowledgement. Repeat the [performance gates](../scripts/worker-gates.ts) for dedicated and shared placements, including eviction and minute boundaries. Require no failed orders, warm HTTP and room p95 below 100 ms and at least 1.9 commands/s in the paced room run. Test capacity through a full retention cycle.
+
+### 17 · Isolation and resource limits
+
+Keep dedicated placement by default, fresh isolates per invocation and explicit same-owner trust groups. Enforce aggregate and per-owner CPU, memory, concurrency, output and network limits. Repeat the [isolation and revocation checks](#pilot-release-checklist) with a real proxy, resource pressure and concurrent tenants. Resolve security review findings before enabling new callers.
+
+### 18 · Owner deployment lifecycle
+
+Expose reviewed upload, validation, private staging, exact revision approval, deployment, rotation, disablement, rollback and deletion through supported owner controls. Bind grants to the revision, audience and destination. Keep agents limited to permitted checks. Test lost acknowledgements, stale confirmation, interrupted publish, mid-call revocation and recovery after restore.
+
+### 19 · Worker SDK and brokered APIs
+
+Provide typed HTTP routes, private service calls, scoped SQLite operations and opaque secret bindings beyond the order fixtures. Document limits, errors, revision compatibility and grant disclosure. Verify two independently authored plugins and a dynamic site can run with the desktop stopped. Refuse undeclared operations and prevent credentials from reaching logs, payloads or backups of active authority.
+
+### 20 · Production objects and WebSockets
+
+Extend the counter contract to versioned object state and authorized methods, alarms and migrations. Retain gateway-owned sessions, resumable cursors and bounded queues. Gate live connections behind object and Worker readiness. Test slow readers, reconnect after restart, alarm retries, retention gaps, revocation and a real TLS upgrade. Repeat the Stage 16 targets with 16 connected clients.
+
+### 21 · Operations and incident response
+
+Expose per-owner health, calls, memory, starts, queueing, storage, sockets and quota refusals. Add redacted alerts, cost ceilings and procedures for draining, disabling, restoring and reauthorizing an installation. Verify the operator can diagnose a failed deploy, isolate one unhealthy group and recover a backup without disclosing user data.
+
+### 22 · Marketplace distribution
+
+Update schema negotiation, archive integrity, capability disclosure, review and install flows together. Keep third-party code on dedicated placement until its isolation review passes. Test rejected, updated and withdrawn releases. A marketplace verdict cannot grant service access. Keep distribution off if only trusted private hosting has cleared its checks.
+
+### 23 · Limited rollout and release decision
+
+Run the full CI matrix, [Worker verification](../images/worker/README.md#release-verification), [room verification](../images/worker/README.md#room-release-verification) and [hosting checks](standalone-sites.md#hosting-operations-and-release-checks) with the release image and no skipped required tests. Exercise external DNS, TLS, proxy limits and rollback. Record image IDs, load, latency, memory, errors and wake counts throughout a 24-hour endurance run. Start with one trusted owner. Enable HTTP first, then objects, then sockets. Stop expansion on any missed gate, revoke affected traffic and record the decision before retrying.
 
 ## Pilot release checklist
 

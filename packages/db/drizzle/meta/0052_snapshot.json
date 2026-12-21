@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "193f5f1e-ea33-4ecf-b6f0-3ddf2325278b",
-  "prevId": "5f64b4f1-3c52-48fa-a65c-977ab776d31a",
+  "id": "bfca2a20-199c-4227-822f-58fbf0c33975",
+  "prevId": "ea52eadd-269b-4a54-b015-afc1403301b4",
   "tables": {
     "agent_questions": {
       "name": "agent_questions",
@@ -356,6 +356,45 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "chat_renderer_files": {
+      "name": "chat_renderer_files",
+      "columns": {
+        "install_id": {
+          "name": "install_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "content": {
+          "name": "content",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "chat_renderer_files_install_id_source_pk": {
+          "columns": [
+            "install_id",
+            "source"
+          ],
+          "name": "chat_renderer_files_install_id_source_pk"
+        }
+      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -2777,217 +2816,6 @@
           "name": "site_files_build_path_pk"
         }
       },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "site_notes": {
-      "name": "site_notes",
-      "columns": {
-        "site": {
-          "name": "site",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "notes": {
-          "name": "notes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "site_notes_site_hosted_sites_id_fk": {
-          "name": "site_notes_site_hosted_sites_id_fk",
-          "tableFrom": "site_notes",
-          "tableTo": "hosted_sites",
-          "columnsFrom": [
-            "site"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "site_programs": {
-      "name": "site_programs",
-      "columns": {
-        "build": {
-          "name": "build",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "metadata": {
-          "name": "metadata",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "source": {
-          "name": "source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "site_programs_build_site_builds_id_fk": {
-          "name": "site_programs_build_site_builds_id_fk",
-          "tableFrom": "site_programs",
-          "tableTo": "site_builds",
-          "columnsFrom": [
-            "build"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "site_room_events": {
-      "name": "site_room_events",
-      "columns": {
-        "site": {
-          "name": "site",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "sequence": {
-          "name": "sequence",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "count": {
-          "name": "count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "receipt": {
-          "name": "receipt",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "amount": {
-          "name": "amount",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "site_room_receipt": {
-          "name": "site_room_receipt",
-          "columns": [
-            "site",
-            "receipt"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "site_room_events_site_site_rooms_site_fk": {
-          "name": "site_room_events_site_site_rooms_site_fk",
-          "tableFrom": "site_room_events",
-          "tableTo": "site_rooms",
-          "columnsFrom": [
-            "site"
-          ],
-          "columnsTo": [
-            "site"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "site_room_events_site_sequence_pk": {
-          "columns": [
-            "site",
-            "sequence"
-          ],
-          "name": "site_room_events_site_sequence_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "site_rooms": {
-      "name": "site_rooms",
-      "columns": {
-        "site": {
-          "name": "site",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "sequence": {
-          "name": "sequence",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "count": {
-          "name": "count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "cursor_key": {
-          "name": "cursor_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "site_rooms_site_hosted_sites_id_fk": {
-          "name": "site_rooms_site_hosted_sites_id_fk",
-          "tableFrom": "site_rooms",
-          "tableTo": "hosted_sites",
-          "columnsFrom": [
-            "site"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },

@@ -51,6 +51,8 @@ export default {
       version: "1.0.0",
       build: {
         buildConfig: {
+          // Nested guide URLs must load the same assets as the homepage.
+          publicPath: "/",
           naming: {
             asset: "[dir]/[name].[ext]",
           },

@@ -17,6 +17,11 @@ async function fixture(check: (writes: unknown[]) => Promise<void>) {
   const original = globalThis.fetch
   const events = modelEvents()
   const writes: unknown[] = []
+  const projects = [{
+    id: "a", slug: "alpha", name: "Alpha", visibility: "restricted",
+    description: "", uri: "viking://resources/projects/alpha", archivedAt: null as number | null,
+    members: [{ userId: "m", email: "maya@example.org", role: "editor" }],
+  }]
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const settings = {
@@ -28,6 +33,23 @@ async function fixture(check: (writes: unknown[]) => Promise<void>) {
   }
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.body) writes.push(JSON.parse(String(init.body)))
+    if (init?.method === "DELETE") writes.push(String(input))
+    if (String(input).endsWith("/team/viking/projects/a") && init?.method === "PATCH") {
+      const change = JSON.parse(String(init.body))
+      const project = projects[0]
+      if (!project) throw new Error("Missing Alpha")
+      if ("archived" in change) project.archivedAt = change.archived ? 42 : null
+      if ("visibility" in change) project.visibility = change.visibility
+      return Response.json({ project })
+    }
+    if (String(input).endsWith("/team/viking/projects")) {
+      if (!init?.body) return Response.json({ active: false, projects })
+      const project = {
+        ...JSON.parse(String(init.body)), id: "b", archivedAt: null, members: [],
+      }
+      projects.push(project)
+      return Response.json({ project, upstreamProvisioned: false })
+    }
     if (String(input).endsWith("/settings"))
       return Response.json({
         ...settings,
@@ -306,3 +328,91 @@ test("team voice renders per-side tests only when active, clean, and not busy", 
     globalThis.fetch = original
   }
 })
+
+
+test("Team exposes creation directly and reveals membership controls after creation", () =>
+  fixture(async (writes) => {
+    expect(button("Manage projects").getAttribute("aria-expanded")).toBe("false")
+    await act(async () => button("New team project").click())
+    const field = (placeholder: string) => {
+      const input = document.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)
+      if (!input) throw new Error(`Missing field ${placeholder}`)
+      return input
+    }
+    expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("New team project")
+    await edit(field("Acme API"), "Alpha")
+    expect(button("Create").disabled).toBe(true)
+    expect(document.body.textContent).toContain("already uses this folder")
+    await edit(field("Acme API"), "Admin")
+    expect(button("Create").disabled).toBe(true)
+    expect(document.body.textContent).toContain("reserved")
+    await edit(field("Acme API"), "Équipe Café")
+    expect(field("acme-api").value).toBe("equipe-cafe")
+    expect(document.body.textContent).toContain("~/workspace/shared/equipe-cafe")
+    await edit(field("acme-api"), "bad folder")
+    expect(field("acme-api").getAttribute("aria-invalid")).toBe("true")
+    expect(button("Create").disabled).toBe(true)
+    await edit(field("acme-api"), "custom-folder")
+    await edit(field("Acme API"), "Café")
+    await act(async () => button("Create").click())
+    expect(writes).toEqual([{
+      slug: "custom-folder", name: "Café", description: "", visibility: "restricted",
+    }])
+    expect(button("Hide projects").getAttribute("aria-expanded")).toBe("true")
+    expect(document.body.textContent).toContain("Members (0)")
+    const search = field("Name, folder or member email")
+    await edit(search, "cafe")
+    expect(document.body.textContent).toContain("Café")
+    expect(document.body.textContent).not.toContain("maya@example.org")
+    await edit(search, "maya@")
+    expect(document.body.textContent).toContain("Alpha")
+    expect(document.body.textContent).not.toContain("Members (0)")
+  }))
+
+test("management keeps changes behind named confirmations and filters archived projects", () =>
+  fixture(async (writes) => {
+    const click = (label: string) => act(async () => button(label).click())
+    const confirm = () => act(async () => {
+      const submit = document.querySelector<HTMLButtonElement>('.project-form button[type="submit"]')
+      if (!submit) throw new Error("No confirmation")
+      submit.click()
+    })
+    await click("Manage projects")
+    expect(document.body.textContent).not.toContain("maya@example.org")
+    await click("Manage")
+    expect(document.body.textContent).toContain("maya@example.org")
+    const role = document.querySelector<HTMLSelectElement>('select[aria-label="Role for maya@example.org"]')
+    if (!role) throw new Error("Missing member role")
+    await act(async () => {
+      role.value = "admin"
+      role.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await click("Apply")
+    await click("Cancel")
+    expect(role.value).toBe("editor")
+    await click("Remove")
+    expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toContain("maya@example.org")
+    await click("Cancel")
+    await click("Allow company-wide read")
+    expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toContain("Alpha")
+    expect(writes).toEqual([])
+    await confirm()
+    expect(writes).toEqual([{ visibility: "company" }])
+    expect(document.body.textContent).toContain("Company-wide read")
+    await click("Archive")
+    await confirm()
+    expect(writes[1]).toEqual({archived:true})
+    expect(document.body.textContent).toContain("Archived projects are read-only")
+    await click("Active 0")
+    expect(document.body.textContent).toContain("No matching projects")
+    await click("Clear filters")
+    await click("Archived 1")
+    expect(document.body.textContent).toContain("Alpha")
+    await click("Delete")
+    const dialog = document.querySelector('[role="dialog"]')
+    const detail = document.getElementById(dialog?.getAttribute("aria-describedby") ?? "")
+    expect(detail?.textContent).toContain("permanently deletes the shared folder")
+    expect(detail?.textContent).toContain("existing project memory will remain")
+    await click("Cancel")
+    expect(writes).toHaveLength(2)
+  }))

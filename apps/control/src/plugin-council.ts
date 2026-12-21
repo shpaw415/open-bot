@@ -48,6 +48,7 @@ export function reviewRoles(
   const roles: Role[] = ["Security", "Good practices"]
   if (
     manifest.dashboard ||
+    manifest.chat?.renderers.length ||
     manifest.textbox?.buttons?.length ||
     manifest.textbox?.renderers?.length
   )

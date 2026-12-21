@@ -69,7 +69,7 @@ Every plugin ships a repo-root `CONFIG.md` (`ob-plugin new` scaffolds the templa
 
 ## Worker authoring preview
 
-For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor DIR` to check the proposed plugin API 1.2.0 contract. Both checks are static for Workers. Desktop plugins can execute code during `doctor`, so follow the normal review process for those.
+For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor DIR` to check the proposed plugin API 1.3.0 contract. Both checks are static for Workers. Desktop plugins can execute code during `doctor`, so follow the normal review process for those.
 
 After council approval, run `ob-plugin council check DIR` and `ob-plugin test DIR` on the reviewed revision. Expect `mode: "worker"` and `deployment: "disabled"`. Review the declared routes and `requiresOwnerGrant`. For an installed ID, `ob-plugin status ID` reports status without credentials.
 

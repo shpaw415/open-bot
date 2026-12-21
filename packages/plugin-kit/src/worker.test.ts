@@ -1,10 +1,11 @@
 import { expect, expectTypeOf, test } from "bun:test"
+import renderer from "../../../examples/chat-renderers/open-bot.plugin.json"
 import intake from "../../../examples/workers/intake/open-bot.plugin.json"
 import ledger from "../../../examples/workers/ledger/open-bot.plugin.json"
 import counter from "../../../examples/workers/room-counter/open-bot.plugin.json"
 import type counterHandler from "../../../examples/workers/room-counter/worker"
 import schema from "../schema/open-bot.plugin.schema.json"
-import type { PluginManifest } from "./manifest"
+import type { ManifestIssue, PluginManifest } from "./manifest"
 import {
   parsePluginManifest,
   pluginPermissionSummary,
@@ -22,6 +23,7 @@ import {
   workerDescriptor,
   workerMethodMatches,
 } from "./worker"
+import { validateWorker } from "./worker-validation"
 
 const check = (value: unknown) =>
   parsePluginManifest(JSON.stringify(value), "author")
@@ -101,6 +103,19 @@ test("the room namespace is closed and exclusive", () => {
       JSON.stringify(patch),
     ).toBe(false)
 })
+test("renderer API 1.2 remains available without opening Worker installation", () => {
+  expect(validatePluginManifest(renderer).ok).toBe(true)
+  expect(check(renderer).ok).toBe(true)
+  const mixed = { ...intake, chat: renderer.chat }
+  expect(check(mixed).ok).toBe(false)
+  const issues: ManifestIssue[] = []
+  expect(validateWorker(mixed, issues)).toBeUndefined()
+  expect(issues.map((issue) => issue.path)).toContain("chat")
+  const old = { ...intake, compatibility: { minApiVersion: "1.2.0" } }
+  expect(validatePluginManifest(old).ok).toBe(false)
+  expect(check(old).ok).toBe(false)
+})
+
 test("Worker contracts reject mixed privileges, unavailable bindings and unsafe entries", () => {
   const w = intake.worker,
     file = intake.files[0],
@@ -109,7 +124,7 @@ test("Worker contracts reject mixed privileges, unavailable bindings and unsafe 
   for (const patch of [
     { compatibility: undefined },
     { compatibility: { minApiVersion: "1.1.0" } },
-    { compatibility: { minApiVersion: "1.3.0" } },
+    { compatibility: { minApiVersion: "1.4.0" } },
     { permissions: { voice: true } },
     { setup: { commands: ["true"] } },
     { dashboard: { pages: { entry: file.name } } },

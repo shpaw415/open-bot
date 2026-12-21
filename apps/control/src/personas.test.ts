@@ -190,11 +190,11 @@ describe("persona clones", () => {
         builtin: false,
         instruction: resolvePersona(db, "u", "plugin-creator")?.instruction,
         skillsEffective: ["plugin-creator", "research", "charts"],
-        mcpEffective: ["files", "market"],
+        mcpEffective: ["files", "openviking", "market"],
       })
       expect((await clone(db, "assistant", "helper")).status).toBe(201)
       expect(resolvePersona(db, "u", "helper")).toMatchObject({
-        skillsEffective: null, mcpEffective: ["files"],
+        skillsEffective: null, mcpEffective: ["files", "openviking"],
       })
     } finally {
       fakeExec = null
@@ -358,6 +358,9 @@ describe("persona skill scopes", () => {
     rejects([42])
     rejects("stock")
     rejects(Array.from({ length: 17 }, (_, i) => `srv-${i}`))
+    const full = [...Array.from({ length: 16 }, (_, i) => `srv-${i}`), "openviking"]
+    expect(parseMcpList(full)).toEqual({ mcp: full })
+    rejects([...full,"overflow"])
   })
 
   test("listPersonas merges mcp base and extras like skills", () => {
@@ -392,6 +395,7 @@ describe("persona skill scopes", () => {
     await expect(personaScope(db, "u", persona)).resolves.toEqual([
       { permission: "stock_*", pattern: "*", action: "deny" },
       { permission: "files_*", pattern: "*", action: "deny" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
     // extras cannot resurrect a blocked-everything base
     db.updatePersona("p1", "u", { mcpExtra: ["stock"] })
@@ -400,12 +404,13 @@ describe("persona skill scopes", () => {
       personaScope(db, "u", resolvePersona(db, "u", "p1")),
     ).resolves.toEqual([
       { permission: "stock_*", pattern: "*", action: "deny" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
-    // block-all with zero configured servers needs no rules
+    // OpenViking is registered even with an empty on-disk MCP map
     fakeExec = { code: 0, stdout: JSON.stringify({}) }
     await expect(
       personaScope(db, "u", resolvePersona(db, "u", "p1")),
-    ).resolves.toBeNull()
+    ).resolves.toEqual([{ permission: "openviking_*", pattern: "*", action: "deny" }])
     fakeExec = null
   })
 
@@ -422,12 +427,14 @@ describe("persona skill scopes", () => {
       { permission: "skill", pattern: "research", action: "allow" },
       { permission: "files_*", pattern: "*", action: "deny" },
       { permission: "context7_*", pattern: "*", action: "deny" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
-    // the mcp config read failing degrades to the skills-only ruleset
+    // the runtime server remains known if the disk config is unavailable
     fakeExec = null
     await expect(personaScope(db, "u", persona)).resolves.toEqual([
       { permission: "skill", pattern: "*", action: "deny" },
       { permission: "skill", pattern: "research", action: "allow" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
     // mcp-only restriction: just the denies
     addCustom(db, "p2", "Broker", null, null, ["stock"])
@@ -436,6 +443,7 @@ describe("persona skill scopes", () => {
       personaScope(db, "u", resolvePersona(db, "u", "p2")),
     ).resolves.toEqual([
       { permission: "files_*", pattern: "*", action: "deny" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
     // unrestricted personas produce no ruleset
     addCustom(db, "p3", "Baker")
@@ -539,6 +547,7 @@ describe("persona skill scopes", () => {
         { permission: "skill", pattern: "weather", action: "allow" },
         { permission: "skill", pattern: "research", action: "allow" },
         { permission: "stock_*", pattern: "*", action: "deny" },
+        { permission: "openviking_*", pattern: "*", action: "deny" },
       ])
     } finally {
       fakeExec = null
@@ -800,6 +809,7 @@ describe("persona block-all", () => {
       { permission: "skill", pattern: "*", action: "deny" },
       { permission: "stock_*", pattern: "*", action: "deny" },
       { permission: "files_*", pattern: "*", action: "deny" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
     // an explicit base list replaces the block-all (the API clears the flag
     // when a list arrives; direct db writes clear it explicitly)
@@ -838,12 +848,13 @@ describe("persona block-all", () => {
     })
     // no fakeExec: the flags must short-circuit the seed probe — the skill
     // deny-all applies even when the desktop cannot answer; the MCP half
-    // degrades (config unreadable → skills-only rules)
+    // still includes the known runtime server
     const persona = resolvePersona(db, "u", "plugin-creator")
     expect(persona?.skillsNone).toBe(true)
     expect(persona?.mcpNone).toBe(true)
     await expect(personaScope(db, "u", persona)).resolves.toEqual([
       { permission: "skill", pattern: "*", action: "deny" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
     // with the config readable, every configured server is denied too
     fakeExec = { code: 0, stdout: JSON.stringify({ stock: {}, files: {} }) }
@@ -851,6 +862,7 @@ describe("persona block-all", () => {
       { permission: "skill", pattern: "*", action: "deny" },
       { permission: "stock_*", pattern: "*", action: "deny" },
       { permission: "files_*", pattern: "*", action: "deny" },
+      { permission: "openviking_*", pattern: "*", action: "deny" },
     ])
     fakeExec = null
     const line = personaSystem(persona)
@@ -1134,10 +1146,31 @@ test("the persona line ends with the scope tag a harness reads", async () => {
     (await personaScope(db, "u", resolvePersona(db, "u", "p1"))) ?? []
   expect(
     rules.map((rule) => `${rule.permission}:${rule.pattern}:${rule.action}`),
-  ).toEqual(["skill:*:deny", "skill:research:allow", "skill:media:allow"])
+  ).toEqual(["skill:*:deny", "skill:research:allow", "skill:media:allow", "openviking_*:*:deny"])
   // An unrestricted persona carries no tag; no persona, no line.
   expect(
     await personaSystemLine(db, "u", resolvePersona(db, "u", "p2")),
   ).not.toContain("open-bot-persona-scope")
   expect(await personaSystemLine(db, "u", null)).toBeNull()
+})
+
+test("persona revisions follow instruction changes while built-in deny-all survives offline probes", async () => {
+  const db = open()
+  try {
+    addCustom(db, "persona-a", "Editor")
+    const line = () => personaSystemLine(db, "u", resolvePersona(db, "u", "persona-a"))
+    const revision = async () => /<open-bot-persona-revision value="([a-f0-9]+)"\/>/.exec((await line()) ?? "")?.[1]
+    const before = await revision()
+    expect(before).toHaveLength(64)
+    expect(await revision()).toBe(before)
+    db.updatePersona("persona-a", "u", { instruction: "Use short sentences" })
+    expect(await revision()).not.toBe(before)
+    fakeExec = null
+    const assistant = () => personaSystemLine(db, "u", resolvePersona(db, "u", "assistant"))
+    expect(await assistant()).toContain('mcp="openviking"')
+    db.setBuiltinPersonaScope("u", "assistant", { skillsNone: true, mcpNone: true })
+    expect(await assistant()).toContain('skills="" mcp=""')
+  } finally {
+    db.close()
+  }
 })

@@ -1,6 +1,6 @@
 # Worker contract examples
 
-These plugins exercise the static authoring preview for plugin API 1.2.0. The running host still advertises 1.1.0. No endpoint, service grant, database, runner or desktop process is created by these checks.
+These plugins exercise the static authoring preview for plugin API 1.3.0. The running host still advertises 1.2.0. No endpoint, service grant, database, runner or desktop process is created by these checks.
 
 From the root of the Open Bot repository, inspect the order fixtures.
 

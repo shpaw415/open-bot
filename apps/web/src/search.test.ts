@@ -22,6 +22,16 @@ describe("search — sources", () => {
     expect(admin.some((entry) => entry.path === "/admin")).toBe(true)
   })
 
+  test("team project management follows shared project creation access", () => {
+    const manager = (entry: SearchEntry) => entry.path === "/config/team-projects"
+    expect(searchNavEntries("user", true).some(manager)).toBe(false)
+    expect(searchNavEntries("admin", false).some(manager)).toBe(false)
+    const entry = searchNavEntries("admin", true).find(manager)
+    if (!entry) throw new Error("Missing team project manager")
+    for (const query of ["team projects", "company projects", "projets partagés"])
+      expect(scoreSearchEntry(query, entry)).not.toBeNull()
+  })
+
   test("the new-conversation entry carries the shell intent, not a path", () => {
     const entry = searchNavEntries("user").find(
       (item) => item.id === "nav:new-thread",

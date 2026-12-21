@@ -31,6 +31,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **Cross-plugin live data transfer via strict intents** (`data.open`/`import`/`edit`/`convert`/`pick`) | load **`intent`** skill |
 | **Guided tours (required for `kind: "app"` unless opted out) & discoverable chat controls** (`dashboard.tours[]`, `tour.json`, `dashboard.tourTargets[]`) | `pages-theme.md` + load **`tour`** skill (+ `reference/shell-surfaces.md` for `parseTour` limits) |
 | **Optional shell surfaces: modals, floating widgets/FAB, tray/dock, themes, voice, UI control, agent draft helpers, file pickers, public webhooks & `@mentions`** | `reference/shell-surfaces.md` (+ load **`ui-control`** skill for `permissions.uiControl` or inspecting an open dashboard tab) |
+| **Inline chat renderers** (`chat.renderers`) for Mermaid, OpenUI or other fenced code | `../plugin/chat-renderers.md` |
 | **Composer extensions** (`textbox`: custom card renderers, `/commands`, buttons, validators, attachments) | `reference/manifest-advanced.md` |
 | **User-held secrets, vault consent cards, private git repos, unattended fetches** (`vaultCreate`, secret configs) | load **`secret`** skill (+ `tools-cron.md`) |
 | **Large vendor libraries / payloads near review limits** (`vendored` npm assets, lazy payloads) | `payloads.md` |
@@ -44,7 +45,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | 1. Check user technical level in memory, clarify unclear choices, write `DIRECTIVE.md` | `directive.md` |
 | 2. Search marketplace first (`ob-plugin search`); if nothing fits, pick the smallest shape | `shape.md` |
 | 3. Scaffold (`ob-plugin new <slug>`), strip unused parts, fill manifest & `CONFIG.md` | `manifest.md` |
-| 4. Read-only review council **before executing code, installing, or publishing** — Security, Good practices, Directive, and UI/UX (for any dashboard or textbox buttons/renderers) | `review.md` (+ `council` skill; `watchdog` on watchdog stop) |
+| 4. Read-only review council **before executing code, installing, or publishing** — Security, Good practices, Directive, and UI/UX (for dashboards, textbox buttons/renderers or `chat.renderers`) | `review.md` (+ `council` skill; `watchdog` on watchdog stop) |
 | 5. Isolated tests, static checks, live framed simulator & installed checks | `testing.md` (+ `sandbox`, `processes`, `desktop` skills as needed) |
 | 6. Install locally, stress-test from user's seat, file defects, iterate | load **`stress-test`** (+ `report` / `improve` skills when filing) |
 | 7. Publish dev tag (`--dev`) while iterating; semver when green | `publish.md` (+ `plugin-privacy`) |

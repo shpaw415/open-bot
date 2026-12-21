@@ -91,6 +91,7 @@ import {
   STOP_GUARD_MS,
   voiceMicLabel,
 } from "./chat-controls"
+import { ChatRenderers } from "./chat-renderers"
 import { ChatMarkdown } from "./chat-markdown"
 import {
   applyMessageDelta,
@@ -644,15 +645,17 @@ function PluginCardBlockView({
 }
 
 const PluginSegments = memo(function PluginSegments({
+  assistantStreaming,
   text,
   renderers,
 }: {
   text: string
+  assistantStreaming?: boolean
   renderers: Map<string, PluginRenderer>
 }) {
   const segments = splitPluginCards(text)
   if (segments.length === 1 && segments[0]?.kind === "text") {
-    return <ChatMarkdown text={(segments[0].text ?? "").trim()} />
+    return <ChatMarkdown assistantStreaming={assistantStreaming} text={(segments[0].text ?? "").trim()} />
   }
   const parts = segments.map((segment, index) => ({
     id:
@@ -666,7 +669,7 @@ const PluginSegments = memo(function PluginSegments({
       {parts.map((part) =>
         part.segment.kind === "text" ? (
           part.segment.text.trim() ? (
-            <ChatMarkdown key={part.id} text={part.segment.text.trim()} />
+            <ChatMarkdown assistantStreaming={assistantStreaming} key={part.id} text={part.segment.text.trim()} />
           ) : null
         ) : (
           <PluginCardBlockView
@@ -796,9 +799,16 @@ function IdeThreadBar({
   )
 }
 
-/** fr-CA relative time via the shared Intl formatter (was EN "25h ago"). */
-function formatAgo(ts: number): string {
-  return formatFrAgo(ts)
+function threadSubtitle(label: string, ts: number) {
+  const ago = formatFrAgo(ts)
+  return (
+    <span className="ob-thread-subtitle">
+      <span className="ob-thread-context" title={label}>
+        {label}
+      </span>
+      {ago && <span> · {ago}</span>}
+    </span>
+  )
 }
 
 function formatWhen(ts: number | null): string {
@@ -827,6 +837,7 @@ function cronSchedule(job: CronJobInfo): string {
 }
 
 type BubbleViewProps = {
+  streaming: boolean
   entry: TranscriptEntry
   tourThread?: string
   displayOverride?: {text: string | null; sources: string[]}
@@ -877,6 +888,7 @@ type BubbleViewProps = {
 }
 
 const MessageBubble = memo(function MessageBubble({
+  streaming,
   displayOverride,
   tourThread,
   tourFr,
@@ -1033,7 +1045,11 @@ const MessageBubble = memo(function MessageBubble({
               <div style={{whiteSpace:"pre-wrap"}}>{message.text}</div>
             </details>
           </> : message.text.trim() ? (
-            <PluginSegments text={visit?message.text.trim().slice(0,-visit[0].length):message.text} renderers={renderers} />
+            <PluginSegments
+              assistantStreaming={role === "assistant" && !message.rendererExcluded ? streaming : undefined}
+              text={visit ? message.text.trim().slice(0, -visit[0].length) : message.text}
+              renderers={renderers}
+            />
           ) : null}
           {visit&&<button className="tour-entry" onClick={()=>window.dispatchEvent(new CustomEvent('ob-tour',{detail:{id:visit[1],step:visit[2],highlight:visit[3]==='highlight',thread:visit[3]==='continue'?tourThread:undefined}}))}>▷ {tourFr?'Montre-moi':'Show me'}</button>}
           {message.images.map((src) => (
@@ -1435,12 +1451,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
               ) : null}
             </span>
           }
-          secondary={`${personaLabel(item.id)} · ${formatAgo(threadTime(item))}`}
+          secondary={threadSubtitle(personaLabel(item.id), threadTime(item))}
           SlotProps={{
             primary: {
               className: "ob-thread-primary",
             } as never,
-            secondary: { noWrap: true } as never,
           }}
         />
         {busySince.has(item.id) ? (
@@ -1618,11 +1633,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
                 const title = threadDraftTitle(item) || THREAD.untitled
                 const dirLabel = item.dirId ? dirNameById.get(item.dirId) : ""
                 const pending = isDraftPendingSync(item.id)
-                const subParts = [
+                const draftContext = [
                   personaName(item.personaId),
                   ...(dirLabel && !item.sandboxProfile ? [dirLabel] : []),
-                  formatAgo(item.updatedAt),
-                ]
+                ].join(" · ")
                 return (
                   <Box
                     key={`draft:${item.id}`}
@@ -1666,12 +1680,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
                             ) : null}
                           </span>
                         }
-                        secondary={subParts.join(" · ")}
+                        secondary={threadSubtitle(draftContext, item.updatedAt)}
                         SlotProps={{
                           primary: {
                             className: "ob-thread-primary",
                           } as never,
-                          secondary: { noWrap: true } as never,
                         }}
                       />
                     </ListItemButton>
@@ -9658,6 +9671,7 @@ export function Workspace({
                               )}
                             </div>
                           ) : null}
+                          <ChatRenderers thread={sessionId} fr={fr}>
                           <ChatSharing
                             thread={shareThread}
                             commands={shellCommands}
@@ -9672,6 +9686,7 @@ export function Workspace({
                                 />
                               ) : (
                                 <MessageBubble
+                                  streaming={activeThreadBusy && row.index === shown.length - 1}
                                   displayOverride={overrides.get(row.entry.message.lastMessageId)}
                                   tourThread={sessionId}
                                   tourFr={fr}
@@ -9732,6 +9747,7 @@ export function Workspace({
                               ),
                             )}
                           </ChatSharing>
+                          </ChatRenderers>
                           {messagesError ? (
                             <div role="status">
                               {fr ? "Des messages récents peuvent manquer." : "Recent messages may be missing."}

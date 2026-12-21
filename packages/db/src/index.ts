@@ -35,6 +35,7 @@ import {
   delegationWatches,
   desktops,
   improvements,
+  chatRendererFiles,
   installedPlugins,
   invites,
   mediaAlbums,
@@ -1304,6 +1305,7 @@ export function openDatabase(path: string) {
       threadScreens,
       improvements,
       projects,
+      chatRendererFiles,
       installedPlugins,
       pluginSettings,
       dashboardLayouts,
@@ -4755,9 +4757,13 @@ export function openDatabase(path: string) {
         )
         .all()
     },
-    // Every request the user no longer owes an answer to, newest outcome
-    // first: the dashboard's request history.
+    // Keep answers available for approval checks and delivery. Only the
+    // dashboard history uses this account's cutoff.
+    clearQuestionHistory(userId: string) {
+      this.setSetting(`question_history:${userId}`, String(Date.now()))
+    },
     questionHistory(userId: string) {
+      const clearedAt = Number(this.getSetting(`question_history:${userId}`))
       const {
         id,
         label,
@@ -4784,6 +4790,8 @@ export function openDatabase(path: string) {
           and(
             eq(agentQuestions.userId, userId),
             sql`${agentQuestions.state} <> 'pending'`,
+            // Expired requests have no answer timestamp.
+            sql`coalesce(${answeredAt}, ${agentQuestions.expiresAt}) > ${clearedAt}`,
           ),
         )
         .orderBy(desc(answeredAt), desc(createdAt))
@@ -5165,6 +5173,15 @@ export function openDatabase(path: string) {
       `)
           .get(sessionHash, now, userId, pluginId, revision),
       )
+    },
+    saveChatRendererFiles(installId: string, files: Map<string, string>) {
+      for (const [source, content] of files)
+        orm.insert(chatRendererFiles).values({ installId, source, content }).run()
+    },
+    chatRendererFile(installId: string, source: string) {
+      return orm.select({ content: chatRendererFiles.content }).from(chatRendererFiles)
+        .where(and(eq(chatRendererFiles.installId, installId), eq(chatRendererFiles.source, source)))
+        .get()?.content
     },
     installedPlugins(userId: string) {
       return orm
@@ -5767,7 +5784,7 @@ export function openDatabase(path: string) {
         workers.pause(userId)
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()
@@ -5834,7 +5851,7 @@ export function openDatabase(path: string) {
       orm.transaction((tx) => {
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()

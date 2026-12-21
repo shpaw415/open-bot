@@ -849,6 +849,23 @@ describe("docs drift", () => {
     expect(creator).toContain("reference/dashboard-pages.md")
   })
 
+  test("both plugin indexes lead to a valid inline renderer example", () => {
+    const creator = readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")
+    expect(creator).toContain("../plugin/chat-renderers.md")
+    expect(guide("SKILL")).toContain("`chat-renderers.md`")
+    const text = guide("chat-renderers")
+    const snippet = /```json\n([\s\S]*?)```/.exec(text)?.[1]
+    if (!snippet) throw Error("Missing chat renderer manifest example")
+    const example = JSON.parse(
+      readFileSync(join(repoRoot, "examples/chat-renderers/open-bot.plugin.json"), "utf8"),
+    )
+    const result = validatePluginManifest({ ...example, ...JSON.parse(snippet) })
+    if (!result.ok) throw Error(JSON.stringify(result.issues))
+    expect(result.manifest.chat?.renderers[0]?.entry).toBe("view/lines.html")
+    for (const { languages } of example.chat.renderers)
+      for (const language of languages) expect(text).toContain("```" + language + "\n")
+  })
+
   test("plugin tasks hand off to the right approval and recovery steps", () => {
     const find = guide("find")
     expect(find).toContain("build it with the **`plugin-creator`** skill")

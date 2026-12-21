@@ -501,6 +501,7 @@ export type AntigravitySessionOptions = {
   skipPermissions?: boolean
   // The MCP servers the thread may talk to (names); absent for all.
   mcp?: string[] | null
+  skills?: string[] | null
   // Why a tool call is refused, or null to let it run.
   refuseToolCall?: (toolCall: Record<string, unknown>) => string | null
 }
@@ -520,6 +521,11 @@ export async function openAntigravitySession(
     // not ask before a tool call.
     argv: antigravityAcpArgv(
       opts.env,
+      // session/new supplies the desktop registry. Do not also import
+      // the CLI's default customizations on a scoped conversation.
+      ...(opts.skills != null || opts.mcp != null
+        ? ["--include-default-customizations=false"]
+        : []),
       ...(opts.skipPermissions === false
         ? []
         : ["--dangerously-skip-permissions"]),

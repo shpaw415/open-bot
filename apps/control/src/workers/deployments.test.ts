@@ -23,6 +23,27 @@ import {
 import { digest } from "./placement"
 import { buildBundle, captureWorker } from "./stage"
 
+test("a pilot bundle frozen for SDK 1.2 requires fresh staging and approval", async () => {
+  const { db, service, close } = setup()
+  try {
+    const { snapshot, stage } = fixture(db)
+    const plugin = snapshot.manifest.id
+    const legacy = JSON.parse(buildBundle(snapshot, image).payload)
+    legacy.runtime.sdk = "1.2.0"
+    legacy.snapshot.manifest.compatibility.minApiVersion = "1.2.0"
+    const stale = db.workers.stage(user, plugin, null, JSON.stringify(legacy))
+    await expect(
+      service.activate({ ...stale, user, plugin, ownerConfirmed: true }),
+    ).rejects.toThrow("Worker unavailable")
+    expect(db.installedPlugin(user, plugin)).toBeNull()
+    const next = stage()
+    expect(next.digest).not.toBe(stale.digest)
+    expect((await service.activate(next)).enabled).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
 test("promotion is atomic, bound to one staged copy and survives lost replies", async () => {
   const { db, service, close } = setup()
   try {

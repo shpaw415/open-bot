@@ -1,7 +1,4 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import {
   antigravityMcpDocument,
   bridgeMcpServers,
@@ -11,7 +8,6 @@ import {
   cliProviderById,
   cliProviders,
   completionBody,
-  disallowedSkills,
   filterCliModels,
   flattenMessages,
   isCliProviderId,
@@ -245,7 +241,7 @@ test("the scope tag is read off the prompt, with its three states", () => {
   )
 })
 
-test("a scope keeps its servers, names its refused skills, and refuses the calls that reach one", () => {
+test("a scope keeps its servers, and refuses calls reaching excluded skills", () => {
   const servers = { files: { command: "npx" }, other: { command: "npx" } }
   expect(Object.keys(scopeMcpServers(servers, null))).toEqual([
     "files",
@@ -257,15 +253,6 @@ test("a scope keeps its servers, names its refused skills, and refuses the calls
   ])
   expect(Object.keys(scopeMcpServers(servers, ["files"]))).toEqual(["files"])
   expect(scopeMcpServers(servers, [])).toEqual({})
-  const home = mkdtempSync(join(tmpdir(), "ob-scope-"))
-  for (const name of ["apps", "web-perf", "xlsx"])
-    mkdirSync(join(home, ".claude", "skills", name), { recursive: true })
-  expect(disallowedSkills(home, ".claude/skills", ["apps"])).toEqual([
-    "web-perf",
-    "xlsx",
-  ])
-  // A root that is not there refuses nothing.
-  expect(disallowedSkills(home, ".codex/skills", ["apps"])).toEqual([])
   const known = new Set(["apps", "web-perf"])
   const keep = new Set(["apps"])
   // A call that names a skill directory outside the list is refused…

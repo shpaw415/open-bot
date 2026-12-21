@@ -1330,3 +1330,14 @@ export const siteRoomEvents = sqliteTable(
     uniqueIndex("site_room_receipt").on(t.site, t.receipt),
   ],
 )
+
+// Keep large browser bundles off the installed-plugin list and its hot read path.
+export const chatRendererFiles = sqliteTable(
+  "chat_renderer_files",
+  {
+    installId: text("install_id").notNull(),
+    source: text("source").notNull(),
+    content: text("content").notNull(),
+  },
+  table => [primaryKey({ columns: [table.installId, table.source] })],
+)

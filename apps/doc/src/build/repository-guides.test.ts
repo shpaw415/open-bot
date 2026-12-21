@@ -28,7 +28,22 @@ test("hosting guides render inside the site with navigable chapters and source l
     let titles = 0
     function index() {
       return (tree: Root) => {
-        visit(tree, "element", (node) => {
+        visit(tree, (node) => {
+          // Explicit MDX headings keep their literal IDs outside HAST properties.
+          if (
+            node.type === "mdxJsxFlowElement" ||
+            node.type === "mdxJsxTextElement"
+          ) {
+            for (const attr of node.attributes) {
+              if (
+                attr.type === "mdxJsxAttribute" &&
+                attr.name === "id" &&
+                typeof attr.value === "string"
+              )
+                ids.add(attr.value)
+            }
+          }
+          if (node.type !== "element") return
           if (node.tagName === "h1") titles++
           if (typeof node.properties.id === "string")
             ids.add(node.properties.id)

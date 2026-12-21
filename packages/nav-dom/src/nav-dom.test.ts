@@ -82,6 +82,8 @@ describe("@open-bot/nav-dom privacy & receipts", () => {
       "/config/plugins",
       "/config?tab=plugins",
       "/config?tab=notifications",
+      "/config/team-projects",
+      "/config?tab=team-projects",
       "/\\admin",
       "/config\\account",
       "//evil.example/admin",

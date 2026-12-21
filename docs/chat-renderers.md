@@ -1,0 +1,75 @@
+# Inline chat renderers
+
+Plugin API 1.2.0 lets a plugin display an assistant's fenced code block in the conversation. A user can choose a renderer for each language, inspect and copy the original source, or stop sharing. The [Chat Previews example](../examples/chat-renderers/README.md) includes a Mermaid diagram and a small interactive OpenUI library.
+
+## What the user shares
+
+The dashboard initially shows the ordinary code block with a choice of enabled plugins that declare its language. Clicking a plugin shares matching assistant blocks in the open conversation, including matching history as it comes into view and subsequent replies. If two plugins claim the same language, the user chooses one. **Stop sharing** removes that language's previews. Switching conversations, leaving the page, losing the event socket or replacing the installation clears the choice. No grant is stored on disk.
+
+The renderer receives the language, the full source of one block and a streaming flag. It gets no thread identifier, surrounding messages, credentials or dashboard bridge. User messages, promoted cron results, mixed-role bubbles, files and separate transcript views are excluded. Existing `plugin-card` blocks still use `textbox.renderers`.
+
+Only share blocks with plugins you trust. Each renderer executes its own JavaScript in a sandboxed frame. The content security policy blocks external scripts, network requests via fetch and remote subresources. A sandboxed frame can still attempt to navigate itself, so treat the selected plugin as a recipient of the block. The host sends updates over a private message port bound to the original document and retires the preview on a second load.
+
+## Add a renderer
+
+Add these fields to the manifest and ship the HTML file alongside it.
+
+```json
+{
+  "compatibility": { "minApiVersion": "1.2.0" },
+  "files": [
+    { "name": "lines.html", "source": "renderers/lines.html", "exec": false }
+  ],
+  "chat": {
+    "renderers": [
+      {
+        "id": "lines",
+        "languages": ["lines"],
+        "entry": "renderers/lines.html",
+        "interactive": false,
+        "autoHeight": true
+      }
+    ]
+  }
+}
+```
+
+In `renderers/lines.html`, register a callback before `DOMContentLoaded`. This example displays an ordered list. Treat the source as untrusted data.
+
+```html
+<ol></ol>
+<script>
+  window.openbotRenderer.onRender(({ source }) => {
+    const items = source.split("\n").map(line => {
+      const item = document.createElement("li")
+      item.textContent = line
+      return item
+    })
+    document.querySelector("ol").replaceChildren(...items)
+  })
+</script>
+```
+
+A reply with this Markdown will offer the renderer.
+
+````markdown
+```lines
+Build
+Test
+Ship
+```
+````
+
+- Declare 1–8 renderers, each with a unique slug and 1–8 lowercase languages. A language can appear once per plugin. Matching is case-insensitive. The name `plugin-card` is reserved.
+- `entry` is a non-vendored HTML fragment. Optional `scripts` lists up to eight classic browser JavaScript bundles in execution order. Scripts run before the fragment. All paths reference `files[].source` with `exec: false`. Bundle dependencies locally. An unchanged npm file may use the existing `vendored` declaration. The combined limit is 8 MiB of unique UTF-8 payload.
+- A renderer needs neither a page server nor message middleware. The iframe runs with `sandbox="allow-scripts"`. Forms, popups, parent access and the ordinary plugin SDK are unavailable. Set `interactive: true` to allow local pointer and keyboard input. Keep controls within the frame.
+- `autoHeight` defaults to true. The host sizes the frame from the body, within 48–4096 px, and scrolls previews taller than 800 px. Setting it to false gives a fixed 240 px frame.
+- `onRender` takes a synchronous or asynchronous callback receiving `{language, source, streaming}`. See `ChatRenderInput` and `ChatRendererApi` in the [SDK](../packages/plugin-kit/src/sdk.ts). Updates replace the complete source, with intermediate updates coalesced during a draw. A throw while streaming lets the next partial or final update retry. A final error, missing callback, or 12-second startup or draw timeout falls back to code. Blocks longer than 65,536 UTF-16 code units stay as code.
+
+## Rollout and verification
+
+Ship control, plugin-kit and the dashboard together with `bun run update`. Migration 0047 stores the declared renderer files separately from frequently read install records. The install transaction captures immutable payloads. Replacement and deletion triggers clear previous files. Keep the table and triggers on rollback. Rebuild the desktop image for the seed guide, schema and SDK with `bun run images && bun run update`. Deploy the marketplace and review worker together for disclosure and review rules. Plugins that cap their host API below 1.2.0 will fail compatibility validation on the new host.
+
+The dashboard fetches a bundle as private, non-cacheable JSON from `GET /api/plugins/installed/:plugin/chat-renderers/:renderer?revision=...`. Agent requests, disabled or released installations and stale revisions are refused. The route never reads a path supplied by a chat message.
+
+Run `bun test packages/plugin-kit/src/chat-renderers.test.ts apps/web/src/chat-renderer-frame.test.ts apps/control/src/plugins.test.ts apps/control/src/pack-plugin-release.test.ts packages/db/src/frame-revision.test.ts`. For real rendering in Chrome, follow the [example verification steps](../examples/chat-renderers/README.md).

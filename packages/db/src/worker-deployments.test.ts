@@ -5,8 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "./index"
 
-test("0047 preserves existing installs, revisions and applied logs across migration and reopen", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ob-migrate-0047-"))
+test("0048 preserves existing installs, revisions and applied logs across migration and reopen", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-migrate-0048-"))
   const path = join(dir, "live.sqlite")
   try {
     const db = openDatabase(path)
@@ -45,7 +45,7 @@ test("0047 preserves existing installs, revisions and applied logs across migrat
       DROP TABLE worker_grants;
       DROP TABLE worker_deployments;
       DROP TABLE worker_bundles;
-      DELETE FROM __drizzle_migrations WHERE created_at>=1797805530081;
+      DELETE FROM __drizzle_migrations WHERE created_at>=1797813893020;
     `)
     raw.close()
     for (let i = 0; i < 2; i++) {

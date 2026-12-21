@@ -626,11 +626,11 @@ export function McpView() {
     <ConfigSection
       icon={<HubIcon />}
       title="MCP servers"
-      description="Model Context Protocol servers the desktop agent can call. Changes update opencode.json and restart OpenCode; plugins manage their own entries."
+      description="Connection status comes from OpenCode. CLI providers connect separately using the servers allowed for each conversation. Changes restart OpenCode."
       status={
         !loading && live && servers.length > 0
           ? {
-              label: `${servers.filter((s) => s.status === "connected").length} / ${servers.length} connected`,
+              label: `${servers.filter((s) => s.status === "connected").length} / ${servers.length} connected in OpenCode`,
             }
           : null
       }

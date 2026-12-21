@@ -1,6 +1,5 @@
 /**
  * Site Configuration
- * Documentation for open-bot, the self-hosted conversational bot with an operated desktop.
  */
 export const siteConfig = {
   /** The name of your project/site */
@@ -8,7 +7,7 @@ export const siteConfig = {
 
   /** Short description of your project */
   description:
-    "Documentation for open-bot, the self-hosted conversational bot with an operated desktop.",
+    "Self-host an AI workstation built around plugins. Install apps, build tools with Plugin Creator and teach your assistant tasks on its Linux desktop.",
 
   /** The base URL of your site (used for SEO and social sharing) */
   url: "https://docs.open-bot.app",
@@ -30,6 +29,8 @@ export const siteConfig = {
   nav: [
     { label: "Home", href: "/" },
     { label: "Docs", href: "/docs" },
+    { label: "Plugins", href: "/docs/plugins" },
+    { label: "Marketplace", href: "https://market.open-bot.app" },
   ],
 
   /** Footer navigation sections */

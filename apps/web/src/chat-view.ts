@@ -16,6 +16,9 @@ export type ChatPart = {
   mime?: string
   url?: string
   filename?: string
+  /** Display-only harness activity. A full part supersedes streamed updates. */
+  steps?: { id: string; tool: string; title: string; status: string }[]
+  incremental?: boolean
   /** Tool parts only: the opencode tool name (read, bash, grep…). */
   tool?: string
   /** Tool parts only: run state as opencode reports it. */
@@ -123,6 +126,8 @@ const COUNCIL_LINE =
   /(^|\n)\s*open-bot:\/\/council\/([a-z0-9][a-z0-9-]*)\s*(?=\n|$)/gi
 
 export type VisibleMessage = ChatMessage & {
+  /** Synthetic or mixed-role output must never reach assistant renderers. */
+  rendererExcluded?: true
   text: string
   images: string[]
   handoff: boolean
@@ -1291,6 +1296,7 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
       const bubble: VisibleMessage = {
         ...message,
         info: { ...message.info, role: "assistant" },
+        rendererExcluded: true,
         text: result,
         images: [...message.images],
         preview: message.preview,
@@ -1322,6 +1328,7 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
       prev.preview = prev.preview || message.preview
       prev.council = prev.council || message.council
       prev.councils = [...new Set([...prev.councils, ...message.councils])]
+      if (role !== "assistant") prev.rendererExcluded = true
       prev.lastMessageId = message.lastMessageId
       if (message.previewPath) prev.previewPath = message.previewPath
       if (prev.sentAt == null && message.sentAt != null)
@@ -1452,6 +1459,12 @@ function upsertMessagePart(
   if (index === -1) return null
   const target = messages[index]
   const parts = target.parts ?? []
+  if (part.type === "harness-steps" && part.incremental) {
+    const prior = parts.find((row) => row.id === partId)
+    const steps = new Map(prior?.steps?.map((step) => [step.id, step]))
+    for (const step of part.steps ?? []) steps.set(step.id, step)
+    part = { ...part, incremental: undefined, steps: [...steps.values()] }
+  }
   const nextParts = parts.some((row) => row.id === partId)
     ? parts.map((row) => (row.id === partId ? part : row))
     : [...parts, part]

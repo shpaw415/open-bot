@@ -1856,6 +1856,9 @@ describe("vendored payload files in the review", () => {
       dashboard: { pages: { entry: "app.js", public: false } },
     }
     expect(securitySurfaceChanged(base, { ...base, version: "1.0.1" })).toBe(false)
+    expect(securitySurfaceChanged(base, {
+      ...base, chat: {renderers:[{id:"diagram", languages:["mermaid"], entry:"view.html"}]},
+    })).toBe(true)
     expect(
       securitySurfaceChanged(base, {
         ...base,

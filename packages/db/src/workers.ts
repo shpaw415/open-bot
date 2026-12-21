@@ -16,7 +16,7 @@ const changed = () => new Error("Worker deployment changed")
 // One transaction for both an offline backup and a live downgrade. Preserve
 // approved code, ledger reservations and receipts, never pending approvals.
 function quarantine(sql: Database) {
-  // The detached database can predate 0049. Never restore a membership or
+  // The detached database can predate 0050. Never restore a membership or
   // a live delivery, even if the same code is explicitly enabled again.
   if (
     sql

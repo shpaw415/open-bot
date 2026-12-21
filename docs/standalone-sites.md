@@ -76,7 +76,7 @@ The viewer confirms the destination and posts a one-time code to the exact site 
 
 ## Operator setup
 
-Use a single control process and a trusted local TLS proxy. Ship control, web, DB and the setup files together with migrations 0050–0052 on the Worker stack. Every active dashboard account can create sites when hosting is enabled. Start with trusted accounts. Reserve a registrable hosting domain separate from the dashboard, sign-in adapters and plugin pages. Keep unrelated services off the platform domain. The examples use local test names. Substitute domains you control.
+Use a single control process and a trusted local TLS proxy. Ship control, web, DB and the setup files together with migrations 0051–0053 on the Worker stack. Every active dashboard account can create sites when hosting is enabled. Start with trusted accounts. Reserve a registrable hosting domain separate from the dashboard, sign-in adapters and plugin pages. Keep unrelated services off the platform domain. The examples use local test names. Substitute domains you control.
 
 ### Linux Compose
 

@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5f64b4f1-3c52-48fa-a65c-977ab776d31a",
-  "prevId": "73b181e8-6ead-4721-a762-029eec155af4",
+  "id": "ea52eadd-269b-4a54-b015-afc1403301b4",
+  "prevId": "021c2016-f363-49a7-9de5-3379f6c4700f",
   "tables": {
     "agent_questions": {
       "name": "agent_questions",
@@ -356,6 +356,45 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "chat_renderer_files": {
+      "name": "chat_renderer_files",
+      "columns": {
+        "install_id": {
+          "name": "install_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "content": {
+          "name": "content",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "chat_renderer_files_install_id_source_pk": {
+          "columns": [
+            "install_id",
+            "source"
+          ],
+          "name": "chat_renderer_files_install_id_source_pk"
+        }
+      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -2463,66 +2502,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "site_audit": {
-      "name": "site_audit",
-      "columns": {
-        "site": {
-          "name": "site",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "at": {
-          "name": "at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "event": {
-          "name": "event",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "host": {
-          "name": "host",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "site_audit_site": {
-          "name": "site_audit_site",
-          "columns": [
-            "site"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "site_audit_site_hosted_sites_id_fk": {
-          "name": "site_audit_site_hosted_sites_id_fk",
-          "tableFrom": "site_audit",
-          "tableTo": "hosted_sites",
-          "columnsFrom": [
-            "site"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "site_builds": {
       "name": "site_builds",
       "columns": {
@@ -2611,115 +2590,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "site_domains": {
-      "name": "site_domains",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "site": {
-          "name": "site",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "host": {
-          "name": "host",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "proof": {
-          "name": "proof",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "checked_at": {
-          "name": "checked_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "release_at": {
-          "name": "release_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "epoch": {
-          "name": "epoch",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "site_domains_host_unique": {
-          "name": "site_domains_host_unique",
-          "columns": [
-            "host"
-          ],
-          "isUnique": true
-        },
-        "site_domains_site": {
-          "name": "site_domains_site",
-          "columns": [
-            "site"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "site_domains_site_hosted_sites_id_fk": {
-          "name": "site_domains_site_hosted_sites_id_fk",
-          "tableFrom": "site_domains",
-          "tableTo": "hosted_sites",
-          "columnsFrom": [
-            "site"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "site_files": {
       "name": "site_files",
       "columns": {
@@ -2775,73 +2645,6 @@
             "path"
           ],
           "name": "site_files_build_path_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "site_viewers": {
-      "name": "site_viewers",
-      "columns": {
-        "site": {
-          "name": "site",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "viewer": {
-          "name": "viewer",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "site_viewers_user": {
-          "name": "site_viewers_user",
-          "columns": [
-            "viewer"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "site_viewers_site_hosted_sites_id_fk": {
-          "name": "site_viewers_site_hosted_sites_id_fk",
-          "tableFrom": "site_viewers",
-          "tableTo": "hosted_sites",
-          "columnsFrom": [
-            "site"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "site_viewers_viewer_users_id_fk": {
-          "name": "site_viewers_viewer_users_id_fk",
-          "tableFrom": "site_viewers",
-          "tableTo": "users",
-          "columnsFrom": [
-            "viewer"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "site_viewers_site_viewer_pk": {
-          "columns": [
-            "site",
-            "viewer"
-          ],
-          "name": "site_viewers_site_viewer_pk"
         }
       },
       "uniqueConstraints": {},

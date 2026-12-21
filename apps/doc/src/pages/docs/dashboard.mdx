@@ -30,6 +30,16 @@ Delegated agent teams appear in the chat as an **Open council** button (one per 
 
 When the agent needs your hands, it posts a screen marker that renders a **guided handoff card** — « L'agent a besoin de vous » with three steps (Prenez le contrôle → Faites l'action → Rendez la main) above the live view-only frame. Taking control happens in place inside the card (send-keys row, paste, keyboard); « C'est fait, à toi » releases and re-prompts the agent, « Rendre sans message » releases silently, and postponing leaves a floating pill until you resume. The Desktop tab and the `?screen=1` stage share one frame with a floating dock (control toggle, applications popover, fit control, reload, fullscreen, pop-out while held).
 
+<h2 id="teach-mode" className="scroll-mt-24">Teach Mode</h2>
+
+Choose **Turn into automation** below an assistant reply, or take control of the desktop and select **Teach** to demonstrate the task yourself.
+
+1. Describe the steps or capture up to eight screenshots with notes. Screenshots include everything visible. Remove sensitive images and text before choosing **Draft workflow**.
+2. Edit the procedure and mark inputs that will change, such as `{{folder}}`. Choose **Simulate** to try another example without running tools. Drafting and simulation use a native OpenCode model. Screenshots require a model that can read images.
+3. Choose **Save as new skill** to reuse the instructions. To run on a schedule, fill in the inputs and choose **Supervised** to approve each run or **Autonomous** to run without approval.
+
+Schedules use UTC and keep a separate copy of the completed procedure. Editing the skill later leaves that copy unchanged. Open **Automations** to edit or pause a job and [read past results](/docs/agent-threads).
+
 ## Workspace views (Views drawer)
 
 | Tab | What it shows |

@@ -665,9 +665,9 @@ test("a bounded room survives restarts and paused restore without reusing cursor
     expect(raw.query(`SELECT 1 FROM ${table}`).all()).toEqual([])
 })
 
-test("0052 keeps static digests and upgrades a paused 0051 backup without enabling a Worker", () => {
+test("0053 keeps static digests and upgrades a paused 0052 backup without enabling a Worker", () => {
   const { sites, id, open, raw, dir } = setup()
-  const upload = bundle("Before 0052")
+  const upload = bundle("Before 0053")
   const legacy = JSON.stringify([
     1,
     "public",

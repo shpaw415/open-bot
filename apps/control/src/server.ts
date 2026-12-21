@@ -3176,6 +3176,13 @@ async function api(
       )
     }
     const body = await readJson(req)
+    if (url.pathname === "/api/questions/history") {
+      if (body?.action !== "clear")
+        return json({ error: "invalid history action" }, 400)
+      db.clearQuestionHistory(user.id)
+      hub.emit(user.id, { type: "questions.changed" })
+      return json({ ok: true })
+    }
     if (url.pathname === "/api/questions/shown") {
       const ids = body?.ids
       if (
@@ -6201,6 +6208,7 @@ async function api(
         auth,
         syncId,
         saved ? { stamp: saved.stamp, kind: saved.kind } : null,
+        hub.harnessSteps(user.id),
       )
     }
     if (url.pathname === "/api/opencode/session" && req.method === "POST")
@@ -6415,7 +6423,8 @@ async function api(
       if (upstream?.ok) {
         const parsed: unknown = await upstream.json().catch(() => null)
         if (Array.isArray(parsed)) {
-          if (!pageQuery) return json(trimDashboardMessages(parsed))
+          const live = hub.harnessSteps(user.id)
+          if (!pageQuery) return json(trimDashboardMessages(parsed, undefined, live))
           const page = pageMessages(parsed, pageQuery)
           if (!page)
             return json(
@@ -6428,7 +6437,7 @@ async function api(
           // Trim only the slice that crosses to the browser.
           return json({
             ...page,
-            messages: trimDashboardMessages(page.messages),
+            messages: trimDashboardMessages(page.messages, undefined, live),
           })
         }
       }

@@ -11,6 +11,7 @@
 // dependency beyond bun: the bridge runs in the desktop image as bare
 // .ts files.
 
+import type { Activity } from "./activity"
 import type { PersonaScope } from "./providers"
 
 export type Usage = {
@@ -33,12 +34,15 @@ export type SessionHandle = {
   live: boolean
   // The turn's text as it streams; set by the runner for one turn.
   onDelta: ((text: string) => void) | undefined
-  // One line per tool call the harness makes, as it makes it: the
-  // harness runs its own loop, and this is the only sign of it.
-  onActivity?: (line: string) => void
+  onActivity?: (event: Activity) => void
   // Runs one turn to its end. The runner already streamed the text
   // through onDelta; the result carries how it ended and what it used.
-  prompt(blocks: SessionBlock[]): Promise<SessionTurnResult>
+  prompt(
+    blocks: SessionBlock[],
+    turn?: Pick<SessionOpenOptions, "model" | "effort">,
+  ): Promise<SessionTurnResult>
+  // Recheck catalogs that the CLI can reload while the thread is alive.
+  canContinue?(): Promise<boolean>
   // Switches the model for the next turn, when the protocol can.
   setModel?(model: string): Promise<void>
   // Ends the running turn, if any.
