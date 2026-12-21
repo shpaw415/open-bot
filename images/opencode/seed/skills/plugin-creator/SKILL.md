@@ -29,7 +29,8 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **Cross-plugin "Open with…", launching & inline iframe embedding** (`dashboard.tabs[].extensions`, `openbot.apps`) | `apps-handoff.md` |
 | **Cross-plugin live data transfer via strict intents** (`data.open`/`import`/`edit`/`convert`/`pick`) | load **`intent`** skill |
 | **Guided tours (required for `kind: "app"` unless opted out) & discoverable chat controls** (`dashboard.tours[]`, `tour.json`, `dashboard.tourTargets[]`) | `pages-theme.md` + load **`tour`** skill (+ `reference/shell-surfaces.md` for `parseTour` limits) |
-| **Optional shell surfaces: modals, floating widgets/FAB, tray/dock, themes, voice, UI control, agent draft helpers, file pickers, public webhooks & `@mentions`** | `reference/shell-surfaces.md` (+ load **`ui-control`** skill for `permissions.uiControl` or inspecting an open dashboard tab) |
+| **Floating widgets and buttons** (`dashboard.floating`, `floating.action`, `enabledByDefault`, `enabledWhen`, `openbot.fab.show(id)` / `openbot.fab.hide(id)`) | `reference/shell-surfaces.md` |
+| **Optional shell surfaces: modals, tray/dock, themes, voice, UI control, agent draft helpers, file pickers, public webhooks & `@mentions`** | `reference/shell-surfaces.md` (+ load **`ui-control`** skill for `permissions.uiControl` or inspecting an open dashboard tab) |
 | **Inline chat renderers** (`chat.renderers`) for Mermaid, OpenUI or other fenced code | `../plugin/chat-renderers.md` |
 | **Composer extensions** (`textbox`: custom card renderers, `/commands`, buttons, validators, attachments) | `reference/manifest-advanced.md` |
 | **User-held secrets, vault consent cards, private git repos, unattended fetches** (`vaultCreate`, secret configs) | load **`secret`** skill (+ `tools-cron.md`) |

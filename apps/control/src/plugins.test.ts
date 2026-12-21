@@ -770,6 +770,7 @@ describe("plugins router", () => {
   })
 
   test("settings PUT validates typed configs", async () => {
+    const hub = { emit: mock((_userId: string, _event: unknown) => {}) }
     db.createInstalledPlugin({
       id: "row-1",
       userId: "a",
@@ -833,6 +834,12 @@ describe("plugins router", () => {
     })
     const goodRes = await handlePlugins(good.req, good.url, db, user(), hub)
     expect(await goodRes?.json()).toMatchObject({ ok: true })
+    expect(hub.emit.mock.calls).toEqual([["a", { type: "plugins.changed" }]])
+    const repeat = route("/api/plugins/installed/weather-pro/settings", "PUT", {
+      settings: { alerts: true },
+    })
+    await handlePlugins(repeat.req, repeat.url, db, user(), hub)
+    expect(hub.emit).toHaveBeenCalledTimes(1)
     const values = Object.fromEntries(
       db.pluginSettings("a", "weather-pro").map((s) => [s.key, s.value]),
     )
@@ -868,6 +875,10 @@ describe("plugins router", () => {
       db.pluginSettings("a", "weather-pro").map((s) => [s.key, s.value]),
     )
     expect(afterClear).toEqual({ units: "imperial" })
+    expect(hub.emit.mock.calls).toEqual([
+      ["a", { type: "plugins.changed" }],
+      ["a", { type: "plugins.changed" }],
+    ])
 
     const listed = route("/api/plugins/installed")
     const listedRes = await handlePlugins(

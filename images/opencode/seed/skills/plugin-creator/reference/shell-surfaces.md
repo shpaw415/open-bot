@@ -16,10 +16,32 @@ Requires `permissions.modals: true` + `dashboard.pages.entry`.
 ## Floating widgets & FAB (`dashboard.floating[]`, max 8)
 
 Requires at least one of `path`, `command`, or `menu`.
-- Manifest entry: `{ id, title (≤48), path?, command?, menu?: [{ command, icon? }] (1–16), icon? (≤48), color? (#RRGGBB), width?, height?, expanded?: { width, height }, position?: "top-left"|"top-right"|"bottom-left"|"bottom-right", transparent?, draggable?, loading?: "awake"|"lazy"|"on-demand", visibility?: "global" | { include?: string[], exclude?: string[], requiresThread?: boolean } }`.
-- `dashboard.contributions[]` with `slot: "floating.action"` accepts optional `{ icon, color, position, draggable, visibility }` (rejected on the other 7 slots).
+- Manifest entry: `{ id, title (≤48), path?, command?, menu?: [{ command, icon? }] (1–16), icon? (≤48), color? (#RRGGBB), width?, height?, expanded?: { width, height }, position?: "top-left"|"top-right"|"bottom-left"|"bottom-right", transparent?, draggable?, enabledByDefault?: boolean, enabledWhen?: { setting, equals: boolean }, loading?: "awake"|"lazy"|"on-demand", visibility?: "global" | { include?: string[], exclude?: string[], requiresThread?: boolean } }`.
+- `dashboard.contributions[]` with `slot: "floating.action"` accepts optional `{ icon, color, position, draggable, enabledByDefault, enabledWhen, visibility }` (rejected on the other 7 slots).
 - Update via `ctx.openbot.fab.{update,hide,show,reset}`, `openbot.fab.*` from frames, or `ob-plugin fab update|hide|show|reset`. `FabPatch`: `{ badge?, label?, tooltip?, color?, icon?, progress?, active?, pulse?, visible?, disabled?, loading?, reset? }`.
 - Inside a floating iframe: `openbot.floating.{expand,collapse,hide,resize,onExpand,onCollapse,onVisibilityChange}`.
+
+### Opt-in and runtime visibility in Classic
+
+For a user preference, add a public `bool` to root `configs` and reference its key from the control. Merge this fragment into a plugin that serves `/floating`.
+
+```json
+{
+  "configs": [
+    { "key": "show_orb", "type": "bool", "label": "Show voice assistant", "def": "false" }
+  ],
+  "dashboard": {
+    "floating": [
+      { "id": "orb", "title": "Voice assistant", "path": "/floating",
+        "enabledByDefault": false, "enabledWhen": { "setting": "show_orb", "equals": true } }
+    ]
+  }
+}
+```
+
+- `enabledWhen` uses the saved value or the config's string `def`. Use a JSON boolean for `equals`. A match enables the control even with `enabledByDefault: false`. A mismatch or empty value keeps it unmounted. No lifecycle hook is needed.
+- For runtime-only activation, omit `enabledWhen` and set `enabledByDefault: false`. Call `await openbot.fab.show(id)` or `await openbot.fab.hide(id)` from another active Classic frame, or use `ctx.openbot.fab.show(id)` / `ctx.openbot.fab.hide(id)` on the server. Use the widget ID or the `floating.action` command ID. A dormant widget cannot start itself.
+- `openbot.fab.reset(id)` clears all runtime overrides. `openbot.fab.update(id, { disabled: true })` leaves a visible control inert. Showing a control respects the setting, page and thread filters, and the user's device-level hide. `openbot.floating.hide()` saves that device preference. Use `openbot.fab.hide(id)` for a reversible runtime hide.
 
 ## Presence, voice, UI control, agent helpers, images & native vault
 

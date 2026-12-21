@@ -3194,6 +3194,8 @@ export function handlePlugins(
         for (const key of clears) {
           db.deletePluginSetting(user.id, pluginId, key)
         }
+        // Refresh open dashboards even if the desktop config sync is deferred.
+        if (changed) hub.emit(user.id, { type: "plugins.changed" })
         let deferred = false
         let syncNote: string | null = null
         try {

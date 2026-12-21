@@ -73,3 +73,40 @@ test("validates floating options, command references and unique targets", () => 
     ].map(change => ({ floating: [{ ...widget, ...change }] })),
   ]) expect(validatePluginManifest({ ...base, dashboard: { ...dashboard, ...patch } }).ok).toBe(false)
 })
+
+test("floating widgets and actions can start off or follow one public boolean setting", () => {
+  const field = { key: "show_orb", label: "Show orb", type: "bool", def: "false" }
+  const rule = { setting: field.key, equals: true }
+  const validate = (options: object, configs: object[] = [field], slot = "floating.action") =>
+    validatePluginManifest({
+      ...base, configs,
+      dashboard: {
+        ...dashboard,
+        floating: [{ ...widget, ...options }],
+        contributions: [{ slot, command: command.id, ...options }],
+      },
+    })
+  const options = { enabledByDefault: false, enabledWhen: rule }
+  const result = validate(options)
+  if (!result.ok) throw new Error(JSON.stringify(result.issues))
+  expect(result.manifest.dashboard?.floating?.[0]).toMatchObject(options)
+  expect(result.manifest.dashboard?.contributions?.[0]).toMatchObject(options)
+  expect(validate({ enabledByDefault: false }, []).ok).toBe(true)
+  expect(validate({ enabledWhen: { ...rule, equals: false } }).ok).toBe(true)
+  for (const bad of [
+    { enabledByDefault: "false" }, { enabledWhen: null }, { enabledWhen: {} },
+    { enabledWhen: { ...rule, equals: "true" } }, { enabledWhen: { ...rule, extra: true } },
+    { enabledWhen: { ...rule, setting: "unknown" } },
+  ]) {
+    const result = validate(bad)
+    if (result.ok) throw new Error(JSON.stringify(bad))
+    for (const target of ["floating", "contributions"])
+      expect(result.issues.some(i => i.path.startsWith(`dashboard.${target}[0].enabled`))).toBe(true)
+  }
+  for (const fields of [
+    [], [field, field], [{ ...field, secret: true }], [{ ...field, type: "secret" }],
+    [{ ...field, type: "string" }], [{ ...field, type: undefined, secret: true }],
+  ]) expect(validate(options, fields).ok).toBe(false)
+  for (const option of [{ enabledByDefault: false }, { enabledWhen: rule }])
+    expect(validate(option, [field], "status.tray").ok).toBe(false)
+})

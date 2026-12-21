@@ -67,6 +67,23 @@ function parseJsonc(text: string): unknown {
 }
 
 describe("docs drift", () => {
+  test("the creator guide shows both FAB calls and a valid opt-in widget", () => {
+    const guide = readFileSync(seedSkill("plugin-creator/reference/shell-surfaces.md"), "utf8")
+    for (const call of ["openbot.fab.show(id)", "openbot.fab.hide(id)"]) {
+      expect(guide).toContain(call)
+      expect(readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")).toContain(call)
+    }
+    const snippet = guide.split("### Opt-in and runtime visibility in Classic")[1]?.split("```json\n")[1]?.split("```")[0]
+    const fragment = JSON.parse(snippet ?? "")
+    const example = JSON.parse(readFileSync(join(repoRoot, "examples/floating-voice/open-bot.plugin.json"), "utf8"))
+    const result = validatePluginManifest({
+      ...example, configs: fragment.configs,
+      dashboard: { ...example.dashboard, ...fragment.dashboard },
+    })
+    if (!result.ok) throw new Error(JSON.stringify(result.issues))
+    expect(result.manifest.dashboard?.floating?.[0]?.enabledWhen).toEqual({ setting: "show_orb", equals: true })
+  })
+
   test("every fenced manifest in the root README validates", () => {
     const readme = readFileSync(join(repoRoot, "README.md"), "utf8")
     const manifests = fencedJsoncBlocks(readme).filter(

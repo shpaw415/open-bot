@@ -860,6 +860,8 @@
               },
               "position": { "$ref": "#/$defs/corner" }, "transparent": { "type": "boolean" },
               "draggable": { "type": "boolean" }, "loading": { "enum": ["awake", "lazy", "on-demand"] },
+              "enabledByDefault": { "type": "boolean", "default": true },
+              "enabledWhen": { "$ref": "#/$defs/floatingEnabledWhen" },
               "visibility": { "$ref": "#/$defs/visibility" }
             }
           }
@@ -938,11 +940,13 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["slot", "command"],
-            "if": { "anyOf": [{"required":["icon"]},{"required":["color"]},{"required":["position"]},{"required":["draggable"]},{"required":["visibility"]}] },
+            "if": { "anyOf": [{"required":["icon"]},{"required":["color"]},{"required":["position"]},{"required":["draggable"]},{"required":["visibility"]},{"required":["enabledByDefault"]},{"required":["enabledWhen"]}] },
             "then": { "properties": { "slot": { "const": "floating.action" } } },
             "properties": {
               "icon": { "$ref": "#/$defs/shellText" }, "color": { "$ref": "#/$defs/floatingColor" },
               "position": { "$ref": "#/$defs/corner" }, "draggable": { "type": "boolean" },
+              "enabledByDefault": { "type": "boolean", "default": true },
+              "enabledWhen": { "$ref": "#/$defs/floatingEnabledWhen" },
               "visibility": { "$ref": "#/$defs/visibility" },
               "slot": {
                 "enum": [
@@ -1233,6 +1237,14 @@
     "pixels": { "type": "integer", "minimum": 1, "maximum": 4096 },
     "corner": { "enum": ["top-left", "top-right", "bottom-left", "bottom-right"] },
     "floatingColor": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
+    "floatingEnabledWhen": {
+      "type": "object", "additionalProperties": false, "required": ["setting", "equals"],
+      "description": "Require a matching non-secret bool config. A runtime show cannot override this condition.",
+      "properties": {
+        "setting": { "$ref": "#/$defs/shellId" },
+        "equals": { "type": "boolean" }
+      }
+    },
     "visibility": {
       "anyOf": [{ "const": "global" }, { "type": "object" }],
       "additionalProperties": false,
