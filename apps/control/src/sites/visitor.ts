@@ -91,7 +91,7 @@ export function visitors(ctx: Hosting) {
       if (
         !route ||
         route.preview ||
-        route.public ||
+        (route.public && !route.dynamic) ||
         (route.owner !== user.id && !db.hosting.allowed(route.id, user.id))
       )
         return refused()

@@ -1,6 +1,6 @@
-# Standalone static websites
+# Standalone websites
 
-Standalone hosting is an opt-in pilot for one trusted instance. Open Bot control serves ordinary HTML, CSS, JavaScript and other prebuilt files from its SQLite database. You can remove the project checkout, shut down the desktop and leave Supabase stopped. The control process, TLS proxy and DNS still need to be available. Public visitors need no account.
+Standalone hosting is an opt-in pilot for one trusted instance. Open Bot control serves ordinary HTML, CSS, JavaScript and other prebuilt files from its SQLite database. You can remove the project checkout, shut down the desktop and leave Supabase stopped. The control process, TLS proxy and DNS still need to be available. Public visitors need no account for static files. The [dynamic site pilot](#dynamic-site-pilot) uses an isolated listener.
 
 ## Publish the example
 
@@ -74,7 +74,7 @@ The viewer confirms the destination and posts a one-time code to the exact site 
 
 ## Operator setup
 
-Use a single control process and a trusted local TLS proxy. Ship control, web, DB and the setup files together with migrations 0050 and 0051 on the Worker stack. Every active dashboard account can create sites when hosting is enabled. Start with trusted accounts. Reserve a registrable hosting domain separate from the dashboard, sign-in adapters and plugin pages. Keep unrelated services off the platform domain. The examples use local test names. Substitute domains you control.
+Use a single control process and a trusted local TLS proxy. Ship control, web, DB and the setup files together with migrations 0050–0052 on the Worker stack. Every active dashboard account can create sites when hosting is enabled. Start with trusted accounts. Reserve a registrable hosting domain separate from the dashboard, sign-in adapters and plugin pages. Keep unrelated services off the platform domain. The examples use local test names. Substitute domains you control.
 
 ### Linux Compose
 
@@ -114,9 +114,38 @@ OPEN_BOT_HOSTING_CERT_DIR=/etc/open-bot/certificates
 - Apply connection and traffic limits at the edge. Control limits a site and its aliases together to 1,200 requests and 128 MiB of response bodies per minute. The last 50 domain, viewer, token and promotion events per site survive restarts. These records exclude credentials and visitor identities.
 - Test the sample both signed in and signed out. Verify an unrecognized host fails, a private page stays private after logout and a custom site closes after loss of its proof. The panel reflects the exported certificate and DNS checks. Check the externally served TLS chain and reachability separately.
 
-To disable hosting, close the proxy routes, unset `OPEN_BOT_HOSTING` and restart control. Keep both migrations and their triggers on downgrade. The saved public selection survives a normal restart, so review DNS, certificates and access before reopening ingress. Full backups verify file integrity. Restored sites are paused, previews expire and deployment tokens, custom claims and viewer grants are cleared. Recheck the origin, promote a retained build or upload a new one, then reauthorize each domain and viewer.
+To disable hosting, close the proxy routes, unset `OPEN_BOT_HOSTING` and restart control. Keep the migrations and their triggers on downgrade. The saved public selection survives a normal restart, so review DNS, certificates and access before reopening ingress. Full backups verify file integrity. Restored sites are paused, previews expire and deployment tokens, custom claims and viewer grants are cleared. Recheck the origin, promote a retained build or upload a new one, then reauthorize each domain and viewer.
 
-Dynamic handlers and live connections follow in [Stage 12](open-bot-workers-plan.md#12--dynamic-websites-and-live-connections).
+## Dynamic site pilot
+
+Stage 12 runs on a separate test listener with one trusted operator, one local database writer and a pinned Linux amd64 Supabase image. The normal hosting service accepts static uploads only. The [HTTP and live release gates](open-bot-workers-plan.md#pilot-release-checklist) remain open. Keep public ingress closed for this pilot.
+
+### Run the field notes example
+
+The [project](../examples/sites/field-notes-live/open-bot.app.json) combines a static landing page, two JSON routes, SQLite notes and a member room. From the repository root with Docker and the workspace dependencies installed, run the following commands.
+
+```sh
+export TEST_WORKER_IMAGE="$(bun run images --worker)"
+TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/sites
+```
+
+The [end-to-end test](../apps/control/src/sites/hosting.test.ts) creates a disposable database and local listeners, packages the example as a ustar archive, verifies the digest, approves the build and seeds two observations. It checks anonymous reads, member search, a live connection through idle container eviction and a counter update after a cold start. With approval withdrawn, the socket closes, the API returns 503 and the landing page still works. Desktop, page and plugin lifecycle calls fail the test.
+
+### Stage and approve a build
+
+1. In an isolated harness, hold exclusive use of a dedicated Docker instance ID, separate from plugin deployments. Create `const pilot = await sitePilot(db, instance, image)` and pass `runtime: pilot.runtime` to `startSites` alongside the [site listener configuration](#operator-setup). Startup reaps stale containers with that instance label. Never share the label with another live process. Keep the database and listeners local.
+2. Upload the archive as in the static walkthrough. The example archive contains exactly `open-bot.app.json`, `public` and `src`. Review the original source, check its SHA-256 against the panel, and review the complete build digest, assets, routes and binding disclosures. The owner preview serves static assets only. An API-only build has no preview.
+3. The operator calls `pilot.approve([{owner, site, build, digest, public: false}])` with the reviewed account ID, site ID, build ID, digest and chosen audience. Supply the complete list once per pilot lifetime. Each site gets one approved revision. Dedicated placement is the default. Supply the same explicit `group` only for trusted sites under the same owner. Group members share a process and failure domain. Plugin placements are separate. The [pilot](../apps/control/src/sites/pilot.ts) reloads the verified code from the database. Uploads and dashboard sessions cannot set approvals.
+4. Promote from the dashboard with the approved audience. Public routes on a private site still require a site session. Members use **Open as a member**, **Shared with me** or the [visitor form](#private-viewers) for restricted operations on a public site. Log in separately for each alias.
+5. On shutdown, close the sites service and await `pilot.runtime.shutdown()` before releasing the instance ID. To replace approvals, retire that pilot and start a fresh one. Approvals live only in memory. Reopening the site database with static hosting alone leaves the deployed assets available. Protected APIs and rooms still require fresh authorization. Roll back to a retained static build before downgrading.
+
+### Handler and data limits
+
+- Declare one offline JS or TS entry outside the asset root. Use a single default function as in [worker.ts](../examples/sites/field-notes-live/src/worker.ts). Staging checks strict types and compilation without running the module. The compiler has a ten-second timeout and no separate OS memory quota. Use trusted sources only. The UTF-8 source counts toward storage and is limited to 64 KiB. Backups include source and site state. Never put credentials in the archive.
+- Declare one to eight exact GET or POST routes under `/api/`. Paths have one to four lowercase slug segments. No wildcards, query parameters or implicit HEAD. A POST requires same-origin JSON with an object body up to 8 KiB. The only inputs are `handler`, `body` and `data`, all strings. GET uses `"{}"`. Return an object or array within 16 KiB and 16 levels of nesting. The host controls response headers and disables caching. Missing routes and upgrades never reach the SPA or desktop.
+- The optional `DB` binding supplies a read-only array of strings encoded as JSON, up to 1,024 UTF-8 bytes. Only trusted harness code can call `db.sites.seed(owner, site, notes)`. **Every declared HTTP handler gets the entire site's notes when DB is enabled, including public handlers.** Unbound handlers and live commands receive an empty data string. Workers receive no cookies, owner identity, SQL handle, environment secrets, mail, AI, plugin or desktop authority.
+- Pair `ROOMS` with one member-only `/live` socket. Use the [room protocol](../packages/plugin-kit/src/worker-room.ts) with `openbot.rooms.v1` and the exact HTTPS site origin. Each site has one durable counter named `main` across revisions and aliases. The gateway handles resume, ping and fan-out. Only a fresh increment needs the Worker. The reserved handler `increment` receives a JSON body with `room`, `count` and `amount` and must return exactly the new count in `{count}`. The gateway validates the sum and commits it with the receipt. The latest 128 updates support replay and retry deduplication. A stale cursor yields a fresh projection.
+- The gateway limits connections to 32 overall, 16 per site and eight per member on a site. Send resume within ten seconds and a frame at least every 45 seconds. The host rechecks the session, domain, generation and approval during delivery, before committing updates and on a one-second sweep. Logout, revocation, promotion and domain loss close affected connections. Keep one gateway process for local fan-out. Server-rendered HTML and general Durable Object APIs remain outside the pilot.
 
 ## Verification
 

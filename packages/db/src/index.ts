@@ -79,6 +79,7 @@ import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
 export type { DomainClaim, DomainStatus } from "./hosting"
+export { SiteEventConflict, type SiteRoomScope } from "./site-live"
 export type { SiteBuild, SiteRecord } from "./sites"
 export { siteDigest, siteLimits } from "./sites"
 export type {

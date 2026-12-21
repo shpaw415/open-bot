@@ -43,7 +43,7 @@ async function upload() {
   )
     throw Error("Missing upload receipt")
   console.log(
-    `Uploaded ${build}. Review the private preview in Hosting → Sites before promotion.`,
+    `Uploaded ${build}. Review the build in Hosting → Sites before promotion.`,
   )
 }
 try {

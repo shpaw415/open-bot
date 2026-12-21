@@ -1,5 +1,11 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
+import {
+  type SiteProgram,
+  type SiteWorker,
+  validSiteProgram,
+} from "../../hosting"
+import { siteLiveStore } from "./site-live"
 
 export const siteLimits = {
   files: 256,
@@ -14,6 +20,7 @@ export const siteLimits = {
 
 type FileDigest = { path: string; digest: string }
 type Upload = {
+  program?: SiteProgram
   name: string
   spaFallback: boolean
   digest: string
@@ -21,6 +28,7 @@ type Upload = {
 }
 
 export type SiteBuild = {
+  worker?: SiteWorker
   id: string
   createdAt: number
   expiresAt: number
@@ -46,12 +54,35 @@ const quota = () => Error("Site storage limit")
 const hash = (data: Uint8Array | string) =>
   createHash("sha256").update(data).digest("hex")
 
+// Only the digest of the private entry point goes into the build inventory.
+function metadata({
+  entry,
+  source,
+  routes,
+  database,
+  live,
+}: SiteProgram): SiteWorker {
+  return {
+    entry,
+    routes: routes.map(({ method, path, handler, access }) => ({
+      method,
+      path,
+      handler,
+      access,
+    })),
+    database,
+    live,
+    sourceDigest: hash(source),
+  }
+}
+
 // Files come in ascending ASCII path order, both from archive validation
 // and when verifying the persisted inventory before promotion or restore.
 export function siteDigest(
   name: string,
   spaFallback: boolean,
   files: readonly FileDigest[],
+  program?: SiteProgram,
 ) {
   return hash(
     JSON.stringify([
@@ -59,15 +90,17 @@ export function siteDigest(
       name,
       spaFallback,
       files.map((f) => [f.path, f.digest]),
+      ...(program ? [metadata(program)] : []),
     ]),
   )
 }
 
 function validate(build: Upload) {
-  const { files, name, spaFallback, digest } = build
+  const { files, name, spaFallback, digest, program } = build
+  if (program !== undefined && !validSiteProgram(program)) throw unavailable()
   if (files.length > siteLimits.files) throw quota()
   let index = false,
-    bytes = 0,
+    bytes = program ? Buffer.byteLength(program.source) : 0,
     last = ""
   for (const f of files) {
     if (f.bytes.byteLength > siteLimits.fileBytes) throw quota()
@@ -79,24 +112,40 @@ function validate(build: Upload) {
     if (f.path === "index.html" && f.bytes.byteLength) index = true
   }
   if (
-    !index ||
+    (!index && (!program || spaFallback)) ||
     !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) ||
     typeof spaFallback !== "boolean" ||
-    digest !== siteDigest(name, spaFallback, files)
+    digest !== siteDigest(name, spaFallback, files, program)
   )
     throw unavailable()
   return bytes
 }
 
-function verify(sql: Database, id: string) {
+function readProgram(sql: Database, build: string): SiteProgram | undefined {
+  const row = sql
+    .query<{ metadata: string; source: string }, [string]>(
+      "SELECT metadata,source FROM site_programs WHERE build=?",
+    )
+    .get(build)
+  if (!row) return
+  const { sourceDigest, ...fields } = JSON.parse(row.metadata)
+  const program = { ...fields, source: row.source }
+  if (!validSiteProgram(program) || hash(row.source) !== sourceDigest)
+    throw unavailable()
+  return program
+}
+
+function verify(sql: Database, id: string, hasPrograms = true) {
   const row = sql
     .query<{ name: string; spa: number; digest: string }, [string]>(
       "SELECT name, spa_fallback AS spa, digest FROM site_builds WHERE id=?",
     )
     .get(id)
   if (!row) throw unavailable()
+  const program = hasPrograms ? readProgram(sql, id) : undefined
   validate({
     ...row,
+    program,
     spaFallback: row.spa === 1,
     files: sql
       .query<Upload["files"][number], [string]>(
@@ -104,6 +153,7 @@ function verify(sql: Database, id: string) {
       )
       .all(id),
   })
+  return program
 }
 
 // Called on the detached control backup. A restored build can be promoted
@@ -117,10 +167,17 @@ export function pauseSiteSnapshot(sql: Database) {
       .get()
   )
     return
+  const hasPrograms = !!sql
+    .query(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='site_programs'",
+    )
+    .get()
   for (const { id } of sql
     .query<{ id: string }, []>("SELECT id FROM site_builds")
     .all())
-    verify(sql, id)
+    verify(sql, id, hasPrograms)
+  if (hasPrograms)
+    sql.exec("UPDATE site_rooms SET cursor_key=lower(hex(randomblob(32)))")
   // Pre-0051 backups contain no domain or visitor reservations.
   if (
     sql
@@ -141,6 +198,8 @@ type Route = Pick<SiteRecord, "id" | "owner" | "generation"> & {
   expiresAt: number
   spa: number
   visible: number
+  dynamic: number
+  digest: string
 }
 
 export function siteStore(sql: Database) {
@@ -173,11 +232,13 @@ export function siteStore(sql: Database) {
         Pick<SiteBuild, "id" | "createdAt" | "expiresAt" | "digest"> & {
           spa: number
           live: number
+          worker: string | null
         },
         [string]
       >(
         `SELECT id,digest,created_at AS createdAt,expires_at AS expiresAt,spa_fallback AS spa,
-        last_promotion IS NOT NULL AS live FROM site_builds WHERE site=? ORDER BY rowid DESC`,
+        last_promotion IS NOT NULL AS live,
+        (SELECT metadata FROM site_programs WHERE build=site_builds.id) AS worker FROM site_builds WHERE site=? ORDER BY rowid DESC`,
       )
       .all(id)
     const { visible, token, ...site } = row
@@ -185,7 +246,8 @@ export function siteStore(sql: Database) {
       ...site,
       public: visible === 1,
       hasToken: token === 1,
-      builds: builds.map(({ spa, live, ...b }) => ({
+      builds: builds.map(({ spa, live, worker, ...b }) => ({
+        ...(worker ? { worker: JSON.parse(worker) } : {}),
         ...b,
         spaFallback: spa === 1,
         promoted: live === 1,
@@ -263,7 +325,8 @@ export function siteStore(sql: Database) {
     )
     const usage = sql
       .query<{ n: number; total: number }, []>(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(length(bytes)),0) AS total FROM site_files",
+        `SELECT COUNT(*) AS n, COALESCE(SUM(length(bytes)),0) +
+        (SELECT COALESCE(SUM(length(CAST(source AS BLOB))),0) FROM site_programs) AS total FROM site_files`,
       )
       .get()
     if (
@@ -291,6 +354,15 @@ export function siteStore(sql: Database) {
       "INSERT INTO site_files(build,path,digest,bytes) VALUES(?,?,?,?)",
     )
     for (const f of build.files) insert.run(revision, f.path, f.digest, f.bytes)
+    if (build.program)
+      sql.run(
+        "INSERT INTO site_programs(build,metadata,source) VALUES(?,?,?)",
+        [
+          revision,
+          JSON.stringify(metadata(build.program)),
+          build.program.source,
+        ],
+      )
     return revision
   }
 
@@ -313,7 +385,11 @@ export function siteStore(sql: Database) {
       ).changes
     )
       throw unavailable()
-    verify(sql, build)
+    if (verify(sql, build)?.live)
+      sql.run(
+        "INSERT OR IGNORE INTO site_rooms(site,sequence,count,cursor_key) VALUES(?,0,0,lower(hex(randomblob(32))))",
+        [id],
+      )
     if (
       !sql.run(
         `UPDATE hosted_sites SET generation=generation+1,active=?,public=?
@@ -324,7 +400,54 @@ export function siteStore(sql: Database) {
       throw unavailable()
   }
 
+  function program(id: string, build: string) {
+    const row = sql
+      .query<{ name: string; spa: number; digest: string }, [string, string]>(
+        "SELECT name,spa_fallback AS spa,digest FROM site_builds WHERE site=? AND id=?",
+      )
+      .get(id, build)
+    if (!row) return
+    const result = readProgram(sql, build)
+    if (!result) return
+    const files = sql
+      .query<FileDigest, [string]>(
+        "SELECT path,digest FROM site_files WHERE build=? ORDER BY path",
+      )
+      .all(build)
+    if (siteDigest(row.name, row.spa === 1, files, result) !== row.digest)
+      throw unavailable()
+    return result
+  }
+
+  function notesJson(notes: string[]) {
+    if (!Array.isArray(notes) || !notes.every((v) => typeof v === "string"))
+      throw unavailable()
+    const encoded = JSON.stringify(notes)
+    if (Buffer.byteLength(encoded) > 1024) throw quota()
+    return encoded
+  }
+
+  function seed(user: string, id: string, notes: string[]) {
+    siteFor(user, id)
+    sql.run(
+      "INSERT INTO site_notes(site,notes) VALUES(?,?) ON CONFLICT(site) DO UPDATE SET notes=excluded.notes",
+      [id, notesJson(notes)],
+    )
+  }
+
   return {
+    ...siteLiveStore(sql),
+    program: sql.transaction(program).deferred,
+    seed: sql.transaction(seed).immediate,
+    data(id: string) {
+      const row = sql
+        .query<{ notes: string | null }, [string]>(
+          `SELECT n.notes FROM hosted_sites s ${owner} LEFT JOIN site_notes n ON n.site=s.id WHERE s.id=?`,
+        )
+        .get(id)
+      if (!row) throw unavailable()
+      return row.notes === null ? "[]" : notesJson(JSON.parse(row.notes))
+    },
     create: sql.transaction(create).immediate,
     upload: sql.transaction(upload).immediate,
     activate: sql.transaction(activate).immediate,
@@ -380,14 +503,16 @@ export function siteStore(sql: Database) {
         .query<
           Route,
           [string]
-        >(`SELECT s.id,s.owner,s.generation,s.public AS visible,b.id AS build,b.spa_fallback AS spa,b.expires_at AS expiresAt
+        >(`SELECT s.id,s.owner,s.generation,s.public AS visible,b.id AS build,b.digest,
+        EXISTS(SELECT 1 FROM site_programs WHERE build=b.id) AS dynamic,b.spa_fallback AS spa,b.expires_at AS expiresAt
         FROM hosted_sites s ${owner} JOIN site_builds b ON b.site=s.id
         WHERE ${preview ? "b.id=?" : "s.id=? AND b.id=s.active"}`)
         .get(id)
       if (!row || (preview && row.expiresAt <= Date.now())) return
-      const { visible, spa, ...site } = row
+      const { visible, spa, dynamic, ...site } = row
       return {
         ...site,
+        dynamic: dynamic === 1,
         public: !preview && visible === 1,
         spaFallback: spa === 1,
       }

@@ -1,6 +1,8 @@
 import type { Db } from "@open-bot/db"
 import { randomToken, sha256 } from "../passwords"
+import type { siteLive } from "./live"
 import type { registry } from "./registry"
+import type { SiteRuntime } from "./runtime"
 
 export const uuid =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
@@ -34,7 +36,7 @@ type Grant = {
   build: string
   until: number
 }
-type Route = NonNullable<ReturnType<Db["sites"]["route"]>> & {
+export type Route = NonNullable<ReturnType<Db["sites"]["route"]>> & {
   preview: boolean
 }
 
@@ -99,6 +101,13 @@ export function siteAccess(db: Db) {
       const hash = cookieHash(req, siteCookie)
       if (hash && sessions.get(hash)?.host === host) sessions.delete(hash)
     },
+    member(hash: string | undefined, host: string, r: Route) {
+      const grant = sessions.get(hash ?? "")
+      if (!valid(grant, host, r)) return
+      return "user" in grant.identity
+        ? grant.identity.user
+        : ownerFor(db, grant.identity.session)
+    },
     allowed(req: Request, host: string, r: Route) {
       return (
         r.public ||
@@ -129,6 +138,8 @@ export function siteMetrics() {
   }
 }
 export type Hosting = {
+  runtime?: SiteRuntime
+  live?: ReturnType<typeof siteLive>
   db: Db
   dashboard: string
   domain: string

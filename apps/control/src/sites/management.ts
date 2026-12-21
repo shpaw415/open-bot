@@ -5,6 +5,7 @@ import { HttpError } from "../http-error"
 import { randomToken, sha256 } from "../passwords"
 import { cookieHash, type Hosting, ownerFor, siteHost, uuid } from "./access"
 import { MAX_ARCHIVE_BYTES, parseSiteArchive } from "./archive"
+import { checkSiteSource, type SiteRevision } from "./runtime"
 import { visitorPath, visitors } from "./visitor"
 
 function reply(data: unknown, status = 200) {
@@ -104,13 +105,18 @@ function action(text: string): SiteAction {
   return malformed()
 }
 
+function audience(ctx: Hosting, revision: Omit<SiteRevision, "public">) {
+  if (ctx.runtime?.approved({ ...revision, public: true })) return "public"
+  if (ctx.runtime?.approved({ ...revision, public: false })) return "private"
+}
+
 function overview(ctx: Hosting, owner: string): SitesOverview {
   const certificate = ctx.ready() ? "ready" : "unavailable"
   const { hosting, sites } = ctx.db
   return {
     shared: hosting.shared(owner).flatMap((id) => {
       const route = sites.route(id, false)
-      if (!route || route.public) return []
+      if (!route || (route.public && !route.dynamic)) return []
       const name = sites.summary(id)?.name
       if (!name) return []
       return [
@@ -142,6 +148,14 @@ function overview(ctx: Hosting, owner: string): SitesOverview {
         ...ctx.metrics(site.id),
         builds: builds.map((build) => ({
           ...build,
+          approvedAudience: build.worker
+            ? audience(ctx, {
+                owner,
+                site: site.id,
+                build: build.id,
+                digest: build.digest,
+              })
+            : undefined,
           preview: `https://${siteHost(ctx.domain, build.id, true)}`,
         })),
       }
@@ -186,11 +200,28 @@ function execute(ctx: Hosting, owner: string, hash: string, cmd: SiteAction) {
     case "remove":
       sites.remove(owner, id, cmd.generation)
       break
-    case "activate":
+    case "activate": {
       if (!ctx.ready())
         throw new HttpError(409, "Site certificate unavailable", "site_tls")
+      const build = sites.get(id)?.builds.find((b) => b.id === cmd.build)
+      if (
+        build?.worker &&
+        !ctx.runtime?.approved({
+          site: id,
+          owner,
+          build: cmd.build,
+          public: cmd.public,
+          digest: build.digest,
+        })
+      )
+        throw new HttpError(
+          409,
+          "Worker approval required for this revision and audience",
+          "site_approval",
+        )
       sites.activate(owner, id, cmd.generation, cmd.build, cmd.public)
       break
+    }
     case "open": {
       const key = cmd.preview ? cmd.build : id
       const host = cmd.host ?? siteHost(ctx.domain, key, cmd.preview)
@@ -200,7 +231,9 @@ function execute(ctx: Hosting, owner: string, hash: string, cmd: SiteAction) {
         route.preview !== cmd.preview ||
         route.id !== id ||
         (route.owner !== owner &&
-          (cmd.preview || route.public || !hosting.allowed(id, owner))) ||
+          (cmd.preview ||
+            (route.public && !route.dynamic) ||
+            !hosting.allowed(id, owner))) ||
         route.build !== cmd.build
       )
         throw new HttpError(404, "Site unavailable", "site_unavailable")
@@ -312,6 +345,24 @@ export function siteManagement(ctx: Hosting) {
             err instanceof Error ? err.message : "Invalid site archive",
             "site_archive",
           )
+        }
+        if (bundle.program) {
+          if (!ctx.runtime)
+            throw new HttpError(
+              409,
+              "Site Workers are unavailable",
+              "site_worker",
+            )
+          try {
+            await checkSiteSource(bundle.program.entry, bundle.program.source)
+          } catch {
+            throw new HttpError(
+              400,
+              "Invalid site Worker module",
+              "site_module",
+            )
+          }
+          signal.throwIfAborted()
         }
         return db.atomic(() => {
           if (caller() !== owner) return siteMissing()

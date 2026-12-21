@@ -540,3 +540,52 @@ test("visitors open the listed host only and receive no private management or dr
     await h.close()
   }
 })
+
+test("site review discloses Worker bindings, audience approval and static preview limits", async () => {
+  const h = await mount()
+  try {
+    const build = h.site.builds[0]
+    build.worker = {
+      entry: "./src/worker.ts",
+      sourceDigest: "d".repeat(64),
+      database: true,
+      live: true,
+      routes: [
+        {
+          method: "GET",
+          path: "/api/notes",
+          handler: "listNotes",
+          access: "public",
+        },
+      ],
+    }
+    build.approvedAudience = "public"
+    await h.click("Sites")
+    await h.click("Refresh sites")
+    for (const label of [
+      "./src/worker.ts",
+      "d".repeat(64),
+      "GET /api/notes",
+      "listNotes",
+      "/live",
+      "SQLite",
+      "static files only",
+      "Approved for public access.",
+      "Operator approval required",
+    ])
+      expect(h.el.textContent).toContain(label)
+    expect(h.button("Promote").disabled).toBeTrue()
+    await h.select(1, "public")
+    expect(h.button("Promote").disabled).toBeFalse()
+    h.settings.allow = true
+    await h.click("Promote")
+    await h.click("Open as a member")
+    expect(h.actions.at(-1)).toMatchObject({
+      op: "open",
+      build: "next",
+      preview: false,
+    })
+  } finally {
+    await h.close()
+  }
+})

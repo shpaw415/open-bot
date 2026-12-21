@@ -43,8 +43,10 @@ export type Approval = {
     | { binding: string; operation: string; request: WorkerShape }
     | { effect: "database.receipt" }
     | { effect: "object.commit" }
+    | { effect: "site.json" }
 }
 export type Placement = {
+  siteOnly?: true
   account: string
   generation: string
   group?: string
@@ -55,6 +57,13 @@ export type Proposal =
   | WorkerCall<Value>
   | WorkerReceipt<Value>
   | WorkerObjectProposal
+  | { effect: "site.json"; value: object }
+
+export const siteInput = {
+  handler: "string",
+  body: "string",
+  data: "string",
+} as const
 
 export const objectInput = {
   room: "string",
@@ -81,6 +90,19 @@ export function objectProposal(value: unknown): WorkerObjectProposal {
   )
     throw unavailable()
   return { effect, count, alarmMs }
+}
+
+export function compileModule(
+  entry: string,
+  source: string,
+  compiled?: string,
+) {
+  checkWorkerModule(entry, Buffer.from(source))
+  const loader = entry.endsWith(".ts") ? "ts" : "js"
+  const output =
+    compiled ?? new Bun.Transpiler({ loader }).transformSync(source)
+  checkWorkerModule("handler.js", Buffer.from(output))
+  return output
 }
 
 export function prepare(placement: Placement, image: string) {
@@ -111,6 +133,14 @@ export function prepare(placement: Placement, image: string) {
       throw unavailable()
     seen.add(m.installation)
     const target = structuredClone(m.target)
+    // Site responses are inert data. Neither plugins nor sites may join a
+    // group in the other protocol, even when owned by the same account.
+    const site = "effect" in target && target.effect === "site.json"
+    if (
+      site !== (placement.siteOnly === true) ||
+      (site && Object.keys(target).length !== 1)
+    )
+      throw unavailable()
     if ("binding" in target) {
       if (
         !WORKER_BINDING.test(target.binding) ||
@@ -118,14 +148,13 @@ export function prepare(placement: Placement, image: string) {
         !isWorkerShape(target.request)
       )
         throw unavailable()
+    } else if (target.effect === "site.json") {
+      if (m.compiled !== undefined || !isDeepStrictEqual(m.input, siteInput))
+        throw unavailable()
     } else if (target.effect === "object.commit") {
       if (!isDeepStrictEqual(m.input, objectInput)) throw unavailable()
     } else if (target.effect !== "database.receipt") throw unavailable()
-    checkWorkerModule(m.entry, Buffer.from(m.source))
-    const loader = m.entry.endsWith(".ts") ? "ts" : "js"
-    const source =
-      m.compiled ?? new Bun.Transpiler({ loader }).transformSync(m.source)
-    checkWorkerModule("handler.js", Buffer.from(source))
+    const source = compileModule(m.entry, m.source, m.compiled)
     const key = digest(
       JSON.stringify([
         account,
@@ -163,6 +192,21 @@ type Slot = Prepared["slots"][number]
 
 export function payload(slot: Slot, value: unknown) {
   const { target } = slot
+  if ("effect" in target && target.effect === "site.json") {
+    if (!value || typeof value !== "object" || Object.keys(value).length !== 3)
+      throw unavailable()
+    const { handler, body, data } = value as Record<string, unknown>
+    if (
+      typeof handler !== "string" ||
+      !WORKER_NAME.test(handler) ||
+      typeof body !== "string" ||
+      Buffer.byteLength(body) > 8192 ||
+      typeof data !== "string" ||
+      Buffer.byteLength(data) > 8192
+    )
+      throw unavailable()
+    return { input: { handler, body, data } }
+  }
   if ("effect" in target && target.effect === "object.commit") {
     if (
       !matchesWorkerValue(objectInput, value) ||
@@ -182,11 +226,32 @@ export function payload(slot: Slot, value: unknown) {
     : { input }
 }
 
+// The supervisor already bounded the wire response. Check depth before
+// serializing it again, and reject numbers that would silently become null.
+function checkJson(value: unknown, depth: number) {
+  if (depth > 16) throw unavailable()
+  if (value && typeof value === "object") {
+    for (const item of Object.values(value)) checkJson(item, depth + 1)
+  } else if (
+    value !== null &&
+    typeof value !== "string" &&
+    typeof value !== "boolean" &&
+    !Number.isFinite(value)
+  )
+    throw unavailable()
+}
+
 export function proposal(slot: Slot, value: unknown): Proposal {
+  const { target } = slot
+  if ("effect" in target && target.effect === "site.json") {
+    if (!value || typeof value !== "object") throw unavailable()
+    checkJson(value, 0)
+    if (Buffer.byteLength(JSON.stringify(value)) > 16384) throw unavailable()
+    return { effect: "site.json", value }
+  }
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw unavailable()
   const a = value as Record<string, unknown>
-  const { target } = slot
   if ("binding" in target) {
     if (
       Object.keys(a).length !== 3 ||

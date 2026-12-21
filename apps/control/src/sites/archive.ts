@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto"
 import { siteDigest, siteLimits } from "@open-bot/db"
 
+import {
+  type SiteProgram,
+  validSiteProgram,
+} from "../../../../packages/hosting"
+
 export const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
 const manifest = "open-bot.app.json"
 const block = 512
@@ -105,7 +110,23 @@ function inventory(bytes: Uint8Array) {
   invalid()
 }
 
-function project(data?: Buffer) {
+function object(
+  value: unknown,
+  keys: string[],
+): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).every((k) => keys.includes(k))
+  )
+}
+
+function invalidManifest(): never {
+  throw Error("Invalid version 1 site manifest")
+}
+
+function project(data: Buffer | undefined, entries: Entry[]) {
   if (!data || data.length > 4096)
     throw Error("Archive needs a root open-bot.app.json of at most 4 KiB")
   let value: unknown, text: string
@@ -117,28 +138,105 @@ function project(data?: Buffer) {
   }
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw Error("Invalid project manifest")
-  const fields = Object.keys(value)
-  const { version, name, assets, spaFallback } = value as Record<
-    string,
-    unknown
-  >
-  // No accepted key or value contains a colon. Count all separators so
-  // duplicate JSON fields cannot silently replace a reviewed value.
+  // No accepted key or value contains a colon. Include nested fields in
+  // the count so duplicate declarations cannot silently replace a grant.
   if (
-    text.split(":").length !== fields.length + 1 ||
-    fields.some(
-      (k) => !["version", "name", "assets", "spaFallback"].includes(k),
-    ) ||
+    !object(value, [
+      "version",
+      "name",
+      "assets",
+      "spaFallback",
+      "worker",
+      "bindings",
+      "sockets",
+    ]) ||
+    text.split(":").length !== JSON.stringify(value).split(":").length
+  )
+    invalidManifest()
+  const {
+    version,
+    name,
+    assets,
+    spaFallback = false,
+    worker,
+    bindings = {},
+    sockets,
+  } = value
+  if (
     version !== 1 ||
     typeof name !== "string" ||
     !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) ||
-    typeof assets !== "string" ||
-    !assets.startsWith("./") ||
-    !isSitePath(assets.slice(2)) ||
-    (spaFallback !== undefined && typeof spaFallback !== "boolean")
+    typeof spaFallback !== "boolean" ||
+    (assets !== undefined &&
+      (typeof assets !== "string" ||
+        !assets.startsWith("./") ||
+        !isSitePath(assets.slice(2)))) ||
+    (assets === undefined && (worker === undefined || spaFallback))
   )
-    throw Error("Invalid version 1 site manifest")
-  return { name, root: assets.slice(2), spaFallback: spaFallback === true }
+    invalidManifest()
+  const root = assets?.slice(2)
+  let program: SiteProgram | undefined
+  if (worker === undefined) {
+    if (sockets !== undefined || value.bindings !== undefined) invalidManifest()
+  } else {
+    if (
+      !object(worker, ["entry", "routes"]) ||
+      typeof worker.entry !== "string" ||
+      !object(bindings, ["DB", "ROOMS"])
+    )
+      invalidManifest()
+    const { DB, ROOMS } = bindings
+    if (
+      DB !== undefined &&
+      (!object(DB, ["kind", "access"]) ||
+        DB.kind !== "sqlite" ||
+        DB.access !== "read")
+    )
+      invalidManifest()
+    if (ROOMS !== undefined || sockets !== undefined) {
+      if (
+        !object(ROOMS, ["kind", "namespace"]) ||
+        ROOMS.kind !== "durableObject" ||
+        ROOMS.namespace !== "rooms" ||
+        !Array.isArray(sockets) ||
+        sockets.length !== 1 ||
+        !object(sockets[0], ["path", "binding", "access"]) ||
+        sockets[0].path !== "/live" ||
+        sockets[0].binding !== "ROOMS" ||
+        sockets[0].access !== "member"
+      )
+        invalidManifest()
+    }
+    const path = worker.entry.slice(2)
+    const file = entries.find((e) => e.path === path && !e.directory)
+    if (
+      !file ||
+      file.data.length > 65536 ||
+      reservedSitePath(path) ||
+      (root && path.startsWith(`${root}/`))
+    )
+      invalidManifest()
+    checkContent(file.data)
+    let source: string
+    try {
+      source = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(file.data)
+    } catch {
+      invalidManifest()
+    }
+    const candidate = {
+      entry: worker.entry,
+      source,
+      routes: worker.routes,
+      database: !!DB,
+      live: !!ROOMS,
+    }
+    if (!validSiteProgram(candidate)) invalidManifest()
+    program = candidate
+  }
+  return { name, root, spaFallback, program }
 }
 
 // Reject common accidental disclosures. The owner still needs to review
@@ -155,6 +253,10 @@ function publishable(path: string, data: Buffer) {
     /\.(?:map|pem|key|env|server|php|ts|tsx)\./i.test(path)
   )
     throw Error("Unsupported or private file in site assets")
+  checkContent(data)
+}
+
+function checkContent(data: Buffer) {
   const text = data.toString("latin1")
   if (
     /sourceMappingURL\s*=|-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bsk-[A-Za-z0-9_-]{20,}\b|\bBearer [A-Za-z0-9._~+/-]{24,}/.test(
@@ -164,30 +266,39 @@ function publishable(path: string, data: Buffer) {
       text,
     )
   )
-    throw Error("Possible credentials or source map in site assets")
+    throw Error("Possible credentials or source map in site assets or Worker")
 }
 
 export function parseSiteArchive(bytes: Uint8Array) {
   const entries = inventory(bytes)
-  const { name, root, spaFallback } = project(
+  const { name, root, spaFallback, program } = project(
     entries.find((e) => e.path === manifest && !e.directory)?.data,
+    entries,
   )
   const files: { path: string; digest: string; bytes: Uint8Array }[] = []
-  let total = 0
+  const modulePath = program?.entry.slice(2)
+  let total = program ? Buffer.byteLength(program.source) : 0
   for (const entry of entries) {
-    if (entry.path === manifest) continue
     if (
-      entry.directory &&
-      (entry.path === root || root.startsWith(`${entry.path}/`))
+      entry.path === manifest ||
+      entry.path === modulePath ||
+      (entry.directory && modulePath?.startsWith(`${entry.path}/`))
     )
       continue
-    if (!entry.path.startsWith(`${root}/`))
+    if (
+      entry.directory &&
+      (entry.path === root || root?.startsWith(`${entry.path}/`))
+    )
+      continue
+    if (!root || !entry.path.startsWith(`${root}/`))
       throw Error("Unexpected entry outside site assets")
     if (entry.directory) continue
     const path = entry.path.slice(root.length + 1)
     total += entry.data.length
     if (files.length >= siteLimits.files || total > siteLimits.buildBytes)
       throw Error("Site exceeds 256 files or 8 MiB")
+    if (program && /^live(?:\/|$)/i.test(path))
+      throw Error("Reserved site route")
     publishable(path, entry.data)
     files.push({
       path,
@@ -195,13 +306,14 @@ export function parseSiteArchive(bytes: Uint8Array) {
       bytes: new Uint8Array(entry.data),
     })
   }
-  if (!files.some((f) => f.path === "index.html" && f.bytes.length))
+  if (root && !files.some((f) => f.path === "index.html" && f.bytes.length))
     throw Error("Site needs a nonempty index.html")
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   return {
     name,
     spaFallback,
-    digest: siteDigest(name, spaFallback, files),
+    digest: siteDigest(name, spaFallback, files, program),
+    program,
     files,
   }
 }

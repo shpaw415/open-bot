@@ -1285,3 +1285,48 @@ export const siteAudit = sqliteTable(
   },
   (t) => [index("site_audit_site").on(t.site)],
 )
+
+// No Worker source belongs in site_files, the visitor-readable asset inventory.
+export const sitePrograms = sqliteTable("site_programs", {
+  build: text("build")
+    .primaryKey()
+    .references(() => siteBuilds.id, { onDelete: "cascade" }),
+  metadata: text("metadata").notNull(),
+  source: text("source").notNull(),
+})
+
+// The notes binding exposes this single, operator-seeded projection.
+export const siteNotes = sqliteTable("site_notes", {
+  site: text("site")
+    .primaryKey()
+    .references(() => hostedSites.id, { onDelete: "cascade" }),
+  notes: text("notes").notNull(),
+})
+
+// Version one has a single room named "main" per site. Revisions change
+// authorization, but promoting or rolling back a build never rewinds state.
+export const siteRooms = sqliteTable("site_rooms", {
+  site: text("site")
+    .primaryKey()
+    .references(() => hostedSites.id, { onDelete: "cascade" }),
+  sequence: integer("sequence").notNull(),
+  count: integer("count").notNull(),
+  cursorKey: text("cursor_key").notNull(),
+})
+
+export const siteRoomEvents = sqliteTable(
+  "site_room_events",
+  {
+    site: text("site")
+      .notNull()
+      .references(() => siteRooms.site, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    count: integer("count").notNull(),
+    receipt: text("receipt").notNull(),
+    amount: integer("amount").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.site, t.sequence] }),
+    uniqueIndex("site_room_receipt").on(t.site, t.receipt),
+  ],
+)

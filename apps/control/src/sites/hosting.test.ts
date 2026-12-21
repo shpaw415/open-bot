@@ -17,10 +17,13 @@ import * as hooks from "../plugin-hooks"
 import * as pages from "../plugin-pages"
 import { createServer } from "../server"
 import { generateRecoveryCodes, normalizeRecoveryCode } from "../totp"
+import { connect } from "../workers/room.test-support"
 import * as runner from "../workers/runner"
 import { siteBudget } from "./access"
 import { verifyDomain } from "./domains"
 import { type SiteConfig, startSites } from "./index"
+import { sitePilot } from "./pilot"
+import type { SiteRuntime } from "./runtime"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -30,11 +33,15 @@ const dashboard = "https://control.example.test"
 const owner = { cookie: "ob_session=alice", origin: dashboard }
 const tar = { "content-type": "application/x-tar" }
 
-function harness(domain = "hosted.test", options: Partial<SiteConfig> = {}) {
+function harness(
+  domain = "hosted.test",
+  options: Partial<SiteConfig> = {},
+  pilotDb?: ReturnType<typeof openDatabase>,
+) {
   const dir = mkdtempSync(join(tmpdir(), "hosting-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, "control.sqlite")
-  const db = openDatabase(path)
+  const db = pilotDb ?? openDatabase(path)
   const cert = join(dir, "leaf.pem")
   const key = join(dir, "key.pem")
   const result = Bun.spawnSync([
@@ -83,9 +90,13 @@ function harness(domain = "hosted.test", options: Partial<SiteConfig> = {}) {
     spyOn(pages, "launchPluginPageServer").mockRejectedValue(
       Error("unexpected page"),
     ),
-    spyOn(runner, "launch").mockImplementation(() => {
-      throw Error("unexpected runner")
-    }),
+    ...(pilotDb
+      ? []
+      : [
+          spyOn(runner, "launch").mockImplementation(() => {
+            throw Error("unexpected runner")
+          }),
+        ]),
     spyOn(db, "touchDesktop"),
     spyOn(hooks, "dispatchPluginLifecycle").mockResolvedValue(undefined),
     spyOn(db, "ensureDesktop"),
@@ -793,3 +804,350 @@ test("request and body budgets are independent across sites", () => {
   expect(spend("b")).toBeTrue()
   expect(spend("b", 10)).toBeTrue()
 })
+
+function mixedSite() {
+  const archive = Bun.spawnSync(
+    ["tar", "--format=ustar", "-cf", "-", "open-bot.app.json", "public", "src"],
+    {
+      cwd: resolve(
+        import.meta.dir,
+        "../../../../examples/sites/field-notes-live",
+      ),
+    },
+  )
+  expect(archive.exitCode).toBe(0)
+  return new Uint8Array(archive.stdout)
+}
+
+type Harness = ReturnType<typeof harness>
+async function memberSession(
+  h: Harness,
+  id: string,
+  build: string,
+  host: string,
+) {
+  const { code } = await h.run({ op: "open", id, build, preview: false })
+  const response = await h.exchange(host, code)
+  expect(response.status).toBe(303)
+  return String(response.headers.get("set-cookie")).split(";")[0]
+}
+function roomClient(h: Harness, host: string, cookie: string) {
+  return connect({ port: Number(h.sites.server.port) }, cookie, "/live", {
+    ...h.proxy(host, "/live"),
+    origin: `https://${host}`,
+  })
+}
+
+test("normal hosting refuses a Worker archive and keeps existing /live SPA navigation", async () => {
+  const h = harness()
+  const id = await h.create()
+  expect((await h.upload(id, mixedSite())).status).toBe(409)
+  const { build } = await (await h.upload(id, h.build())).json()
+  await h.activate(id, build)
+  expect(
+    await (
+      await h.visit((await h.view()).domain, "/live", {
+        headers: { accept: "text/html" },
+      })
+    ).text(),
+  ).toBe("first")
+})
+
+const siteImage = process.env.TEST_WORKER_IMAGE
+test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
+  "the archived field notes example runs HTTP and live commands on Supabase with no desktop",
+  async () => {
+    const db = openDatabase(":memory:")
+    const instance = `sites-${crypto.randomUUID()}`
+    const pilot = await sitePilot(db, instance, String(siteImage), 500)
+    const running = () => {
+      const ps = Bun.spawnSync([
+        "docker",
+        "ps",
+        "-aq",
+        "--filter",
+        `label=open-bot.worker=${instance}`,
+      ])
+      expect(ps.exitCode).toBe(0)
+      return ps.stdout.toString().trim()
+    }
+    const h = harness(undefined, { runtime: pilot.runtime }, db)
+    try {
+      const id = await h.create()
+      const { build } = await (await h.upload(id, mixedSite())).json()
+      const { domain, builds } = await h.view()
+      const review = {
+        site: id,
+        build,
+        owner: "alice",
+        public: true,
+        digest: builds[0].digest,
+      }
+      expect(() =>
+        pilot.approve([{ ...review, digest: "a".repeat(64) }]),
+      ).toThrow()
+      pilot.approve([review])
+      db.sites.seed("alice", id, ["Juniper", "Wren"])
+      await h.activate(id, build)
+      expect(await (await h.visit(domain, "/api/notes")).json()).toEqual({
+        notes: ["Juniper", "Wren"],
+      })
+      const cookie = await memberSession(h, id, build, domain)
+      const search = await h.visit(domain, "/api/search", {
+        method: "POST",
+        headers: {
+          origin: `https://${domain}`,
+          cookie,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ query: "W" }),
+      })
+      expect(await search.json()).toEqual({ notes: ["Wren"] })
+      const room = roomClient(h, domain, cookie)
+      expect((await room.join()).initial.count).toBe(0)
+      const deadline = performance.now() + 10000
+      while (running() && performance.now() < deadline) await Bun.sleep(100)
+      expect(running()).toBe("")
+      room.send({ type: "ping" })
+      await room.next("pong")
+      expect(running()).toBe("")
+      room.send({ type: "increment", eventId: "flight", amount: 1 })
+      expect((await room.next("batch")).events).toEqual([
+        { type: "count", value: 1 },
+      ])
+      expect((await room.next("receipt")).sequence).toBe(1)
+      expect(running()).not.toBe("")
+      await pilot.runtime.shutdown()
+      expect(await room.closed).toBe(1008)
+      expect((await h.visit(domain, "/api/notes")).status).toBe(503)
+      expect((await h.visit(domain)).status).toBe(200)
+    } finally {
+      await pilot.runtime.shutdown()
+    }
+  },
+  60000,
+)
+
+test("exact approved routes isolate credentials, require current membership and fail closed across revocation", async () => {
+  let approved = false,
+    available = true
+  const inputs: unknown[] = []
+  const pending = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const runtime: SiteRuntime = {
+    approved: (ref) => approved && ref.public,
+    async invoke(_ref, input, _signal, check) {
+      inputs.push(input)
+      if (!available) throw Error("private diagnostic")
+      if (input.handler === "search") {
+        pending.resolve()
+        await release.promise
+      }
+      check()
+      return { notes: JSON.parse(input.data) }
+    },
+    async shutdown() {
+      approved = false
+    },
+  }
+  const h = harness(undefined, { runtime })
+  const id = await h.create()
+  const { build } = await (await h.upload(id, mixedSite())).json()
+  const site = await h.view()
+  const host = site.domain
+  expect(JSON.stringify(site)).not.toContain("export default")
+  expect(site.builds[0].worker).toMatchObject({ database: true, live: true })
+  const activate = {
+    op: "activate",
+    confirmed: true,
+    id,
+    build,
+    generation: 1,
+    public: true,
+  }
+  expect((await h.post(activate)).status).toBe(409)
+  approved = true
+  expect((await h.post({ ...activate, public: false })).status).toBe(409)
+  expect((await h.view()).builds[0].approvedAudience).toBe("public")
+  const preview = new URL(site.builds[0].preview).host
+  const { code } = await h.run({ op: "open", id, build, preview: true })
+  const previewCookie = String(
+    (await h.exchange(preview, code)).headers.get("set-cookie"),
+  ).split(";")[0]
+  expect(
+    (await h.visit(preview, "/", { headers: { cookie: previewCookie } }))
+      .status,
+  ).toBe(200)
+  expect(
+    (
+      await h.visit(preview, "/api/notes", {
+        headers: { cookie: previewCookie },
+      })
+    ).status,
+  ).toBe(404)
+  await h.activate(id, build)
+  h.db.sites.seed("alice", id, ["Crow"])
+  for (const path of [
+    "/api",
+    "/api/notes/",
+    "/api/notes?q=foo",
+    "/api/missing",
+    "/live",
+    "/live/child",
+    "/src/worker.ts",
+  ]) {
+    expect(
+      (await h.visit(host, path, { headers: { accept: "text/html" } })).status,
+    ).toBe(404)
+  }
+  const headers = {
+    origin: `https://${host}`,
+    "content-type": "application/json",
+  }
+  const search = (cookie: string, origin = headers.origin, body = "{}") =>
+    h.visit(host, "/api/search", {
+      method: "POST",
+      body,
+      headers: { ...headers, origin, cookie },
+    })
+  expect((await search("")).status).toBe(404)
+  expect((await h.visit(host, "/api/notes", { method: "HEAD" })).status).toBe(
+    404,
+  )
+  const cookie = await memberSession(h, id, build, host)
+  expect((await search(cookie, dashboard)).status).toBe(404)
+  expect((await search(cookie, headers.origin, "[]")).status).toBe(400)
+  expect(inputs).toHaveLength(0)
+  const result = await h.visit(host, "/api/notes", {
+    headers: { cookie, "x-custom": "private" },
+  })
+  expect(result.headers.get("cache-control")).toContain("no-store")
+  expect(await result.json()).toEqual({ notes: ["Crow"] })
+  expect(inputs).toEqual([
+    { handler: "listNotes", body: "{}", data: '["Crow"]' },
+  ])
+  const room = roomClient(h, host, cookie)
+  await room.join()
+  const response = search(cookie)
+  await pending.promise
+  expect(
+    (
+      await h.visit(host, "/_ob/logout", {
+        method: "POST",
+        headers: { cookie, origin: headers.origin },
+      })
+    ).ok,
+  ).toBe(true)
+  release.resolve()
+  expect((await response).status).toBe(503)
+  expect(await room.closed).toBe(1008)
+  expect((await search(cookie)).status).toBe(404)
+  await h.run({
+    op: "invite",
+    id,
+    generation: 2,
+    email: "bob@invalid",
+    confirmed: true,
+  })
+  const bob = await h.post(
+    { op: "open", id, build, preview: false },
+    { cookie: "ob_session=bob" },
+  )
+  const grant = await h.exchange(host, (await bob.json()).code)
+  const viewer = String(grant.headers.get("set-cookie")).split(";")[0]
+  const shared = roomClient(h, host, viewer)
+  await shared.join()
+  await h.run({
+    op: "uninvite",
+    id,
+    generation: 3,
+    userId: "bob",
+    confirmed: true,
+  })
+  expect(await shared.closed).toBe(1008)
+  expect((await search(viewer)).status).toBe(404)
+  available = false
+  expect(await (await h.visit(host, "/api/notes")).text()).toBe("")
+  expect((await h.visit(host, "/api/notes")).status).toBe(503)
+  expect(
+    (await h.visit(host, "/about", { headers: { accept: "text/html" } }))
+      .status,
+  ).toBe(200)
+}, 30000)
+
+test("API-only public declarations stay private on a private site and release no unbound data", async () => {
+  let calls = 0
+  const runtime: SiteRuntime = {
+    approved: (ref) => !ref.public,
+    async invoke(_ref, input) {
+      expect(input).toEqual({ handler: "status", body: "{}", data: "" })
+      calls++
+      return { ok: true }
+    },
+    async shutdown() {},
+  }
+  const h = harness(undefined, { runtime })
+  const id = await h.create()
+  mkdirSync(h.checkout)
+  writeFileSync(
+    join(h.checkout, "open-bot.app.json"),
+    JSON.stringify({
+      name: "api",
+      version: 1,
+      worker: {
+        entry: "./worker.ts",
+        routes: [
+          {
+            method: "GET",
+            handler: "status",
+            path: "/api/status",
+            access: "public",
+          },
+        ],
+      },
+    }),
+  )
+  const upload = (source: string) => {
+    writeFileSync(join(h.checkout, "worker.ts"), source)
+    return h.upload(
+      id,
+      new Uint8Array(
+        Bun.spawnSync(
+          [
+            "tar",
+            "--format=ustar",
+            "-cf",
+            "-",
+            "open-bot.app.json",
+            "worker.ts",
+          ],
+          { cwd: h.checkout },
+        ).stdout,
+      ),
+    )
+  }
+  const refused = await upload(
+    'import "unknown"; export default () => ({ok:true})',
+  )
+  expect(refused.status).toBe(400)
+  expect(await refused.text()).not.toContain("unknown")
+  const { build } = await (
+    await upload("export default () => ({ok:true})")
+  ).json()
+  const { domain, builds } = await h.view()
+  expect(builds[0].files).toEqual([])
+  await h.activate(id, build, 1, false)
+  expect((await h.visit(domain, "/api/status")).status).toBe(404)
+  const { code } = await h.run({ op: "open", id, build, preview: false })
+  const login = await h.exchange(domain, code)
+  expect(login.status).toBe(200)
+  const cookie = String(login.headers.get("set-cookie")).split(";")[0]
+  expect((await h.visit(domain, "/", { headers: { cookie } })).status).toBe(404)
+  expect(calls).toBe(0)
+  expect(
+    await (
+      await h.visit(domain, "/api/status", { headers: { cookie } })
+    ).json(),
+  ).toEqual({ ok: true })
+  expect(calls).toBe(1)
+}, 30000)

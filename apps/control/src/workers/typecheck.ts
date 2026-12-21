@@ -4,7 +4,11 @@ import { dirname, join } from "node:path"
 import ts from "typescript"
 
 async function check() {
-  const { entry, source } = JSON.parse(await Bun.stdin.text())
+  const { entry, source, site } = JSON.parse(await Bun.stdin.text())
+  if (site === true) {
+    const { compileModule } = await import("./placement")
+    compileModule(entry, source)
+  }
   const options: ts.CompilerOptions = {
     strict: true,
     allowJs: true,

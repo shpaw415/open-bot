@@ -91,11 +91,13 @@ function DomainEntry({
       <strong>{host}</strong> · {hostnameStatus(status, t)}
       {site.active && status === "active" && (
         <div>
-          {site.public ? (
+          {site.public && (
             <a target="_blank" rel="noopener noreferrer" href={url}>
               {url}
             </a>
-          ) : (
+          )}
+          {(!site.public ||
+            site.builds.find((build) => build.id === site.active)?.worker) && (
             <Button
               size="small"
               disabled={busy}
@@ -110,7 +112,9 @@ function DomainEntry({
                 })
               }
             >
-              {t("Open private domain", "Ouvrir le domaine privé")}
+              {site.public
+                ? t("Open as a member", "Ouvrir comme membre")
+                : t("Open private domain", "Ouvrir le domaine privé")}
             </Button>
           )}
         </div>

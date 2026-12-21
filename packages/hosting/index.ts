@@ -2,6 +2,8 @@
 export const sitesPath = "/api/hosting/sites"
 
 export type SiteBuild = {
+  worker?: SiteWorker
+  approvedAudience?: "public" | "private"
   id: string
   createdAt: number
   expiresAt: number
@@ -77,3 +79,81 @@ export type SiteAction =
       userId: string
       confirmed: true
     }
+
+export type SiteRoute = {
+  method: "GET" | "POST"
+  path: string
+  handler: string
+  access: "public" | "member"
+}
+export type SiteProgram = {
+  entry: string
+  source: string
+  routes: SiteRoute[]
+  database: boolean
+  live: boolean
+}
+export type SiteWorker = Omit<SiteProgram, "source"> & { sourceDigest: string }
+
+function record(
+  value: unknown,
+  keys: string[],
+): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key))
+  )
+}
+
+export function validSiteProgram(value: unknown): value is SiteProgram {
+  if (!record(value, ["entry", "source", "routes", "database", "live"]))
+    return false
+  const { entry, source, routes, database, live } = value
+  if (
+    !validSiteModule(entry, source) ||
+    typeof database !== "boolean" ||
+    typeof live !== "boolean" ||
+    !Array.isArray(routes) ||
+    routes.length < 1 ||
+    routes.length > 8
+  )
+    return false
+  const seen = new Set<string>()
+  for (const route of routes) {
+    if (!record(route, ["method", "path", "handler", "access"])) return false
+    const { method, path, handler, access } = route
+    if (
+      (method !== "GET" && method !== "POST") ||
+      (access !== "member" && access !== "public") ||
+      typeof path !== "string" ||
+      !/^\/api\/[a-z][a-z0-9_-]{0,47}(?:\/[a-z][a-z0-9_-]{0,47}){0,3}$/.test(
+        path,
+      ) ||
+      typeof handler !== "string" ||
+      !/^[a-z][a-zA-Z0-9_]{0,31}$/.test(handler) ||
+      handler === "increment" ||
+      handler in Object.prototype ||
+      seen.has(method + path)
+    )
+      return false
+    seen.add(method + path)
+  }
+  return true
+}
+
+export function validSiteModule(entry: unknown, source: unknown): boolean {
+  return !(
+    typeof entry !== "string" ||
+    entry.length > 257 ||
+    !/^\.\/(?:[a-zA-Z0-9_-](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_-])?\/){0,15}[a-z0-9][a-z0-9._-]{0,60}\.(js|ts)$/.test(
+      entry,
+    ) ||
+    typeof source !== "string" ||
+    !source.trim() ||
+    source.includes("\0") ||
+    new TextEncoder().encode(source).length > 65536
+  )
+}

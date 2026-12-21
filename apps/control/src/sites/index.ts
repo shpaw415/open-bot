@@ -3,18 +3,21 @@ import { chmodSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import { cookieSecure, pagesOrigin, publicOrigin } from "../env"
-import { siteAccess, siteBudget, siteMetrics } from "./access"
+import { type Hosting, siteAccess, siteBudget, siteMetrics } from "./access"
 import { MAX_ARCHIVE_BYTES } from "./archive"
 import { deniedSite, serveSite } from "./assets"
 import type { verifyDomain } from "./domains"
+import { type LiveSocket, siteLive } from "./live"
 import { siteManagement, siteMissing } from "./management"
 import { signInHosts, validatePlatform } from "./platform"
 import { registry } from "./registry"
+import type { SiteRuntime } from "./runtime"
 import { checkDirectory, prepareSockets } from "./sockets"
 
 export { siteMissing } from "./management"
 
 export type SiteConfig = {
+  runtime?: SiteRuntime
   port: number
   domain: string
   dashboard: string
@@ -51,7 +54,8 @@ export function startSites(db: Db, config: SiteConfig) {
   const names = registry(db, config, ready)
   const dir = config.socketDir
   if (dir) checkDirectory(dir)
-  const ctx = {
+  const budget = siteBudget()
+  const ctx: Hosting = {
     db,
     domain,
     dashboard,
@@ -59,20 +63,31 @@ export function startSites(db: Db, config: SiteConfig) {
     metrics: siteMetrics(),
     ready,
     registry: names,
-    budget: siteBudget(),
+    budget,
+    runtime: config.runtime,
     peer: dir ? "unix" : "127.0.0.1",
   }
-  const server = Bun.serve({
+  const server = Bun.serve<LiveSocket>({
     ...(dir
       ? { unix: join(dir, "sites.sock") }
       : { port, hostname: "127.0.0.1", idleTimeout: 10 }),
-    maxRequestBodySize: 1024,
+    maxRequestBodySize: config.runtime ? 8192 : 1024,
+    websocket: {
+      open: (ws) => ws.data.open(ws),
+      message: (ws, msg) => ws.data.message(msg),
+      close: (ws) => ws.data.close(),
+      maxPayloadLength: 1024,
+      backpressureLimit: 32768,
+      closeOnBackpressureLimit: true,
+      perMessageDeflate: false,
+    },
     async fetch(req, server) {
       try {
         return await serveSite(
           ctx,
           req,
           dir ? "unix" : server.requestIP(req)?.address,
+          (data, headers) => server.upgrade(req, { data, headers }),
         )
       } catch {
         return deniedSite()
@@ -109,6 +124,7 @@ export function startSites(db: Db, config: SiteConfig) {
         }
       })()
     : undefined
+  if (config.runtime) ctx.live = siteLive(db, budget)
   function refresh() {
     if (config.refreshCertificate) {
       try {
@@ -126,6 +142,7 @@ export function startSites(db: Db, config: SiteConfig) {
   timer.unref()
   function close() {
     clearInterval(timer)
+    ctx.live?.shutdown()
     names.stop()
     management?.stop(true)
     server.stop(true)

@@ -2,6 +2,8 @@ import { readBoundedBytes } from "../body-limit"
 import { type Hosting, siteCookie } from "./access"
 import { isSitePath, reservedSitePath } from "./archive"
 
+import { dispatchSite, type Upgrade } from "./dynamic"
+
 const headers = {
   "cache-control": "private, no-store",
   "x-content-type-options": "nosniff",
@@ -38,7 +40,12 @@ function matches(tag: string, condition: string | null) {
 }
 
 // A dedicated listener. It has no dashboard, desktop or Worker fallback.
-export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
+export async function serveSite(
+  ctx: Hosting,
+  req: Request,
+  peer?: string,
+  upgrade?: Upgrade,
+) {
   const h = req.headers
   const host = h.get("host") ?? ""
   const url = new URL(req.url)
@@ -49,7 +56,7 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
     h.get("x-forwarded-proto") !== "https" ||
     h.get("x-original-uri") !== url.pathname + url.search ||
     h.has("authorization") ||
-    h.has("upgrade") ||
+    (h.has("upgrade") && url.pathname !== "/live") ||
     h.has("service-worker") ||
     h.get("sec-fetch-dest") === "serviceworker"
   )
@@ -84,12 +91,22 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
     if (!live || !/^code=[a-f0-9]{64}$/.test(raw)) return deny()
     const token = ctx.access.exchange(raw.slice(5), host, live)
     if (!token) return deny()
+    const cookie = `${siteCookie}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=1800`
+    // A pure API has no landing page. A sign-in must never execute a handler.
+    if (
+      live.dynamic &&
+      !ctx.db.sites.get(live.id)?.builds.find((b) => b.id === live.build)?.files
+        .length
+    )
+      return new Response("Signed in to the site API.", {
+        headers: { ...headers, "set-cookie": cookie },
+      })
     return new Response(null, {
       status: 303,
       headers: {
         ...headers,
         location: "/",
-        "set-cookie": `${siteCookie}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=1800`,
+        "set-cookie": cookie,
       },
     })
   }
@@ -116,11 +133,22 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
     })
   }
   if (!ctx.access.allowed(req, host, route)) return deny()
+  if (
+    h.has("upgrade") ||
+    (route.dynamic &&
+      (url.pathname === "/live" || url.pathname.startsWith("/api/")))
+  )
+    return dispatchSite(ctx, req, route, host, deny, upgrade)
   if (req.method !== "GET" && req.method !== "HEAD") return deny(405)
   const path = url.pathname.slice(1)
   const directory = !path || path.endsWith("/")
   const relative = directory ? `${path}index.html` : path
-  if (!isSitePath(relative) || reservedSitePath(relative)) return deny()
+  if (
+    !isSitePath(relative) ||
+    reservedSitePath(relative) ||
+    (route.dynamic && /^live(?:\/|$)/i.test(relative))
+  )
+    return deny()
   const read = (key: string) => ctx.db.sites.file(route.id, route.build, key)
   let asset = relative
   let file = read(asset)
@@ -152,6 +180,10 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
     : "private, no-store"
   const meta = {
     ...headers,
+    "content-security-policy":
+      route.dynamic && !route.preview
+        ? `${headers["content-security-policy"]}; connect-src 'self' wss://${host}`
+        : headers["content-security-policy"],
     vary: "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest",
     etag: tag,
     "cache-control": cache,

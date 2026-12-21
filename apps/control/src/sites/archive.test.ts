@@ -311,3 +311,93 @@ test("size, count and expansion budgets are inclusive and checked before publica
     parseSiteArchive(archive(app, index, ...files, member("public/extra.js"))),
   ).toThrow("256 files")
 })
+
+test("mixed and API-only digests bind private code, exact routes and bounded grants", () => {
+  const route = {
+    method: "GET",
+    path: "/api/notes",
+    handler: "notes",
+    access: "member",
+  }
+  const worker = { entry: "./src/list.ts", routes: [route] }
+  const bindings = { DB: { kind: "sqlite", access: "read" } }
+  const source = "export default () => ({ok:true})"
+  const mixed = { ...spec, worker, bindings }
+  const parse = (value: unknown, code = source, ...files: Buffer[]) =>
+    parseSiteArchive(
+      archive(
+        member(
+          manifest,
+          typeof value === "string" ? value : JSON.stringify(value),
+        ),
+        member("src/", "", "5"),
+        member("src/list.ts", code),
+        ...files,
+      ),
+    )
+  const build = parse(mixed, source, index)
+  expect(build.files.map((f) => f.path)).toEqual(["index.html"])
+  expect(build.program).toMatchObject({
+    source,
+    live: false,
+    database: true,
+    routes: [route],
+  })
+  expect(parse({ ...mixed, assets: undefined }).files).toEqual([])
+  expect(parse(mixed, `${source} `, index).digest).not.toBe(build.digest)
+  expect(
+    parse({ ...mixed, bindings: undefined }, source, index).digest,
+  ).not.toBe(build.digest)
+  expect(
+    parse(
+      {
+        ...mixed,
+        worker: { ...worker, routes: [{ ...route, access: "public" }] },
+      },
+      source,
+      index,
+    ).digest,
+  ).not.toBe(build.digest)
+  for (const invalid of [
+    JSON.stringify(mixed).replace(
+      '"access":"member"',
+      '"access":"public","access":"member"',
+    ),
+    { ...mixed, bindings: { DB: { kind: "sqlite", access: "write" } } },
+    { ...mixed, bindings: { MAIL: {} } },
+    {
+      ...mixed,
+      bindings: { ROOMS: { kind: "durableObject", namespace: "rooms" } },
+    },
+    {
+      ...mixed,
+      sockets: [{ path: "/live", binding: "ROOMS", access: "member" }],
+    },
+    { ...mixed, worker: { ...worker, routes: [] } },
+    { ...mixed, worker: { ...worker, routes: [route, route] } },
+    { ...mixed, worker: { ...worker, entry: "./public/index.html" } },
+    { ...mixed, worker: { ...worker, group: "trusted" } },
+    ...[
+      { method: "HEAD" },
+      { path: "/api/*" },
+      { path: "/api/a/../b" },
+      { path: "/live" },
+      { access: "owner" },
+      { handler: "increment" },
+      { handler: "constructor" },
+      { wake: true },
+    ].map((change) => ({
+      ...mixed,
+      worker: { ...worker, routes: [{ ...route, ...change }] },
+    })),
+  ])
+    expect(() => parse(invalid, source, index)).toThrow()
+  expect(() =>
+    parse({ ...mixed, assets: undefined, spaFallback: true }),
+  ).toThrow()
+  expect(() =>
+    parse(mixed, source, index, member("public/live/index.html", "collision")),
+  ).toThrow()
+  expect(() => parse(mixed, "x".repeat(65537), index)).toThrow()
+  expect(() => parse(mixed, 'const secret="never"', index)).toThrow()
+})

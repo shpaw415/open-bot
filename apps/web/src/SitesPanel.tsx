@@ -83,6 +83,9 @@ function BuildReview({
   // Every new revision starts with the owner's existing audience. Public
   // access is always confirmed again, including when restoring an old build.
   const [isPublic, setPublic] = useState(site.public)
+  const worker = build.worker
+  const requiresApproval =
+    worker && build.approvedAudience !== (isPublic ? "public" : "private")
   const active = build.id === site.active
   const expired = build.expiresAt <= Date.now()
   const ready = site.certificate === "ready"
@@ -110,6 +113,63 @@ function BuildReview({
       <Typography variant="caption">
         SHA-256 · <code>{build.digest}</code>
       </Typography>
+      {worker && (
+        <div>
+          <strong>
+            Worker · <code>{worker.entry}</code>
+          </strong>
+          <Typography component="div" variant="caption">
+            SHA-256 · <code>{worker.sourceDigest}</code>
+          </Typography>
+          <ul>
+            {worker.routes.map((route) => (
+              <li key={route.method + route.path}>
+                <code>
+                  {route.method} {route.path}
+                </code>{" "}
+                → {route.handler} ·{" "}
+                {route.access === "public"
+                  ? t("Site audience", "Public du site")
+                  : t("Members only", "Membres uniquement")}
+              </li>
+            ))}
+            {worker.live && (
+              <li>
+                <code>/live</code> · {t("Member room", "Salon des membres")}
+              </li>
+            )}
+            {worker.database && (
+              <li>
+                {t(
+                  "All HTTP handlers can read the site’s SQLite notes.",
+                  "Tous les gestionnaires HTTP peuvent lire les notes SQLite du site.",
+                )}
+              </li>
+            )}
+          </ul>
+          {build.files.length
+            ? t(
+                "Preview shows static files only.",
+                "L’aperçu affiche uniquement les fichiers statiques.",
+              )
+            : t("API only. No preview.", "API seule. Aucun aperçu.")}
+          {build.approvedAudience && (
+            <Typography variant="body2">
+              {build.approvedAudience === "public"
+                ? t("Approved for public access.", "Accès public approuvé.")
+                : t("Approved for private access.", "Accès privé approuvé.")}
+            </Typography>
+          )}
+          {requiresApproval && (
+            <Alert severity="warning">
+              {t(
+                "Operator approval required for this revision and audience.",
+                "L’opérateur doit approuver cette version et son public.",
+              )}
+            </Alert>
+          )}
+        </div>
+      )}
       <div>
         <strong>
           {t("Files", "Fichiers")} ({build.files.length})
@@ -130,7 +190,7 @@ function BuildReview({
           ))}
         </ul>
       </div>
-      {!expired ? (
+      {!expired && build.files.length > 0 && (
         <div>
           <Button
             size="small"
@@ -146,18 +206,21 @@ function BuildReview({
             {build.preview}
           </Typography>
         </div>
-      ) : (
+      )}
+      {expired && (
         <Typography variant="caption">
           {t("Preview expired", "Aperçu expiré")}
         </Typography>
       )}
-      {active && !site.public && (
+      {active && (!site.public || worker) && (
         <Button
           disabled={!ready || busy}
           size="small"
           onClick={() => void open(false)}
         >
-          {t("Open private site", "Ouvrir le site privé")}
+          {site.public
+            ? t("Open as a member", "Ouvrir comme membre")
+            : t("Open private site", "Ouvrir le site privé")}
         </Button>
       )}
       {(!expired || build.promoted) && (
@@ -176,7 +239,12 @@ function BuildReview({
           <Button
             size="small"
             variant="contained"
-            disabled={busy || !ready || (active && isPublic === site.public)}
+            disabled={
+              busy ||
+              !ready ||
+              requiresApproval ||
+              (active && isPublic === site.public)
+            }
             onClick={() =>
               void run(
                 {

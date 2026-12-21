@@ -4,9 +4,11 @@ import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { SiteProgram } from "../../hosting"
 import {
   openDatabase,
   pauseWorkerSnapshot,
+  SiteEventConflict,
   siteDigest,
   siteLimits,
 } from "./index"
@@ -465,4 +467,241 @@ test("viewer capacity is site-scoped and removal frees one grant", () => {
   db.hosting.viewer("alice", id, 34, "bob", true)
   expect(db.hosting.viewers(id)).toHaveLength(32)
   expect(db.hosting.allowed(id, "bob")).toBeTrue()
+})
+
+const program: SiteProgram = {
+  entry: "./src/worker.ts",
+  source: "export function listNotes() { return [] }",
+  routes: [
+    {
+      method: "GET",
+      path: "/api/notes",
+      access: "member",
+      handler: "listNotes",
+    },
+  ],
+  database: true,
+  live: true,
+}
+function dynamic(worker = program, files: ReturnType<typeof file>[] = []) {
+  return {
+    name: "notes",
+    program: worker,
+    files,
+    spaFallback: false,
+    digest: siteDigest("notes", false, files, worker),
+  }
+}
+function liveSite() {
+  const ctx = setup()
+  const { sites, id } = ctx
+  const build = sites.upload("alice", id, dynamic())
+  sites.activate("alice", id, 1, build, true)
+  const scope = {
+    site: id,
+    member: "alice",
+    host: "notes.example",
+    room: "main" as const,
+    generation: 2,
+    build,
+  }
+  return { ...ctx, scope }
+}
+
+test("API-only revisions pin code, routes and permissions outside the public inventory", () => {
+  const { sites, id, raw, dir } = setup()
+  const payload = dynamic()
+  const build = sites.upload("alice", id, payload)
+  expect(sites.program(id, build)).toEqual(program)
+  const bob = sites.create("bob", "Private")
+  expect(sites.program(bob, build)).toBeUndefined()
+  expect(sites.file(id, build, "src/worker.ts")).toBeUndefined()
+  expect(sites.route(build, true)).toMatchObject({
+    dynamic: true,
+    digest: payload.digest,
+  })
+  const record = sites.get(id)?.builds[0]
+  expect(record?.files).toEqual([])
+  expect(record?.worker).toMatchObject({
+    entry: program.entry,
+    sourceDigest: file("", program.source).digest,
+    routes: program.routes,
+  })
+  expect(JSON.stringify(record)).not.toContain(program.source)
+  const files = bundle("SPA").files
+  const mixed = sites.upload("alice", id, dynamic(program, files))
+  expect(sites.file(id, mixed, "index.html")?.bytes).toEqual(files[0].bytes)
+  for (const changed of [
+    { ...program, source: `${program.source} ` },
+    { ...program, live: false },
+    { ...program, database: false },
+    {
+      ...program,
+      routes: [{ ...program.routes[0], access: "public" as const }],
+    },
+  ]) {
+    expect(dynamic(changed).digest).not.toEqual(payload.digest)
+    expect(() =>
+      sites.upload("alice", id, { ...payload, program: changed }),
+    ).toThrow()
+  }
+  expect(() =>
+    sites.upload(
+      "alice",
+      id,
+      dynamic({ ...program, source: "💡".repeat(16385) }),
+    ),
+  ).toThrow()
+  expect(() =>
+    sites.upload("alice", id, {
+      ...payload,
+      spaFallback: true,
+      digest: siteDigest("notes", true, [], program),
+    }),
+  ).toThrow()
+  expect(() =>
+    sites.upload("alice", id, dynamic({ ...program, routes: [] })),
+  ).toThrow()
+  expect(() => raw.exec("UPDATE site_programs SET source='edited'")).toThrow()
+  // Simulate damaged storage. Even a matching replacement source hash does
+  // not let a different program run under the same approval.
+  raw.exec("DROP TRIGGER site_program_immutable")
+  raw.run(
+    "UPDATE site_programs SET source=?,metadata=json_set(metadata,'$.sourceDigest',?) WHERE build=?",
+    ["edited", file("", "edited").digest, build],
+  )
+  expect(() => sites.program(id, build)).toThrow()
+  expect(() => sites.activate("alice", id, 1, build, true)).toThrow()
+  const backup = join(dir, "damaged.sqlite")
+  raw.run("VACUUM INTO ?", [backup])
+  expect(() => pauseWorkerSnapshot(backup)).toThrow()
+})
+
+test("notes are read per site with a UTF-8 quota and a separate owner-only seed operation", () => {
+  const { sites, id, open } = setup()
+  const other = sites.create("alice", "Second")
+  expect(sites.data(id)).toBe("[]")
+  const notes = ["💡".repeat(255)]
+  sites.seed("alice", id, notes)
+  expect(() => sites.seed("bob", id, ["changed"])).toThrow()
+  expect(() => sites.seed("alice", id, [`${notes[0]}x`])).toThrow()
+  expect(open().sites.data(id)).toEqual(JSON.stringify(notes))
+  expect(sites.data(other)).toBe("[]")
+  expect(sites.summary(id)?.generation).toBe(1)
+})
+
+test("room transactions recheck access, protect retry identities and reject stale calculations", () => {
+  const { sites, scope, id, db, open } = liveSite()
+  const other = open().sites
+  const guard = () => {}
+  expect(() => other.room({ ...scope, member: "bob" })).toThrow()
+  expect(() =>
+    sites.commit(scope, "cmd", 2, 0, 2, () => {
+      throw Error("revoked")
+    }),
+  ).toThrow("revoked")
+  expect(() => sites.commit(scope, "cmd", 2, 0, 3, guard)).toThrow()
+  expect(other.room(scope)).toEqual({ sequence: 0, count: 0 })
+  const first = sites.commit(scope, "cmd", 2, 0, 2, guard)
+  expect(other.commit(scope, "cmd", 2, 0, 2, guard)).toEqual(first)
+  expect(() => other.commit(scope, "another", 2, 0, 2, guard)).toThrow()
+  expect(() => other.receipt(scope, "cmd", 1)).toThrow(SiteEventConflict)
+  expect(
+    other.receipt({ ...scope, host: "alias.example" }, "cmd", 2),
+  ).toBeUndefined()
+  db.hosting.viewer("alice", id, 2, "bob", true)
+  expect(() => sites.room(scope)).toThrow()
+  const alice = { ...scope, generation: 3 }
+  const bob = { ...alice, member: "bob" }
+  expect(other.receipt(alice, "cmd", 2)).toBeUndefined()
+  sites.commit(alice, "cmd", 1, 1, 3, guard)
+  expect(other.receipt(bob, "cmd", 1)).toBeUndefined()
+  other.commit(bob, "cmd", 1, 2, 4, guard)
+  expect(sites.events(alice, 1)).toEqual([
+    { sequence: 2, count: 3 },
+    { sequence: 3, count: 4 },
+  ])
+  db.hosting.viewer("alice", id, 3, "bob", false)
+  expect(() => other.commit(bob, "cmd", 1, 3, 5, guard)).toThrow()
+  expect(() => other.events({ ...bob, generation: 4 }, 0)).toThrow()
+  expect(() => other.roomKey({ ...bob, generation: 4 })).toThrow()
+  const noLive = sites.upload("alice", id, dynamic({ ...program, live: false }))
+  sites.activate("alice", id, 4, noLive, true)
+  expect(() => other.room({ ...alice, build: noLive, generation: 5 })).toThrow()
+})
+
+test("a bounded room survives restarts and paused restore without reusing cursor signing keys", () => {
+  const { scope, sites, raw, dir, open, id } = liveSite()
+  const key = sites.roomKey(scope)
+  for (let i = 0; i < 130; i++)
+    sites.commit(scope, String(i), 1, i, i + 1, () => {})
+  const fresh = open().sites
+  expect(fresh.roomKey(scope)).toEqual(key)
+  expect(fresh.room(scope)).toEqual({ sequence: 130, count: 130 })
+  expect(fresh.events(scope, 0)).toHaveLength(128)
+  expect(fresh.receipt(scope, "1", 1)).toBeUndefined()
+  expect(fresh.receipt(scope, "2", 1)).toEqual({ sequence: 3, count: 3 })
+  expect(fresh.events(scope, 129)).toEqual([{ sequence: 130, count: 130 }])
+  sites.seed("alice", id, ["saved"])
+  const backup = join(dir, "paused.sqlite")
+  raw.run("VACUUM INTO ?", [backup])
+  pauseWorkerSnapshot(backup)
+  const snapshot = open(backup).sites
+  expect(snapshot.route(id, false)).toBeUndefined()
+  expect(() => snapshot.room(scope)).toThrow()
+  snapshot.activate("alice", id, 3, scope.build, false)
+  const restored = { ...scope, generation: 4 }
+  expect(snapshot.roomKey(restored)).not.toEqual(key)
+  expect(snapshot.room(restored)).toEqual(fresh.room(scope))
+  expect(snapshot.data(id)).toEqual('["saved"]')
+  raw.exec("PRAGMA foreign_keys=OFF; DELETE FROM hosted_sites")
+  for (const table of [
+    "site_room_events",
+    "site_rooms",
+    "site_notes",
+    "site_programs",
+  ])
+    expect(raw.query(`SELECT 1 FROM ${table}`).all()).toEqual([])
+})
+
+test("0052 keeps static digests and upgrades a paused 0051 backup without enabling a Worker", () => {
+  const { sites, id, open, raw, dir } = setup()
+  const upload = bundle("Before 0052")
+  const legacy = JSON.stringify([
+    1,
+    "public",
+    false,
+    upload.files.map(({ path, digest }) => [path, digest]),
+  ])
+  expect(upload.digest).toEqual(file("", legacy).digest)
+  const build = sites.upload("alice", id, upload)
+  sites.activate("alice", id, 1, build, true)
+  const backup = join(dir, "legacy.sqlite")
+  raw.run("VACUUM INTO ?", [backup])
+  const copy = new Database(backup)
+  try {
+    copy.exec(`
+      DROP TRIGGER site_program_delete;
+      DROP TRIGGER site_worker_delete;
+      DROP TABLE site_room_events;
+      DROP TABLE site_rooms;
+      DROP TABLE site_programs;
+      DROP TABLE site_notes;
+      DELETE FROM __drizzle_migrations WHERE created_at>=1797818558836;
+    `)
+  } finally {
+    copy.close()
+  }
+  pauseWorkerSnapshot(backup)
+  const restored = open(backup).sites
+  expect(restored.route(id, false)).toBeUndefined()
+  expect(restored.program(id, build)).toBeUndefined()
+  restored.activate("alice", id, 3, build, false)
+  expect(restored.route(id, false)).toMatchObject({
+    dynamic: false,
+    digest: upload.digest,
+  })
+  expect(restored.file(id, build, "index.html")?.bytes).toEqual(
+    upload.files[0].bytes,
+  )
 })
