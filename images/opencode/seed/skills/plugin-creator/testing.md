@@ -60,6 +60,10 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
    - Keep Rung 6 mandatory even after Rung 4 passes: `ob-plugin dev` runs on loopback, so the installed server check is what proves container-network binding (catching accidental `hostname: "127.0.0.1"` binds). This desktop's browser cannot open the signed-in dashboard: use `ob-plugin dev` (Rung 4) for full framed UI/auth/bridge/DB testing and the installed server checks above (or load `ui-control` / `ob-ui` only when the user already has an active dashboard tab open), then leave any unverified signed-in dashboard/pane click to the user and state clearly (in plain non-technical language by default) what they should click to confirm. A reviewed install uses a snapshot; edits require new approval and reinstall.
 7. **Stress-test** with the `stress-test` skill before any publish (and after any behavior change): 3–5 cases from the user's seat — happy path end-to-end, missing/default config, hostile input (empty / very long / unicode / nonsense), dependency-down failure path, and a repeat run that must not corrupt state. File defects with `ob-report`, iterate, cap at 3 rounds. Personas and cron jobs are exercised via one-shot `ob-cron` runs (`--persona`, `ob-cron run`) since the current thread cannot switch. If fixes change security, UI, or behavior, run a follow-up `review.md` pass before handing over for use or publishing.
 
+## Media capture checks
+
+For camera, microphone and screen sharing, `ob-plugin dev` simulates denial. Follow the [media checklist](media-capture.md#verify-capture) for the success path and track cleanup.
+
 ## Desktop Mode checks for window-aware apps
 
 Use the installed checklist in `desktop-mode.md` for multiple copies, cancellation, visibility and same-tab recovery. The single-app `ob-plugin dev` simulator lacks Desktop-only capabilities. Exercise the Classic fallback there. Stub the supported and refused window requests in unit tests. A simulator pass alone cannot verify host window behavior.

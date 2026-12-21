@@ -12,6 +12,7 @@ const CARDS = [
   "tools-cron.md",
   "server.md",
   "pages-theme.md",
+  "media-capture.md",
   "panels.md",
   "desktop-mode.md",
   "apps-handoff.md",
@@ -34,6 +35,12 @@ describe("plugin-creator seed skill", () => {
     for (const card of [...CARDS, ...REFERENCE_DOCS]) {
       expect(index).toContain(card)
       expect(existsSync(join(skillDir, card))).toBe(true)
+    }
+  })
+
+  test("agents find media capture from the app and testing guides", () => {
+    for (const file of ["pages-theme.md", "testing.md"]) {
+      expect(readFileSync(join(skillDir, file), "utf8")).toContain("media-capture.md")
     }
   })
 

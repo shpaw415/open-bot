@@ -38,6 +38,70 @@ const shim = execFileSync(
   { encoding: "utf8" },
 )
 
+// Run the actual Plugin Creator examples in a fresh tab with no saved choices.
+async function verifyCreatorExamples(page) {
+  const guide = fs.readFileSync(
+    "images/opencode/seed/skills/plugin-creator/media-capture.md",
+    "utf8",
+  )
+  const html = guide.match(/```html\n([\s\S]*?)```/)[1]
+  const code = guide.match(/```ts\n([\s\S]*?)```/)[1]
+  const source = path.join(tmp, "app.ts")
+  fs.writeFileSync(source, code)
+  const script = execFileSync("bun", ["build", source, "--target", "browser"])
+  await page.route((url) => url.pathname === "/frame/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: shim + html + '<script type="module">' + script + "</script>",
+    }),
+  )
+  await page.reload()
+  const app = await (await page.locator("iframe").elementHandle()).contentFrame()
+  await page.evaluate(() => {
+    const devices = navigator.mediaDevices
+    const capture = devices.getUserMedia.bind(devices)
+    devices.getUserMedia = async (options) => {
+      const stream = await capture(options)
+      window.tracks = stream.getTracks()
+      return stream
+    }
+    devices.getDisplayMedia = () => devices.getUserMedia({ video: true })
+  })
+  for (const [button, kinds] of [
+    ["camera", ["video"]],
+    ["mic", ["audio"]],
+    ["both", ["audio", "video"]],
+    ["screen", ["video"]],
+  ]) {
+    await app.locator("#" + button).click()
+    const name = button === "screen" ? "Choose source…" : "Allow"
+    await page.getByRole("button", { name, exact: true }).click()
+    await app.getByRole("status").filter({ hasText: "active" }).waitFor()
+    assert.deepEqual(
+      await page.evaluate(() => tracks.map((t) => t.kind).sort()),
+      kinds,
+    )
+    if (kinds.includes("video")) {
+      await app.waitForFunction(() => {
+        const video = document.querySelector("video")
+        return video.videoWidth > 0 && video.muted && !video.paused
+      })
+    } else {
+      assert.ok(await app.locator("video").isHidden())
+    }
+    await app.locator("#stop").click()
+    await page.waitForFunction(() =>
+      tracks.every((t) => t.readyState === "ended"),
+    )
+  }
+  await app.locator("#screen").click()
+  await page.getByRole("button", { name: "Deny", exact: true }).click()
+  await app.getByRole("status").filter({ hasText: "didn't start" }).waitFor()
+  assert.ok(await app.locator("#camera").isEnabled())
+  assert.ok(await app.locator("#stop").isDisabled())
+  console.log("PASS Plugin Creator examples, track cleanup and denial recovery")
+}
+
 async function verify() {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
@@ -264,8 +328,9 @@ async function verify() {
       ),
       true,
     )
-    assert.deepEqual(errors, [])
     console.log("PASS host watchdog stops an unanswered offer")
+    await verifyCreatorExamples(page)
+    assert.deepEqual(errors, [])
   } finally {
     await browser.close()
   }

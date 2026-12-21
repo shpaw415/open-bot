@@ -1,6 +1,6 @@
 ---
 name: plugin-creator
-description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>, including AI connectors and Desktop Mode app windows. Start with SKILL.md, write DIRECTIVE.md and load only relevant cards.
+description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>. Covers AI connectors, Desktop Mode, camera, microphone and screen capture. Start with SKILL.md, write DIRECTIVE.md and load only relevant cards.
 ---
 
 # Plugin creator
@@ -23,6 +23,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **Custom AI / media / embedding providers** (`providers[]` — HTTP, adapter, ACP/CLI) | `reference/manifest-advanced.md` |
 | **Read-only dashboard cards & external embeds** (`kind: "page"` cards, `kind: "iframe"`) | `pages-theme.md` |
 | **Interactive dashboard app & page server** (`kind: "app"`, `@open-bot/plugin-server`, WS/SSE, theme) | `server.md` + `pages-theme.md` (+ `reference/server-testing-api.md` for extra exports/env/harness) |
+| **Webcam, microphone, camera + audio or screen sharing** in an app tab | `media-capture.md` for working `navigator.mediaDevices` examples (+ `server.md` and `pages-theme.md` for a new app) |
 | **Desktop Mode** (`/desk`), multiple app windows, `openbot.window`, snap, minimize, dirty edits, titles and recovery | `desktop-mode.md` (+ `apps-handoff.md` for choosing a receiver) |
 | **Chat action buttons, badges, thread context & thread images** (`dashboard.actions`, `window.openbot`) | `panels.md` |
 | **Synced SQLite DB, Team Pack sharing, pack-level DBs & live listeners** (`dashboard.database`, `resources.databases[]`, `packDb`, `onChange`) | `panels.md` + `reference/databases-sync.md` (+ `db` / `pack` / `team` skill when configuring or querying pack DBs) |
