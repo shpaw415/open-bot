@@ -27,9 +27,12 @@ import {
 } from "../api"
 import { Chip } from "../chip"
 import { useEventStream } from "../hooks"
+import { AddIcon } from "../icons"
+import { slugifyName } from "../references"
+import { normalizeSearchText } from "../search"
 import Stack from "../stack"
 import TextField from "../TextField"
-import { Panel, useOperation } from "./TeamSections"
+import { useOperation } from "./TeamSections"
 
 type AdminUser = {
   id: string
@@ -39,9 +42,11 @@ type AdminUser = {
 }
 
 export function TeamProjects({
+  compact = false,
   busy: parentBusy,
   sharedActive = false,
 }: {
+  compact?: boolean
   busy: boolean
   sharedActive?: boolean
 }) {
@@ -55,8 +60,12 @@ export function TeamProjects({
   const [deleteTarget, setDeleteTarget] = useState<AdminVikingProject | null>(
     null,
   )
-  const [newSlug, setNewSlug] = useState("")
+  const [expanded, setExpanded] = useState(!compact)
+  const [query, setQuery] = useState("")
+  const [customSlug, setCustomSlug] = useState<string | null>(null)
   const [newName, setNewName] = useState("")
+  const newSlug =
+    customSlug ?? (slugifyName(normalizeSearchText(newName)) ?? "").slice(0, 63)
   const [newDesc, setNewDesc] = useState("")
   const [newVisibility, setNewVisibility] =
     useState<VikingProjectVisibility>("restricted")
@@ -102,33 +111,45 @@ export function TeamProjects({
   const projects = state?.projects ?? []
   const activeCount = projects.filter((p) => p.archivedAt === null).length
 
+  const filter = normalizeSearchText(query.trim())
+  const matches = filter
+    ? projects.filter((p) =>
+        [p.name, p.slug, p.description, ...p.members.map((m) => m.email)].some(
+          (value) => normalizeSearchText(value).includes(filter),
+        ),
+      )
+    : projects
+
   return (
-    <Panel
-      title="Company projects (Shared OpenViking)"
-      hint={`${activeCount} active · ${projects.length} total`}
+    <Paper
+      variant="outlined"
+      sx={{ p: 1.5, minWidth: 0, overflowWrap: "anywhere" }}
     >
-      <Stack spacing={1.25}>
-        <Typography variant="body2">
-          Organize shared knowledge and desktop folders into isolated company
-          projects. Every user with access gets a live-synced folder at{" "}
-          <code>~/workspace/shared/&lt;slug&gt;</code> (mounted read-only for
-          Viewers and archived projects) plus shared OpenViking memory under{" "}
-          <code>viking://resources/projects/&lt;slug&gt;/</code>.
-        </Typography>
-        {state && !state.active && (
-          <Alert severity="info">
-            Shared OpenViking is currently off. You can still pre-create
-            projects and memberships now; they become live once Shared
-            OpenViking is enabled in Team mode.
-          </Alert>
-        )}
-        {loadError && <Alert severity="error">{loadError}</Alert>}
-        <Stack direction="row" spacing={1} flexWrap="wrap">
+      <Stack spacing={1.25} lang="en" data-ob-ui-protected="true">
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+          <Stack sx={{ flex: "1 1 210px" }}>
+            {compact && <strong>Team projects</strong>}
+            <Typography variant="body2" color="textSecondary">
+              {state
+                ? `${activeCount} active · ${projects.length} total`
+                : !loadError && "Loading projects…"}
+            </Typography>
+          </Stack>
+          {compact && (
+            <Button
+              variant="outlined"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? "Hide projects" : "Manage projects"}
+            </Button>
+          )}
           <Button
             variant="contained"
+            startIcon={<AddIcon />}
             disabled={busy}
             onClick={() => {
-              setNewSlug("")
+              setCustomSlug(null)
               setNewName("")
               setNewDesc("")
               setNewVisibility("restricted")
@@ -136,35 +157,69 @@ export function TeamProjects({
               setCreateOpen(true)
             }}
           >
-            New project
-          </Button>
-          {state?.active && (
-            <Button
-              variant="outlined"
-              disabled={busy || users.length === 0}
-              onClick={() => {
-                setImportUser(users[0]?.id ?? "")
-                setImportSkills(true)
-                setImportResources(false)
-                setImportProject("")
-                setImportError("")
-                setImportOpen(true)
-              }}
-            >
-              Import user data
-            </Button>
-          )}
-          <Button variant="text" disabled={busy} onClick={() => void load()}>
-            Refresh
+            New team project
           </Button>
         </Stack>
+        {loadError && <Alert severity="error">{loadError}</Alert>}
         {op.feedback("projects")}
-        {projects.length === 0 ? (
-          <Typography variant="body2" color="textSecondary">
-            No company projects yet.
+        {expanded && (
+          <Typography variant="body2">
+            Each project gives members a shared folder under{" "}
+            <code>~/workspace/shared/</code> and optional OpenViking memory.
+            Viewers have read-only access. Archiving makes the folder read-only
+            for everyone.
           </Typography>
-        ) : (
-          projects.map((project) => {
+        )}
+        {expanded && state && !state.active && (
+          <Alert severity="info">
+            Shared OpenViking is off. You can set up projects and members now.
+            Folders sync in Team mode even when shared memory is off.
+          </Alert>
+        )}
+        {expanded && (
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            flexWrap="wrap"
+          >
+            {(projects.length > 1 || query) && (
+              <TextField
+                label="Find a project"
+                placeholder="Name, folder or member email"
+                value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+                sx={{ flex: "1 1 230px" }}
+              />
+            )}
+            {state?.active && (
+              <Button
+                variant="outlined"
+                disabled={busy || users.length === 0}
+                onClick={() => {
+                  setImportUser(users[0]?.id ?? "")
+                  setImportSkills(true)
+                  setImportResources(false)
+                  setImportProject("")
+                  setImportError("")
+                  setImportOpen(true)
+                }}
+              >
+                Import user data
+              </Button>
+            )}
+            <Button variant="text" disabled={busy} onClick={() => void load()}>
+              Refresh
+            </Button>
+          </Stack>
+        )}
+        {expanded && state && !matches.length && (
+          <Typography variant="body2" color="textSecondary">
+            {filter ? "No matching projects." : "No team projects yet."}
+          </Typography>
+        )}
+        {expanded &&
+          matches.map((project) => {
             const pick = memberPick[project.id] ?? {
               userId: "",
               role: "editor" as VikingProjectRole,
@@ -411,23 +466,15 @@ export function TeamProjects({
                 </Stack>
               </Paper>
             )
-          })
-        )}
+          })}
       </Stack>
 
       {createOpen && (
-        <AccessibleDialog open onClose={() => setCreateOpen(false)}>
-          <DialogTitle>New company project</DialogTitle>
+        <AccessibleDialog uiProtected open onClose={() => setCreateOpen(false)}>
+          <DialogTitle>New team project</DialogTitle>
           <DialogContent>
             <Stack spacing={1} sx={{ mt: 0.5 }}>
               {createError && <Alert severity="error">{createError}</Alert>}
-              <TextField
-                label="Slug (URI identifier)"
-                placeholder="acme-api"
-                value={newSlug}
-                disabled={busy}
-                onChange={(e) => setNewSlug(e.currentTarget.value)}
-              />
               <TextField
                 label="Display name"
                 placeholder="Acme API"
@@ -435,6 +482,19 @@ export function TeamProjects({
                 disabled={busy}
                 onChange={(e) => setNewName(e.currentTarget.value)}
               />
+              <TextField
+                label="Folder name (project ID)"
+                placeholder="acme-api"
+                value={newSlug}
+                disabled={busy}
+                onChange={(e) =>
+                  setCustomSlug(e.currentTarget.value.toLowerCase())
+                }
+              />
+              <Typography variant="caption" color="textSecondary">
+                Use up to 63 letters (a–z), digits, hyphens or underscores.
+                Start with a letter or digit.
+              </Typography>
               <TextField
                 label="Description (optional)"
                 value={newDesc}
@@ -475,6 +535,8 @@ export function TeamProjects({
                       visibility: newVisibility,
                     })
                     setCreateOpen(false)
+                    setQuery("")
+                    setExpanded(true)
                     await load()
                     if (state?.active && !res.upstreamProvisioned) {
                       return {
@@ -501,7 +563,11 @@ export function TeamProjects({
       )}
 
       {deleteTarget && (
-        <AccessibleDialog open onClose={() => setDeleteTarget(null)}>
+        <AccessibleDialog
+          uiProtected
+          open
+          onClose={() => setDeleteTarget(null)}
+        >
           <DialogTitle>Delete project "{deleteTarget.name}"?</DialogTitle>
           <DialogContent>
             This removes the project, all memberships, and its OpenViking
@@ -537,7 +603,7 @@ export function TeamProjects({
       )}
 
       {importOpen && (
-        <AccessibleDialog open onClose={() => setImportOpen(false)}>
+        <AccessibleDialog uiProtected open onClose={() => setImportOpen(false)}>
           <DialogTitle>Import from a user's personal OpenViking</DialogTitle>
           <DialogContent>
             <Stack spacing={1} sx={{ mt: 0.5 }}>
@@ -644,6 +710,6 @@ export function TeamProjects({
           </DialogActions>
         </AccessibleDialog>
       )}
-    </Panel>
+    </Paper>
   )
 }

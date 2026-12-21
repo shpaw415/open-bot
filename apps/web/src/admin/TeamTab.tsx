@@ -4,7 +4,7 @@ import CheckBox from "@shpaw415/mui-lite/CheckBox"
 import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Paper from "@shpaw415/mui-lite/Paper"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -41,6 +41,7 @@ import { TeamVikingFields } from "./TeamVikingFields"
 import { TeamVoiceFields } from "./TeamVoiceFields"
 
 type Props = {
+  children?: ReactNode
   adminBusy: boolean
   onFactoryReset: (body: {
     confirm: string
@@ -206,6 +207,14 @@ export function TeamTab(props: Props) {
   }
   return (
     <Stack spacing={1.5} sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+      {config && (
+        <TeamProjects
+          compact
+          busy={busy}
+          sharedActive={team && Boolean(config.sharedViking?.enabled)}
+        />
+      )}
+      {props.children}
       {data && config ? (
         <>
           {receipt && (
@@ -722,12 +731,6 @@ export function TeamTab(props: Props) {
             onDirtyChange={setSharedVikingDirty}
             onUpdated={(patch) =>
               setData((prev) => (prev ? { ...prev, ...patch } : prev))
-            }
-          />
-          <TeamProjects
-            busy={busy}
-            sharedActive={
-              config.mode === "team" && Boolean(config.sharedViking?.enabled)
             }
           />
         </>

@@ -88,6 +88,7 @@ const EN_CONFIG_TABS: Record<ConfigTab, string> = {
   language: "Plugin language",
   personas: "Custom assistants",
   packs: "Team packs",
+  "team-projects": "Team projects",
   skills: "Skills",
   plugins: "Plugins",
   mcp: "Advanced connections",

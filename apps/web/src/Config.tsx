@@ -33,6 +33,7 @@ import {
   ChatIcon,
   ComputerIcon,
   ExtensionIcon,
+  FolderIcon,
   HubIcon,
   ImageIcon,
   KeyIcon,
@@ -65,10 +66,11 @@ import { Plugins } from "./Plugins"
 import { Processes } from "./Processes"
 import { Providers } from "./Providers"
 import { Reports } from "./Reports"
-import { CONFIG_GROUPS, CONFIG_TAB_LABELS, type ConfigTab } from "./routes"
+import { CONFIG_GROUPS, CONFIG_TAB_LABELS, type ConfigTab, visibleConfigTab } from "./routes"
 import { SandboxProfiles } from "./SandboxProfiles"
 import { System1 } from "./System1"
 import Stack from "./stack"
+import { TeamProjects } from "./admin/TeamProjects"
 import { TeamPacks } from './TeamPacks'
 import { TwoFactor } from "./TwoFactor"
 import { resetTeamModeCache, useTeamMode } from "./team"
@@ -92,6 +94,7 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   language: <TranslateIcon />,
   personas: <PersonIcon />,
   packs: <PersonIcon />,
+  "team-projects": <FolderIcon />,
   skills: <ExtensionIcon />,
   plugins: <ExtensionIcon />,
   mcp: <HubIcon />,
@@ -133,6 +136,7 @@ const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
   voice: "Dictée vocale et lecture à voix haute dans les conversations.",
   language: "Langue des pages, outils et mentions pour toute l’instance.",
   personas: "Personnalités avec lesquelles les conversations démarrent.",
+  "team-projects": "Créer des projets partagés et gérer les membres et leurs accès.",
   packs: "Assistants, extensions et ressources partagés par votre équipe.",
   skills: "Packs d’instructions supplémentaires pour l’assistant.",
   plugins: "Extensions installées, marketplace et politique d’installation.",
@@ -700,6 +704,12 @@ function renderSection(
       return <VoiceProvider />
     case "language":
       return <LanguageSection me={me} onChanged={onChanged} />
+    case "team-projects":
+      return me.role === "admin" ? (
+        <TeamProjects busy={readOnly} />
+      ) : (
+        <Alert severity="info">Seuls les administrateurs peuvent gérer les projets d’équipe.</Alert>
+      )
     case 'packs': return <TeamPacks/>
     case "personas":
       return <Personalities />
@@ -739,6 +749,7 @@ const aliases: Record<AnyConfigTab, string> = {
   keys: "token vault credentials api key secret coffre",
   skills: "skills instructions",
   personas: "personas agents personalities",
+  "team-projects": "team company shared projects members permissions openviking dossiers",
   packs: 'team packs groups équipes groupes',
   memory: "openviking embedding vlm semantic search health",
   media: "images videos 3d generation",
@@ -808,8 +819,13 @@ export function Config({
   }, [tab])
 
   if (!tab) {
-    const showPacks = team.mode === "team" && !team.unavailable
-    const groups = matchingSettings(query).map(g=>({...g,tabs:g.tabs.filter(t=>t!=='packs'||showPacks)})).filter(g=>g.tabs.length)
+    const teamMode = team.mode === "team" && !team.unavailable
+    const groups = matchingSettings(query)
+      .map((group) => ({
+        ...group,
+        tabs: group.tabs.filter((entry) => visibleConfigTab(entry, teamMode, me.role === "admin")),
+      }))
+      .filter((group) => group.tabs.length)
     const results = groups.flatMap((g) => g.tabs)
     const model =
       me.model?.providerID && me.model.modelID

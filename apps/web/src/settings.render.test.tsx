@@ -20,6 +20,8 @@ test("settings search handles aliases, accents and compound queries", () => {
   expect(results("MEMOIRE embedding")).toEqual(["memory"])
   expect(results("2fa")).toEqual(["account"])
   expect(results("webhook")).toEqual(["endpoints"])
+  expect(results("team projects")).toEqual(["team-projects"])
+  expect(results("projets partages")).toEqual(["team-projects"])
   expect(results("cron")).toEqual(["cron"])
   expect(results("speech")).toEqual(["voice"])
   expect(results("nonexistent-option")).toEqual([])
@@ -145,5 +147,69 @@ test("the overview notes how many notification types are muted, and still fetche
     globalThis.fetch = original
     resetTeamModeCache()
     resetNotifyPolicyStore()
+  }
+})
+
+test("team admins open project management beside packs and members never load admin data", async () => {
+  const original = globalThis.fetch
+  const events = modelEvents()
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const adminCalls: string[] = []
+  let teamMode = false
+  let chosen = ""
+  globalThis.fetch = (async (input) => {
+    const url = String(input)
+    if (url.endsWith("/api/keys"))
+      return Response.json({
+        team: {
+          mode: teamMode ? "team" : "personal",
+          lockModelPicker: false,
+          lockWatchdog: false,
+        },
+      })
+    adminCalls.push(url)
+    return Response.json({ active: true, projects: [], users: [] })
+  }) as typeof fetch
+  const render = (role: Me["role"], tab: "" | "team-projects") =>
+    act(async () => root.render(
+      <Config
+        tab={tab}
+        me={{ id: role, role, email: "test@example.org", language: "fr" }}
+        onChanged={() => {}}
+        onTab={(next) => { chosen = next }}
+      />,
+    ))
+  try {
+    resetTeamModeCache()
+    await render("admin", "")
+    expect(host.textContent).not.toContain("Projets d’équipe")
+    teamMode = true
+    await act(async () => resetTeamModeCache())
+    await render("user", "")
+    expect(host.textContent).toContain("Packs d’équipe")
+    expect(host.textContent).not.toContain("Projets d’équipe")
+    await render("user", "team-projects")
+    expect(host.textContent).not.toContain("New team project")
+    await render("admin", "")
+    expect(adminCalls).toEqual([])
+    const tiles = [...host.querySelectorAll(".ob-settings-grid button")]
+    const packs = tiles.findIndex((tile) => tile.textContent?.includes("Packs d’équipe"))
+    expect(packs).toBeGreaterThanOrEqual(0)
+    const manager = tiles[packs + 1] as HTMLButtonElement
+    expect(manager.textContent).toContain("Projets d’équipe")
+    expect(manager.dataset.obUiProtected).toBe("true")
+    await act(async () => manager.click())
+    expect(chosen).toBe("team-projects")
+    await render("admin", "team-projects")
+    expect(adminCalls).toContain("/api/admin/team/viking/projects")
+    expect(host.textContent).toContain("New team project")
+    expect(host.textContent).toContain("No team projects yet.")
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    events.restore()
+    globalThis.fetch = original
+    resetTeamModeCache()
   }
 })

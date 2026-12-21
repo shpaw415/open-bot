@@ -53,7 +53,7 @@ export const SEARCH_GROUP_LABELS: Record<SearchGroupId, string> = {
 
 const GROUP_ORDER: SearchGroupId[] = ["nav", "apps", "threads", "projects"]
 
-export function searchNavEntries(role: "admin" | "user"): SearchEntry[] {
+export function searchNavEntries(role: "admin" | "user", canCreateShared = false): SearchEntry[] {
   const entries: SearchEntry[] = [
     {
       id: "nav:home",
@@ -136,6 +136,7 @@ export function searchNavEntries(role: "admin" | "user"): SearchEntry[] {
     },
   ]
   for (const tab of CONFIG_TABS) {
+    if (tab === "team-projects" && (role !== "admin" || !canCreateShared)) continue
     entries.push({
       id: `nav:config:${tab}`,
       group: "nav",
@@ -167,6 +168,7 @@ const CONFIG_TAB_KEYWORDS: Record<string, string[]> = {
   voice: ["voix", "dictée", "lecture", "stt", "tts", "speech"],
   language: ["langue", "language", "locale", "traduction", "i18n"],
   personas: ["personnalites", "assistants", "personas", "personnalites"],
+  "team-projects": ["team projects", "company projects", "shared projects", "projets partagés", "openviking"],
   skills: ["competences", "skills"],
   plugins: ["applications", "extensions", "marketplace", "boutique"],
   mcp: ["mcp", "serveurs", "connexions avancees"],

@@ -26,7 +26,7 @@ import {
   RefreshIcon,
 } from "../icons"
 import { OPEN_PROJECT_EVENT, takePendingProject } from "../open-project"
-import { PARAM_FILE, PARAM_PROJECT, workspacePath } from "../routes"
+import { configPath, PARAM_FILE, PARAM_PROJECT, workspacePath } from "../routes"
 import { normalizeSearchText } from "../search"
 import { Ide } from "./Ide"
 import { groupProjects } from "./project-groups"
@@ -260,7 +260,7 @@ function ProjectDialog({
                     }
                   >
                     <option value="restricted">
-                      Restreint (membres ajoutés dans Admin → Team)
+                      Restreint aux membres du projet
                     </option>
                     <option value="company">
                       Lecture pour toute l’entreprise
@@ -283,7 +283,7 @@ function ProjectDialog({
                 : link
                   ? "Le dossier doit déjà exister sous /home/agent. Sans nom, le projet reprend celui du dossier."
                   : shared
-                    ? "Crée un volume partagé synchronisé automatiquement sur le bureau de chaque utilisateur ayant accès (gérez les membres dans Admin → Team)."
+                    ? "Crée un volume partagé synchronisé automatiquement sur le bureau de chaque utilisateur ayant accès (gérez les membres dans Paramètres → Projets d’équipe)."
                     : "Open-bot crée ce dossier sur le bureau ou utilise son contenu s’il existe déjà."}
             </p>
           )}
@@ -418,7 +418,7 @@ export function Projects({
     if (!visible) return
     void load()
     const unsubscribe = subscribe?.((event) => {
-      if (event.type === "projects.changed") void load()
+      if (event.type === "projects.changed" || event.type === "team.changed") void load()
     })
     return () => {
       generation.current++
@@ -521,6 +521,18 @@ export function Projects({
       <div className="project-inner">
         <header>
           <h1>Projets</h1>
+          {canCreateShared && (
+            <button
+              type="button"
+              data-ob-ui-protected="true"
+              onClick={() => pushSearch(
+                { [PARAM_PROJECT]: null, [PARAM_FILE]: null },
+                { pathname: configPath("team-projects") },
+              )}
+            >
+              Gérer les projets d’équipe
+            </button>
+          )}
           <button type="button" onClick={() => setAction({ kind: "link" })}>
             Lier un dossier
           </button>
