@@ -13,7 +13,10 @@ const listeners = new WeakMap<FrameRef, Set<Listener>>()
 
 export function listenFrame(frame: FrameRef, listener: Listener) {
   let set = listeners.get(frame)
-  if (!set) listeners.set(frame, (set = new Set()))
+  if (!set) {
+    set = new Set()
+    listeners.set(frame, set)
+  }
   set.add(listener)
   function receive(event: MessageEvent) {
     const source = frame.current?.contentWindow
@@ -96,8 +99,20 @@ export function bindDesktopFrame(
           data.type,
         )
       if (call && endpoint.pending.has(id)) return
+      // A stop can arrive during a burst of input or telemetry. Dropping a
+      // partial release would leave its source live on the sibling's peer.
+      const release =
+        data.type === "media-release" &&
+        id &&
+        !request.ports.length &&
+        (data.kind === undefined ||
+          data.kind === "audio" ||
+          data.kind === "video") &&
+        Object.keys(data).every((key) =>
+          ["source", "type", "id", "kind"].includes(key),
+        )
       if (
-        ++count > 256 ||
+        (++count > 256 && !release) ||
         !endpoint.accept(data) ||
         (call && endpoint.pending.size >= 64)
       ) {

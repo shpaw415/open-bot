@@ -1272,7 +1272,8 @@ describe("FRAME_STORAGE_SHIM — executable script", () => {
     expect(posted).toEqual([
       {
         type: "media-request",
-        id: "m1",
+        id: expect.stringMatching(/^m.+-1$/),
+        relay: 2,
         display: false,
         audio: true,
         video: false,
@@ -1325,7 +1326,8 @@ describe("FRAME_STORAGE_SHIM — executable script", () => {
     expect(posted).toEqual([
       {
         type: "media-request",
-        id: "m1",
+        id: expect.stringMatching(/^m.+-1$/),
+        relay: 2,
         display: false,
         audio: true,
         video: false,
