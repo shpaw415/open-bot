@@ -4606,6 +4606,19 @@ test("Worker doctor validates as an author and status discloses no credentials",
             },
             alarm: { id: "PRIVATE" },
           },
+          {
+            pluginId: "live-room",
+            version: "1",
+            enabled: true,
+            manifest: {
+              worker: {
+                entry: "worker.ts",
+                objects: [{ binding: "ROOMS" }],
+                socket: { path: "/rooms", protocol: "openbot.rooms.v1" },
+              },
+            },
+            connections: [{ id: "PRIVATE" }],
+          },
         ],
       }),
     )
@@ -4621,6 +4634,11 @@ test("Worker doctor validates as an author and status discloses no credentials",
       "rooms.v1 · requires room membership, increment and alarm grants",
     )
     expect(rooms.stdout).not.toContain("PRIVATE")
+    expect(rooms.stdout).not.toContain("WebSocket")
+    const live = await run(home, ["status", "live-room"], bin)
+    expect(live.code).toBe(0)
+    expect(live.stdout).toContain("Owner-only WebSocket /rooms · openbot.rooms.v1")
+    expect(live.stdout).not.toContain("PRIVATE")
     expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
       "/api/plugins/installed",
     )

@@ -8,6 +8,7 @@ import {
   type ObjectScope,
   openDatabase,
   pauseWorkerSnapshot,
+  RoomEventConflict,
 } from "./index"
 
 const owner = "owner",
@@ -128,7 +129,7 @@ test("a race rechecks the receipt before the version, without losing the committ
   const saved = o.commit(first, schedule)
   expect(o.commit(dupe, increment)).toEqual(saved)
   expect(() => o.commit(stale, increment)).toThrow()
-  expect(() => command(db, scope, "evt", 2)).toThrow("conflict")
+  expect(() => command(db, scope, "evt", 2)).toThrow(RoomEventConflict)
   const restarted = reopen(),
     after = restarted.objects
   expect(after.command(scope, "evt", 1)).toEqual({ receipt: saved })
@@ -340,4 +341,52 @@ test("an ordinary replacement by a downgraded writer retires the room", () => {
   })
   const next = install(db, "installation", "3")
   expect(o.list(next)).toEqual([])
+})
+
+test("socket authority is scoped to the owner session, deployment and exact room grant", () => {
+  const { db, objects: o, scope, path } = setup()
+  const access = () => o.socketAccess(owner, plugin, scope.room, "owner-hash")
+  const account = db.userById(owner)
+  if (!account) throw Error("fixture")
+  db.createUser({ ...account, id: "other", email: "other@invalid" })
+  const expiresAt = Date.now() + 60000
+  for (const userId of [owner, "other"])
+    db.createSession({
+      id: userId,
+      userId,
+      tokenHash: `${userId}-hash`,
+      expiresAt,
+    })
+  expect(access).toThrow()
+  const period = o.grant(scope, true)
+  expect(access()).toMatchObject({
+    revision: scope.revision,
+    period,
+    floor: 0,
+    sessionId: owner,
+    expiresAt,
+  })
+  expect(() =>
+    o.socketAccess(owner, plugin, scope.room, "other-hash"),
+  ).toThrow()
+  expect(() => o.socketAccess(owner, plugin, "unknown", "owner-hash")).toThrow()
+  expect(() =>
+    o.socketAccess(owner, "other", scope.room, "owner-hash"),
+  ).toThrow()
+  o.commit(command(db, scope), increment)
+  const next = o.grant(scope, true)
+  expect(access()).toMatchObject({ period: next, floor: 1 })
+  const raw = new Database(path)
+  try {
+    raw.run("UPDATE users SET role='user' WHERE id=?", [owner])
+    expect(access).toThrow()
+    raw.run("UPDATE users SET role='admin' WHERE id=?", [owner])
+    expect(access).toThrow()
+  } finally {
+    raw.close()
+  }
+  o.grant(scope, true)
+  access()
+  db.workers.quarantine()
+  expect(access).toThrow()
 })

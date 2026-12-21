@@ -144,6 +144,10 @@ export function WorkerPanel({
       </Button>
     )
   }
+  const socketPermission = t(
+    "Owner sessions can join approved rooms over WebSocket, increment counters and receive live counts.",
+    "Les sessions du propriétaire peuvent rejoindre les salons autorisés par WebSocket, incrémenter les compteurs et voir les mises à jour en direct.",
+  )
   const reset = t(
     "This stops the process and its peers. Approve placement and access again.",
     "Le processus et ses voisins s’arrêteront. Autorisez de nouveau le placement et l’accès.",
@@ -249,6 +253,7 @@ export function WorkerPanel({
             <WorkerRooms
               key={item.revision}
               rooms={item.rooms}
+              socket={item.socket}
               target={target}
               fr={fr}
               busy={busy}
@@ -468,6 +473,9 @@ export function WorkerPanel({
             sx={{ p: 2, overflowWrap: "anywhere" }}
           >
             {c.plugin} · v{c.version} · <code>{c.digest.slice(0, 12)}</code>
+            {c.socket && (
+              <Typography variant="body2">{socketPermission}</Typography>
+            )}
             {c.namespace && (
               <Typography variant="body2">
                 {c.namespace} ·{" "}
@@ -484,12 +492,13 @@ export function WorkerPanel({
                 candidate: c,
                 operationId: crypto.randomUUID(),
               },
-              (c.namespace
-                ? c.namespace +
-                  " · increment · " +
-                  t("reset alarm", "alarme de remise à zéro") +
-                  "\n"
-                : "") +
+              (c.socket ? `${socketPermission}\n` : "") +
+                (c.namespace
+                  ? c.namespace +
+                    " · increment · " +
+                    t("reset alarm", "alarme de remise à zéro") +
+                    "\n"
+                  : "") +
                 c.digest +
                 (c.parent ? `\n${reset}` : ""),
             )}

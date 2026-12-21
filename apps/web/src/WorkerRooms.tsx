@@ -5,27 +5,37 @@ import type {
   WorkerCommand,
   WorkerRef,
 } from "../../../packages/plugin-kit/src/worker-pilot"
+import { LiveWorkerRoom } from "./LiveWorkerRoom"
 import Stack from "./stack"
 
 export function WorkerRooms({
   target,
   rooms,
+  socket,
   fr,
   busy,
   control,
 }: {
   target: WorkerRef
   rooms: RoomStatus[]
+  socket?: boolean
   fr: boolean
   busy: boolean
   control: (label: string, action: WorkerCommand, detail: string) => ReactNode
 }) {
   const [name, setName] = useState("")
   const t = (en: string, french: string) => (fr ? french : en)
-  const permission = t(
-    "Allow this account to increment the persistent counter. A dedicated Worker can run on demand and reset it by alarm, even when signed out. Any existing alarm will resume.",
-    "Autoriser ce compte à incrémenter le compteur persistant. Un Worker dédié peut se lancer à la demande et remettre le compteur à zéro par alarme, même hors connexion. Toute alarme existante reprendra.",
-  )
+  const permission =
+    (socket
+      ? t(
+          "Allow this account’s sessions to join the live room over WebSocket and see committed counts. ",
+          "Autoriser les sessions de ce compte à rejoindre le salon par WebSocket et à voir le compteur en direct. ",
+        )
+      : "") +
+    t(
+      "Allow this account to increment the persistent counter. A dedicated Worker can run on demand and reset it by alarm, even when signed out. Any existing alarm will resume.",
+      "Autoriser ce compte à incrémenter le compteur persistant. Un Worker dédié peut se lancer à la demande et remettre le compteur à zéro par alarme, même hors connexion. Toute alarme existante reprendra.",
+    )
   function grant(room: string, period: string | null, approval: string | null) {
     return control(
       period
@@ -61,7 +71,7 @@ export function WorkerRooms({
         !rooms.some((r) => r.room === name) &&
         grant(name, null, null)}
       {rooms.map(
-        ({ room, period, approval, status, due, attempts, alarms }) => (
+        ({ room, period, approval, status, due, attempts, alarms, live }) => (
           <Stack key={room} spacing={0.5}>
             <Typography variant="body2">
               <strong>{room}</strong> ·{" "}
@@ -81,6 +91,18 @@ export function WorkerRooms({
                 : ""}
               {attempts > 0 && ` · ${t("Attempts", "Tentatives")} ${attempts}`}
             </Typography>
+            {socket && live && period && Array.isArray(live.connections) && (
+              <LiveWorkerRoom
+                key={period}
+                target={target}
+                room={room}
+                period={period}
+                live={live}
+                fr={fr}
+                busy={busy}
+                control={control}
+              />
+            )}
             <Stack direction="row" flexWrap="wrap">
               {(!period ||
                 !alarms ||

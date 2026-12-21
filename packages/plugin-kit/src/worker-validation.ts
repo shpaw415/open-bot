@@ -1,6 +1,7 @@
 import type { ManifestIssue, PluginManifest } from "./manifest"
 import {
   isWorkerShape,
+  isWorkerSocket,
   type PluginWorker,
   WORKER_API_VERSION,
   WORKER_BINDING,
@@ -142,6 +143,14 @@ export function validateWorker(
       }
     })
   }
+  if (
+    w.socket !== undefined &&
+    (w.objects === undefined || !isWorkerSocket(w.socket))
+  )
+    issue(
+      "worker.socket",
+      "declare /rooms with openbot.rooms.v1, ROOMS, increment and count on a rooms.v1 Worker",
+    )
   if (w.objects !== undefined) {
     if (
       dashboard ||

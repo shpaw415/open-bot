@@ -4,6 +4,11 @@ import { Endpoints } from "./Endpoints"
 import { PluginsProvider } from "./plugin-ui"
 import { setupReactDom } from "./test-support/react-dom"
 import { WorkerPanel } from "./WorkerPanel"
+import {
+  period,
+  target as roomTarget,
+  wire,
+} from "./worker-room-client.test-support"
 
 const dom = setupReactDom()
 const original = globalThis.fetch
@@ -317,5 +322,114 @@ test("room approvals, alarm cancellation and revocation use the displayed room a
         },
       ])
     },
+  )
+})
+
+test("owner explicitly joins a live room, sees confirmed counts and disconnects a chosen client", async () => {
+  const other = crypto.randomUUID()
+  const room = {
+    room: "blue",
+    period,
+    alarms: true,
+    live: { connections: [{ id: other, backlog: 32 }] },
+  }
+  const status = {
+    ...roomTarget,
+    name: "Live room",
+    socket: true,
+    enabled: true,
+    digest: "a".repeat(64),
+    rooms: [room],
+  }
+  const { Socket, sockets } = wire()
+  await mount(
+    { installed: [status], staged: [] },
+    async (el, click, requests) => {
+      globalThis.WebSocket = Socket
+      expect(el.textContent).toContain("WebSocket")
+      expect(el.textContent).toContain("32 bytes queued")
+      expect(sockets).toHaveLength(0)
+      await click("Join room")
+      const first = sockets[0]
+      expect(el.textContent).not.toContain("Add 1")
+      await act(async () => first.connect())
+      expect(el.textContent).toContain("Live count 7")
+      await click("Add 1")
+      expect(el.textContent).toContain("Increment unconfirmed")
+      const command = first.sent[1]
+      if (command.type !== "increment") throw Error("expected increment")
+      await act(async () => {
+        first.receive({
+          type: "receipt",
+          eventId: command.eventId,
+          sequence: 3,
+        })
+        first.batch(3, 8)
+      })
+      expect(el.textContent).toContain("Live count 8")
+      expect(el.textContent).not.toContain("Increment unconfirmed")
+      window.confirm = () => false
+      await click("Disconnect client")
+      expect(requests.some((s) => s.includes("disconnectRoom"))).toBeFalse()
+      window.confirm = () => true
+      await click("Disconnect client")
+      expect(
+        requests
+          .filter((r) => r.startsWith("{"))
+          .map((r) => JSON.parse(r).action),
+      ).toEqual([
+        {
+          op: "disconnectRoom",
+          target: roomTarget,
+          period,
+          room: "blue",
+          connection: other,
+        },
+      ])
+      expect(sockets).toHaveLength(1)
+      expect(el.textContent).toContain("Live count 8")
+      room.period = crypto.randomUUID()
+      await click("Refresh")
+      expect(first.readyState).toBe(3)
+      expect(el.textContent).not.toContain("Live count 8")
+      expect(el.textContent).toContain("Join room")
+      await click("Join room")
+    },
+  )
+  expect(sockets[1].readyState).toBe(3)
+})
+
+test("French activation and grant confirmations disclose owner WebSocket access", async () => {
+  const candidate = {
+    ...roomTarget,
+    id: "staged",
+    version: "2",
+    digest: "d",
+    namespace: "rooms.v1",
+    socket: true,
+  }
+  const status = {
+    ...roomTarget,
+    socket: true,
+    name: "Live room",
+    enabled: true,
+    digest: "d",
+    rooms: [{ room: "blue", approval: "revoked", period: null }],
+  }
+  await mount(
+    { installed: [status], staged: [candidate] },
+    async (_el, click, requests) => {
+      const prompts: string[] = []
+      window.confirm = (message) => {
+        prompts.push(String(message))
+        return false
+      }
+      await click("Activer la version vérifiée")
+      await click("Autoriser le salon et l’alarme")
+      expect(prompts).toHaveLength(2)
+      for (const p of prompts) expect(p).toContain("WebSocket")
+      expect(requests.some((s) => s.startsWith("{"))).toBeFalse()
+    },
+    true,
   )
 })

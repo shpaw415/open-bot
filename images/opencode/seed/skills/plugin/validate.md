@@ -19,6 +19,8 @@ For a manifest with `worker`, `ob-plugin validate DIR` and `ob-plugin doctor DIR
 
 An object Worker declares one `worker.objects` entry with `binding: "ROOMS"`, `namespace: "rooms"`, `version: 1`, `methods: ["increment"]` and `alarms: true`. Omit imports, exports, triggers and dashboard features. The static check lists the requested grants. Only the owner can authorize a room, its method and alarm delivery in the pilot.
 
+A live room also declares `worker.socket` with path `/rooms`, protocol `openbot.rooms.v1`, binding `ROOMS`, the `increment` command and `count` event. Check the exact closed shapes against the manifest schema. Only the isolated pilot supports this contract. The owner approves the live version and authorizes each room. Never open a WebSocket from the desktop to test it.
+
 ## Doctor
 
 For desktop plugins, doctor runs plugin code. Follow [review.md](../plugin-creator/review.md) and [testing](../plugin-creator/testing.md) first. Publishing requires the manifest to be on GitHub at the matching release tag. Plain `ob-plugin publish DIR` registers the existing tag. Only `--dev` performs the git steps for you.

@@ -1200,4 +1200,22 @@ test("Worker test validates frozen source and service bindings without executing
     requiresOwnerGrant: ["ROOMS.membership", "ROOMS.increment", "ROOMS.alarm"],
   })
   expect(check(false, "dev").error).toContain("disabled")
+  cpSync(join(import.meta.dir, "../examples/workers/live-room"), dir, {
+    recursive: true,
+  })
+  expect(check(true)).toMatchObject({
+    execution: "static",
+    deployment: "disabled",
+    descriptor: {
+      socket: {
+        path: "/rooms",
+        protocol: "openbot.rooms.v1",
+        binding: "ROOMS",
+        commands: { increment: { amount: "integer" } },
+        events: { count: { value: "integer" } },
+      },
+    },
+    requiresOwnerGrant: ["ROOMS.membership", "ROOMS.increment", "ROOMS.alarm"],
+  })
+  expect(check(false, "dev").error).toContain("disabled")
 }, 20000)

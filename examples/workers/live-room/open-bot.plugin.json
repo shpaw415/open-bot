@@ -1,0 +1,38 @@
+{
+  "id": "live-room",
+  "name": "Live room",
+  "version": "0.1.0",
+  "description": "Share a counter across owner sessions and reset it after a minute of inactivity.",
+  "author": "Open Bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": {
+    "minApiVersion": "1.2.0"
+  },
+  "files": [
+    {
+      "name": "worker.ts",
+      "source": "worker.ts",
+      "exec": false
+    }
+  ],
+  "worker": {
+    "entry": "worker.ts",
+    "socket": {
+      "path": "/rooms",
+      "protocol": "openbot.rooms.v1",
+      "binding": "ROOMS",
+      "commands": { "increment": { "amount": "integer" } },
+      "events": { "count": { "value": "integer" } }
+    },
+    "objects": [
+      {
+        "binding": "ROOMS",
+        "namespace": "rooms",
+        "version": 1,
+        "methods": ["increment"],
+        "alarms": true
+      }
+    ]
+  }
+}

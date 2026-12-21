@@ -2,6 +2,7 @@
 export type WorkerRef = { plugin: string; revision: string }
 export type WorkerDelivery = { receipt: string; at: number }
 export type RoomStatus = {
+  live?: { connections: { id: string; backlog: number }[] }
   room: string
   period: string | null
   approval: string
@@ -20,6 +21,7 @@ export type WorkerStatus = WorkerRef & {
   blocked?: boolean
   placement?: { id: string; peers: string[]; health: string }
   cleanupPending: boolean
+  socket?: true
   rooms?: RoomStatus[]
   route?: {
     path: string
@@ -37,6 +39,7 @@ export type WorkerCandidate = {
   id: string
   parent: string | null
   namespace?: "rooms.v1"
+  socket?: true
   connection?: string
 }
 export type WorkerOverview = {
@@ -54,6 +57,7 @@ export type WorkerCommand =
       alarms: boolean
       approval: string | null
     }
+  | (RoomTarget & { op: "disconnectRoom"; connection: string })
   | (RoomTarget & { op: "revokeRoom" })
   | {
       op: "cancelAlarm"

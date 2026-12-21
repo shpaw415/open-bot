@@ -10,11 +10,13 @@ import type { deploymentService } from "./deployments"
 import { workerObjects } from "./objects"
 import { workerOwner } from "./owner"
 import { digest, unavailable } from "./placement"
+import { roomGateway } from "./room-gateway"
 
 // Only an isolated listener may opt in before the release verification stage.
 // The trusted TLS proxy must replace forwarded headers and retain the Host.
 export type WorkerPilot = {
   objects?: true
+  sockets?: true
   audit?: ReturnType<typeof workerAudit>
   owner: string
   origin: string
@@ -104,8 +106,11 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
     throw unavailable()
   const audit = pilot.audit ?? workerAudit()
   const broker = workerBroker(db, service, hub)
+  if (pilot.sockets && !pilot.objects) throw unavailable()
   const objects = pilot.objects && workerObjects(db, service, owner)
-  const dashboard = workerOwner(db, service, broker, owner, objects)
+  const rooms =
+    pilot.sockets && objects ? roomGateway(db, pilot, objects) : undefined
+  const dashboard = workerOwner(db, service, broker, owner, objects, rooms)
   const admit = rate(120),
     manage = rate(120)
   const eligible = (u?: User | null) =>
@@ -162,6 +167,8 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
           if (!eligible(session())) throw unavailable()
         }
         const result = await dashboard.command(body.action, check, req.signal)
+        if (body.action.op === "grantRoom" || body.action.op === "revokeRoom")
+          rooms?.sweep()
         check()
         return reply(200, result)
       }
@@ -230,8 +237,9 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         : reply(503, { error: "unavailable" }, { "retry-after": "1" })
     }
   }
-  return (...args: Parameters<typeof handle>) =>
+  const http = (...args: Parameters<typeof handle>) =>
     audit.record(args[1].pathname === "/api/worker-pilot", () =>
       handle(...args),
     )
+  return Object.assign(http, { rooms })
 }

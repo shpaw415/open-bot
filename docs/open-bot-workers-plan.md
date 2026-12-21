@@ -1,6 +1,6 @@
 # Open Bot Workers and website hosting implementation plan
 
-**Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Stage 2 runs trusted fixtures through an isolated adapter. Stage 3 adds persistent deployments and recovery to the internal pilot. Stage 4 connects trusted handlers through the broker and commits orders to SQLite. Stage 5 adds an isolated listener and owner controls. Stage 6 verifies the HTTP pilot and adds shutdown and downgrade controls. Stage 7 implements owner-only durable counters, alarm delivery and replay in the isolated pilot. Production execution and rollout remain pending.
+**Pilot proposal** · Based on Open Bot `35d44280`. The selected runtime is **self-hosted Supabase Edge Runtime**. Stage 1 provides static contract checks. Stage 2 runs trusted fixtures through an isolated adapter. Stage 3 adds persistent deployments and recovery to the internal pilot. Stage 4 connects trusted handlers through the broker and commits orders to SQLite. Stage 5 adds an isolated listener and owner controls. Stage 6 verifies the HTTP pilot and adds shutdown and downgrade controls. Stage 7 implements owner-only durable counters, alarm delivery and replay in the isolated pilot. Stage 8 adds an owner-only WebSocket gateway and a two-session demo. Production execution and rollout remain pending.
 
 ## Outcome and decision
 
@@ -261,7 +261,9 @@ The following requirements apply to the coordinator and future extensions. This 
 
 ### 8 · WebSocket gateway and live rooms
 
-Add a dedicated socket kind to [control's Bun server](../apps/control/src/server.ts) before any desktop acquisition. Dispatch room open, message and close callbacks separately. Bypass the dashboard event hub, desktop activity tracking, `updatePluginPresence` and `dispatchPluginLifecycle`. Keep existing dashboard, terminal, page and public webhook paths unchanged. Only control accepts the WebSocket upgrade. [Supabase function sockets](https://supabase.com/docs/guides/functions/websockets) depend on worker lifetime. Control can keep the connection while the runner is absent, similar to [WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
+The [Stage 8 pilot](../images/worker/README.md#live-room-pilot) implements the [live room example](../examples/workers/README.md#live-room-with-two-sessions) on the existing single writer. The [gateway](../apps/control/src/workers/room-gateway.ts) holds connections while Supabase is absent. The [feed](../apps/control/src/workers/room-feed.ts) replays up to 128 committed batches and uses a current projection for older cursors. Both pilot switches and a reviewed WebSocket declaration are required. The public server remains closed pending Stage 9.
+
+Keep a dedicated socket kind in [control's Bun server](../apps/control/src/server.ts) before any desktop acquisition. Dispatch room open, message and close callbacks separately. Bypass the dashboard event hub, desktop activity tracking, `updatePluginPresence` and `dispatchPluginLifecycle`. Keep existing dashboard, terminal, page and public webhook paths unchanged. Only control accepts the WebSocket upgrade. [Supabase function sockets](https://supabase.com/docs/guides/functions/websockets) depend on worker lifetime. Control can keep the connection while the runner is absent, similar to [WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
 
 1. Declare the route, object namespace, inbound commands and outbound event schemas in the same descriptor as the SDK. Use two sessions of one owner in a trusted, host-rendered room demo. Keep guest JavaScript off the dashboard origin. Gate cross-account rooms on separate membership management and review. Validate origin, live session, installation, room membership, protocol version and connection limits before upgrade. Resolve the room on the server and bind the socket to its authorized identity. Forbid ambient desktop tokens, URL credentials and arbitrary topic selection.
 2. Keep opaque connection IDs and bounded subscription metadata in control. Handle heartbeat, membership tracking and authorized delivery of committed events locally. Never expose a raw socket or session to a guest. Recheck access before accepting messages, admitting queued work and sending live or replayed data. Close affected sockets and discard pending sends on logout, expiry, revocation, restore or revision change.
@@ -272,17 +274,17 @@ Add a dedicated socket kind to [control's Bun server](../apps/control/src/server
 
 #### Example room exchange
 
-Control binds the authenticated connection to one room. The client supplies a command and a stable event ID. The server selects the plugin, principal and object key. The following JSON shows three frames in order, with the separate receipt and connection handshakes omitted.
+Control binds the authenticated connection to one room. The client supplies a command and a stable event ID. The server selects the plugin, principal and object key. The following JSON shows an increment, a committed batch and a resume request on the next connection. The cursor stands in for the opaque value returned by control. The separate receipt and connection handshakes are omitted.
 
 ```json
 [
-  { "type": "increment", "eventId": "evt-42" },
+  { "type": "increment", "eventId": "evt-42", "amount": 1 },
   { "type": "batch", "sequence": 18, "events": [{ "type": "count", "value": 7 }], "cursor": "cursor-18" },
   { "type": "resume", "cursor": "cursor-18" }
 ]
 ```
 
-After the first frame, the handler proposes a change from six to seven. Control commits the update, acknowledges the sender with a receipt for `evt-42` and sends the second frame to each authorized client with its own opaque cursor. A client that applied the batch sends the third frame on reconnect. A client that missed it resumes from the preceding cursor. If only the receipt was lost, retrying `evt-42` returns the saved result and leaves the count at seven.
+After the first frame, the handler proposes a change from six to seven. Control commits the update and sends the second frame to each authorized client with its own opaque cursor. The sender can receive the batch before its receipt for `evt-42`. A client that applied the batch sends the third frame on reconnect. A client that missed it resumes from the preceding cursor. If only the receipt was lost, retrying `evt-42` returns the saved result and leaves the count at seven.
 
 ### 9 · Room verification and release
 

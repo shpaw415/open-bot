@@ -20,7 +20,8 @@ The [isolated adapter pilot](../../images/worker/README.md) runs these exact fix
 - A [provider](ledger/open-bot.plugin.json) declares private exports and its own SQLite schema in `dashboard.database`. Each method names a table for the `database.receipt` effect. Its [handler](ledger/worker.ts) returns a proposed row. The broker owns persistence, event identity and deduplication. It adds the receipt key and original input fingerprint to each row. Only the receipt key is unique, so distinct events may carry identical orders.
 - Each request or response has 1–16 required fields. Values are strings up to 1,024 UTF-8 bytes, safe integers or booleans. Extra fields fail validation. Use the dependency-free `@open-bot/plugin-kit/worker` types and helpers in host tooling. Worker payloads remain standalone.
 - A [room counter](room-counter/open-bot.plugin.json) declares a single object namespace. It cannot declare imports, exports, triggers or a plugin database.
-- Desktop features, pages, other permissions and sockets are unavailable in these manifests. The [implementation plan](../../docs/open-bot-workers-plan.md) describes subsequent stages.
+- A [live room](live-room/open-bot.plugin.json) adds the owner-only WebSocket contract to that counter. Open Bot manages the socket and renders the client.
+- Desktop features, pages and other permissions are unavailable in these manifests. The [implementation plan](../../docs/open-bot-workers-plan.md) describes subsequent stages.
 
 On an updated authoring desktop, use `ob-plugin validate DIR` and follow the normal council review before `ob-plugin test DIR`. The latter checks the approved revision. Live preview, execution via `ob-plugin council test`, installation and publishing remain disabled for Workers.
 
@@ -31,6 +32,19 @@ Run `bun scripts/plugin-dev.ts test examples/workers/room-counter`. Check the `r
 The [handler](room-counter/worker.ts) receives the authorized room, its current count, an amount and an alarm flag. `env.ROOMS.getByName(input.room)` returns a reference scoped to that room. A command proposes a new count and replaces the reset alarm with one due in 60 seconds. On alarm delivery the handler proposes zero and clears the alarm. Control validates the proposal and commits the state and receipt before acknowledging it.
 
 The SDK exports `WorkerObjectInput`, `WorkerObjectBindings<typeof descriptor.objects>` and `WorkerObjectProposal` for host tooling. Keep the handler standalone. Set `alarmMs` to an integer from 1,000 to 86,400,000 to replace the alarm, or to zero to cancel it. With increment access alone, return `alarmMs: -1` to leave the alarm unchanged. The example schedules a reset on every increment, so without alarm permission the entire command fails.
+
+## Live room with two sessions
+
+Run `bun scripts/plugin-dev.ts test examples/workers/live-room` to inspect `descriptor.socket`. The contract binds `/rooms` and subprotocol `openbot.rooms.v1` to `ROOMS`. A command adds an integer from 1 to 1,000. Each committed batch contains one absolute count. The same [handler](live-room/worker.ts) runs on a fresh isolate for each new command or alarm. It receives no socket or session. The SDK exports `RoomClientFrame`, `RoomServerFrame` and both frame validators from `@open-bot/plugin-kit/worker`.
+
+For the interactive example use an isolated pilot with objects and sockets enabled. The CLI only checks the declaration.
+
+1. Have the operator stage the reviewed `live-room` bundle. As the owner, confirm its WebSocket permission at activation and authorize the room `demo` with its reset alarm.
+2. Sign in to the same owner account in two separate browser profiles. In each profile open the Worker panel and choose **Join room** for `demo`. Only the host renders the controls.
+3. Select **Add 1** in one profile. Both counters should show the new value. Refresh the panel to inspect each connection and its queued bytes. After a minute of inactivity both counters should return to zero.
+4. Choose **Disconnect client** for one connection. This ends the selected socket. Both sessions still have permission to join. Revoke the room grant to end access for both sessions and pause the alarm.
+
+The original room counter omits `worker.socket` and exposes no live room. These examples have different installation IDs and separate counters. Adding `worker.socket` to an existing counter requires a new review and grant. Keep credentials out of WebSocket URLs, and leave cross-account rooms and production deployment disabled.
 
 ## Order walkthrough
 

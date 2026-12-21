@@ -50,10 +50,21 @@
       "oneOf": [
         { "required": ["imports","triggers"], "propertyNames": { "enum": ["entry","imports","triggers"] } },
         { "required": ["exports"], "propertyNames": { "enum": ["entry","exports"] } },
-        { "required": ["objects"], "propertyNames": { "enum": ["entry","objects"] } }
+        { "required": ["objects"], "propertyNames": { "enum": ["entry","objects","socket"] } }
       ],
       "properties": {
         "entry": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,60}\\.(js|ts)$" },
+        "socket": {
+          "description": "Owner-only room WebSocket. Control accepts increment commands and replays committed count events.",
+          "type": "object", "additionalProperties": false, "required": ["path","protocol","binding","commands","events"],
+          "properties": {
+            "path": { "const": "/rooms" },
+            "protocol": { "const": "openbot.rooms.v1" },
+            "binding": { "const": "ROOMS" },
+            "commands": { "const": { "increment": { "amount": "integer" } } },
+            "events": { "const": { "count": { "value": "integer" } } }
+          }
+        },
         "objects": { "type": "array", "minItems": 1, "maxItems": 1, "items": {
           "description": "Room counter with private state. Each room requires explicit membership, increment and alarm grants.",
           "type": "object", "additionalProperties": false, "required": ["binding","namespace","version","methods","alarms"],

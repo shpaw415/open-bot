@@ -1,6 +1,17 @@
 import type { Database } from "bun:sqlite"
 
 type Binding = { user: string; plugin: string; revision: string }
+export class RoomEventConflict extends Error {}
+type SocketAccess = {
+  sessionId: string
+  expiresAt: number
+  installation: string
+  revision: string
+  authority: string
+  bundle: string
+  period: string
+  floor: number
+}
 export type ObjectScope = Binding & { actor: string; room: string }
 export type ObjectDelivery = ObjectScope & {
   generation: string
@@ -205,7 +216,8 @@ export function objectStore(sql: Database, path: string) {
       FROM worker_room_log_v1 WHERE installation=? AND room=? AND actor=? AND period=? AND event_id=?`)
       .get(s.installation, s.scope.room, s.scope.actor, s.period, s.eventId)
     if (!row) return
-    if (row.fingerprint !== fingerprint(s)) throw Error("Room event conflict")
+    if (row.fingerprint !== fingerprint(s))
+      throw new RoomEventConflict("Room event conflict")
     return { sequence: row.sequence, eventId: row.eventId, count: row.count }
   }
 
@@ -365,6 +377,34 @@ export function objectStore(sql: Database, path: string) {
 
   return {
     path,
+    // One indexed read on every socket operation. Pin the verified bundle by
+    // ID and its deployment by authority, without loading the guest source.
+    socketAccess(
+      user: string,
+      plugin: string,
+      room: string,
+      sessionHash: string,
+    ) {
+      if (!identifier(room)) throw unavailable()
+      const access = sql
+        .query<SocketAccess, [string, string, string, string]>(
+          `SELECT s.id AS sessionId,s.expires_at AS expiresAt,p.id AS installation,
+        p.frame_revision AS revision,d.authority,b.id AS bundle,r.period,r.floor
+        FROM sessions s JOIN users u ON u.id=s.user_id
+        JOIN installed_plugins p ON p.user_id=u.id
+        JOIN worker_deployments d ON d.installation_id=p.id
+        JOIN worker_bundles b ON b.id=d.bundle_id
+        JOIN worker_rooms_v1 r ON r.installation=p.id
+        WHERE s.token_hash=? AND u.id=? AND p.plugin_id=? AND r.room=?
+        AND u.disabled=0 AND u.role='admin' AND u.must_change_password=0 AND p.enabled=1
+        AND d.revision=p.frame_revision AND d.authority IS NOT NULL
+        AND b.phase='active' AND b.user_id=p.user_id AND b.plugin_id=p.plugin_id
+        AND r.revision=p.frame_revision AND r.period IS NOT NULL`,
+        )
+        .get(sessionHash, user, plugin, room)
+      if (!access || access.expiresAt <= Date.now()) throw unavailable()
+      return access
+    },
     grant: sql.transaction(grant).immediate,
     revoke: sql.transaction((scope: ObjectScope) => {
       const id = key(scope)

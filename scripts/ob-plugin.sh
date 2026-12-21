@@ -2925,7 +2925,10 @@ EOF
       (if .manifest.worker then
         "Worker · no desktop wake",
         (if .manifest.worker.objects then
-          "ROOMS · rooms.v1 · requires room membership, increment and alarm grants"
+          "ROOMS · rooms.v1 · requires room membership, increment and alarm grants",
+          (if .manifest.worker.socket then
+            "Owner-only WebSocket /rooms · openbot.rooms.v1 · increment and count events"
+          else empty end)
         elif .workerStatus then
           "\(.workerStatus.route) · \(.workerStatus.permission) · \(if .workerStatus.granted then "granted" else "owner grant required" end)"
         else empty end),

@@ -36,7 +36,10 @@ export const ref = (s: WorkerStatus) => ({
 
 export function harness(
   enabled = true,
-  options: Parameters<typeof setup>[1] & { objects?: true } = {},
+  options: Parameters<typeof setup>[1] & {
+    objects?: true
+    sockets?: true
+  } = {},
 ) {
   const { db, service, close, dir, instance } = setup(undefined, options)
   const account = options.account ?? user
@@ -87,6 +90,7 @@ export function harness(
       ? {
           audit,
           objects: options.objects,
+          sockets: options.sockets,
           owner: account,
           origin,
           proxyIp: "127.0.0.1",

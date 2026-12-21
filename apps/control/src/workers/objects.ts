@@ -2,6 +2,7 @@ import { closeSync, constants, openSync, realpathSync, statSync } from "node:fs"
 import type {
   Db,
   ObjectDelivery,
+  ObjectReceipt,
   ObjectScope,
   ObjectSnapshot,
 } from "@open-bot/db"
@@ -80,6 +81,9 @@ export function workerObjects(
   const registry = workerRegistry(db, service.image)
   const submit = entityQueue()
   const pending = new Set<string>()
+  const listeners = new Set<
+    (snapshot: ObjectSnapshot, receipt: ObjectReceipt) => void
+  >()
 
   function eligible(target: WorkerRef) {
     stopped.throwIfAborted()
@@ -154,11 +158,19 @@ export function workerObjects(
     )
     authorize()
     const change = objectProposal(result)
-    return db.atomic(() => {
+    const receipt = db.atomic(() => {
       signal.throwIfAborted()
       check()
       return db.objects.commit(snapshot, change)
     })
+    // A failed subscriber cannot undo a durable receipt. The next connection
+    // catches up from SQLite, including commits made by HTTP and alarms.
+    for (const notify of listeners) {
+      try {
+        notify(snapshot, receipt)
+      } catch {}
+    }
+    return receipt
   }
 
   async function increment(
@@ -235,5 +247,16 @@ export function workerObjects(
     },
     { once: true },
   )
-  return { list, roomScope, increment, scan }
+  return {
+    list,
+    roomScope,
+    increment,
+    scan,
+    onCommit(
+      notify: (snapshot: ObjectSnapshot, receipt: ObjectReceipt) => void,
+    ) {
+      listeners.add(notify)
+      return () => listeners.delete(notify)
+    },
+  }
 }

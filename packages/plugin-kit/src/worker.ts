@@ -1,5 +1,9 @@
 // Authoring contract only. Neither a route nor an import is a grant.
 
+import type { WorkerSocket } from "./worker-room"
+
+export * from "./worker-room"
+
 export const WORKER_API_VERSION = "1.2.0"
 export const WORKER_FIELDS_MAX = 16
 export const WORKER_ITEMS_MAX = 8
@@ -69,12 +73,14 @@ export type WorkerTrigger = {
 export type PluginWorker = { entry: string } & (
   | {
       objects: readonly [WorkerObject]
+      socket?: WorkerSocket
       imports?: never
       triggers?: never
       exports?: never
     }
   | {
       objects?: never
+      socket?: never
       imports?: WorkerImport[]
       triggers?: WorkerTrigger[]
       exports?: WorkerService[]
@@ -192,17 +198,24 @@ export function workerDescriptor(worker: PluginWorker) {
     imports,
     services,
     objects: worker.objects ?? [],
+    ...(worker.socket ? { socket: worker.socket } : {}),
   }
 }
 
 export function workerPermissionSummary(worker: PluginWorker): string[] {
-  const { routes, imports, services, objects } = workerDescriptor(worker)
+  const { routes, imports, services, objects, socket } =
+    workerDescriptor(worker)
   return [
     "Worker preview only. Deployment is disabled.",
     ...objects.map(
       (o) =>
         `Persistent room counter ${o.namespace}.v${o.version} via ${o.binding} (requires room membership, increment and alarm grants)`,
     ),
+    ...(socket
+      ? [
+          `Owner-only WebSocket ${socket.path} · ${socket.protocol} via ${socket.binding} (increment and replay count events in approved rooms)`,
+        ]
+      : []),
     ...routes.map(
       (r) =>
         `Authenticated ${r.method} ${r.path} → ${r.binding}.${r.operation}`,

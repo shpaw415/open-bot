@@ -160,6 +160,7 @@ export function deploymentService(
           worker: {
             entry: snapshot.manifest.worker?.entry,
             objects: snapshot.manifest.worker?.objects,
+            socket: snapshot.manifest.worker?.socket,
           },
         }),
         source: "local",

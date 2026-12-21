@@ -8,6 +8,8 @@ For a Worker-only checkout, use `ob-plugin validate DIR` and `ob-plugin doctor D
 
 For a room counter, review `descriptor.objects` and `requiresOwnerGrant` in the static test report. The isolated pilot supports only `rooms.v1` bound as `ROOMS`, with the `increment` method and reset alarms. Use the standalone example in `examples/workers/room-counter`. Leave room membership, method access and alarm permission to the owner. Do not send commands or schedule alarms from the desktop.
 
+For a live room, compare `descriptor.socket` with `examples/workers/live-room`. The isolated host handles WebSockets, session checks, retries and replay. Leave client code, socket handling and credentials out of the Worker. The owner tests the same room in two separate browser sessions after reviewing the live version and granting room access. The CLI cannot activate or join the room.
+
 ## The ladder
 
 1. **Source review first** (`review.md`): Security, Good practices, UI/UX for any dashboard or textbox buttons/renderers, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.

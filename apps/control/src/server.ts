@@ -234,6 +234,7 @@ import {
   pluginPrefix,
 } from "./plugin-providers"
 import { pluginSecretsFor } from "./plugin-secret-store"
+import type { RoomSocket } from "./workers/room-gateway"
 import { isWorkerPath, missingWorker, workerHttp, type WorkerPilot } from "./workers/http"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
@@ -590,6 +591,7 @@ type TermSocket = {
 type EventsSocket = EventsSocketData
 
 type SocketData =
+  | RoomSocket
   | ProxySocket
   | LoginSocket
   | TermSocket
@@ -1704,6 +1706,14 @@ export function createServer(
       // redirect, desktop or WebSocket dispatch. Workers bound their own body.
       if (isWorkerPath(rawReq, url, !!workers)) {
         if (!workers) return missingWorker()
+        if (rawReq.headers.has("upgrade")) {
+          const upgraded = workers.rooms?.upgrade(
+            rawReq,
+            server.requestIP(rawReq)?.address,
+            (data, headers) => server.upgrade(rawReq, { data, headers }),
+          )
+          return upgraded ? undefined : missingWorker()
+        }
         return workers(rawReq, url, server.requestIP(rawReq)?.address, () =>
           userFrom(rawReq, db),
         )
@@ -1888,6 +1898,7 @@ export function createServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
           ws.data.stream = openDictation(ws, ws.data)
           return
@@ -2031,6 +2042,7 @@ export function createServer(
         })
       },
       message(ws, message) {
+        if (ws.data.kind === "worker-room") return ws.data.message(message)
         if (ws.data.kind === "dictation")
           return ws.data.stream?.message(message)
         if (ws.data.kind === "companion")
@@ -2109,6 +2121,7 @@ export function createServer(
         }
       },
       close(ws) {
+        if (ws.data.kind === "worker-room") return ws.data.close()
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
         if (ws.data.kind === "companion") return ws.data.stream?.close()
         if (ws.data.kind === "events") {
@@ -2146,6 +2159,7 @@ export function createServer(
   const origStop = server.stop.bind(server)
   server.stop = ((closeActiveConnections?: boolean) => {
     unregisterUiControl()
+    workers?.rooms?.shutdown()
     return origStop(closeActiveConnections)
   }) as typeof server.stop
   return server

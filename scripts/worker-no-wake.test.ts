@@ -8,13 +8,19 @@ import {
   required,
 } from "../apps/control/src/workers/fixtures.test-support"
 import { harness, ref } from "../apps/control/src/workers/listener.test-support"
+import {
+  activate,
+  connect,
+  command as increment,
+  secondSession,
+} from "../apps/control/src/workers/room.test-support"
 import { docker } from "./worker-metrics"
 
 const account = process.env.DESKTOP_BENCH_USER
 const phase = process.env.DESKTOP_BENCH_STATE
 
 test.skipIf(!account)(
-  "Orders, room commands and alarms preserve the disposable desktop and last activity, including with wake-capable hooks",
+  "Orders, live room sockets and alarms preserve the disposable desktop and last activity, including with wake-capable hooks",
   async () => {
     if (
       !account ||
@@ -91,7 +97,12 @@ test.skipIf(!account)(
         expect(results[0]).toMatch(/^[0-9a-f]{64}$/)
         const dir = h.dir
         await h.cleanup(true)
-        h = harness(true, { reopen: dir, account, objects: true })
+        h = harness(true, {
+          reopen: dir,
+          account,
+          objects: true,
+          sockets: true,
+        })
         const retry = await h.send(secret)
         expect(await retry.json()).toEqual({ receipt: results[0] })
         expect(
@@ -150,6 +161,36 @@ test.skipIf(!account)(
           { sequence: 1, events: [{ type: "count", value: 1 }] },
           { sequence: 2, events: [{ type: "count", value: 0 }] },
         ])
+        const live = await activate(h, account)
+        const sender = connect(h)
+        const peer = connect(h, secondSession(h, account))
+        const [{ initial }] = await Promise.all([sender.join(), peer.join()])
+        sender.send(increment)
+        await sender.next("batch")
+        const saved = await sender.next("receipt")
+        expect((await peer.next("batch")).events[0].value).toBe(1)
+        peer.ws.close()
+        await peer.closed
+        const resumed = connect(h)
+        await resumed.next("hello")
+        resumed.send({ type: "resume", cursor: initial.cursor })
+        expect((await resumed.next("batch")).sequence).toBe(1)
+        await resumed.next("ready")
+        resumed.send(increment)
+        expect(await resumed.next("receipt")).toEqual(saved)
+        resumed.send({ type: "ping" })
+        await resumed.next("pong")
+        const reset = new Database(h.db.objects.path)
+        try {
+          reset.run("UPDATE worker_room_alarms_v1 SET due=0")
+        } finally {
+          reset.close()
+        }
+        for (const client of [sender, resumed])
+          expect((await client.next("batch")).events[0].value).toBe(0)
+        await h.run({ ...live, op: "revokeRoom" })
+        expect(await resumed.closed).toBe(1008)
+        expect(await sender.closed).toBe(1008)
         expect(h.db.desktop(account)?.lastActiveAt).toBe(now)
       } finally {
         await h.cleanup()

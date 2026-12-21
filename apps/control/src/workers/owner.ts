@@ -14,6 +14,7 @@ import type { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
 import type { workerObjects } from "./objects"
 import { digest, unavailable } from "./placement"
+import type { roomGateway } from "./room-gateway"
 import { verifyBundle } from "./stage"
 
 type Service = ReturnType<typeof deploymentService>
@@ -40,6 +41,7 @@ export function workerOwner(
   broker: Broker,
   user: string,
   objects?: ReturnType<typeof workerObjects>,
+  rooms?: ReturnType<typeof roomGateway>,
 ) {
   function candidate(plugin: string): WorkerCandidate {
     const bundle = db.workers.bundle(user, plugin, "staged")
@@ -57,13 +59,15 @@ export function workerOwner(
       service.image,
     )
     const room = manifest.worker?.objects?.length
-    if (room && !objects) throw unavailable()
+    if ((room && !objects) || (manifest.worker?.socket && !rooms))
+      throw unavailable()
     const connection = bundle.parentRevision
       ? service.placement({ user, plugin, revision: bundle.parentRevision })?.id
       : undefined
     return {
       plugin,
       version: manifest.version,
+      ...(manifest.worker?.socket ? { socket: true as const } : {}),
       ...(room ? { namespace: "rooms.v1" as const } : {}),
       digest: bundle.digest,
       id: bundle.id,
@@ -109,6 +113,14 @@ export function workerOwner(
     if (manifest.worker.objects?.length) {
       if (!objects) throw unavailable()
       result.rooms = enabled ? objects.list(target) : []
+      if (manifest.worker.socket) {
+        if (!rooms) throw unavailable()
+        result.socket = true
+        result.rooms = result.rooms.map((row) => ({
+          ...row,
+          live: rooms.status(target, row.room, row.period),
+        }))
+      }
     }
     const route = workerDescriptor(manifest.worker).routes[0]
     if (route && route.method === "POST" && route.path === "/orders") {
@@ -208,6 +220,7 @@ export function workerOwner(
           action.candidate.namespace && "namespace",
           "parent",
           "plugin",
+          action.candidate.socket && "socket",
           "version",
         ]
           .filter(Boolean)
@@ -215,6 +228,7 @@ export function workerOwner(
       )
       const c = candidate(action.candidate.plugin)
       if (
+        c.socket !== action.candidate.socket ||
         c.namespace !== action.candidate.namespace ||
         c.connection !== action.candidate.connection ||
         c.id !== action.candidate.id ||
@@ -281,6 +295,12 @@ export function workerOwner(
     auditOwner(action.op, target.revision)
     const route = current.route
     switch (action.op) {
+      case "disconnectRoom": {
+        exact(action, "connection op period room target")
+        if (!rooms || !current.socket || !current.enabled) throw unavailable()
+        rooms.disconnect(target, action.room, action.period, action.connection)
+        return {}
+      }
       case "grantRoom":
       case "revokeRoom":
       case "cancelAlarm":
