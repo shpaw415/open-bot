@@ -38,6 +38,89 @@ const shim = execFileSync(
   { encoding: "utf8" },
 )
 
+async function freshFrame(page) {
+  await page.reload()
+  const frame = await (
+    await page.locator("iframe").elementHandle()
+  ).contentFrame()
+  await frame.waitForURL("**/frame/**")
+  return frame
+}
+
+// #486: a live, unmuted track can receive RTP while Web Audio gets only
+// zeros. The plugin must hear Chrome's fake microphone without a preview.
+async function verifyMicrophone(page) {
+  const frame = await freshFrame(page)
+  await frame.evaluate(() => {
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+      window.mic = stream
+    })
+  })
+  await page.getByRole("button", { name: "Allow", exact: true }).click()
+  await frame.waitForFunction(() => window.mic)
+  const peak = await frame.evaluate(async () => {
+    const ctx = new AudioContext({ sampleRate: 48000 })
+    try {
+      // Keep the deadline even if a browser suspends the context.
+      void ctx.resume()
+      const source = ctx.createMediaStreamSource(mic)
+      const analyser = ctx.createAnalyser()
+      source.connect(analyser)
+      const samples = new Float32Array(analyser.fftSize)
+      const deadline = performance.now() + 5000
+      let peak = 0
+      while (performance.now() < deadline && peak < 0.01) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        analyser.getFloatTimeDomainData(samples)
+        for (const sample of samples) peak = Math.max(peak, Math.abs(sample))
+      }
+      return peak
+    } finally {
+      mic.getAudioTracks()[0].stop()
+      await ctx.close()
+    }
+  })
+  assert.ok(peak >= 0.01, `Silent relayed microphone (Web Audio peak ${peak})`)
+
+  // Stopping just the microphone must detach its muted player immediately.
+  await frame.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      window.player = this
+      window.mutedAtPlay = this.muted
+      return play.call(this)
+    }
+    navigator.mediaDevices
+      .getUserMedia({ audio: true, video: true })
+      .then((stream) => {
+        window.combined = stream
+      })
+  })
+  await page.getByRole("button", { name: "Allow", exact: true }).click()
+  await frame.waitForFunction(() => window.combined)
+  assert.ok(
+    await frame.evaluate(() => {
+      const [audio] = combined.getAudioTracks()
+      const [video] = combined.getVideoTracks()
+      const isolated =
+        mutedAtPlay &&
+        player.srcObject.getTracks().length === 1 &&
+        player.srcObject.getAudioTracks()[0] === audio
+      audio.stop()
+      const detached =
+        player.paused &&
+        player.srcObject === null &&
+        video.readyState === "live"
+      video.stop()
+      return isolated && detached
+    }),
+    "Expected muted audio-only playout to stop independently of video",
+  )
+  console.log(
+    "PASS microphone samples in Web Audio and independent playout cleanup",
+  )
+}
+
 // Run the actual Plugin Creator examples in a fresh tab with no saved choices.
 async function verifyCreatorExamples(page) {
   const guide = fs.readFileSync(
@@ -49,14 +132,15 @@ async function verifyCreatorExamples(page) {
   const source = path.join(tmp, "app.ts")
   fs.writeFileSync(source, code)
   const script = execFileSync("bun", ["build", source, "--target", "browser"])
-  await page.route((url) => url.pathname === "/frame/", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: shim + html + '<script type="module">' + script + "</script>",
-    }),
+  await page.route(
+    (url) => url.pathname === "/frame/",
+    (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: shim + html + '<script type="module">' + script + "</script>",
+      }),
   )
-  await page.reload()
-  const app = await (await page.locator("iframe").elementHandle()).contentFrame()
+  const app = await freshFrame(page)
   await page.evaluate(() => {
     const devices = navigator.mediaDevices
     const capture = devices.getUserMedia.bind(devices)
@@ -329,6 +413,7 @@ async function verify() {
       true,
     )
     console.log("PASS host watchdog stops an unanswered offer")
+    await verifyMicrophone(page)
     await verifyCreatorExamples(page)
     assert.deepEqual(errors, [])
   } finally {
