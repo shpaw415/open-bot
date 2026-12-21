@@ -60,9 +60,17 @@ test("resume from the last complete batch and retry one lost receipt with its or
   h.first.batch(4, 99)
   next.hello()
   expect(next.sent).toEqual([{ type: "resume", cursor: "cursor-3" }])
-  next.batch(4, 9)
+  next.receive({
+    type: "batch",
+    sequence: 5,
+    cursor: "cursor-5",
+    events: [
+      { type: "count", value: 0 },
+      { type: "count", value: 9 },
+    ],
+  })
   expect(next.sent).toHaveLength(1)
-  next.ready(4)
+  next.ready(5)
   expect(next.sent[1]).toEqual(command)
   next.receive({ type: "receipt", eventId: command.eventId, sequence: 3 })
   expect(h.view()).toMatchObject({ phase: "live", pending: false, count: 9 })

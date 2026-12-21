@@ -16,13 +16,16 @@ export type RoomClientFrame =
   | { type: "increment"; eventId: string; amount: number }
   | { type: "ping" }
 
+export const REPLAY_GROUP = 8
+type Count = { type: "count"; value: number }
+
 export type RoomServerFrame =
   | { type: "hello"; connection: string; period: string; revision: string }
   | { type: "projection"; sequence: number; count: number; cursor: string }
   | {
       type: "batch"
       sequence: number
-      events: [{ type: "count"; value: number }]
+      events: Count[]
       cursor: string
     }
   | { type: "ready"; sequence: number }
@@ -101,6 +104,22 @@ export function isRoomClientFrame(value: unknown): value is RoomClientFrame {
   }
 }
 
+// A replay frame covers consecutive commits ending at its sequence.
+// Validate every absolute count before the client advances its cursor.
+export function isRoomEvents(events: unknown): events is Count[] {
+  if (!Array.isArray(events) || !events.length || events.length > REPLAY_GROUP)
+    return false
+  for (const event of events)
+    if (
+      !record(event) ||
+      !exact(event, "type", "value") ||
+      event.type !== "count" ||
+      !integer(event.value)
+    )
+      return false
+  return true
+}
+
 export function isRoomServerFrame(value: unknown): value is RoomServerFrame {
   if (!record(value)) return false
   switch (value.type) {
@@ -121,23 +140,13 @@ export function isRoomServerFrame(value: unknown): value is RoomServerFrame {
         integer(value.count) &&
         cursor(value.cursor)
       )
-    case "batch": {
-      if (
-        !exact(value, "type", "sequence", "events", "cursor") ||
-        !integer(value.sequence, 1) ||
-        !cursor(value.cursor) ||
-        !Array.isArray(value.events) ||
-        value.events.length !== 1
-      )
-        return false
-      const [event] = value.events
+    case "batch":
       return (
-        record(event) &&
-        exact(event, "type", "value") &&
-        event.type === "count" &&
-        integer(event.value)
+        exact(value, "type", "sequence", "events", "cursor") &&
+        isRoomEvents(value.events) &&
+        integer(value.sequence, value.events.length) &&
+        cursor(value.cursor)
       )
-    }
     case "ready":
       return exact(value, "type", "sequence") && integer(value.sequence)
     case "receipt":

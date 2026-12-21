@@ -113,7 +113,7 @@ test("replay hands off exactly once to a commit during catch-up, using a project
       alarmMs: -1,
     })
     b.resume(initial.cursor)
-    expect(b.messages).toHaveLength(9)
+    expect(b.messages).toHaveLength(2)
     await h.objects.increment(
       h.scope,
       room,
@@ -124,9 +124,11 @@ test("replay hands off exactly once to a commit during catch-up, using a project
       h.service.stopped,
     )
     await b.ready
-    expect(
-      b.messages.filter((m) => m.type === "batch").map((m) => m.sequence),
-    ).toEqual(Array.from({ length: 17 }, (_, i) => i + 1))
+    const frames = b.messages.filter((m) => m.type === "batch")
+    expect(frames.map((m) => m.sequence)).toEqual([8, 16, 17])
+    expect(frames.flatMap((m) => m.events.map((event) => event.value))).toEqual(
+      Array.from({ length: 17 }, (_, i) => i + 1),
+    )
     expect(b.messages.at(-1)).toEqual({ type: "ready", sequence: 17 })
     b.socket.close()
     h.fill(18, 129)
@@ -162,11 +164,11 @@ test("replay stops before sending another chunk on logout, and a slow consumer c
     h.fill(1, 24)
     const b = h.open()
     b.resume(initial.cursor)
-    expect(b.messages).toHaveLength(9)
+    expect(b.messages).toHaveLength(2)
     h.db.deleteSession("owner")
     await Bun.sleep(30)
     expect(b.peer.code).toBe(1008)
-    expect(b.messages).toHaveLength(9)
+    expect(b.messages).toHaveLength(2)
   } finally {
     await h.close()
   }

@@ -46,8 +46,11 @@ export function harness(
   const audit = workerAudit()
   const previous = pluginDbRoot()
   setPluginDbRootForTests(join(dir, "plugin-db"))
+  const lifecycle = spyOn(hooks, "dispatchPluginLifecycle").mockResolvedValue(
+    undefined,
+  )
   const spies = [
-    spyOn(hooks, "dispatchPluginLifecycle").mockResolvedValue(undefined),
+    lifecycle,
     spyOn(wake, "wakeDesktop").mockRejectedValue(Error("unexpected wake")),
     spyOn(pages, "ensurePluginPageServer").mockRejectedValue(
       Error("unexpected spawn"),
@@ -162,6 +165,19 @@ export function harness(
         ...extra,
       },
     })
+  async function logout(session: string) {
+    expect(lifecycle).not.toHaveBeenCalled()
+    const res = await fetch(`${base}/api/auth/logout`, {
+      method: "POST",
+      headers: { cookie: session, origin: base },
+      redirect: "manual",
+    })
+    expect(res.status).toBe(200)
+    // Logout itself dispatches one event. No room open or close may add one.
+    expect(lifecycle).toHaveBeenCalledTimes(1)
+    expect(lifecycle).toHaveBeenCalledWith(db, account, "user.logout")
+    lifecycle.mockClear()
+  }
   function wakeCounts() {
     return Object.fromEntries(
       [
@@ -190,6 +206,7 @@ export function harness(
     instance,
     dir,
     wakeCounts,
+    logout,
     request,
     post,
     run,

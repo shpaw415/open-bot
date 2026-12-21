@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { workerGates } from "./worker-gates"
+import { checkRoomReport, workerGates } from "./worker-gates"
 import { summarize } from "./worker-metrics"
 
 const sample = (n: number, value: number) => summarize(Array(n).fill(value))
@@ -70,4 +70,27 @@ test("a tie misses each strict gate and a wake after reopening also blocks relea
     cold: false,
     idle: false,
   })
+})
+
+test("a skipped, duplicate or wrong-image room benchmark cannot pass verification", () => {
+  const row = JSON.stringify({
+    roomSize: 16,
+    paced: true,
+    image: "reviewed",
+    starts: 1,
+    commitMs: { n: 125 },
+    queueMs: { n: 125 },
+    warmMs: { n: 124 },
+  })
+  const check = (text: string) => checkRoomReport(text, "paced", "reviewed")
+  expect(() => check(`bun test\n${row}\n`)).not.toThrow()
+  for (const bad of [
+    "",
+    "(skip)",
+    `${row}\n${row}`,
+    row.replace("reviewed", "other"),
+    row.replace("124", "123"),
+  ])
+    expect(() => check(bad)).toThrow()
+  expect(() => checkRoomReport(row, "16", "reviewed")).toThrow()
 })

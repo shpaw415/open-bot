@@ -48,7 +48,7 @@ export async function activate(h: Listener, account = user) {
 }
 
 export function connect(
-  h: Listener,
+  h: Pick<Listener, "port">,
   session = cookie,
   route = path,
   extra: Record<string, string> = {},
@@ -77,17 +77,20 @@ export function connect(
   }
   ws.onerror = () => closed.resolve(1006)
   ws.onclose = ({ code }) => closed.resolve(code)
-  async function next<T extends RoomServerFrame["type"]>(type: T) {
+  async function read() {
     while (!queue.length) {
       changed = Promise.withResolvers<void>()
       await Promise.race([
         changed.promise,
         closed.promise.then((code) => {
-          throw Error(`Socket closed ${code} waiting for ${type}`)
+          throw Error(`Socket closed ${code} waiting for frame`)
         }),
       ])
     }
-    const frame = required(queue.shift())
+    return required(queue.shift())
+  }
+  async function next<T extends RoomServerFrame["type"]>(type: T) {
+    const frame = await read()
     expect(frame.type).toBe(type)
     return frame as Extract<RoomServerFrame, { type: T }>
   }
@@ -99,5 +102,5 @@ export function connect(
     expect((await next("ready")).sequence).toBe(initial.sequence)
     return { hello, initial }
   }
-  return { ws, send, next, join, queue, closed: closed.promise }
+  return { ws, send, read, next, join, queue, closed: closed.promise }
 }

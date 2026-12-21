@@ -35,7 +35,7 @@ The SDK exports `WorkerObjectInput`, `WorkerObjectBindings<typeof descriptor.obj
 
 ## Live room with two sessions
 
-Run `bun scripts/plugin-dev.ts test examples/workers/live-room` to inspect `descriptor.socket`. The contract binds `/rooms` and subprotocol `openbot.rooms.v1` to `ROOMS`. A command adds an integer from 1 to 1,000. Each committed batch contains one absolute count. The same [handler](live-room/worker.ts) runs on a fresh isolate for each new command or alarm. It receives no socket or session. The SDK exports `RoomClientFrame`, `RoomServerFrame` and both frame validators from `@open-bot/plugin-kit/worker`.
+Run `bun scripts/plugin-dev.ts test examples/workers/live-room` to inspect `descriptor.socket`. The contract binds `/rooms` and subprotocol `openbot.rooms.v1` to `ROOMS`. A command adds an integer from 1 to 1,000. Each commit records one absolute count. A replay frame groups up to eight consecutive counts and carries the cursor of the final commit. The same [handler](live-room/worker.ts) runs on a fresh isolate for each new command or alarm. It receives no socket or session. The SDK exports `RoomClientFrame`, `RoomServerFrame` and both frame validators from `@open-bot/plugin-kit/worker`.
 
 For the interactive example use an isolated pilot with objects and sockets enabled. The CLI only checks the declaration.
 

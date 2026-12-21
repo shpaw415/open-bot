@@ -109,7 +109,9 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
   if (pilot.sockets && !pilot.objects) throw unavailable()
   const objects = pilot.objects && workerObjects(db, service, owner)
   const rooms =
-    pilot.sockets && objects ? roomGateway(db, pilot, objects) : undefined
+    pilot.sockets && objects
+      ? roomGateway(db, { ...pilot, audit }, objects)
+      : undefined
   const dashboard = workerOwner(db, service, broker, owner, objects, rooms)
   const admit = rate(120),
     manage = rate(120)

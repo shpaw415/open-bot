@@ -12,6 +12,7 @@ import {
   room,
   secondSession,
 } from "./room.test-support"
+import * as runner from "./runner"
 
 const options = { objects: true, sockets: true } as const
 function counter(h: Listener) {
@@ -271,7 +272,8 @@ test("dispatcher failure and capacity return retry without acknowledgement or br
 test.if(process.env.TEST_WORKER_DOCKER === "1")(
   "two real sockets survive Supabase removal, retry locally, then cold start a new handler",
   async () => {
-    const h = harness(true, { ...options, idleMs: 150 })
+    const launches = spyOn(runner, "launch")
+    const h = harness(true, { ...options, idleMs: 500 })
     const containers = () => {
       const result = Bun.spawnSync([
         "docker",
@@ -289,23 +291,56 @@ test.if(process.env.TEST_WORKER_DOCKER === "1")(
         b = connect(h, secondSession(h))
       await Promise.all([a.join(), b.join()])
       expect(containers()).toBe("")
+      launches.mockClear()
+      const other = { ...command, eventId: "other", amount: 2 }
       a.send(command)
-      b.send(command)
-      expect((await a.next("batch")).sequence).toBe(1)
-      await b.next("batch")
-      expect(await a.next("receipt")).toEqual(await b.next("receipt"))
+      b.send(other)
+      async function observe(client: typeof a, id: string) {
+        const frames = [
+          await client.read(),
+          await client.read(),
+          await client.read(),
+        ]
+        const batches = frames.filter((f) => f.type === "batch")
+        expect(batches.map((f) => f.sequence)).toEqual([1, 2])
+        expect(batches[1].events[0].value).toBe(3)
+        const receipt = required(frames.find((f) => f.type === "receipt"))
+        expect(receipt.eventId).toBe(id)
+        return { batches, receipt }
+      }
+      const first = await observe(a, command.eventId)
+      const second = await observe(b, other.eventId)
+      expect(first.batches).toEqual(second.batches)
+      expect([first.receipt.sequence, second.receipt.sequence].sort()).toEqual([
+        1, 2,
+      ])
+      expect(launches).toHaveBeenCalledTimes(1)
       for (let i = 0; i < 100 && containers(); i++) await Bun.sleep(50)
       expect(containers()).toBe("")
-      a.send({ type: "ping" })
-      await a.next("pong")
+      for (const client of [a, b]) {
+        client.send({ type: "ping" })
+        await client.next("pong")
+      }
       b.send(command)
-      expect((await b.next("receipt")).sequence).toBe(1)
+      expect(await b.next("receipt")).toEqual(first.receipt)
+      a.send({ ...command, amount: 2 })
+      expect((await a.next("error")).code).toBe("conflict")
+      expect(launches).toHaveBeenCalledTimes(1)
       expect(containers()).toBe("")
       a.send({ ...command, eventId: "after-idle" })
-      expect((await b.next("batch")).events[0].value).toBe(2)
-      await a.next("batch")
-      expect((await a.next("receipt")).sequence).toBe(2)
+      const next = await b.next("batch")
+      expect(next).toMatchObject({
+        sequence: 3,
+        events: [{ type: "count", value: 4 }],
+      })
+      expect(await a.next("batch")).toEqual(next)
+      expect((await a.next("receipt")).sequence).toBe(3)
+      expect(launches).toHaveBeenCalledTimes(2)
+      const audit = h.audit.recent().filter((e) => e.trigger === "room")
+      expect(audit.map((e) => e.status)).toEqual([200, 200, 200, 409, 200])
+      expect(JSON.stringify(audit)).not.toContain(command.eventId)
     } finally {
+      launches.mockRestore()
       await h.cleanup()
     }
   },

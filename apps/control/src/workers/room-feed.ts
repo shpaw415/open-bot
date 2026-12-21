@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
 import type { Db, ObjectReceipt } from "@open-bot/db"
 import {
+  REPLAY_GROUP,
   ROOM_PROTOCOL,
   type RoomServerFrame,
 } from "../../../../packages/plugin-kit/src/worker-room"
@@ -95,9 +96,18 @@ export function roomFeed(
           break
         }
         if (!rows.length) throw unavailable()
-        for (const row of rows) {
-          batch(row.sequence, row.events[0].value)
-          if ((sequence - after) % 8 === 0) {
+        for (let i = 0; i < rows.length; i += REPLAY_GROUP) {
+          const group = rows.slice(i, i + REPLAY_GROUP)
+          const next = group[group.length - 1].sequence
+          if (next !== sequence + group.length) throw unavailable()
+          send({
+            type: "batch",
+            sequence: next,
+            events: group.map((row) => row.events[0]),
+            cursor: cursor.issue(next),
+          })
+          sequence = next
+          if (group.length === REPLAY_GROUP) {
             await Bun.sleep(0)
             check()
           }

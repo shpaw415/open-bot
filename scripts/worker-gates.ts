@@ -62,3 +62,25 @@ export function workerGates(desktop: DesktopReport, reports: OrderReport[]) {
       Math.min(dedicated.idlePssMiB.p50, desktop.desktopPssMiB.p50),
   }
 }
+
+// An empty test filter or an accidentally skipped benchmark can exit zero.
+export function checkRoomReport(output: string, mode: string, image: string) {
+  const lines = output
+    .split("\n")
+    .filter((line) => line.startsWith('{"roomSize":'))
+  if (lines.length !== 1) throw Error("Expected exactly one room report")
+  const report = JSON.parse(lines[0])
+  const paced = mode === "paced"
+  if (
+    report.image !== image ||
+    report.paced !== paced ||
+    report.roomSize !== (paced ? 16 : Number(mode)) ||
+    report.starts !== (paced ? 1 : 20) ||
+    report.commitMs?.n !== (paced ? 125 : 120) ||
+    report.queueMs?.n !== (paced ? 125 : 120) ||
+    report.warmMs?.n !== (paced ? 124 : 100) ||
+    (!paced &&
+      (report.coldMs?.n !== 20 || report.addedKiBPerSocket?.length !== 5))
+  )
+    throw Error("Incomplete or mismatched room observations")
+}

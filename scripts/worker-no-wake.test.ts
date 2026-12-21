@@ -3,6 +3,7 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { names } from "../apps/control/src/env"
+import { pluginPresence } from "../apps/control/src/plugin-presence"
 import {
   fixture,
   required,
@@ -12,12 +13,27 @@ import {
   activate,
   connect,
   command as increment,
+  type Listener,
   secondSession,
 } from "../apps/control/src/workers/room.test-support"
 import { docker } from "./worker-metrics"
 
 const account = process.env.DESKTOP_BENCH_USER
 const phase = process.env.DESKTOP_BENCH_STATE
+
+// Bring the only persisted reset forward. The scheduler, isolate and
+// commit still run normally, including after a listener restart.
+function resetSoon(h: Listener) {
+  const sql = new Database(h.db.objects.path)
+  try {
+    expect(
+      sql.run("UPDATE worker_room_alarms_v1 SET due=0 WHERE status='scheduled'")
+        .changes,
+    ).toBe(1)
+  } finally {
+    sql.close()
+  }
+}
 
 test.skipIf(!account)(
   "Orders, live room sockets and alarms preserve the disposable desktop and last activity, including with wake-capable hooks",
@@ -47,6 +63,24 @@ test.skipIf(!account)(
       let h = harness(true, { account })
       try {
         const now = Date.now() - 3600000
+        const untouched = () => {
+          expect(pluginPresence(account)).toMatchObject({
+            online: false,
+            connections: 0,
+          })
+          expect(h.db.desktop(account)?.lastActiveAt).toBe(now)
+          expect(Object.values(h.wakeCounts()).every((n) => n === 0)).toBeTrue()
+        }
+        const restart = async () => {
+          untouched()
+          const reopen = h.dir
+          await h.cleanup(true)
+          h = harness(true, { reopen, account, objects: true, sockets: true })
+          expect(!!h.db.installedPlugin(account, "observer")?.enabled).toBe(
+            hooks,
+          )
+          untouched()
+        }
         h.db.ensureDesktop({
           userId: account,
           llmToken: crypto.randomUUID(),
@@ -95,14 +129,7 @@ test.skipIf(!account)(
         )
         expect(new Set(results).size).toBe(1)
         expect(results[0]).toMatch(/^[0-9a-f]{64}$/)
-        const dir = h.dir
-        await h.cleanup(true)
-        h = harness(true, {
-          reopen: dir,
-          account,
-          objects: true,
-          sockets: true,
-        })
+        await restart()
         const retry = await h.send(secret)
         expect(await retry.json()).toEqual({ receipt: results[0] })
         expect(
@@ -140,14 +167,7 @@ test.skipIf(!account)(
         }
         const receipt = await h.run(command)
         expect(await h.run(command)).toEqual(receipt)
-        // Bring the actual persisted reset forward, leaving the scheduler,
-        // fresh isolate and replay path unchanged.
-        const sql = new Database(h.db.objects.path)
-        try {
-          sql.run("UPDATE worker_room_alarms_v1 SET due=0")
-        } finally {
-          sql.close()
-        }
+        resetSoon(h)
         const scope = { ...roomTarget, room, user: account, actor: account }
         for (
           let i = 0;
@@ -163,35 +183,59 @@ test.skipIf(!account)(
         ])
         const live = await activate(h, account)
         const sender = connect(h)
-        const peer = connect(h, secondSession(h, account))
+        const session = secondSession(h, account)
+        const peer = connect(h, session)
         const [{ initial }] = await Promise.all([sender.join(), peer.join()])
+        untouched()
         sender.send(increment)
-        await sender.next("batch")
+        const firstBatch = await sender.next("batch")
         const saved = await sender.next("receipt")
         expect((await peer.next("batch")).events[0].value).toBe(1)
         peer.ws.close()
         await peer.closed
+
+        // Reopen SQLite with the pending alarm and no runner. The sender
+        // kept its cursor. The other session lost its last applied position.
+        await restart()
+        await sender.closed
         const resumed = connect(h)
-        await resumed.next("hello")
-        resumed.send({ type: "resume", cursor: initial.cursor })
-        expect((await resumed.next("batch")).sequence).toBe(1)
-        await resumed.next("ready")
+        const behind = connect(h, session)
+        await Promise.all([resumed.next("hello"), behind.next("hello")])
+        resumed.send({ type: "resume", cursor: firstBatch.cursor })
+        behind.send({ type: "resume", cursor: initial.cursor })
+        expect(await behind.next("batch")).toEqual(firstBatch)
+        for (const client of [resumed, behind]) {
+          expect((await client.next("ready")).sequence).toBe(1)
+          client.send({ type: "ping" })
+          await client.next("pong")
+        }
         resumed.send(increment)
         expect(await resumed.next("receipt")).toEqual(saved)
+        resumed.send({ ...increment, amount: 2 })
+        expect((await resumed.next("error")).code).toBe("conflict")
+        expect(
+          required(
+            (await h.state()).installed.find(
+              (p) => p.plugin === live.target.plugin,
+            ),
+          ).placement,
+        ).toBeUndefined()
+        untouched()
+        resetSoon(h)
+        for (const client of [resumed, behind])
+          expect(await client.next("batch")).toMatchObject({
+            sequence: 2,
+            events: [{ type: "count", value: 0 }],
+          })
+
+        await h.logout(session)
+        expect(await behind.closed).toBe(1008)
+        expect(await connect(h, session).closed).toBe(1006)
         resumed.send({ type: "ping" })
         await resumed.next("pong")
-        const reset = new Database(h.db.objects.path)
-        try {
-          reset.run("UPDATE worker_room_alarms_v1 SET due=0")
-        } finally {
-          reset.close()
-        }
-        for (const client of [sender, resumed])
-          expect((await client.next("batch")).events[0].value).toBe(0)
         await h.run({ ...live, op: "revokeRoom" })
         expect(await resumed.closed).toBe(1008)
-        expect(await sender.closed).toBe(1008)
-        expect(h.db.desktop(account)?.lastActiveAt).toBe(now)
+        untouched()
       } finally {
         await h.cleanup()
       }

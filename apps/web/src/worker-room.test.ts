@@ -65,3 +65,20 @@ test("invalid and oversized pages never change the cursor", () => {
   ])
     expect(applyRoomBatches(snapshot, page)).toBe(snapshot)
 })
+
+test("a grouped replay advances through a reset only after the entire frame validates", () => {
+  const events = [9, 0, 1].map((value) => ({ type: "count", value }))
+  const frame = { sequence: 43, events }
+  const applied = applyRoomBatches(snapshot, [frame])
+  expect(applied).toEqual({ sequence: 43, count: 1 })
+  expect(applyRoomBatches(applied, [frame])).toBe(applied)
+  for (const invalid of [
+    { sequence: 43, events: events.slice(0, 2) },
+    {
+      sequence: 43,
+      events: [events[0], { type: "count", value: -1 }, events[2]],
+    },
+    { sequence: 49, events: [...events, ...events, ...events] },
+  ])
+    expect(applyRoomBatches(snapshot, [invalid])).toBe(snapshot)
+})

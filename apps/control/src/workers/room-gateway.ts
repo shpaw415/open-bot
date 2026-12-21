@@ -5,6 +5,7 @@ import {
   ROOM_PROTOCOL,
   type RoomServerFrame,
 } from "../../../../packages/plugin-kit/src/worker-room"
+import { workerAudit } from "./audit"
 import type { WorkerPilot } from "./http"
 import type { workerObjects } from "./objects"
 import { unavailable } from "./placement"
@@ -24,21 +25,33 @@ export type RoomSocket = {
 type Upgrade = (data: RoomSocket, headers: Record<string, string>) => boolean
 type Objects = ReturnType<typeof workerObjects>
 
-function budget(limit: number) {
+function budget(limit: number, perRoom = limit) {
+  // Keep any one room below the listener cap. Drop counters together at
+  // rollover and retain at most one key per admitted command across churn.
+  const rooms = new Map<string, number>()
   let start = performance.now(),
     used = 0
-  return () => {
+  return (room?: string) => {
     if (performance.now() - start >= 60000) {
       start = performance.now()
       used = 0
+      rooms.clear()
     }
-    return ++used <= limit
+    if (used >= limit) return false
+    if (room) {
+      const count = rooms.get(room) ?? 0
+      if (count >= perRoom) return false
+      rooms.set(room, count + 1)
+    }
+    used++
+    return true
   }
 }
 
 function connection(
   db: Db,
   objects: Objects,
+  audit: ReturnType<typeof workerAudit>,
   access: RoomAccess,
   admit: () => boolean,
   remove: (id: string) => void,
@@ -114,14 +127,16 @@ function connection(
       return send({ type: "error", eventId, code: "retry" })
     pending++
     try {
-      const result = await objects.increment(
-        scope,
-        scope.room,
-        period,
-        eventId,
-        amount,
-        check,
-        signal,
+      const result = await audit.room(scope.revision, () =>
+        objects.increment(
+          scope,
+          scope.room,
+          period,
+          eventId,
+          amount,
+          check,
+          signal,
+        ),
       )
       send({ type: "receipt", eventId, sequence: result.sequence })
     } catch (error) {
@@ -194,8 +209,9 @@ function connection(
 // Separate from dashboard presence, event sockets and upstream proxies.
 // There is exactly one approved owner and one writer per pilot listener.
 export function roomGateway(db: Db, pilot: WorkerPilot, objects: Objects) {
+  const audit = pilot.audit ?? workerAudit()
   const clients = new Map<string, ReturnType<typeof connection>>()
-  const commands = budget(240),
+  const commands = budget(240, 120),
     starts = budget(120)
   let closed = false
   function sweep() {
@@ -235,8 +251,14 @@ export function roomGateway(db: Db, pilot: WorkerPilot, objects: Objects) {
           )
         },
       )
-      const client = connection(db, objects, access, commands, (id) =>
-        clients.delete(id),
+      const key = `${access.scope.plugin}/${access.scope.room}`
+      const client = connection(
+        db,
+        objects,
+        audit,
+        access,
+        () => commands(key),
+        (id) => clients.delete(id),
       )
       clients.set(client.id, client)
       let ok = false

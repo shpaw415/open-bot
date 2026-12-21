@@ -48,6 +48,17 @@ const item = {
     },
   },
 }
+const period = "a7cc5e3d-c0c9-413c-b0dd-1bcacfbc434d"
+const live = {
+  name: "Live room",
+  plugin: "live-room",
+  revision: "a".repeat(64),
+  version: "1",
+  digest: "d".repeat(64),
+  enabled: true,
+  socket: true,
+  rooms: [{ room: "demo", period, alarms: true, live: { connections: [] } }],
+}
 ;(async () => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
@@ -77,7 +88,9 @@ const item = {
           return route.fulfill({ path: path.join(dir, "panel.js") })
         case "https://panel.test/api/worker-pilot": {
           if (req.method() === "GET")
-            return route.fulfill({ json: { installed: [item], staged: [] } })
+            return route.fulfill({
+              json: { installed: [item, live], staged: [] },
+            })
           const op = req.postDataJSON().action.op
           calls.push(op)
           return route.fulfill({
@@ -93,6 +106,37 @@ const item = {
           return route.abort()
       }
     })
+    const commands = []
+    await page.routeWebSocket("**/*", (socket) => {
+      const send = (frame) => socket.send(JSON.stringify(frame))
+      if (
+        socket.url() !==
+        "wss://panel.test/api/worker-pilot/rooms/live-room/demo"
+      )
+        return errors.push("Unexpected WebSocket")
+      socket.onMessage((data) => {
+        const frame = JSON.parse(data)
+        commands.push(frame.type)
+        if (frame.type === "resume" && frame.cursor === null) {
+          send({ type: "projection", sequence: 0, count: 0, cursor: "zero" })
+          send({ type: "ready", sequence: 0 })
+        } else if (frame.type === "increment" && frame.amount === 1) {
+          send({
+            type: "batch",
+            sequence: 1,
+            events: [{ type: "count", value: 1 }],
+            cursor: "one",
+          })
+          send({ type: "receipt", eventId: frame.eventId, sequence: 1 })
+        } else errors.push("Unexpected room command")
+      })
+      send({
+        type: "hello",
+        connection: "18e9f07a-8213-4a04-ad9d-a8f282cc489a",
+        period,
+        revision: live.revision,
+      })
+    })
     await page.goto("https://panel.test/")
     const fits = async () =>
       assert.equal(
@@ -105,6 +149,15 @@ const item = {
     await button("View receipts").tap()
     await page.getByText("c".repeat(64)).waitFor()
     await fits()
+    await button("Join room").tap()
+    await page.getByText("Live count 0").waitFor()
+    await button("Add 1").tap()
+    await page.getByText("Live count 1").waitFor()
+    await fits()
+    await button("Leave room").focus()
+    await page.keyboard.press("Enter")
+    await button("Join room").waitFor()
+    assert.deepEqual(commands, ["resume", "increment"])
     await page.setViewportSize({ width: 1200, height: 800 })
     await button("Rotate secret").focus()
     await page.keyboard.press("Enter")

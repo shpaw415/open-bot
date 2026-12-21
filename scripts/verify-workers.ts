@@ -4,14 +4,18 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  checkRoomReport,
   type DesktopReport,
   type OrderReport,
   workerGates,
 } from "./worker-gates"
 
-const bench = process.argv[2] === "--benchmark"
-if (process.argv.length !== (bench ? 3 : 2))
-  throw Error("Expected no options or --benchmark")
+const mode = process.argv[2]
+if (
+  process.argv.length > 3 ||
+  (mode !== undefined && !["--benchmark", "--rooms"].includes(mode))
+)
+  throw Error("Expected no options, --benchmark or --rooms")
 const image = process.env.TEST_WORKER_IMAGE
 if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
   throw Error("Set TEST_WORKER_IMAGE to the reviewed local image ID")
@@ -42,7 +46,20 @@ try {
   )
   if (local.exitCode !== 0 || local.stdout.toString().trim() !== image)
     throw Error("Reviewed Worker image unavailable")
-  if (bench) {
+  if (mode === "--rooms") {
+    for (const size of ["2", "8", "16", "paced"]) {
+      const output = await run(
+        [
+          "test",
+          "scripts/bench-worker-rooms.test.ts",
+          "-t",
+          "isolated room benchmark",
+        ],
+        { BENCH_WORKER_ROOMS: size },
+      )
+      checkRoomReport(output, size, image)
+    }
+  } else if (mode === "--benchmark") {
     const desktop = JSON.parse(
       await run(["scripts/bench-worker-desktop.ts"]),
     ) as DesktopReport
@@ -73,6 +90,17 @@ try {
       ],
       { TEST_WORKER_DOCKER: "1" },
     )
+    await run([
+      "test",
+      "--timeout",
+      "60000",
+      "packages/db/src/worker-objects.test.ts",
+      "apps/control/src/backup-plugin-db.test.ts",
+      "packages/plugin-kit/src/worker-room.test.ts",
+      "apps/web/src/worker-room.test.ts",
+      "apps/web/src/worker-room-client.test.ts",
+      "apps/web/src/worker-panel.render.test.tsx",
+    ])
     await run(["scripts/bench-worker-desktop.ts", "--verify"])
   }
 } finally {

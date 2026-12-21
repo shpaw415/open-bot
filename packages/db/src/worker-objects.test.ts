@@ -10,6 +10,7 @@ import {
   pauseWorkerSnapshot,
   RoomEventConflict,
 } from "./index"
+import { objectStore } from "./worker-objects"
 
 const owner = "owner",
   plugin = "counter"
@@ -389,4 +390,42 @@ test("socket authority is scoped to the owner session, deployment and exact room
   access()
   db.workers.quarantine()
   expect(access).toThrow()
+})
+
+test("SQLITE_FULL during commit rolls back state, batch, receipt and alarm together", () => {
+  const { db, scope, objects, path } = setup()
+  objects.grant(scope, true)
+  objects.commit(command(db, scope), schedule)
+  const original = objects.list(scope)
+  const sql = new Database(path)
+  try {
+    // Cap just this connection at the current database size. Force a page
+    // allocation after the alarm write, without filling the host filesystem.
+    sql.exec(`
+      CREATE TABLE pressure(bytes BLOB);
+      CREATE TEMP TRIGGER fill_on_alarm AFTER INSERT ON worker_room_alarms_v1
+      BEGIN INSERT INTO pressure VALUES (zeroblob(1048576)); END;
+      PRAGMA max_page_count=1;
+    `)
+    const store = objectStore(sql, path)
+    const next = store.command(scope, "retry", 1)
+    if (!("snapshot" in next)) throw Error("unexpected duplicate")
+    const commit = sql.transaction(() =>
+      store.commit(next.snapshot, { count: 2, alarmMs: 2000 }),
+    )
+    expect(() => commit.immediate()).toThrow(
+      expect.objectContaining({ code: "SQLITE_FULL" }),
+    )
+    expect(store.projection(scope)).toEqual({ count: 1, sequence: 1 })
+    expect(store.replay(scope, 1)).toEqual([])
+    expect(store.list(scope)).toEqual(original)
+  } finally {
+    sql.close()
+  }
+  const retry = command(db, scope, "retry")
+  const receipt = objects.commit(retry, { count: 2, alarmMs: 2000 })
+  expect(objects.command(scope, "retry", 1)).toEqual({ receipt })
+  expect(objects.replay(scope, 1)).toEqual([
+    { sequence: 2, events: [{ type: "count", value: 2 }] },
+  ])
 })

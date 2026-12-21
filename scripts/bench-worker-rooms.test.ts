@@ -1,0 +1,238 @@
+// Keep clients outside control's PSS. Pass disposable cookies only over the
+// private pipe. The parent owns the listener, SQLite and container cleanup.
+import { expect, spyOn, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import {
+  image,
+  required,
+} from "../apps/control/src/workers/fixtures.test-support"
+import {
+  cookie,
+  harness,
+} from "../apps/control/src/workers/listener.test-support"
+import {
+  activate,
+  command,
+  connect,
+  secondSession,
+} from "../apps/control/src/workers/room.test-support"
+import * as runner from "../apps/control/src/workers/runner"
+import { docker, runners, summarize } from "./worker-metrics"
+
+const idleMs = 1000
+const sizes = [2, 8, 16]
+const target = process.env.BENCH_WORKER_ROOMS
+type Setup = {
+  port: number
+  instance: string
+  sessions: string[]
+  size: number
+  paced: boolean
+}
+
+async function clients({ port, instance, sessions, size, paced }: Setup) {
+  const open = async () => {
+    const peers = Array.from({ length: size }, (_, i) =>
+      connect({ port }, sessions[i % 2]),
+    )
+    await Promise.all(peers.map((p) => p.join()))
+    return peers
+  }
+  async function close(peers: Awaited<ReturnType<typeof open>>) {
+    for (const peer of peers) peer.ws.close()
+    await Promise.all(peers.map((p) => p.closed))
+  }
+  async function sample() {
+    await Bun.sleep(80)
+    const ack = Promise.withResolvers<void>()
+    process.once("message", () => ack.resolve())
+    process.send?.("sample")
+    await ack.promise
+  }
+  if (!paced) {
+    // Record the first group separately from reuse of allocated pages.
+    for (let i = 0; i < 5; i++) {
+      await sample()
+      const peers = await open()
+      await sample()
+      await close(peers)
+    }
+  }
+  const peers = await open()
+  let sequence = 0
+  const cold: number[] = [],
+    warm: number[] = []
+  async function hit(times: number[]) {
+    const sender = peers[sequence % size]
+    const eventId = `sample-${++sequence}`
+    const start = performance.now()
+    sender.send({ ...command, eventId })
+    const batches = await Promise.all(peers.map((p) => p.next("batch")))
+    const ack = await sender.next("receipt")
+    times.push(performance.now() - start)
+    expect(ack).toEqual({ type: "receipt", eventId, sequence })
+    for (const batch of batches) {
+      expect(batch.sequence).toBe(sequence)
+      expect(batch.events).toEqual([{ type: "count", value: sequence }])
+    }
+  }
+  try {
+    if (paced) {
+      // Span a full minute at just below the 120/room/minute ceiling.
+      await hit(cold)
+      const start = performance.now()
+      for (let i = 1; i <= 124; i++) {
+        await Bun.sleep(Math.max(0, start + i * 520 - performance.now()))
+        await hit(warm)
+      }
+      const elapsed = performance.now() - start
+      return {
+        elapsedMs: Math.round(elapsed),
+        messagesPerSecond: (warm.length * 1000) / elapsed,
+        warmMs: summarize(warm),
+      }
+    }
+    for (let i = 0; i < 20; i++) {
+      const deadline = performance.now() + 10000
+      while (runners(instance).length) {
+        if (performance.now() > deadline)
+          throw Error("Room runner failed to evict")
+        await Bun.sleep(100)
+      }
+      await hit(cold)
+      for (let j = 0; j < 5; j++) await hit(warm)
+    }
+    return { coldMs: summarize(cold), warmMs: summarize(warm) }
+  } finally {
+    await close(peers)
+  }
+}
+
+test.skipIf(target !== "clients")(
+  "room benchmark clients",
+  async () => {
+    if (!process.send) throw Error("Expected benchmark parent")
+    const result = await clients(JSON.parse(readFileSync(0, "utf8")))
+    console.log(JSON.stringify(result))
+  },
+  180000,
+)
+
+test.skipIf(!target || target === "clients")(
+  "isolated room benchmark",
+  async () => {
+    const paced = target === "paced"
+    const size = paced ? 16 : Number(target)
+    expect(sizes).toContain(size)
+    expect(image).toMatch(/^sha256:[a-f0-9]{64}$/)
+    expect(docker("image", "inspect", "--format", "{{.Id}}", image)).toBe(image)
+    const launches = spyOn(runner, "launch")
+    const h = harness(true, { objects: true, sockets: true, idleMs })
+    try {
+      await activate(h)
+      launches.mockClear()
+      // Time the complete transaction, including the WAL commit. The only
+      // traffic after setup is one room's increments and their fan-out.
+      const commits: number[] = []
+      const atomic = h.db.atomic
+      h.db.atomic = <T>(write: () => T) => {
+        const start = performance.now()
+        const value = atomic(write)
+        commits.push(performance.now() - start)
+        return value
+      }
+      const setup: Setup = {
+        port: required(h.port),
+        instance: h.instance,
+        sessions: [cookie, secondSession(h)],
+        size,
+        paced,
+      }
+      expect(runners(h.instance)).toHaveLength(0)
+      const kib: number[] = []
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          "test",
+          import.meta.path,
+          "-t",
+          "room benchmark clients",
+        ],
+        {
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            DATA_DIR: h.dir,
+            BENCH_WORKER_ROOMS: "clients",
+          },
+          stdin: Buffer.from(JSON.stringify(setup)),
+          stdout: "pipe",
+          stderr: "inherit",
+          timeout: 190000,
+          ipc(message, proc) {
+            if (message !== "sample") return
+            Bun.gc(true)
+            const stat = readFileSync("/proc/self/smaps_rollup", "utf8")
+            kib.push(Number(stat.match(/^Pss:\s+(\d+) kB/m)?.[1]))
+            proc.send("ok")
+          },
+        },
+      )
+      const output = await new Response(child.stdout).text()
+      const status = await child.exited
+      if (status !== 0) {
+        const attempts = h.audit.recent().filter((e) => e.trigger === "room")
+        console.error("Room benchmark stopped", {
+          size,
+          paced,
+          attempts: attempts.length,
+          starts: launches.mock.calls.length,
+          status: attempts.at(-1)?.status,
+        })
+      }
+      expect(status).toBe(0)
+      const result = JSON.parse(
+        required(output.split("\n").find((line) => line.startsWith("{"))),
+      )
+      expect(result.warmMs.n).toBe(paced ? 124 : 100)
+      if (!paced) expect(result.coldMs.n).toBe(20)
+      const entries = h.audit.recent().filter((e) => e.trigger === "room")
+      expect(entries).toHaveLength(paced ? 125 : 120)
+      expect(entries.every((e) => e.status === 200)).toBeTrue()
+      expect(kib).toHaveLength(paced ? 0 : 10)
+      expect(kib.every((n) => Number.isFinite(n) && n > 0)).toBeTrue()
+      const empty = kib.filter((_, i) => i % 2 === 0)
+      const full = kib.filter((_, i) => i % 2 === 1)
+      const memory = paced
+        ? {}
+        : {
+            idleControlMiB: summarize(empty.map((n) => n / 1024)),
+            idleRoomMiB: summarize(full.map((n) => n / 1024)),
+            addedKiBPerSocket: full.map((n, i) => (n - empty[i]) / size),
+          }
+      console.log(
+        JSON.stringify({
+          roomSize: size,
+          paced,
+          image,
+          idleMs,
+          ...memory,
+          ...result,
+          starts: launches.mock.calls.length,
+          commitMs: summarize(commits),
+          queueMs: summarize(entries.map((e) => e.queueMs)),
+          desktop: h.wakeCounts(),
+        }),
+      )
+      expect(launches).toHaveBeenCalledTimes(paced ? 1 : 20)
+      expect(commits).toHaveLength(entries.length)
+      expect(result.warmMs.p95).toBeLessThan(100)
+      if (paced) expect(result.messagesPerSecond).toBeGreaterThanOrEqual(1.9)
+    } finally {
+      launches.mockRestore()
+      await h.cleanup()
+    }
+  },
+  210000,
+)

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import { RoomEventConflict } from "@open-bot/db"
 import { digest } from "./placement"
 
 // Fixed host fields only. Never retain request headers, bodies, event IDs,
@@ -6,7 +7,7 @@ import { digest } from "./placement"
 type Entry = {
   id: string
   at: number
-  trigger: "owner" | "order"
+  trigger: "owner" | "order" | "room"
   operation?: string
   deployment?: string
   provider?: string
@@ -72,24 +73,49 @@ export function queued() {
 
 export function workerAudit() {
   const history: Entry[] = []
+  async function trace<T>(
+    trigger: Entry["trigger"],
+    run: () => Promise<T>,
+    status: (value: T) => number,
+  ) {
+    const entry: Entry = {
+      id: crypto.randomUUID(),
+      at: Date.now(),
+      trigger,
+      depth: 0,
+      queueMs: 0,
+      status: 500,
+    }
+    try {
+      const value = await context.run(entry, run)
+      entry.status = status(value)
+      return value
+    } catch (error) {
+      if (trigger === "room")
+        entry.status = error instanceof RoomEventConflict ? 409 : 503
+      throw error
+    } finally {
+      if (history.length === 256) history.shift()
+      history.push({ ...entry })
+    }
+  }
   return {
-    async record(owner: boolean, run: () => Promise<Response>) {
-      const entry: Entry = {
-        id: crypto.randomUUID(),
-        at: Date.now(),
-        trigger: owner ? "owner" : "order",
-        depth: 0,
-        queueMs: 0,
-        status: 500,
-      }
-      try {
-        const response = await context.run(entry, run)
-        entry.status = response.status
-        return response
-      } finally {
-        if (history.length === 256) history.shift()
-        history.push({ ...entry })
-      }
+    record(owner: boolean, run: () => Promise<Response>) {
+      return trace(
+        owner ? "owner" : "order",
+        run,
+        (response) => response.status,
+      )
+    },
+    room<T>(revision: string, run: () => Promise<T>) {
+      return trace(
+        "room",
+        () => {
+          auditOwner("increment", revision)
+          return run()
+        },
+        () => 200,
+      )
     },
     recent: () => history.map((e) => ({ ...e })),
   }

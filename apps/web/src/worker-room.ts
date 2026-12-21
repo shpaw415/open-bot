@@ -1,3 +1,5 @@
+import { isRoomEvents } from "../../../packages/plugin-kit/src/worker-room"
+
 // A cursor belongs to a single room and membership period. Start from the
 // authorized snapshot again on a grant change or after replay expires.
 export type RoomState = Readonly<{ sequence: number; count: number }>
@@ -21,8 +23,8 @@ function integer(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
-// rooms.v1 sends exactly one absolute count per batch. Publish count and
-// cursor together. On a gap or a partial batch retry from the last good cursor.
+// SQLite commits one count per sequence. A replay frame can carry several.
+// Publish the final count and cursor only after validating the entire frame.
 export function applyRoomBatches(
   current: RoomState,
   batches: unknown,
@@ -34,20 +36,9 @@ export function applyRoomBatches(
     const { sequence, events } = batch
     if (!integer(sequence) || sequence === 0) break
     if (sequence <= state.sequence) continue
-    if (
-      sequence !== state.sequence + 1 ||
-      !Array.isArray(events) ||
-      events.length !== 1
-    )
+    if (!isRoomEvents(events) || sequence !== state.sequence + events.length)
       break
-    const [event] = events
-    if (
-      !pair(event, "type", "value") ||
-      event.type !== "count" ||
-      !integer(event.value)
-    )
-      break
-    state = { sequence, count: event.value }
+    state = { sequence, count: events[events.length - 1].value }
   }
   return state
 }
