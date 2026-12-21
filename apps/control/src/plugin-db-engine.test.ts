@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import type { PluginDatabase } from "@open-bot/plugin-kit"
-import { DbEngineError, PluginDbEngine } from "./plugin-db-engine"
+import { DbEngineError, PluginDbEngine, receiptTable } from "./plugin-db-engine"
 
 const spec: PluginDatabase = {
   tables: [
@@ -839,5 +839,29 @@ test("delivery history shows only the intake's latest committed receipts and sur
     )
   } finally {
     engine.close()
+  }
+})
+
+test("a receipt table must contain each declared column exactly once", () => {
+  for (const name of [
+    "constructor",
+    "fingerprint",
+    "receipt",
+    "absent",
+    "enabled",
+  ]) {
+    expect(
+      receiptTable(
+        {
+          name: "events",
+          columns: [
+            { name: "receipt", type: "text", primaryKey: true },
+            { name: "fingerprint", type: "text", notNull: true },
+            { name, type: "integer", notNull: true },
+          ],
+        },
+        { enabled: "boolean" },
+      ),
+    ).toBe(name === "enabled")
   }
 })

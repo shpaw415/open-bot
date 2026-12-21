@@ -15,15 +15,16 @@ import {
   type PluginDatabase,
   validatePluginDatabase,
 } from "@open-bot/plugin-kit"
+import type { WorkerShape } from "@open-bot/plugin-kit/worker"
 import {
   createDbEventsResponse,
   parseSourceTag,
   parseTableFilter,
   publishDbChange,
 } from "./db-events"
+import { desktopRequestCheck } from "./desktop-lease"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
-import { desktopRequestCheck } from "./desktop-lease"
 import { HttpError, RetryableError } from "./http-error"
 import { packBinding } from "./pack-state"
 import type { ReceiptResult } from "./plugin-db-engine"
@@ -614,6 +615,7 @@ export function workerLedger(
     installation: string
     spec: PluginDatabase
     table: string
+    fields?: WorkerShape
   },
   check: () => void,
 ) {
@@ -650,6 +652,7 @@ export function workerLedger(
         table,
         receipt,
         fingerprint,
+        fields: provider.fields,
         row,
       })
       if (result.status === "inserted") {

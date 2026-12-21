@@ -123,7 +123,7 @@ export function member(snapshot: Snapshot): Approval {
   const request = service.methods[0].request
   return {
     ...base,
-    input: request,
+    input: trigger.input ?? request,
     target: { binding: trigger.binding, operation: trigger.operation, request },
   }
 }

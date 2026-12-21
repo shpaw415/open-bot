@@ -97,7 +97,9 @@
             "kind": { "const": "webhook" }, "method": { "const": "POST" },
             "path": { "type": "string", "pattern": "^/[a-z][a-z0-9-]{0,62}$" },
             "binding": { "$ref": "#/$defs/workerBinding" },
-            "operation": { "$ref": "#/$defs/workerName" }
+            "operation": { "$ref": "#/$defs/workerName" },
+            "input": { "$ref": "#/$defs/workerShape" },
+            "secret": { "$ref": "#/$defs/workerBinding" }
           }
         } }
       }

@@ -153,6 +153,8 @@ COPY images/opencode/seed /opt/open-bot/seed
 # Ship only the reviewed starter files. A checkout can contain local build archives.
 COPY examples/workers/intake/open-bot.plugin.json examples/workers/intake/worker.ts /opt/open-bot/seed/skills/worker/examples/intake/
 COPY examples/workers/ledger/open-bot.plugin.json examples/workers/ledger/worker.ts /opt/open-bot/seed/skills/worker/examples/ledger/
+COPY examples/workers/sensor-hook/open-bot.plugin.json examples/workers/sensor-hook/worker.ts /opt/open-bot/seed/skills/worker/examples/sensor-hook/
+COPY examples/workers/station-log/open-bot.plugin.json examples/workers/station-log/worker.ts /opt/open-bot/seed/skills/worker/examples/station-log/
 COPY examples/workers/room-counter/open-bot.plugin.json examples/workers/room-counter/worker.ts /opt/open-bot/seed/skills/worker/examples/room-counter/
 COPY examples/workers/live-room/open-bot.plugin.json examples/workers/live-room/worker.ts /opt/open-bot/seed/skills/worker/examples/live-room/
 COPY examples/sites/field-notes/open-bot.app.json /opt/open-bot/seed/skills/worker/examples/field-notes/

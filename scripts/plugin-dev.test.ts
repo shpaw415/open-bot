@@ -1190,6 +1190,15 @@ test("Worker test validates frozen source and service bindings without executing
     recursive: true,
   })
   expect(check(true).descriptor.services[0].effect).toBe("database.receipt")
+  for (const [kind, grants] of [
+    ["sensor-hook", ["SENSOR_TOKEN.verify", "LOG.observe"]],
+    ["station-log", ["telemetry.v1.observe → database.receipt (observations)"]],
+  ] as const) {
+    cpSync(join(import.meta.dir, "../examples/workers", kind), dir, {
+      recursive: true,
+    })
+    expect(check(true).requiresOwnerGrant).toEqual(grants)
+  }
   cpSync(join(import.meta.dir, "../examples/workers/room-counter"), dir, {
     recursive: true,
   })

@@ -13,6 +13,19 @@ Both reports should contain `mode: "worker"` and `deployment: "disabled"`. Inspe
 
 The [isolated adapter pilot](../../images/worker/README.md) runs these exact fixtures through Supabase using an explicit Docker build and separate test commands. The [broker tests](../../images/worker/README.md#broker-and-sqlite-pilot) also exercise owner grants and durable writes to a disposable ledger.
 
+## Sensor webhook and private station log
+
+Check the two checkouts independently.
+
+```sh
+bun scripts/plugin-dev.ts test examples/workers/sensor-hook
+bun scripts/plugin-dev.ts test examples/workers/station-log
+```
+
+The [sensor manifest](sensor-hook/open-bot.plugin.json) accepts `POST /readings` with a body such as `{"device":" unit-4 ","degrees":-12,"connected":true}`. The [webhook](sensor-hook/worker.ts) trims the device name and proposes `LOG.observe`. The [provider manifest](station-log/open-bot.plugin.json) exports `telemetry.v1.observe`. Its [handler](station-log/worker.ts) normalizes the station name and proposes one row. Control stores `UNIT-4`, `-12` and `1` in `observations` with a host receipt and fingerprint. Only the receipt returns to the sender.
+
+Review and activate each plugin independently. Have the owner create the `SENSOR_TOKEN` verifier, approve the provider and place both handlers. Follow the [SDK limits and sender protocol](../../images/worker/README.md#typed-webhooks-and-private-services) before delivering any events. The [integration test](../../apps/control/src/workers/sdk.test.ts) uses disposable accounts and checks the persisted row.
+
 ## Contract
 
 - Declare one non-vendored file with `exec: false`. Point `worker.entry` at its name. The source is a single UTF-8 JavaScript or TypeScript module with a direct default function export and no imports. The checker parses the source without running it. It does not type-check business logic or prove the code is safe to run.

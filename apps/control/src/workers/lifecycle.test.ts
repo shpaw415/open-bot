@@ -113,7 +113,14 @@ test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
   async () => {
     const h = harness(true, { objects: true, sockets: true })
     try {
-      for (const kind of ["intake", "ledger", "room-counter", "live-room"]) {
+      for (const kind of [
+        "intake",
+        "ledger",
+        "sensor-hook",
+        "station-log",
+        "room-counter",
+        "live-room",
+      ]) {
         const source = upload(h, kind)
         const { preview } = await h.run({ op: "inspect", source })
         await h.run({ op: "stage", source, preview })
@@ -278,6 +285,9 @@ test("owner import rejects approved contracts outside the running broker", async
     for (const [kind, from, to] of [
       ["intake", "/orders", "/other"],
       ["ledger", "orders.v1", "orders.v2"],
+      ["sensor-hook", "/readings", "/orders"],
+      ["sensor-hook", '"secret": "SENSOR_TOKEN",', ""],
+      ["station-log", '"receipt": "string"', '"receipt": "boolean"'],
     ]) {
       const { snapshot, raw } = fixture(h.db, kind, undefined, user, (raw) =>
         raw.replace(from, to),

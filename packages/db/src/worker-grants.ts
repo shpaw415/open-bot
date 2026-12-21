@@ -39,10 +39,46 @@ export function workerGrantStore(sql: Database) {
       )
       .all()
   }
+  function ledger(installation: string) {
+    return sql
+      .query<
+        { table_name: string; user_id: string; contract: string },
+        [string]
+      >(
+        "SELECT table_name,user_id,contract FROM worker_ledgers WHERE installation=?",
+      )
+      .get(installation)
+  }
+  function compatible(
+    current: ReturnType<typeof ledger>,
+    user: string,
+    table: string,
+    contract: string,
+  ) {
+    return (
+      !current ||
+      (current.contract === contract &&
+        current.table_name === table &&
+        current.user_id === user)
+    )
+  }
   return {
+    ledgerCompatible(
+      user: string,
+      installation: string,
+      table: string,
+      contract: string,
+    ) {
+      return compatible(ledger(installation), user, table, contract)
+    },
     retiredLedgers,
     grant,
-    bind(user: string, g: Omit<WorkerGrant, "grantId">, table: string) {
+    bind(
+      user: string,
+      g: Omit<WorkerGrant, "grantId">,
+      table: string,
+      contract: string,
+    ) {
       return sql
         .transaction(() => {
           if (
@@ -51,15 +87,10 @@ export function workerGrantStore(sql: Database) {
             !active(user, g.provider, g.providerRevision)
           )
             throw Error("Worker grant unavailable")
-          const current = sql
-            .query<{ table_name: string; user_id: string }, [string]>(
-              "SELECT table_name,user_id FROM worker_ledgers WHERE installation=?",
-            )
-            .get(g.provider)
-          if (current) {
-            if (current.table_name !== table || current.user_id !== user)
-              throw Error("Worker ledger changed")
-          } else {
+          const current = ledger(g.provider)
+          if (!compatible(current, user, table, contract))
+            throw Error("Worker ledger changed")
+          if (!current) {
             // Reserve a full 64 MiB SQLite ceiling before opening a new ledger.
             // Existing ledgers remain readable at the instance limit.
             if (
@@ -67,8 +98,8 @@ export function workerGrantStore(sql: Database) {
             )
               throw Error("Worker ledger quota exceeded")
             sql.run(
-              "INSERT INTO worker_ledgers(installation,user_id,table_name) VALUES(?,?,?)",
-              [g.provider, user, table],
+              "INSERT INTO worker_ledgers(installation,user_id,table_name,contract) VALUES(?,?,?,?)",
+              [g.provider, user, table, contract],
             )
           }
           const grantId = crypto.randomUUID()

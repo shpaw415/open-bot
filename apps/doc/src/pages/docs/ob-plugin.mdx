@@ -73,6 +73,7 @@ For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor D
 
 After council approval, run `ob-plugin council check DIR` and `ob-plugin test DIR` on the reviewed revision. Expect `mode: "worker"` and `deployment: "disabled"`. Review the declared routes and `requiresOwnerGrant`. For an installed ID, `ob-plugin status ID` reports status without credentials.
 
+- For a [typed webhook](/docs/worker-runtime#typed-webhooks-and-private-services), compare the input, verification name and imported method with the approved provider and table. A matching schema still requires an owner grant.
 - A [room counter](/docs/worker-examples#room-counter) declares `ROOMS` in `worker.objects`. Check `descriptor.objects` for the `rooms.v1` increment method and reset alarm.
 - A [live room](/docs/worker-examples#live-room-with-two-sessions) also declares `worker.socket`. Verify `descriptor.socket` uses `/rooms` and `openbot.rooms.v1`. The gateway handles connections and replay.
 

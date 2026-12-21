@@ -188,7 +188,7 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         return reply(200, result)
       }
       const match =
-        /^\/worker-hooks\/v1\/([a-zA-Z0-9_-]{1,128})\/([a-z0-9][a-z0-9-]{1,62})\/orders$/.exec(
+        /^\/worker-hooks\/v1\/([a-zA-Z0-9_-]{1,128})\/([a-z0-9][a-z0-9-]{1,62})(\/[a-z][a-z0-9-]{0,62})$/.exec(
           url.pathname,
         )
       const secret = req.headers.get("x-open-bot-worker-secret")
@@ -200,11 +200,13 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         !/^[a-f0-9]{64}$/.test(secret)
       )
         return missingWorker()
-      const plugin = match[2]
+      const plugin = match[2],
+        path = match[3]
       const row = db.installedPlugin(owner, plugin)
       const d = row?.applied.worker && db.workers.deployment(row.id)
       if (
         !row?.enabled ||
+        row.applied.worker?.trigger?.path !== path ||
         !row.frameRevision ||
         !d?.endpointDigest ||
         !d.authority ||
@@ -220,19 +222,30 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
       if (!admit()) return limited()
       const deadline = performance.now() + 10000
       const consumer = { plugin, revision: row.frameRevision }
-      const pinned = broker.pin(owner, consumer, "/orders")
+      const pinned = broker.pin(owner, consumer, path)
       const ingressCheck = () => {
         if (!eligible(db.userById(owner))) throw unavailable()
         pinned()
       }
       const input = await json(req)
       const eventId = req.headers.get("x-open-bot-event-id") ?? ""
+      // The bearer is only a host verifier. Refuse accidental copies in
+      // user-controlled fields, even when encoded with JSON escapes.
+      if (
+        eventId.includes(secret) ||
+        (input &&
+          typeof input === "object" &&
+          Object.values(input).some(
+            (value) => typeof value === "string" && value.includes(secret),
+          ))
+      )
+        throw new HttpError(400, "Invalid Worker event", "worker_input")
       ingressCheck()
       const result = await broker.deliver(
         {
           user: owner,
           consumer,
-          path: "/orders",
+          path,
           eventId,
           input,
           ingressCheck,

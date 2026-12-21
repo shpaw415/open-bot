@@ -498,3 +498,48 @@ test("rollback, discard and permanent removal submit only confirmed versions", a
     true,
   )
 })
+
+test("an SDK grant confirms the actual route, host verifier, destination and revisions", async () => {
+  const provider = { plugin: "station-log", revision: "p2" }
+  const route = {
+    path: "/worker-hooks/v1/alice/sensor-hook/readings",
+    secret: "SENSOR_TOKEN",
+    secured: true,
+    binding: "LOG",
+    operation: "observe",
+    interface: "telemetry.v1",
+    tables: { "station-log": "observations" },
+    providers: [provider],
+  }
+  const target = { plugin: "sensor-hook", revision: "s1" }
+  await mount(
+    {
+      installed: [{ ...item, ...target, placement: undefined, route }],
+      staged: [],
+    },
+    async (el, click, requests) => {
+      expect(el.textContent).toContain("SENSOR_TOKEN")
+      let message = ""
+      window.confirm = (question) => {
+        message = String(question)
+        return true
+      }
+      await click("Authorize station-log")
+      for (const part of [
+        route.path,
+        "SENSOR_TOKEN",
+        "Verification only",
+        "LOG",
+        "telemetry.v1.observe",
+        "database.receipt",
+        "observations",
+        "s1",
+        "p2",
+      ])
+        expect(message).toContain(part)
+      expect(requests.find((r) => r.includes('"bind"'))).toContain(
+        '"table":"observations"',
+      )
+    },
+  )
+})

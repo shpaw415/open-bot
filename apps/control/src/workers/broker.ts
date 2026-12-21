@@ -3,7 +3,7 @@ import { matchesWorkerValue } from "@open-bot/plugin-kit/worker"
 import type { EventHub } from "../events"
 import { HttpError, RetryableError } from "../http-error"
 import { workerLedger } from "../plugin-db"
-import { orderId, type ReceiptResult } from "../plugin-db-engine"
+import { type ReceiptResult, validReceiptRow } from "../plugin-db-engine"
 import { auditBinding, auditDispatch, queued } from "./audit"
 import type { deploymentService } from "./deployments"
 import { digest, unavailable } from "./placement"
@@ -25,7 +25,7 @@ type Dispatch = Pick<
 >
 const busy = () =>
   new RetryableError(503, "Worker unavailable", "worker_unavailable", 1)
-const invalid = () => new HttpError(400, "Invalid order event", "worker_input")
+const invalid = () => new HttpError(400, "Invalid Worker event", "worker_input")
 const conflict = () =>
   new HttpError(409, "Event input changed", "worker_conflict")
 
@@ -70,29 +70,38 @@ export function workerBroker(
       [...pending].filter((job) => job.user === user).length >= 16
     )
       throw busy()
-    const { source, target, route, service, spec, grantId, check } =
+    const { source, target, route, service, spec, fields, grantId, check } =
       registry.resolve(user, consumer, path)
     if (
       typeof eventId !== "string" ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(eventId) ||
-      !matchesWorkerValue(route.target.request, input) ||
-      !orderId(input.id) ||
-      typeof input.amount !== "number" ||
-      input.amount < 1
+      !matchesWorkerValue(route.input ?? route.target.request, input) ||
+      !validReceiptRow(route.input ?? fields, input)
     )
       throw invalid()
     auditBinding(source.revision, target.revision, grantId)
-    const order = structuredClone(input)
+    const message = structuredClone(input)
     const receipt = digest(
       JSON.stringify([
         user,
         source.installation,
         route.method,
         route.path,
+        ...(fields ? [service.interface, service.name] : []),
         eventId,
       ]),
     )
-    const fingerprint = digest(JSON.stringify([order.id, order.amount]))
+    // Preserve pre-SDK receipts byte-for-byte. New contracts canonicalize
+    // the original ingress fields before the consumer transforms them.
+    const fingerprint = digest(
+      JSON.stringify(
+        fields
+          ? Object.keys(message)
+              .sort()
+              .map((k) => [k, message[k]])
+          : [message.id, message.amount],
+      ),
+    )
     const job = { user, grant: grantId, abort: new AbortController() }
     const combined = AbortSignal.any([
       signal,
@@ -141,6 +150,7 @@ export function workerBroker(
           installation: target.installation,
           spec,
           table: service.table,
+          fields,
         },
         authorize,
       )
@@ -177,19 +187,21 @@ export function workerBroker(
           throw unavailable()
         return action as Record<string, unknown>
       }
-      const call = await dispatch(source, order)
+      const call = await dispatch(source, message)
       if (
         Object.keys(call).length !== 3 ||
         call.binding !== route.binding ||
         call.operation !== route.operation ||
-        !matchesWorkerValue(service.request, call.input)
+        !matchesWorkerValue(service.request, call.input) ||
+        !validReceiptRow(fields, call.input)
       )
         throw unavailable()
       const effect = await dispatch(target, call.input)
       if (
         Object.keys(effect).length !== 2 ||
         effect.effect !== service.effect ||
-        !matchesWorkerValue(service.request, effect.row)
+        !matchesWorkerValue(service.request, effect.row) ||
+        !validReceiptRow(fields, effect.row)
       )
         throw unavailable()
       const outcome = await ledger.store(

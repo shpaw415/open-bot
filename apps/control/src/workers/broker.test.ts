@@ -142,6 +142,7 @@ test("sixteen concurrent deliveries commit one business row, change and notifica
         binding: "LEDGER",
         operation: "record",
         interface: "orders.v1",
+        table: "orders",
         effect: "database.receipt",
       },
     ])

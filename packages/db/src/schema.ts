@@ -1117,6 +1117,7 @@ export const workerLedgers = sqliteTable("worker_ledgers", {
   installation: text("installation").primaryKey(),
   userId: text("user_id").notNull(),
   tableName: text("table_name").notNull(),
+  contract: text("contract").notNull().default("orders.v1"),
 })
 
 // Host-private rooms.v1. One owner membership per room in this pilot.

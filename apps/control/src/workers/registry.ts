@@ -35,52 +35,80 @@ const orderMethod = {
   response: { receipt: "string" },
 } as const
 
-function orderRoute(descriptor: Descriptor) {
+// Preserve the legacy order contract and its stored replay keys. New
+// interfaces require explicit host verification and a receipt-only result.
+function supported(
+  method: Descriptor["imports"][number] | Descriptor["services"][number],
+) {
+  if (method.interface.startsWith("orders."))
+    return workerMethodMatches(method, orderMethod)
+  return (
+    Object.keys(method.response).length === 1 &&
+    method.response.receipt === "string"
+  )
+}
+
+function webhook(descriptor: Descriptor) {
   const route = descriptor.routes[0]
   if (
     descriptor.routes.length !== 1 ||
     descriptor.imports.length !== 1 ||
     route.method !== "POST" ||
-    route.path !== "/orders" ||
-    !workerMethodMatches(route.target, orderMethod)
+    !supported(route.target) ||
+    (route.target.interface === "orders.v1"
+      ? route.path !== "/orders" || route.input !== undefined
+      : !route.secret || route.path === "/orders")
   )
     throw unavailable()
   return route
 }
 
-function orderProvider(descriptor: Descriptor, spec?: PluginDatabase) {
+function provider(descriptor: Descriptor, spec?: PluginDatabase) {
   const service = descriptor.services[0]
   const issues: Parameters<typeof validatePluginDatabase>[2] = []
   if (
     descriptor.services.length !== 1 ||
     service.effect !== "database.receipt" ||
-    !workerMethodMatches(service, orderMethod) ||
+    !supported(service) ||
     !spec ||
     !validatePluginDatabase(spec, "dashboard.database", issues) ||
     issues.length ||
     spec.tables.length !== 1 ||
     spec.tables[0].name !== service.table ||
-    !receiptTable(spec.tables[0])
+    !receiptTable(spec.tables[0], service.request)
   )
     throw unavailable()
   return { service, spec }
 }
 
-// A valid authoring manifest can describe more than this pilot can serve.
 export function pilotRole(descriptor: Descriptor, spec?: PluginDatabase) {
   if (descriptor.objects.length) return descriptor.socket ? "live" : "rooms"
   if (descriptor.services.length) {
-    orderProvider(descriptor, spec)
-    return "ledger"
+    return provider(descriptor, spec).service.interface === "orders.v1"
+      ? "ledger"
+      : "provider"
   }
-  orderRoute(descriptor)
-  return "orders"
+  return webhook(descriptor).target.interface === "orders.v1"
+    ? "orders"
+    : "webhook"
 }
 
 function contract(source: Loaded, target: Loaded) {
   if (source.installation === target.installation) throw unavailable()
-  const route = orderRoute(source.descriptor)
-  return { route, ...orderProvider(target.descriptor, target.spec) }
+  const route = webhook(source.descriptor)
+  const { service, spec } = provider(target.descriptor, target.spec)
+  if (!workerMethodMatches(route.target, service)) throw unavailable()
+  const fields = service.interface === "orders.v1" ? undefined : service.request
+  const signature = fields
+    ? JSON.stringify([
+        service.interface,
+        service.name,
+        Object.keys(fields)
+          .sort()
+          .map((k) => [k, fields[k]]),
+      ])
+    : "orders.v1"
+  return { route, service, spec, fields, signature }
 }
 
 // Control-only registry. Expose only compatible same-account choices. Install
@@ -143,7 +171,16 @@ export function workerRegistry(db: Db, image: string) {
       const source = load(user, consumer)
       return services.flatMap(({ provider, target }) => {
         try {
-          const { route, service } = contract(source, target)
+          const { route, service, signature } = contract(source, target)
+          if (
+            !db.workers.ledgerCompatible(
+              user,
+              target.installation,
+              service.table,
+              signature,
+            )
+          )
+            return []
           return [
             {
               provider,
@@ -151,6 +188,7 @@ export function workerRegistry(db: Db, image: string) {
               operation: route.operation,
               interface: service.interface,
               effect: service.effect,
+              table: service.table,
             },
           ]
         } catch {
@@ -167,7 +205,7 @@ export function workerRegistry(db: Db, image: string) {
     const { user, binding, operation } = choice
     const source = load(user, choice.consumer)
     const target = load(user, choice.provider)
-    const { route, service } = contract(source, target)
+    const { route, service, signature } = contract(source, target)
     if (binding !== route.binding || operation !== route.operation)
       throw unavailable()
     const prior = db.workers.grant(
@@ -187,6 +225,7 @@ export function workerRegistry(db: Db, image: string) {
         operation,
       },
       service.table,
+      signature,
     )
     return { id, previous: prior?.grantId }
   }
@@ -210,7 +249,7 @@ export function workerRegistry(db: Db, image: string) {
       revision: g.providerRevision,
     })
     if (target.installation !== g.provider) throw unavailable()
-    const { route, service, spec } = contract(source, target)
+    const { route, service, spec, fields } = contract(source, target)
     function check() {
       if (
         grant()?.grantId !== grantId ||
@@ -230,7 +269,7 @@ export function workerRegistry(db: Db, image: string) {
         throw unavailable()
     }
     check()
-    return { source, target, route, service, spec, grantId, check }
+    return { source, target, route, service, spec, fields, grantId, check }
   }
   return { load, discover, discovery, bind, resolve }
 }

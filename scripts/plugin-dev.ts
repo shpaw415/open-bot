@@ -448,6 +448,10 @@ function buildPlugin(
         deployment: "disabled",
         execution: "static",
         requiresOwnerGrant: [
+          ...descriptor.routes.flatMap((r) => r.secret ? [`${r.secret}.verify`] : []),
+          ...descriptor.services.map(
+            (m) => `${m.interface}.${m.name} → ${m.effect} (${m.table})`,
+          ),
           ...descriptor.imports.map((m) => `${m.binding}.${m.name}`),
           ...descriptor.objects.flatMap(({ binding, methods }) => [
             `${binding}.membership`,

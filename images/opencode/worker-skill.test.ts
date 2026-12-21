@@ -47,7 +47,14 @@ test("one compact Worker skill links every feature directly", () => {
 
 test("the desktop image ships the manifest and entry for each Worker starter", () => {
   const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")
-  for (const name of ["intake", "ledger", "room-counter", "live-room"]) {
+  for (const name of [
+    "intake",
+    "ledger",
+    "sensor-hook",
+    "station-log",
+    "room-counter",
+    "live-room",
+  ]) {
     const from = `examples/workers/${name}`
     const dest = `/opt/open-bot/seed/skills/worker/examples/${name}/`
     expect(dockerfile).toContain(

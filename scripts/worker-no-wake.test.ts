@@ -16,6 +16,7 @@ import {
   type Listener,
   secondSession,
 } from "../apps/control/src/workers/room.test-support"
+import { exerciseSdk } from "../apps/control/src/workers/sdk.test-support"
 import { docker } from "./worker-metrics"
 
 const account = process.env.DESKTOP_BENCH_USER
@@ -257,6 +258,7 @@ test.skipIf(!account)(
         resumed.send({ type: "ping" })
         await resumed.next("pong")
         await h.run({ ...live, op: "revokeRoom" })
+        if (phase === "asleep" && hooks) await exerciseSdk(h, account)
         expect(await resumed.closed).toBe(1008)
         untouched()
       } finally {

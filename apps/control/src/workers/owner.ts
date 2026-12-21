@@ -10,6 +10,7 @@ import type {
   WorkerRef,
   WorkerStatus,
 } from "../../../../packages/plugin-kit/src/worker-pilot"
+import { workerDisclosure } from "../../../../packages/plugin-kit/src/worker-pilot"
 import { workerOperation } from "../plugin-install-receipts"
 import { auditBinding, auditOwner } from "./audit"
 import type { workerBroker } from "./broker"
@@ -142,13 +143,12 @@ export function workerOwner(
       }
     }
     const route = workerDescriptor(manifest.worker).routes[0]
-    if (route && route.method === "POST" && route.path === "/orders") {
+    if (route && route.method === "POST") {
       const { binding, operation } = route
-      const providers = enabled
-        ? (providersFor ?? broker.discovery(user))(target).map(
-            (p) => p.provider,
-          )
+      const choices = enabled
+        ? (providersFor ?? broker.discovery(user))(target)
         : []
+      const providers = choices.map((p) => p.provider)
       const grant = db.workers.grant(user, row.id, binding, operation)
       const provider = providers.find(
         (p) =>
@@ -158,7 +158,12 @@ export function workerOwner(
       result.route = {
         binding,
         operation,
-        path: `/worker-hooks/v1/${user}/${plugin}/orders`,
+        interface: route.target.interface,
+        secret: route.secret,
+        tables: Object.fromEntries(
+          choices.map((p) => [p.provider.plugin, p.table]),
+        ),
+        path: `/worker-hooks/v1/${user}/${plugin}${route.path}`,
         secured: enabled && !!d.endpointDigest,
         providers,
         grant:
@@ -273,7 +278,7 @@ export function workerOwner(
             throw unavailable()
         }
         authorize()
-        const { digest } = buildBundle(snapshot, service.image)
+        const { digest, placement } = buildBundle(snapshot, service.image)
         const preview: WorkerPreview = {
           plugin,
           revision,
@@ -288,7 +293,18 @@ export function workerOwner(
         const sample =
           role === "live" || role === "rooms"
             ? { room: "sample", count: 0, amount: 1, alarm: false }
-            : { id: "sample", amount: 2 }
+            : Object.fromEntries(
+                Object.entries(placement.members[0].input).map(
+                  ([key, type]) => [
+                    key,
+                    type === "string"
+                      ? "sample"
+                      : type === "integer"
+                        ? 2
+                        : true,
+                  ],
+                ),
+              )
         await service.stage(snapshot, digest, sample, authorize)
         return {}
       } finally {
@@ -497,11 +513,20 @@ export function workerOwner(
         })
       }
       case "bind":
-        exact(action, "op provider target")
+        exact(
+          action,
+          route?.secret
+            ? "disclosure op provider target"
+            : "op provider target",
+        )
         exact(action.provider, "plugin revision")
         if (
           !route ||
           route.grant ||
+          !isDeepStrictEqual(
+            action.disclosure,
+            workerDisclosure(route, action.provider),
+          ) ||
           !route.providers.some((p) => same(p, action.provider))
         )
           throw unavailable()
@@ -534,7 +559,7 @@ export function workerOwner(
               deliveries: await broker.deliveries(
                 user,
                 target,
-                "/orders",
+                route.path.slice(route.path.lastIndexOf("/")),
                 grant.id,
                 check,
               ),

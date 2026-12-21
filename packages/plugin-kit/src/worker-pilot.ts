@@ -25,11 +25,30 @@ export type WorkerStatus = WorkerRef & {
   rooms?: RoomStatus[]
   route?: {
     path: string
+    interface?: string
+    secret?: string
+    tables?: Record<string, string>
     secured: boolean
     binding: string
     operation: string
     providers: WorkerRef[]
     grant?: { id: string; provider: WorkerRef }
+  }
+}
+// The dashboard echoes the scope it displayed. Older clients only know orders.
+export function workerDisclosure(
+  route: NonNullable<WorkerStatus["route"]>,
+  provider: WorkerRef,
+) {
+  if (!route.secret) return undefined
+  return {
+    path: route.path,
+    secret: route.secret,
+    binding: route.binding,
+    interface: route.interface,
+    operation: route.operation,
+    effect: "database.receipt",
+    table: route.tables?.[provider.plugin],
   }
 }
 export type WorkerCandidate = {
@@ -52,7 +71,7 @@ export type WorkerPreview = {
   revision: string
   digest: string
   parent: string | null
-  role: "orders" | "ledger" | "rooms" | "live"
+  role: "webhook" | "provider" | "orders" | "ledger" | "rooms" | "live"
 }
 export type WorkerDiscard = { plugin: string; id: string; digest: string }
 export type WorkerOverview = {
@@ -91,7 +110,12 @@ export type WorkerCommand =
   | (RoomTarget & { op: "replay"; after: number | null })
   | { op: "activate"; candidate: WorkerCandidate; operationId: string }
   | { op: "progress"; operationId: string }
-  | { op: "bind"; target: WorkerRef; provider: WorkerRef }
+  | {
+      op: "bind"
+      target: WorkerRef
+      provider: WorkerRef
+      disclosure?: ReturnType<typeof workerDisclosure>
+    }
   | { op: "revoke" | "receipts"; target: WorkerRef; grant: string }
   | { op: "share"; target: WorkerRef; grant: string; provider: WorkerRef }
   | {

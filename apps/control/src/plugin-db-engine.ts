@@ -35,6 +35,11 @@ import {
   screenDbWrite,
   validatePluginDatabase,
 } from "@open-bot/plugin-kit"
+import {
+  isWorkerShape,
+  matchesWorkerValue,
+  type WorkerShape,
+} from "@open-bot/plugin-kit/worker"
 
 /**
  * The server copy of a plugin database (`dashboard.database`).
@@ -203,23 +208,49 @@ export function orderId(value: unknown): value is string {
   )
 }
 
-// The initial orders.v1 effect has a fixed row projection.
-export function receiptTable(table: PluginDbTable) {
-  const columns = table.columns
+// Only receipt and fingerprint are host-owned. The provider may supply
+// exactly the typed business columns, never identifiers or SQL.
+export function receiptTable(
+  table: PluginDbTable,
+  fields: WorkerShape = { id: "string", amount: "integer" },
+) {
+  if (
+    !isWorkerShape(fields) ||
+    Object.hasOwn(fields, "receipt") ||
+    Object.hasOwn(fields, "fingerprint")
+  )
+    return false
+  const { columns } = table
   if (
     table.indexes?.length ||
     columns.some((c) => c.unique || c.default !== undefined) ||
-    columns.length !== 4 ||
+    columns.length !== Object.keys(fields).length + 2 ||
     pluginDbPkColumns(table).join(",") !== "receipt"
   )
     return false
-  return ["receipt", "fingerprint", "id", "amount"].every((name) =>
-    columns.some(
-      (c) =>
-        c.name === name &&
-        c.type === (name === "amount" ? "integer" : "text") &&
-        (name === "receipt" || c.notNull),
-    ),
+  const expected = { ...fields, receipt: "string", fingerprint: "string" }
+  return Object.entries(expected).every(([name, type]) => {
+    const c = columns.find((column) => column.name === name)
+    return (
+      c !== undefined &&
+      c.type === (type === "string" ? "text" : "integer") &&
+      (c.name === "receipt" || c.notNull)
+    )
+  })
+}
+
+export function validReceiptRow(
+  fields: WorkerShape | undefined,
+  value: unknown,
+) {
+  if (!matchesWorkerValue(fields ?? { id: "string", amount: "integer" }, value))
+    return false
+  if (!fields)
+    return (
+      orderId(value.id) && typeof value.amount === "number" && value.amount > 0
+    )
+  return Object.values(value).every(
+    (v) => typeof v !== "string" || v === "" || orderId(v),
   )
 }
 
@@ -444,11 +475,13 @@ export class PluginDbEngine {
     args: Record<string, unknown>,
     timing?: { commitMs?: number },
   ): ReceiptResult {
-    const { table, receipt, fingerprint, row } = args
+    const { table, receipt, fingerprint, row, fields } = args
+    if (fields !== undefined && !isWorkerShape(fields))
+      throw new DbEngineError("plugin_db_request", "Invalid receipt fields")
     const spec = typeof table === "string" ? this.tables.get(table) : undefined
     if (
       !spec ||
-      !receiptTable(spec) ||
+      !receiptTable(spec, fields) ||
       typeof receipt !== "string" ||
       !/^[0-9a-f]{64}$/.test(receipt) ||
       typeof fingerprint !== "string" ||
@@ -470,24 +503,21 @@ export class PluginDbEngine {
           ? { status: "replayed", receipt, seq }
           : { status: "conflict", seq }
       }
-      if (
-        !row ||
-        typeof row !== "object" ||
-        Array.isArray(row) ||
-        Object.keys(row).length !== 2 ||
-        !("id" in row) ||
-        !orderId(row.id) ||
-        !("amount" in row) ||
-        typeof row.amount !== "number" ||
-        !Number.isSafeInteger(row.amount) ||
-        row.amount < 1
-      )
+      if (!validReceiptRow(fields, row))
         throw new DbEngineError("plugin_db_request", "Invalid receipt row")
+      const values = row as Record<string, string | number | boolean>
+      const names = spec.columns.map((c) => c.name)
+      const params = names.map((key) => {
+        if (key === "receipt") return receipt
+        if (key === "fingerprint") return fingerprint
+        const v = values[key]
+        return typeof v === "boolean" ? Number(v) : v
+      })
       this.db
         .prepare(
-          `INSERT INTO ${name}(receipt,fingerprint,id,amount) VALUES(?,?,?,?)`,
+          `INSERT INTO ${name}(${names.map(quoteDbIdent).join(",")}) VALUES(${names.map(() => "?").join(",")})`,
         )
-        .run(receipt, fingerprint, row.id, row.amount)
+        .run(...params)
       const { seq } = this.appendLog(
         "worker",
         `worker-${crypto.randomUUID()}`,

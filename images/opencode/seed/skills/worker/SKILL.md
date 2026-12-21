@@ -12,8 +12,8 @@ Static hosting needs operator setup. Supabase Workers, dynamic site APIs and roo
 ## Plugin Workers · open-bot.plugin.json
 
 - [Create a Worker](create.md) — choose a starter, define the manifest and handler.
-- [Webhook API](webhook.md) — map POST orders to a private service and retry safely.
-- [SQLite provider](ledger.md) — match service contracts and commit receipts.
+- [Webhook API](webhook.md) — map typed POST events to a private call, name a verifier and retry safely.
+- [SQLite provider](ledger.md) — match typed services to private tables and commit receipts.
 - [Durable Objects](rooms.md) — update a room counter and schedule reset alarms.
 - [Plugin WebSockets](socket.md) — declare live rooms, reconnect and revoke sessions.
 - [Review and test](checks.md) — validate source, review grants and interpret static reports.

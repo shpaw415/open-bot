@@ -4,6 +4,8 @@ Choose the contract first. Use [site APIs](api.md) for a website with its own JS
 
 | Starter in `examples/` | Handler |
 | --- | --- |
+| [sensor-hook](webhook.md) | Translate typed reports into a private call using a host-verified endpoint |
+| [station-log](ledger.md) | Record a typed observation in SQLite |
 | [intake](webhook.md) | Accept an order and propose one service call |
 | [ledger](ledger.md) | Propose a private SQLite receipt for that call |
 | [room-counter](rooms.md) | Increment one durable counter and deliver reset alarms |
@@ -20,4 +22,4 @@ mkdir -p "$HOME/plugins-create" && mkdir "$dir" &&
 
 Edit the copy. Set a unique ID, version, name, description and accurate author and repository metadata. Keep `compatibility.minApiVersion` at `1.3.0` for authoring. Declare one non-vendored file with `exec: false`. Match `worker.entry` to its **name** and `source` to the file on disk. Keep the directive out of the payload.
 
-Write one UTF-8 JS or TS module with a direct default function export. No imports, require, runtime SDK, network, secrets, AI, mail, desktop bridge or page server. The handler proposes an effect. Control validates authority and commits it. Omit unrelated desktop features and permissions. Use [Worker checks](checks.md) after edits.
+Write one UTF-8 JS or TS module with a direct default function export. No imports, require, runtime SDK, network, readable secrets, AI, mail, desktop bridge or page server. The handler proposes an effect. Control validates authority and commits it. Omit unrelated desktop features and permissions. Use [Worker checks](checks.md) after edits.

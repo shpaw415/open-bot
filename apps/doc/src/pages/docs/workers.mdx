@@ -19,6 +19,7 @@ Standalone static hosting is available when your operator enables it. Worker API
 | Show work in progress inside a conversation | [Thread preview](/docs/thread-preview) | The desktop and its development server |
 | Add an app tab to the dashboard | [Plugin pages](/docs/plugins#dashboard-pages) | A page server can wake the desktop |
 | Try an API with optional static assets | [Dynamic website pilot](/docs/standalone-sites#dynamic-site-pilot) | The gateway starts the approved Worker on demand |
+| Translate a webhook into a private SQLite write | [Typed Worker SDK](/docs/worker-runtime#typed-webhooks-and-private-services) | Control verifies the sender and grants. Two plugins process each new event. |
 | Process orders or run a shared counter | [Worker examples](/docs/worker-examples) | Control holds the grants and SQLite state. Supabase runs the handler |
 
 ## Ask an agent
@@ -43,7 +44,7 @@ The agent can prepare files and explain the checks. You control promotion, audie
 A Worker is a small JavaScript or TypeScript handler. The self-hosted Supabase Edge Runtime runs the code. Open Bot checks the active revision and grants, holds secrets, and validates proposed changes before applying them. Dedicated processes are the default. An operator can explicitly group trusted workloads under one owner. Site and plugin groups stay separate.
 
 - **Worker owners** can [import a reviewed release, stage it privately, deploy, roll back or delete it](/docs/worker-runtime#owner-deployment-lifecycle) in the isolated pilot.
-- **Plugin authors** can [check a Worker manifest](/docs/ob-plugin#worker-authoring-preview), then follow an [order from intake to SQLite receipt](/docs/worker-examples#order-walkthrough).
+- **Plugin authors** can [check a Worker manifest](/docs/ob-plugin#worker-authoring-preview), then try a [sensor webhook and private station log](/docs/worker-examples#sensor-webhook-and-private-station-log) or follow an [order from intake to SQLite receipt](/docs/worker-examples#order-walkthrough).
 - **Website authors** can declare exact JSON routes and a member-only `/live` socket in the site manifest. See the [site handler and data limits](/docs/standalone-sites#handler-and-data-limits).
 - **Room developers** can try a [durable counter](/docs/worker-examples#room-counter) or [two browser sessions](/docs/worker-examples#live-room-with-two-sessions). Control keeps the connection, cursor and replay history while the Worker is idle. A new increment can restart it.
 - **Operators** can [build the pinned adapter](/docs/worker-runtime#run-the-checks), [check isolation and shared limits](/docs/worker-runtime#isolation-and-resource-limits), [verify site recovery](/docs/standalone-sites#hosting-operations-and-release-checks) and [review shutdown and rollback](/docs/worker-runtime#stop-or-downgrade).

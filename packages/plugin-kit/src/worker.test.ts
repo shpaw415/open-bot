@@ -4,6 +4,10 @@ import intake from "../../../examples/workers/intake/open-bot.plugin.json"
 import ledger from "../../../examples/workers/ledger/open-bot.plugin.json"
 import counter from "../../../examples/workers/room-counter/open-bot.plugin.json"
 import type counterHandler from "../../../examples/workers/room-counter/worker"
+import sensor from "../../../examples/workers/sensor-hook/open-bot.plugin.json"
+import type receive from "../../../examples/workers/sensor-hook/worker"
+import station from "../../../examples/workers/station-log/open-bot.plugin.json"
+import type save from "../../../examples/workers/station-log/worker"
 import schema from "../schema/open-bot.plugin.schema.json"
 import type { ManifestIssue, PluginManifest } from "./manifest"
 import {
@@ -12,6 +16,7 @@ import {
   validatePluginManifest,
 } from "./manifest"
 import { unknownManifestFields } from "./unknown-fields"
+import type { WorkerReceiptHandler, WorkerWebhookHandler } from "./worker"
 import {
   matchesWorkerValue,
   type WorkerBindings,
@@ -255,4 +260,47 @@ test("unvalidated marketplace data cannot hide desktop permissions", () => {
   const summary = pluginPermissionSummary(raw).join(" ")
   expect(summary).toContain("disabled")
   expect(summary).toContain("shell command")
+})
+
+test("the sensor SDK keeps webhook input, verifier and private service separate", () => {
+  type Input = { device: "string"; degrees: "integer"; connected: "boolean" }
+  type Request = {
+    station: "string"
+    temperature: "integer"
+    online: "boolean"
+  }
+  type Method = {
+    name: "observe"
+    request: Request
+    response: { receipt: "string" }
+  }
+  expectTypeOf<typeof receive>().toMatchTypeOf<
+    WorkerWebhookHandler<Input, "LOG", Method>
+  >()
+  expectTypeOf<typeof save>().toMatchTypeOf<WorkerReceiptHandler<Request>>()
+  for (const file of [sensor, station]) {
+    const result = check(file)
+    if (!result.ok) throw Error("Invalid SDK starter")
+    expect(validatePluginManifest(file).ok).toBeFalse()
+    expect(check(result.manifest)).toEqual(result)
+    const text = pluginPermissionSummary(result.manifest).join(" ")
+    expect(text).toContain(
+      file === sensor ? "SENSOR_TOKEN (verify only)" : "observations",
+    )
+  }
+  const worker = sensor.worker
+  for (const patch of [
+    { secret: "LOG" },
+    { secret: "not-a-binding" },
+    { input: {} },
+    { input: { a: "float" } },
+    { token: "secret" },
+  ]) {
+    expect(
+      check({
+        ...sensor,
+        worker: { ...worker, triggers: [{ ...worker.triggers[0], ...patch }] },
+      }).ok,
+    ).toBeFalse()
+  }
 })

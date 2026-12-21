@@ -10,6 +10,7 @@ import type {
   WorkerPreview,
   WorkerStatus,
 } from "../../../packages/plugin-kit/src/worker-pilot"
+import { workerDisclosure } from "../../../packages/plugin-kit/src/worker-pilot"
 import { ApiHttpError, api } from "./api"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
@@ -186,6 +187,13 @@ export function WorkerPanel({
     const staged = overview?.discardable?.some((c) => c.plugin === item.plugin)
     const { route, placement, plugin } = item
     const grant = route?.grant
+    const method = route
+      ? `${route.interface ?? "orders.v1"}.${route.operation}`
+      : ""
+    const destination = (provider: string) =>
+      [provider, method, "database.receipt", route?.tables?.[provider]]
+        .filter(Boolean)
+        .join(" · ")
     const target = ref(item)
     const connection = placement?.id
     const peers = placement?.peers.join(", ")
@@ -265,12 +273,14 @@ export function WorkerPanel({
                 {route.path}
               </code>
               <Typography variant="body2">
+                {route.secret &&
+                  `${route.secret} · ${t("Verification only", "Vérification uniquement")} · `}
                 {route.secured
                   ? t("Secret active", "Secret actif")
                   : t("Endpoint closed", "Point d’accès fermé")}{" "}
                 ·{" "}
                 {grant
-                  ? `${route.binding} → ${grant.provider.plugin} · orders.v1.record`
+                  ? `${route.binding} → ${destination(grant.provider.plugin)}`
                   : t(
                       "Provider access required",
                       "Accès au fournisseur requis",
@@ -305,7 +315,9 @@ export function WorkerPanel({
                     ? t("Rotate secret", "Renouveler le secret")
                     : t("Create secret", "Créer le secret"),
                   { op: "rotate", target, connection },
-                  reset,
+                  route.secret
+                    ? `${method} · ${route.secret} · ${t("Verification only", "Vérification uniquement")} · ${reset}`
+                    : reset,
                 )}
                 {route.secured &&
                   control(
@@ -318,7 +330,7 @@ export function WorkerPanel({
                     {control(
                       t("Revoke access", "Révoquer l’accès"),
                       { op: "revoke", target, grant: grant.id },
-                      `${grant.provider.plugin} · orders.v1.record`,
+                      destination(grant.provider.plugin),
                     )}
                     {!placement &&
                       !provider?.placement &&
@@ -347,8 +359,13 @@ export function WorkerPanel({
                     <span key={p.plugin}>
                       {control(
                         t("Authorize ", "Autoriser ") + p.plugin,
-                        { op: "bind", target, provider: p },
-                        `${route.binding} → ${p.plugin} · orders.v1.record · database.receipt\n${p.revision}`,
+                        {
+                          op: "bind",
+                          target,
+                          provider: p,
+                          disclosure: workerDisclosure(route, p),
+                        },
+                        `${route.secret ? `POST ${route.path} · ${route.secret} (${t("Verification only", "Vérification uniquement")})\n` : ""}${route.binding} → ${destination(p.plugin)}\n${target.revision} → ${p.revision}`,
                       )}
                     </span>
                   ))
@@ -423,8 +440,8 @@ export function WorkerPanel({
           {route && item.enabled && !route.providers.length && (
             <Typography variant="body2">
               {t(
-                "Activate or resume a compatible orders.v1 provider.",
-                "Activez ou réactivez un fournisseur orders.v1 compatible.",
+                "Activate or resume a compatible provider.",
+                "Activez ou réactivez un fournisseur compatible.",
               )}
             </Typography>
           )}

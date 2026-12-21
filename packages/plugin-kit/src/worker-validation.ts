@@ -195,6 +195,7 @@ export function validateWorker(
         "only a receipt provider may declare a database",
       )
     each(w.imports, "worker.imports", (item, p) => service(item, p, false))
+    const secrets = new Set<string>()
     const paths = new Set<string>()
     each(w.triggers, "worker.triggers", (t, p) => {
       if (t.kind !== "webhook" || t.method !== "POST")
@@ -202,6 +203,20 @@ export function validateWorker(
       if (!matches(t.path, WORKER_PATH) || paths.has(t.path))
         issue(`${p}.path`, "expected a unique literal route such as /orders")
       else paths.add(t.path)
+      if (t.input !== undefined && !isWorkerShape(t.input))
+        issue(`${p}.input`, "expected a closed Worker request shape")
+      if (t.secret !== undefined) {
+        if (
+          !matches(t.secret, WORKER_BINDING) ||
+          bindings.has(t.secret) ||
+          secrets.has(t.secret)
+        )
+          issue(
+            `${p}.secret`,
+            "expected a distinct uppercase verification binding",
+          )
+        else secrets.add(t.secret)
+      }
       if (typeof t.binding !== "string" || !bindings.has(t.binding))
         issue(`${p}.binding`, "undeclared Worker binding")
       else if (

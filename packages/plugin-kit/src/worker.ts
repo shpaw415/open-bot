@@ -65,6 +65,10 @@ export type WorkerObjectBindings<O extends readonly WorkerObject[]> = {
 }
 export type WorkerTrigger = {
   kind: "webhook"
+  /** Host-only credential name. The handler never receives the header. */
+  secret?: string
+  /** Ingress defaults to the selected method request. */
+  input?: WorkerShape
   method: "POST"
   path: string
   binding: string
@@ -107,6 +111,27 @@ export type WorkerBindings<I extends readonly WorkerImport[]> = {
     ) => WorkerCall<WorkerValue<M["request"]>, Service["binding"], M["name"]>
   }
 }
+
+/** Check standalone handlers against the declared method and wire shapes. */
+export type WorkerWebhookHandler<
+  Input extends WorkerShape,
+  Binding extends string,
+  Method extends WorkerMethod,
+> = (
+  input: WorkerValue<Input>,
+  env: {
+    [Key in Binding]: {
+      [Op in Method["name"]]: (
+        value: WorkerValue<Method["request"]>,
+      ) => WorkerCall<WorkerValue<Method["request"]>, Binding, Op>
+    }
+  },
+) => WorkerCall<WorkerValue<Method["request"]>, Binding, Method["name"]>
+
+export type WorkerReceiptHandler<Request extends WorkerShape> = (
+  input: WorkerValue<Request>,
+  env: WorkerProvider<WorkerValue<Request>>,
+) => WorkerReceipt<WorkerValue<Request>>
 
 function record(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v)
@@ -218,7 +243,7 @@ export function workerPermissionSummary(worker: PluginWorker): string[] {
       : []),
     ...routes.map(
       (r) =>
-        `Authenticated ${r.method} ${r.path} → ${r.binding}.${r.operation}`,
+        `Authenticated ${r.method} ${r.path} → ${r.binding}.${r.operation}${r.secret ? ` · ${r.secret} (verify only)` : ""}`,
     ),
     ...imports.map(
       (m) =>

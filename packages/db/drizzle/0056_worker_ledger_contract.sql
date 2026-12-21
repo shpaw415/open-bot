@@ -1,0 +1,1 @@
+ALTER TABLE `worker_ledgers` ADD `contract` text DEFAULT 'orders.v1' NOT NULL;
