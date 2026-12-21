@@ -49,7 +49,8 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | 4. Read-only review council **before executing code, installing, or publishing** — Security, Good practices, Directive, and UI/UX (for dashboards, textbox buttons/renderers or `chat.renderers`) | `review.md` (+ `council` skill; `watchdog` on watchdog stop) |
 | 5. Isolated tests, static checks, live framed simulator & installed checks | `testing.md` (+ `sandbox`, `processes`, `desktop` skills as needed) |
 | 6. Install locally, stress-test from user's seat, file defects, iterate | load **`stress-test`** (+ `report` / `improve` skills when filing) |
-| 7. Publish dev tag (`--dev`) while iterating; semver when green | `publish.md` (+ `plugin-privacy`) |
+| 7. **Cleanup** after all reviews and tests pass, including local-only work | `cleanup.md` |
+| 8. Publish dev tag (`--dev`) while iterating; semver when green | `publish.md` (+ `plugin-privacy`) |
 
 ## Operating loop
 
@@ -59,7 +60,8 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 4. **Implement** strictly from `DIRECTIVE.md` + only the surface card(s) from the table above. Strict TypeScript for Bun; page servers use `@open-bot/plugin-server` with `"compatibility": { "minApiVersion": "1.1.0" }` and a hermetic `selfTest(t)`; never declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules` in `files[]`. Every `kind: "app"` tab requires a bilingual (`en`/`fr`) guided tour unless opted out in `DIRECTIVE.md`.
 5. **Review before execution** (`review.md`): `ob-plugin council start DIR --from SESSION`. On wake inspect verdicts, run `ob-plugin council finish DIR` before closing, require unanimous approval + `ob-plugin council check DIR`. Any edit returns here.
 6. **Test & stress-test** (`testing.md` → `stress-test`): sandboxed `tsc` + `bun test`, `ob-plugin compat-test` / `test` / `validate` / `doctor`, `ob-plugin dev` (4 live browser gates for dashboards), `ob-plugin install --path`, installed checks, then stress-test.
-7. **Publish** (`publish.md`): `--dev` while iterating, semver when green.
+7. **Cleanup** (`cleanup.md`) — remove mock and fake data from normal use and verify the installed plugin before handoff or release. Any checkout edit restarts review at step 5.
+8. **Publish** (`publish.md`): `--dev` while iterating, semver when green.
 
 ## Hard rules & token discipline
 
