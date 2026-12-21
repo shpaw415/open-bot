@@ -4,11 +4,7 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
 
 ## Worker pilot
 
-For a Worker-only checkout, use `ob-plugin validate DIR` and `ob-plugin doctor DIR` for static author checks. Obtain council approval before `ob-plugin test DIR`. Review the reported routes and required grants. A static pass never executes a handler. The host operator can separately run the isolated Supabase tests in `examples/workers/README.md` from the Open Bot repository. Reading the checkout needs a running desktop. Serving a staged Worker does not. Use `ob-plugin status ID` for installed status. Leave secret issuance, placement and grants to the owner in Config → Endpoints. Never send a live order as a test or request the credential. Skip desktop preview and publishing for Workers.
-
-For a room counter, review `descriptor.objects` and `requiresOwnerGrant` in the static test report. The isolated pilot supports only `rooms.v1` bound as `ROOMS`, with the `increment` method and reset alarms. Use the standalone example in `examples/workers/room-counter`. Leave room membership, method access and alarm permission to the owner. Do not send commands or schedule alarms from the desktop.
-
-For a live room, compare `descriptor.socket` with `examples/workers/live-room`. The isolated host handles WebSockets, session checks, retries and replay. Leave client code, socket handling and credentials out of the Worker. The owner tests the same room in two separate browser sessions after reviewing the live version and granting room access. The CLI cannot activate or join the room.
+For a Worker checkout, follow [Worker checks](../worker/checks.md) and stop before the desktop release steps. Use the [Worker directory](../worker/SKILL.md) for contracts, room examples and owner actions.
 
 ## The ladder
 

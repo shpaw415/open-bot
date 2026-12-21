@@ -1,0 +1,23 @@
+# Create a plugin Worker
+
+Choose the contract first. Use [site APIs](api.md) for a website with its own JSON routes. A plugin Worker supports the following isolated examples. Pick one per plugin.
+
+| Starter in `examples/` | Handler |
+| --- | --- |
+| [intake](webhook.md) | Accept an order and propose one service call |
+| [ledger](ledger.md) | Propose a private SQLite receipt for that call |
+| [room-counter](rooms.md) | Increment one durable counter and deliver reset alarms |
+| [live-room](socket.md) | Add owner sessions to the counter |
+
+For new plugins follow [the directive guide](../plugin-creator/directive.md), check for an existing solution with `ob-plugin search` and record the agreed scope, inputs, effects and grant boundaries in `DIRECTIVE.md` before coding. Use a new checkout. For example, from the desktop shell.
+
+```sh
+base="$HOME/.config/opencode/skills/worker/examples"
+dir="$HOME/plugins-create/my-intake"
+mkdir -p "$HOME/plugins-create" && mkdir "$dir" &&
+  cp "$base/intake/open-bot.plugin.json" "$base/intake/worker.ts" "$dir/"
+```
+
+Edit the copy. Set a unique ID, version, name, description and accurate author and repository metadata. Keep `compatibility.minApiVersion` at `1.2.0` for authoring. Declare one non-vendored file with `exec: false`. Match `worker.entry` to its **name** and `source` to the file on disk. Keep the directive out of the payload.
+
+Write one UTF-8 JS or TS module with a direct default function export. No imports, require, runtime SDK, network, secrets, AI, mail, desktop bridge or page server. The handler proposes an effect. Control validates authority and commits it. Omit unrelated desktop features and permissions. Use [Worker checks](checks.md) after edits.

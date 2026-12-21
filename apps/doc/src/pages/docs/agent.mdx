@@ -61,6 +61,8 @@ The agent finishes tasks start-to-end itself and hands the screen over only when
 
 Seed skills are copied into the image at build time (`images/opencode/seed/skills/*`): apps, media, plugin, preview, project, report, system1, thread, persona, council, catalog, and more. **Existing desktops only get new seeds after `bun run images && bun run update`.**
 
+The [worker skill](/docs/workers#ask-an-agent) covers standalone sites, Worker APIs and live rooms. Its single directory lets the agent load individual feature guides and starter files on demand.
+
 The agent also **authors its own skills** with `ob-skill save/get/rename/delete --group` against the OpenViking-backed store — the same store the Skills tab edits, so agent-written skills appear live on the dashboard and can be grouped into directories with `ob-group`. See [Other CLIs](/docs/ob-misc).
 
 <Callout type="tip">

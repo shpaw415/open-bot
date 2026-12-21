@@ -150,6 +150,16 @@ RUN python3 -m venv /opt/gpio-3d/venv \
     && chmod -R a+rX /opt/gpio-3d
 
 COPY images/opencode/seed /opt/open-bot/seed
+# Ship only the reviewed starter files. A checkout can contain local build archives.
+COPY examples/workers/intake/open-bot.plugin.json examples/workers/intake/worker.ts /opt/open-bot/seed/skills/worker/examples/intake/
+COPY examples/workers/ledger/open-bot.plugin.json examples/workers/ledger/worker.ts /opt/open-bot/seed/skills/worker/examples/ledger/
+COPY examples/workers/room-counter/open-bot.plugin.json examples/workers/room-counter/worker.ts /opt/open-bot/seed/skills/worker/examples/room-counter/
+COPY examples/workers/live-room/open-bot.plugin.json examples/workers/live-room/worker.ts /opt/open-bot/seed/skills/worker/examples/live-room/
+COPY examples/sites/field-notes/open-bot.app.json /opt/open-bot/seed/skills/worker/examples/field-notes/
+COPY examples/sites/field-notes/public/index.html examples/sites/field-notes/public/notes.css /opt/open-bot/seed/skills/worker/examples/field-notes/public/
+COPY examples/sites/field-notes-live/open-bot.app.json /opt/open-bot/seed/skills/worker/examples/field-notes-live/
+COPY examples/sites/field-notes-live/public/index.html /opt/open-bot/seed/skills/worker/examples/field-notes-live/public/
+COPY examples/sites/field-notes-live/src/worker.ts /opt/open-bot/seed/skills/worker/examples/field-notes-live/src/
 COPY packages/plugin-kit/schema/open-bot.plugin.schema.json /opt/open-bot/seed/skills/plugin/open-bot.plugin.schema.json
 COPY packages/plugin-kit/src/sdk.ts /opt/open-bot/seed/skills/plugin/sdk.ts
 COPY scripts/opencode-auth.sh /opt/open-bot/opencode-auth.sh

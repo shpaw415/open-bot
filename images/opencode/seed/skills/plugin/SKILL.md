@@ -9,18 +9,19 @@ Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link o
 
 | Using plugins | Path |
 | --- | --- |
-| Need a capability? Check existing tools and compare marketplace options | `find.md` |
+| Compare existing tools and marketplace options | `find.md` |
 | Installed but a tool, app or skill is missing? Check status and warnings | `status.md` |
-| Install a release or local build, handle consent or check a pending receipt | `install.md` |
+| Install, handle consent or check a pending receipt | `install.md` |
 | Install says `human_only` or `unreviewed`? Inspect permissions and request a trust vote | `audit.md` |
-| Setup failed, defaults need changing or a vault key is missing | `configure.md` |
+| Fix setup, defaults or missing vault keys | `configure.md` |
 | Upgrade or pin an installed version, including one managed by a Team Pack | `update.md` |
 | Disable temporarily, re-enable or uninstall and check what data remains | `remove.md` |
 | Resolve shortcut conflicts or change a Classic dock, split layout or theme | `workspace.md` |
-| File a bug from use or testing, or post a marketplace comment | `report.md` |
+| Report a bug or comment on the marketplace | `report.md` |
 
 | Building or releasing | Path |
 | --- | --- |
+| Worker APIs, rooms or hosting | `../worker/SKILL.md` |
 | Add or use an AI connector | `../plugin-creator/ai-connectors.md` |
 | Create a plugin, scaffold a project or edit source code | `../plugin-creator/SKILL.md` |
 | Fit large assets into size limits with lazy loading or vendored npm files | `../plugin-creator/payloads.md` |

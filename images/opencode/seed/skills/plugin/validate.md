@@ -15,11 +15,7 @@ Check `ob-plugin vendored find TEXT`, `ob-plugin vendored list --status approved
 
 ## Worker authoring preview
 
-For a manifest with `worker`, `ob-plugin validate DIR` and `ob-plugin doctor DIR` run static author checks for the proposed plugin API 1.2.0 contract. After council review, `ob-plugin test DIR` checks the frozen module and lists routes and required grants. Only the operator runs the separate isolated Supabase harness. `ob-plugin status ID` reads installed status without credentials. The owner manages grants and secrets in Config → Endpoints. Never send an order as a probe or request a secret. Ordinary Worker installation, publishing and live preview remain disabled.
-
-An object Worker declares one `worker.objects` entry with `binding: "ROOMS"`, `namespace: "rooms"`, `version: 1`, `methods: ["increment"]` and `alarms: true`. Omit imports, exports, triggers and dashboard features. The static check lists the requested grants. Only the owner can authorize a room, its method and alarm delivery in the pilot.
-
-A live room also declares `worker.socket` with path `/rooms`, protocol `openbot.rooms.v1`, binding `ROOMS`, the `increment` command and `count` event. Check the exact closed shapes against the manifest schema. Only the isolated pilot supports this contract. The owner approves the live version and authorizes each room. Never open a WebSocket from the desktop to test it.
+For a Worker checkout, follow [Worker checks](../worker/checks.md) and stop before the desktop release steps. Use the [Worker directory](../worker/SKILL.md) for contracts, room examples and owner actions.
 
 ## Doctor
 

@@ -16,7 +16,12 @@ test("hosting guides render inside the site with navigable chapters and source l
   const anchors = new Map<string, Set<string>>()
   const links: URL[] = []
   const hosting = new Set(["/docs/workers", ...guides.values()])
-  for (const route of [...hosting, "/docs/plugins", "/docs/ob-plugin"]) {
+  for (const route of [
+    ...hosting,
+    "/docs/plugins",
+    "/docs/ob-plugin",
+    "/docs/agent",
+  ]) {
     expect(navigation).toContain(route)
     const file = join(import.meta.dir, "../pages", `${route}.mdx`)
     const ids = new Set<string>()
