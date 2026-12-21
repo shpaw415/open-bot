@@ -61,6 +61,86 @@ async function run(
   return { code, stdout, stderr }
 }
 
+test("dependency checks and explicit approval are scoped to the requested operation", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-dependency-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        locks: [
+          {
+            consumer: "invoice",
+            provider: "ledger",
+            status: "overridden",
+            optional: false,
+          },
+        ],
+        pinned: [],
+      }),
+    )
+    expect((await run(home, ["doctor", "--dependencies"], bin)).code).toBe(1)
+    expect((await run(home, ["dependents", "ledger"], bin)).stdout).toContain(
+      "invoice",
+    )
+    expect(
+      (
+        await run(
+          home,
+          ["update", "ledger", "--version", "2.0.0", "--override"],
+          bin,
+        )
+      ).code,
+    ).toBe(2)
+    const digest = "a".repeat(64)
+    fakeCurl(
+      home,
+      JSON.stringify({
+        error: "Review",
+        code: "dependency_plan",
+        dependencyPlan: { digest, conflicts: [{}] },
+      }),
+    )
+    const preview = await run(
+      home,
+      ["update", "ledger", "--version", "2.0.0", "--preview"],
+      bin,
+    )
+    expect(preview.code).toBe(0)
+    expect(preview.stderr).toContain("--approve-plan " + digest + " --override")
+    const body = () => JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
+    expect(body().preview).toBe(true)
+    fakeCurl(
+      home,
+      JSON.stringify({ plugin: { pluginId: "ledger", version: "2.0.0" } }),
+    )
+    const approved = await run(
+      home,
+      ["update", "ledger", "2.0.0", "--approve-plan", digest, "--override"],
+      bin,
+    )
+    expect(approved.code).toBe(0)
+    expect(body()).toMatchObject({
+      pluginId: "ledger",
+      version: "2.0.0",
+      dependencyDigest: digest,
+      override: true,
+    })
+    await run(
+      home,
+      ["rollback", "ledger", "point", "--approve-plan", digest],
+      bin,
+    )
+    expect(body()).toMatchObject({
+      pluginId: "ledger",
+      rollback: "point",
+      dependencyDigest: digest,
+      override: false,
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("notify sends a numeric progress and keeps old free-form bodies", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-notify-"))
   try {

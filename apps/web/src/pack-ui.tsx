@@ -26,6 +26,7 @@ export type Draft = {
     snapshot?: string
     scope?: string
     groupId?: string
+    dependencyOverrides?: Record<string, string>
     settings?: Record<string, { mode: string; value: string }>
   }[]
 }

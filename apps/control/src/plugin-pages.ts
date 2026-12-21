@@ -97,6 +97,7 @@ const PAGE_IDLE_SWEEP_MS = 30_000
 // Surfaced with the install/update responses so harnesses see the page
 // server's port and health instead of polling blind.
 export type PluginPageStartStatus = {
+  pending?: boolean
   attempted: boolean
   running: boolean
   port: number | null

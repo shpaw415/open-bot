@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { type Db, openDatabase } from "@open-bot/db"
 import { validatePluginManifest } from "@open-bot/plugin-kit"
 import * as docker from "./docker"
+import { dependencyReport } from "./plugin-dependencies"
 import { HttpError } from "./http-error"
 import { managedPlugin } from "./pack-plugin-state"
 import {
@@ -474,6 +475,42 @@ test("a personal checkout install saved before a validator default existed is th
     snapshot: frozen.snapshot,
     personalEnabled: false,
   })
+})
+
+test("a pack plans providers first and only accepts explicit, exact overrides for its own pins", async () => {
+  const consumer = { id: "summary", version: "1.0.0" }
+  const pins = [consumer, pin]
+  spyOn(plugins, "fetchDetail").mockImplementation(async (_db, id) =>
+    approved(
+      id === consumer.id
+        ? {
+            ...manifest,
+            ...consumer,
+            compatibility: { minApiVersion: "1.3.0" },
+            dependencies: { [pin.id]: "2.0.0" },
+          }
+        : manifest,
+    ),
+  )
+  grantPack(pins)
+  await expect(syncPackPlugins(db, "member", pins)).rejects.toThrow(
+    /summary needs weather-pro/,
+  )
+  expect(db.installedPlugins("member")).toHaveLength(0)
+  const allowed = [
+    { ...consumer, dependencyOverrides: { [pin.id]: pin.version } },
+    pin,
+  ]
+  grantPack(allowed)
+  await syncPackPlugins(db, "member", allowed)
+  expect(db.installedPlugins("member").map((r) => r.pluginId)).toEqual([
+    "weather-pro",
+    "summary",
+  ])
+  expect(dependencyReport(db, "member").locks[0]?.status).toBe("overridden")
+  grantPack([])
+  await syncPackPlugins(db, "member", [])
+  expect(db.installedPlugins("member").every((r) => !r.enabled)).toBe(true)
 })
 
 test("a real conflict says what differs and leaves the personal install alone", async () => {

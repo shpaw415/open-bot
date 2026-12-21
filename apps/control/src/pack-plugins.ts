@@ -13,6 +13,13 @@ import {
 } from "@open-bot/plugin-kit"
 import { opencodeExec } from "./docker"
 import { HttpError } from "./http-error"
+import {
+  conflicts,
+  dependencyOrder,
+  installedGraph,
+  refusal,
+  saveDependencies,
+} from "./plugin-dependencies"
 import { reserve } from "./pack-license"
 import {
   frozenPlugin,
@@ -57,6 +64,7 @@ export type PackPlugin = {
   snapshot?: string
   scope?: "personal" | "group" | "pack" | "organization"
   groupId?: string
+  dependencyOverrides?: Record<string, string>
   settings?: Record<string, { mode: "default" | "enforced"; value: string }>
 }
 
@@ -85,6 +93,27 @@ function checkPin(p: PackPlugin) {
 
 export function validatePackPlugin(db: Db, p: PackPlugin): void {
   checkPin(p)
+  if (
+    p.dependencyOverrides !== undefined &&
+    (p.snapshot ||
+      !p.dependencyOverrides ||
+      typeof p.dependencyOverrides !== "object" ||
+      Array.isArray(p.dependencyOverrides) ||
+      Object.keys(p.dependencyOverrides).length > 32 ||
+      Object.entries(p.dependencyOverrides).some(
+        ([id, v]) =>
+          id === p.id ||
+          !PLUGIN_ID_PATTERN.test(id) ||
+          typeof v !== "string" ||
+          !PLUGIN_VERSION_PATTERN.test(v) ||
+          isDevVersion(v),
+      ))
+  )
+    throw new HttpError(
+      400,
+      "Expected exact stable dependency overrides",
+      "pack_plugin_invalid",
+    )
   const manifest =
     p.snapshot !== undefined
       ? frozenPlugin(db, p.snapshot, p.id, p.version).manifest
@@ -744,7 +773,8 @@ export async function syncPackPlugins(
         await reapplyPluginConfig(db, user, row)
     }
 
-    const plans: Array<() => Promise<void>> = []
+    const graph = installedGraph(db.installedPlugins(userId))
+    const plans = new Map<string, () => Promise<void>>()
     for (const p of wanted.values()) {
       const { id, version, snapshot } = p
       const row = db.installedPlugin(userId, id)
@@ -798,7 +828,8 @@ export async function syncPackPlugins(
         if (!identical && !adopted) throw contentConflict(row, p)
         pin.personalEnabled = state?.personalEnabled ?? row.enabled
       }
-      plans.push(async () => {
+      graph.set(id, { manifest, enabled: true })
+      plans.set(id, async () => {
         let installed = row
         if (!identical) {
           const options: PluginInstallOptions = { [packSync]: pin }
@@ -868,6 +899,21 @@ export async function syncPackPlugins(
           await setPluginEnabled(db, user, installed, true, packSync)
       })
     }
-    for (const run of plans) await run()
+    const issues = conflicts(graph, new Set(plans.keys()))
+    const blocked = issues.filter((e) => {
+      const consumer = wanted.get(e.consumer)
+      const provider = wanted.get(e.provider)
+      return (
+        e.status !== "incompatible" ||
+        !provider ||
+        !consumer ||
+        !!provider.snapshot ||
+        !!consumer.snapshot ||
+        consumer.dependencyOverrides?.[e.provider] !== provider.version
+      )
+    })
+    if (blocked.length) throw refusal(blocked)
+    for (const id of dependencyOrder(graph)) await plans.get(id)?.()
+    saveDependencies(db, userId, { approved: issues })
   })
 }

@@ -30,12 +30,40 @@ type ResumeTarget = {
 
 type Request = {
   pluginId: string
-  reviewDigest: string
+  dependencyDigest?: string
+  override?: boolean
+  reviewDigest?: string
   allowUnreviewed?: boolean
   restartDownload?: boolean
-} & ({ local: true } | { version: string })
+} & ({ local: true } | { version: string } | { rollback: string })
 
 type Receipt = {
+  dependencyPlan?: {
+    digest: string
+    rollback?: string
+    changes: {
+      id: string
+      from: string | null
+      version: string
+      review: string
+      permissions: string[]
+      setup: string[]
+      risky: boolean
+    }[]
+    locks?: {
+      consumer: string
+      provider: string
+      range: string
+      version: string | null
+      optional: boolean
+    }[]
+    conflicts: {
+      consumer: string
+      provider: string
+      range: string
+      version: string
+    }[]
+  }
   operation: {
     id: string
     state: "running" | "completed" | "failed" | "unknown"
@@ -164,6 +192,7 @@ export function usePluginInstall(
   const [problem, setProblem] = useState("")
   const [storageError, setStorageError] = useState(false)
   const lock = useRef(false)
+  const submitted = useRef<Request | null>(null)
   const prevKeyRef = useRef(key)
   const state = receipt?.operation.state
   const done = Boolean(state && state !== "running")
@@ -171,6 +200,7 @@ export function usePluginInstall(
 
   useEffect(() => {
     if (prevKeyRef.current === key) return
+    submitted.current = null
     prevKeyRef.current = key
     setId(restore(key))
     setReceipt(null)
@@ -230,6 +260,7 @@ export function usePluginInstall(
   async function submitInstall(input: Request, allowFromUnknown = false) {
     if (lock.current || busy) return
     if (!allowFromUnknown && (problem || state === "unknown")) return
+    submitted.current = input
     const submitKey = key
     lock.current = true
     setProblem("")
@@ -278,7 +309,9 @@ export function usePluginInstall(
   async function install(input: Request) {
     return submitInstall(input, false)
   }
-  const transfer = parseTransfer(receipt?.operation.transfer ?? receipt?.transfer)
+  const transfer = parseTransfer(
+    receipt?.operation.transfer ?? receipt?.transfer,
+  )
   const resumeTarget = parseResumeTarget(receipt?.operation.resumeTarget)
   const isIntegrityFailed =
     receipt?.code === "artifact_integrity_failed" ||
@@ -290,7 +323,8 @@ export function usePluginInstall(
     (receipt?.code === "download_interrupted" ||
       transfer?.phase === "interrupted")
   const canResume = isInterrupted && transfer?.resumable === true
-  const canRestart = !busy && !!resumeTarget && (isInterrupted || isIntegrityFailed)
+  const canRestart =
+    !busy && !!resumeTarget && (isInterrupted || isIntegrityFailed)
   const downloadPct =
     transfer?.phase === "downloading" &&
     transfer.totalBytes &&
@@ -312,13 +346,18 @@ export function usePluginInstall(
       : rawWarnings
   const setupFailed = receipt?.plugin?.init?.ok === false
   const uncertain = !!problem || state === "unknown"
+  const plan = receipt?.dependencyPlan
   const panel =
     id || problem ? (
       <Alert
         severity={
           isIntegrityFailed
             ? "error"
-            : uncertain || setupFailed || warnings.length || isInterrupted
+            : plan ||
+                uncertain ||
+                setupFailed ||
+                warnings.length ||
+                isInterrupted
               ? "warning"
               : state === "failed"
                 ? "error"
@@ -329,46 +368,50 @@ export function usePluginInstall(
       >
         <Stack spacing={1} sx={{ overflowWrap: "anywhere" }}>
           <output aria-live="polite" style={{ fontWeight: 600 }}>
-            {problem ||
-              (busy
-                ? sending
-                  ? fr
-                    ? "Envoi de l’installation…"
-                    : "Submitting installation…"
-                  : transfer?.phase === "verifying_integrity"
+            {plan
+              ? fr
+                ? "Vérifier les modifications"
+                : "Review changes"
+              : problem ||
+                (busy
+                  ? sending
                     ? fr
-                      ? "Vérification de l’intégrité SHA-256…"
-                      : "Verifying SHA-256 integrity…"
-                    : transfer?.phase === "downloading"
+                      ? "Envoi de l’installation…"
+                      : "Submitting installation…"
+                    : transfer?.phase === "verifying_integrity"
                       ? fr
-                        ? `Téléchargement depuis ${sourceLabel}…`
-                        : `Downloading from ${sourceLabel}…`
-                      : fr
-                        ? "Vérification de l’installation…"
-                        : "Checking installation…"
-                : state === "completed"
-                  ? fr
-                    ? `Extension installée : ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
-                    : `Installed ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
-                  : isIntegrityFailed
-                    ? fr
-                      ? "Échec de la vérification d’intégrité SHA-256"
-                      : "SHA-256 integrity check failed"
-                    : canResume
-                      ? fr
-                        ? "Téléchargement interrompu — reprise disponible"
-                        : "Download interrupted — ready to resume"
-                      : isInterrupted
+                        ? "Vérification de l’intégrité SHA-256…"
+                        : "Verifying SHA-256 integrity…"
+                      : transfer?.phase === "downloading"
                         ? fr
-                          ? "Téléchargement interrompu"
-                          : "Download interrupted"
-                        : state === "unknown"
+                          ? `Téléchargement depuis ${sourceLabel}…`
+                          : `Downloading from ${sourceLabel}…`
+                        : fr
+                          ? "Vérification de l’installation…"
+                          : "Checking installation…"
+                  : state === "completed"
+                    ? fr
+                      ? `Extension installée : ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
+                      : `Installed ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
+                    : isIntegrityFailed
+                      ? fr
+                        ? "Échec de la vérification d’intégrité SHA-256"
+                        : "SHA-256 integrity check failed"
+                      : canResume
+                        ? fr
+                          ? "Téléchargement interrompu — reprise disponible"
+                          : "Download interrupted — ready to resume"
+                        : isInterrupted
                           ? fr
-                            ? "Résultat d’installation incertain"
-                            : "Installation outcome unknown"
-                          : fr
-                            ? "Échec de l’installation"
-                            : "Installation failed")}
+                            ? "Téléchargement interrompu"
+                            : "Download interrupted"
+                          : state === "unknown"
+                            ? fr
+                              ? "Résultat d’installation incertain"
+                              : "Installation outcome unknown"
+                            : fr
+                              ? "Échec de l’installation"
+                              : "Installation failed")}
           </output>
           {busy ? (
             <LinearProgress
@@ -428,12 +471,98 @@ export function usePluginInstall(
               {fr ? "Dernière étape :" : "Last step:"} {receipt.operation.step}
             </span>
           ) : null}
-          {receipt?.error ||
+          {plan ? (
+            <>
+              {plan.changes.map((change) => (
+                <div key={change.id}>
+                  <strong>
+                    {change.id} · {change.from && change.from + " → "}v
+                    {change.version}
+                  </strong>
+                  {change.permissions.map((p) => (
+                    <div key={p}>{p}</div>
+                  ))}
+                  {change.setup.length > 0 && (
+                    <div>
+                      {fr
+                        ? "Commandes exécutées en tant que root"
+                        : "Setup commands run as root"}
+                      <pre style={{ whiteSpace: "pre-wrap" }}>
+                        {change.setup.join("\n")}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {plan.locks?.map((e) => (
+                <span key={e.consumer + "/" + e.provider}>
+                  {e.consumer} → {e.provider} {e.range} ·{" "}
+                  {e.version ?? (fr ? "absente" : "missing")}{" "}
+                  {e.optional && (fr ? "(facultative)" : "(optional)")}
+                </span>
+              ))}
+              {plan.conflicts.map((e) => (
+                <strong key={e.consumer + "/" + e.provider}>
+                  {e.consumer} {fr ? "nécessite" : "requires"} {e.provider}{" "}
+                  {e.range} · {fr ? "version proposée" : "proposed version"}{" "}
+                  {e.version}
+                </strong>
+              ))}
+              {plan.conflicts.length > 0 && (
+                <span>
+                  {fr
+                    ? "Une dérogation peut rendre ces extensions inutilisables."
+                    : "Overriding may break these plugins."}
+                </span>
+              )}
+              {(plan.rollback || plan.changes.some((c) => c.risky)) && (
+                <span>
+                  {fr
+                    ? "La restauration ne rétablit pas les bases de données, les secrets ni les effets externes."
+                    : "Rollback cannot restore databases, secrets or external changes."}
+                </span>
+              )}
+              {submitted.current ? (
+                <Button
+                  variant="contained"
+                  disabled={busy}
+                  onClick={() => {
+                    if (submitted.current)
+                      void install({
+                        ...submitted.current,
+                        dependencyDigest: plan.digest,
+                        override: !!plan.conflicts.length,
+                      })
+                  }}
+                >
+                  {plan.conflicts.length
+                    ? fr
+                      ? "Accepter le risque et déroger"
+                      : "Accept risk and override"
+                    : plan.rollback
+                      ? fr
+                        ? "Confirmer la restauration"
+                        : "Confirm rollback"
+                      : fr
+                        ? "Installer les versions indiquées"
+                        : "Install listed versions"}
+                </Button>
+              ) : (
+                <span>
+                  {fr
+                    ? "Relancez la vérification pour confirmer."
+                    : "Start a new review to confirm."}
+                </span>
+              )}
+            </>
+          ) : (
+            receipt?.error ||
             (receipt?.needsConfirm
               ? fr
                 ? "Vérifiez les autorisations avant d’installer."
                 : "Review permissions before installing."
-              : null)}
+              : null)
+          )}
           {receipt?.next?.join(" ")}
           {receipt?.needsPurchase ? (
             <span>

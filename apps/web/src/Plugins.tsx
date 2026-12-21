@@ -54,6 +54,7 @@ import {
   PluginTabs,
   parsePluginSection,
 } from "./plugin-catalog"
+import { PluginDependencies } from "./plugin-dependencies"
 import { usePluginInstall } from "./plugin-install"
 import {
   PluginSettingsDialog,
@@ -659,6 +660,7 @@ function InstalledTable({
   onRetrySetup,
   onCompatTest,
   onUpdate,
+  onRollback,
   onBrowseCatalog,
   browseCatalogLabel,
   fr = false,
@@ -683,6 +685,7 @@ function InstalledTable({
   onRetrySetup: (plugin: InstalledPluginInfo) => void
   onCompatTest: (plugin: InstalledPluginInfo) => void
   onUpdate: (plugin: InstalledPluginInfo) => void
+  onRollback?: (pluginId: string, rollback: string) => void
   onBrowseCatalog?: () => void
   browseCatalogLabel?: string
   fr?: boolean
@@ -856,6 +859,12 @@ function InstalledTable({
                           {plugin.description || "—"}
                         </Typography>
                       </Tip>
+                      <PluginDependencies
+                        plugin={plugin}
+                        fr={fr}
+                        busy={rowBusy}
+                        onRollback={onRollback}
+                      />
                       {plugin.shortcuts?.map((shortcut) => {
                         if (
                           shortcut.name === shortcut.declared &&
@@ -2868,6 +2877,9 @@ function PluginManager({
                       version: target.updateAvailable,
                     })
                 }}
+                onRollback={(pluginId, rollback) =>
+                  void installation.install({ pluginId, rollback })
+                }
                 onBrowseCatalog={() => selectSection("catalogue")}
                 browseCatalogLabel={copy.browseCatalog}
                 fr={fr}

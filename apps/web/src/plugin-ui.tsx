@@ -93,6 +93,16 @@ export function cardBlocks(spec: PluginCardSpec[]): CardBlock[] {
 }
 
 export type InstalledPluginInfo = {
+  dependencyLocks?: {
+    consumer: string
+    provider: string
+    version: string | null
+    range: string
+    status: string
+    optional: boolean
+  }[]
+  recoveryPoints?: { id: string; version: string; at: number; risky: boolean }[]
+  versionPinned?: boolean
   frameRevision?: string
   id: string
   pluginId: string

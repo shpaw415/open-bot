@@ -1,5 +1,9 @@
 # open-bot
 
+## Plugin dependencies and recovery (2026-12-21)
+
+See [plugin dependencies](docs/plugin-dependencies.md) for plugin API 1.3.0, declaration syntax, CLI approval and rollback limits. Keep one version per account, verify each review and license, and check the graph again inside the account queue. Personal overrides cannot change Team Pack pins. Only administrators may publish exceptions between exact managed marketplace releases. Keep recovery points free of secrets and never uninstall as automatic compensation. Run the resolver, marketplace install-version (with `OPEN_BOT_MARKETPLACE_URL=http://market.test`), stack, pack, dashboard, CLI and plugin-kit suites separately. Ship control, dashboard, marketplace and desktop seed together. No migration.
+
 ## CLI harness parity (2026-12-21)
 
 [Dashboard activity, scope rules and rollout](docs/cli-harness-parity.md) supersedes the earlier bridge limitations below. Codex, Claude Code, Muse and Antigravity report display-only steps through the bridge. Preserve per-user event routing, bounded history projection and a single work row across live updates and reloads. Keep CLI activity out of the model view with the seeded tool guard. Resume only matching live threads and test provider switches with `bun scripts/verify-harness-transfer.ts`. Recheck persona instructions, allowed catalogs, MCP settings and effort on continuation. Explicit blocks include the runtime OpenViking server. Scope controls curate the tools and skills shown to a desktop agent. They leave shell access unchanged. Run the listed suites separately and ship dashboard, control and desktop image with `bun run update`. No migration.

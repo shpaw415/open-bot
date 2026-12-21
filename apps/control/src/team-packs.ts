@@ -80,7 +80,16 @@ function definition(db: Db, d: Partial<Definition>): Definition {
     dependencies: ids(d.dependencies ?? []),
     resources: validatePackResources(db, d.resources ?? {}),
     plugins: plugins.map(
-      ({ id, version, scope, groupId, snapshot, settings }) => ({
+      ({
+        id,
+        version,
+        scope,
+        groupId,
+        snapshot,
+        settings,
+        dependencyOverrides,
+      }) => ({
+        ...(dependencyOverrides && { dependencyOverrides }),
         settings,
         id,
         version,
@@ -478,6 +487,22 @@ export async function handlePacks(
     ) {
       const { approval, preview, ...change } = b
       const draft = b.draft
+      const effective =
+        op === "rollback"
+          ? p?.history[b.revision - 1]?.content
+          : op === "promote"
+            ? p?.history.at(-1)?.content
+            : ((op === "save" ||
+                op === "publish" ||
+                op === "create" ||
+                op === "import") &&
+                draft) ||
+              p?.draft
+      const overrides = (effective?.plugins ?? []).flatMap((x) =>
+        Object.entries(x.dependencyOverrides ?? {}).map(
+          ([dep, v]) => `Override ${x.id}@${x.version} → ${dep}@${v}`,
+        ),
+      )
       const sourceSummary =
         op === "snapshot" && snapshotPreview
           ? snapshotPreview.kind === "checkout"
@@ -488,6 +513,7 @@ export async function handlePacks(
             : ""
       const summary = [
         draft?.name ?? p?.draft.name ?? b.name ?? "team",
+        ...overrides,
         ...(op === "snapshot" || op === "transfer" ? [sourceSummary] : []),
         ...(moved
           ? [
@@ -507,6 +533,7 @@ export async function handlePacks(
         JSON.stringify([
           me,
           change,
+          overrides,
           people.map((uid) => [
             uid,
             db.userVikingProjectMemberships(uid).map((m) => m.projectId),
@@ -579,7 +606,9 @@ export async function handlePacks(
             if (pin.snapshot)
               importSnapshot(db, pin, b.snapshots[pin.snapshot] ?? "")
         }
-        return definition(db, b.draft ?? { name: b.name })
+        const draft = definition(db, b.draft ?? { name: b.name })
+        if (draft.plugins.some((pin) => pin.dependencyOverrides)) permit(admin)
+        return draft
       })
       c.packs.push({
         id,
@@ -690,9 +719,12 @@ export async function handlePacks(
           const rev = p.history[b.revision - 1]
           check(rev)
           p.draft = definition(db, rev.content)
-        } else if (op === "save" || op === "publish")
-          p.draft = definition(db, b.draft ?? p.draft)
-        else check(false, "Unknown operation")
+        } else if (op === "save" || op === "publish") {
+          const draft = definition(db, b.draft ?? p.draft)
+          if (draft.plugins.some((pin) => pin.dependencyOverrides))
+            permit(admin)
+          p.draft = draft
+        } else check(false, "Unknown operation")
         if (
           op === "publish" ||
           op === "rollback" ||

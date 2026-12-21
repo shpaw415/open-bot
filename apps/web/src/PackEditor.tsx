@@ -345,6 +345,7 @@ export function PackEditor({
             <Plugin
               key={x.id}
               item={x}
+              pins={d.plugins}
               data={data}
               change={(v) =>
                 edit({
@@ -950,12 +951,14 @@ type PluginUpdates = {
 }
 function Plugin({
   item: x,
+  pins,
   data,
   change,
   remove,
   updates,
 }: {
   item: Pin
+  pins: Pin[]
   data: Data
   change: (v: Partial<Pin>) => void
   remove: () => void
@@ -1058,6 +1061,42 @@ function Plugin({
           </button>
         </div>
       )}
+      {data.admin &&
+        !x.snapshot &&
+        pins.some((p) => p.id !== x.id && !p.snapshot) && (
+          <details>
+            <summary>
+              Dérogations de compatibilité (
+              {Object.keys(x.dependencyOverrides ?? {}).length})
+            </summary>
+            <small>
+              Autoriser {x.id} v{x.version} à utiliser ces versions même si
+              elles sont incompatibles. Cette extension pourrait cesser de
+              fonctionner.
+            </small>
+            {pins
+              .filter((p) => p.id !== x.id && !p.snapshot)
+              .map((p) => (
+                <label key={p.id}>
+                  <input
+                    type="checkbox"
+                    checked={x.dependencyOverrides?.[p.id] === p.version}
+                    onChange={(event) => {
+                      const overrides = { ...x.dependencyOverrides }
+                      if (event.target.checked) overrides[p.id] = p.version
+                      else delete overrides[p.id]
+                      change({
+                        dependencyOverrides: Object.keys(overrides).length
+                          ? overrides
+                          : undefined,
+                      })
+                    }}
+                  />
+                  {p.id} v{p.version}
+                </label>
+              ))}
+          </details>
+        )}
       {updates && locked && choices.length > 1 && (
         <small>
           Enregistrez vos modifications avant de mettre à jour un plugin.
