@@ -433,7 +433,7 @@ Measure static time to first byte, cache hits, bandwidth, storage, active connec
 
 ## Production readiness
 
-Stages 14–23 move the private pilots toward an opt-in release. Each stage has an exit check. A stage can land with traffic disabled. The [HTTP](#integrated-http-pilot) and [room](#live-room-measurements) release holds still apply. Static hosting remains independently configurable.
+Stages 14–23 move the private pilots toward an opt-in release. Each stage has an exit check. [Stage 19a](#19a--worker-and-binding-end-to-end-tests) adds a shared end-to-end suite for every Worker binding. A stage can land with traffic disabled. The [HTTP](#integrated-http-pilot) and [room](#live-room-measurements) release holds still apply. Static hosting remains independently configurable.
 
 ### 14 · Integrate the pilot with main
 
@@ -476,6 +476,36 @@ Rollback exchanges the two approved releases atomically and keeps installation d
 
 **Local evidence · 2026-12-21.** The [desktop check](../scripts/worker-no-wake.test.ts) passed awake and asleep. It ran two [independent plugins](../examples/workers/README.md#sensor-webhook-and-private-station-log) alongside a dynamic site with the desktop stopped. It used the visitor listener on loopback with simulated proxy headers. Separate site, TLS isolation and disk pressure checks passed. One initial site request returned 503 during workspace type checking. Ten consecutive isolated repetitions passed. The cause remains unresolved. Retain the Stage 16 and 17 release holds. Production execution stays disabled.
 
+### 19a · Worker and binding end-to-end tests
+
+**Planned after Stage 19.** Prove that the permission an owner sees is the permission the Worker gets, and that a caller can recover a committed result while the desktop stays asleep. Build on the [SDK tests](../apps/control/src/workers/sdk.test.ts), [TLS proxy test](../scripts/worker-isolation.test.ts) and [desktop check](../scripts/worker-no-wake.test.ts). Today those tests cover parts of the journey separately. The SDK site check simulates proxy headers.
+
+**Proposed entry point** — add `bun --no-env-file scripts/verify-workers.ts --e2e` to the [verifier](../scripts/verify-workers.ts). Use the pinned `TEST_WORKER_IMAGE`, disposable control and SQLite storage, two owners, a local TLS proxy with trusted test certificates and a real Docker desktop. Start with Worker execution disabled and prove ingress is closed. Enable only the isolated pilot. Run the critical path with dedicated handlers, then with an approved same-owner shared runtime. Keep the site in its own group.
+
+#### One complete delivery
+
+1. Check the [sensor and station plugins](../examples/workers/README.md#sensor-webhook-and-private-station-log) separately through the CLI. Prepare reviewed revisions and a [dynamic site](../examples/sites/field-notes-live/open-bot.app.json). Stop the desktop and record container state and last activity.
+2. Use a browser signed in as the owner against a real control listener. Import the reviewed bytes, stage privately, activate, rotate the endpoint secret and confirm `LOG.observe` against `telemetry.v1.observe`, the `observations` table and both revisions. Compare the CLI disclosure with the confirmation. Prove that activation alone grants no access. Approve placement and the site build separately.
+3. From a separate client send a POST to the displayed HTTPS URL ending in `/sensor-hook/readings` with a stable event ID. Concurrently fetch `/api/notes` through the site origin. Verify the transformed station, temperature and boolean in the provider ledger, one committed change, the same receipt in the HTTP response and owner history, and the expected site data. Verify that a second owner cannot inspect the first owner’s ledger or receipt history.
+4. For a new event, drop the acknowledgement after commit and record the receipt from the ledger. Restart control and the runner, then race 16 retries with reordered fields. Require the original receipt on every retry and exactly one durable row and change for that event. A changed payload must conflict. Repeat the recovery check with a pre-upgrade `orders.v1.record` receipt.
+
+#### Binding coverage
+
+| Binding or boundary | Required end-to-end assertions |
+|---|---|
+| HTTP and verify-only secret | Reject an incorrect path, method, body, event ID or missing, wrong or rotated secret before guest dispatch. A valid sender gets only the receipt. Check guest input, dashboard history, logs, traces and backup evidence for a synthetic credential leak. |
+| Private service | Deny undeclared operations, mismatched versions, foreign providers and stale dashboard confirmations. Revoke while queued and before commit. Prove no later hop or write occurs after revocation. Reconcile effects already admitted to SQLite by event ID. |
+| SQLite | Reject extra row fields, an undeclared table and type drift across revisions, including boolean to integer. A full disk leaves no partial write. Restore matching control and ledger backups paused. Require fresh authority before resuming. |
+| Website `DB` and `ROOMS` | Verify read-only notes, member-only search and `/live` over WSS. Deny writes, anonymous member access and cross-site or preview access to live data. Static hits and denied requests start no Worker. |
+| Plugin `ROOMS` and WebSockets | Use two authorized clients. Race increments, disconnect, restart, replay from a cursor and deliver an alarm once. Check retention gaps, slow readers and revocation. Stage 20 extends these cases to versioned state and migrations. |
+| Runtime and lifecycle | Pause, upgrade, roll back and delete. Old handles and grants must fail. Kill a shared runner during a call, recover an unaffected owner and verify no reply or authority crosses owners. Missing capacity must never fall back to Linux. |
+
+**Exit criteria.** Check wake, start, touch, page launch and desktop exec counters, actual Docker state and last activity throughout. Repeat with the desktop already awake and login hooks enabled. Require zero Worker-induced wakes or activity changes. Tear down containers, certificates and temporary data even on failure.
+
+Run the suite on a dedicated CI host for changes to Workers and bindings and again against the Stage 23 release image. Compare the binding cases with the approved plugin and site descriptors so an uncovered binding fails the run. Emit a redacted report with commit, image digest, placement, desktop state, per-case result, dispatch and commit counts, timings and wake deltas. Fail on missing prerequisites, skipped required cases, missing evidence, unexpected 5xx responses or leaked credentials. Preserve the first failure and report any rerun separately. Keep the existing load and isolation gates.
+
+Every new binding must add a successful call, a denied call, revocation and recovery cases before enablement. For [follow-on releases](#follow-on-releases), use local test providers for AI and mail, test Team Pack audience loss and require separate consent for any desktop bridge wake. Until implemented, verify that those capabilities are unavailable.
+
 ### 20 · Production objects and WebSockets
 
 Extend the counter contract to versioned object state and authorized methods, alarms and migrations. Retain gateway-owned sessions, resumable cursors and bounded queues. Gate live connections behind object and Worker readiness. Test slow readers, reconnect after restart, alarm retries, retention gaps, revocation and a real TLS upgrade. Repeat the Stage 16 targets with 16 connected clients.
@@ -490,12 +520,13 @@ Update schema negotiation, archive integrity, capability disclosure, review and 
 
 ### 23 · Limited rollout and release decision
 
-Run the full CI matrix, [Worker verification](../images/worker/README.md#release-verification), [room verification](../images/worker/README.md#room-release-verification) and [hosting checks](standalone-sites.md#hosting-operations-and-release-checks) with the release image and no skipped required tests. Exercise external DNS, TLS, proxy limits and rollback. Record image IDs, load, latency, memory, errors and wake counts throughout a 24-hour endurance run. Start with one trusted owner. Enable HTTP first, then objects, then sockets. Stop expansion on any missed gate, revoke affected traffic and record the decision before retrying.
+Run the full CI matrix, the [Worker and binding end-to-end suite](#19a--worker-and-binding-end-to-end-tests), [Worker verification](../images/worker/README.md#release-verification), [room verification](../images/worker/README.md#room-release-verification) and [hosting checks](standalone-sites.md#hosting-operations-and-release-checks) with the release image and no skipped required tests. Exercise external DNS, TLS, proxy limits and rollback. Record image IDs, load, latency, memory, errors and wake counts throughout a 24-hour endurance run. Start with one trusted owner. Enable HTTP first, then objects, then sockets. Stop expansion on any missed gate, revoke affected traffic and record the decision before retrying.
 
 ## Pilot release checklist
 
 | Gate | Evidence required before enabling |
 |---|---|
+| Worker bindings | Attach the [Stage 19a report](#19a--worker-and-binding-end-to-end-tests) for the candidate image, including both placements, no-wake evidence and recovery after a lost acknowledgement. |
 | Backward compatibility | Unchanged legacy manifest, page, alias, hook, install, cron, app tab and sandbox tests. Disabled, missing or incompatible runner has no desktop fallback. Old validators reject Worker declarations. |
 | No wake | Spies on wake, start, touch, page spawn and desktop exec stay at zero during activation from staging, first call, retries, receipt read, rotation, disable and restart. Verify Docker state and unchanged last activity separately. Test sleeping and already-awake desktops. Run first without other hooks, then with login and online hooks, attributing each start to its origin. |
 | Durable effects | Race 16 copies of one event, lose the first acknowledgement, restart and retry. Assert one row, one change, same receipt. Altered input conflicts. No success before commit. Test disk exhaustion, duplicate lookup at capacity and safe recovery. |
