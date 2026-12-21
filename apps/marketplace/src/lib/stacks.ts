@@ -6,7 +6,13 @@ import {
   validatePluginStackAgainstManifests,
   validatePluginStackManifest,
 } from "@open-bot/plugin-kit"
-import { getPluginRow, getVersions, type PluginRow, type VersionRow } from "./db"
+import {
+  blockedRelease,
+  getPluginRow,
+  getVersions,
+  type PluginRow,
+  type VersionRow,
+} from "./db"
 import { getUserDisplayName, isPlaceholderAuthor } from "./publish-author"
 import { publishOwnerAllowed } from "./review-state"
 
@@ -169,14 +175,12 @@ function pickApprovedVersion(
   versions: VersionRow[],
   pinnedVersion?: string,
 ): VersionRow | null {
-  if (pinnedVersion) {
-    return versions.find((v) => v.version === pinnedVersion) ?? null
-  }
-  const latest = versions.find(
-    (v) => v.version === row.latest_version && !isDevVersion(v.version),
-  )
-  if (latest) return latest
-  return versions.find((v) => !isDevVersion(v.version)) ?? null
+  const selected = pinnedVersion ?? row.latest_version
+  const version =
+    !pinnedVersion && isDevVersion(selected)
+      ? versions.find((v) => !isDevVersion(v.version))
+      : versions.find((v) => v.version === selected)
+  return version && !blockedRelease(version) ? version : null
 }
 
 export type PublishStackResult =

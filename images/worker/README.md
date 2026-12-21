@@ -71,6 +71,32 @@ Only the admin owner of the isolated pilot can deploy a Worker. Open **Config �
 
 The protected panel uses `GET /api/worker-pilot` for state and same-origin, session-authenticated POST commands for decisions. The browser never supplies an owner, checkout path, runtime image or grant scope. Source travels only in the upload request. The overview and operation journal omit it.
 
+## Marketplace distribution
+
+Worker publishing, installation and updates are disabled. Only operator-approved local code can enter the isolated pilot. A marketplace review cannot authorize a binding, wake a desktop or make a third-party Worker eligible for the shared runtime. Even dedicated execution needs independent isolation approval.
+
+Read `GET /api/publish` for `workerReview`. Its `contract` is `open-bot.worker-review.v1`. The pilot's `manifestApi` is `1.3.0`. A plugin API version alone cannot select this contract. On the authenticated publish endpoint, include `workerContract` beside `manifest`. A missing or unknown contract returns 409 for a Worker. Invalid declarations return 400. A valid submission returns 403 with `worker_distribution_disabled` and a summary of requested capabilities. No review starts and no artifact is stored.
+
+### Check a release offline
+
+From the repository root, use a gzip-compressed ustar archive with a single top-level directory. The compressed limit is 4 MiB and the unpacked limit is 16 MiB. Links and extended headers are refused.
+
+```sh
+tmp=$(mktemp -d)
+tar --format=ustar -czf "$tmp/release.tar.gz" -C examples/workers sensor-hook
+bun --no-env-file scripts/review-worker-release.ts inspect examples/workers/sensor-hook/open-bot.plugin.json "$tmp/release.tar.gz" > "$tmp/report.json"
+```
+
+Inspection compares the submitted and archived manifests, parses the declared source without executing it and records SHA-256 digests for the archive, manifest and entry. Keep the report with the exact archive. To rehearse a later check, supply a fresh detail fixture from the review environment.
+
+```sh
+bun --no-env-file scripts/review-worker-release.ts recheck "$tmp/report.json" detail.json "$tmp/release.tar.gz"
+```
+
+The fixture must contain the same `workerReview` policy, `manifest` and approved `plugin` with matching `id`, `repo` and `version`. Require `security.status` of `pass` and exactly one matching row in `versions` with `securityStatus` of `pass` and the same `artifactSha256`. The live marketplace refuses Worker detail requests. The offline command cannot authenticate a fixture or detect a withdrawal from a cached copy. A successful comparison grants no access.
+
+Stop on any changed bytes, rejection, missing release or conflicting verdict. Review an update from scratch. Run `bun --no-env-file test scripts/review-worker-release.test.ts` and the marketplace review-store and stack tests. Before rollout, reconcile the pilot API with the dependency and service schemas on main and verify fresh marketplace data again at install time. Deploy the marketplace and its review consumer together with the control checks. Leave distribution disabled.
+
 ## Operations and incident response
 
 On the isolated listener, the admin owner opens **Config → Plugins → Installed → Worker deployments → Worker operations**. Choose **Refresh** for a new sample. This reads host counters, file sizes and stored state without starting a runner or waking Linux. Warnings appear above the summary even when it is collapsed. They stay in the protected panel. There is no external alert delivery.

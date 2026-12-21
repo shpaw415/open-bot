@@ -11,6 +11,8 @@ import {
 // Keep destructive fault injection in separate disposable fixtures, outside
 // the browser's happy path. An absent or skipped assertion fails the release.
 const required = [
+  "review binds archived source",
+  "recheck refuses rejected, replaced, withdrawn",
   "owner operations count shared capacity",
   "a retired unhealthy group stays identifiable",
   "group drain waits for a committed receipt and fences new work",
@@ -79,6 +81,7 @@ export async function verifyE2E(
       "--reporter=junit",
       `--reporter-outfile=${file}`,
       "scripts/worker-e2e/contracts.test.ts",
+      "scripts/review-worker-release.test.ts",
       "scripts/worker-isolation.test.ts",
       "apps/control/src/workers",
       "apps/control/src/plugin-db-engine.test.ts",

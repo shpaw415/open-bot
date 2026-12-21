@@ -529,7 +529,9 @@ The [binding suite](#19a--worker-and-binding-end-to-end-tests) checks failed dep
 
 ### 22 · Marketplace distribution
 
-Update schema negotiation, archive integrity, capability disclosure, review and install flows together. Keep third-party code on dedicated placement until its isolation review passes. Test rejected, updated and withdrawn releases. A marketplace verdict cannot grant service access. Keep distribution off if only trusted private hosting has cleared its checks.
+**Implemented with distribution disabled.** The [marketplace runbook](../images/worker/README.md#marketplace-distribution) covers contract discovery, capability disclosure and offline archive verification. The marketplace refuses Worker publication, promotion and downloads. Control refuses installs and updates even if an older marketplace returns a passing review. The binding suite checks the archive and repeats verification against rejected, changed and withdrawn releases.
+
+Third-party code requires dedicated placement and independent isolation approval before execution. A verdict grants no service access. Keep distribution closed while only trusted private hosting is cleared. Before enabling it, reconcile the pilot schema with the plugin dependency and service APIs on main, connect the offline checks to a trusted live release source and repeat them at installation. Stage 23 does not authorize third-party distribution.
 
 ### 23 · Limited rollout and release decision
 

@@ -134,6 +134,46 @@ describe.skipIf(!run)("pinned marketplace install versions", () => {
     fakeSkills = fakeVikingSkills()
   })
 
+  test("a forged passing Worker update cannot reach artifact download or mutate the installation", async () => {
+    const artifact = spyOn(pluginArtifactModule, "fetchPluginArtifact")
+    try {
+      const data = detail(["beta-2"])
+      for (const override of [
+        { manifest: { ...manifest, worker: {} } },
+        { manifest: { ...manifest, worker: null } },
+        { workerReview: { distribution: "enabled" } },
+        {
+          code: "worker_distribution_disabled",
+          workerReview: { distribution: "disabled" },
+        },
+      ]) {
+        globalThis.fetch = (async () =>
+          override.code
+            ? Response.json(override, { status: 403 })
+            : Response.json({
+                ...data,
+                ...override,
+              })) as unknown as typeof fetch
+        const { req, url } = route("/api/plugins/install", "POST", {
+          pluginId: "weather-pro",
+          version: "beta-2",
+          confirm: true,
+        })
+        await expect(
+          handlePlugins(req, url, db, user(), hub),
+        ).rejects.toMatchObject({
+          status: 403,
+          code: "worker_distribution_disabled",
+        })
+        expect(db.installedPlugin("a", "weather-pro")).toBeFalsy()
+      }
+      expect(artifact).not.toHaveBeenCalled()
+    } finally {
+      globalThis.fetch = originalFetch
+      artifact.mockRestore()
+    }
+  })
+
   test("accepts a listed version that is not the listing's latest", async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify(detail(["1.0.0", "beta-1", "beta-2"])), {

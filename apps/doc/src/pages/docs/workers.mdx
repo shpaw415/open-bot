@@ -22,6 +22,8 @@ Standalone static hosting is available when your operator enables it. Worker API
 | Translate a webhook into a private SQLite write | [Typed Worker SDK](/docs/worker-runtime#typed-webhooks-and-private-services) | Control verifies the sender and grants. Two plugins process each new event. |
 | Process orders or run a shared counter | [Worker examples](/docs/worker-examples) | Control holds the grants and SQLite state. Supabase runs the handler |
 
+Worker publishing and installation through the marketplace are disabled. Operators can [inspect a release offline](/docs/worker-runtime#marketplace-distribution) and review requested capabilities without running its code.
+
 ## Ask an agent
 
 The built-in `worker` skill on an updated desktop has one index and 13 short feature guides. The agent opens the guides relevant to your request and can copy a bundled starter into a new project.

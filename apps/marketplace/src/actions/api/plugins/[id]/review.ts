@@ -1,7 +1,7 @@
 "no action"
 
 import { marketplaceWriteAuth, touchApiKey } from "../../../../lib/auth"
-import { getPluginRow, getVersionRow } from "../../../../lib/db"
+import { blockedRelease, getPluginRow, getVersionRow } from "../../../../lib/db"
 import { expireReviews, reviewViewFromRow } from "../../../../lib/review-store"
 
 export async function onRequestGet(context: EventContext<Env, "id", never>) {
@@ -23,7 +23,7 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const url = new URL(context.request.url)
   const version = url.searchParams.get("version") ?? plugin.latest_version
   const row = await getVersionRow(DB, id, version)
-  if (!row)
+  if (!row || blockedRelease(row))
     return Response.json({ error: "version not found" }, { status: 404 })
   const review = reviewViewFromRow(row)
   return Response.json({

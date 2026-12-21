@@ -16,3 +16,5 @@ ob-plugin validate "$DIR" &&
 4. Report the revision, `councilId` from `ob-plugin council show "$DIR" --json`, outstanding grants and the [owner handoff](manage.md). Static success checks declarations and parses the frozen module. It cannot prove handler behavior, service compatibility or live availability.
 
 An unverified result needs a working control connection. If Worker authoring is unknown, check the desktop CLI, schema and control versions together. Keep API 1.3.0 on the Worker manifest. Never bypass rejection by downgrading the version. Skip `ob-plugin council test`, dev preview, install, packs and marketplace publishing for Workers.
+
+Marketplace Worker distribution is disabled. A review grants no access. For archive checks, point the operator to [offline release inspection](/docs/worker-runtime#marketplace-distribution). Never install third-party code as a local pilot to bypass review.

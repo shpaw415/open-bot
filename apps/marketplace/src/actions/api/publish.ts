@@ -1,6 +1,9 @@
 "no action"
 
 import {
+  declaresWorker,
+  workerDistributionRefusal,
+  workerMarketplace,
   type PluginManifest,
   REVIEW_MANIFEST_CHARS,
   validatePluginManifest,
@@ -20,6 +23,14 @@ import {
   schemaSelfCheck,
 } from "../../lib/review-store"
 import { fetchReadme } from "../../lib/security"
+
+// Publishers can discover the separate contract before preparing a release.
+export function onRequestGet() {
+  return Response.json(
+    { workerReview: workerMarketplace },
+    { headers: { "cache-control": "no-store" } },
+  )
+}
 
 const enqueueError = {
   status: "error" as const,
@@ -51,13 +62,27 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
     )
   }
   if (writer.keyId) void touchApiKey(DB, writer.keyId).catch(() => undefined)
-  let body: { manifest?: unknown; notes?: unknown }
+  let body: { manifest?: unknown; notes?: unknown; workerContract?: unknown }
   try {
     body = (await context.request.json()) as typeof body
   } catch {
     return Response.json({ error: "invalid json" }, { status: 400 })
   }
-  const result = validatePluginManifest(body.manifest)
+  if (declaresWorker(body?.manifest) || body?.workerContract !== undefined) {
+    const refusal = workerDistributionRefusal(
+      body.manifest,
+      body.workerContract,
+    )
+    return Response.json(refusal, {
+      status:
+        refusal.code === "worker_contract_required"
+          ? 409
+          : refusal.code === "worker_manifest_invalid"
+            ? 400
+            : 403,
+    })
+  }
+  const result = validatePluginManifest(body?.manifest)
   if (!result.ok) {
     return Response.json(
       { error: "invalid manifest", issues: result.issues },

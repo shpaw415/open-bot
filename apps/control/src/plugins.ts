@@ -1,6 +1,7 @@
 import type { CronJob, Db, PluginAppliedLog, User } from "@open-bot/db"
 import {
   configIsSecret,
+  declaresWorker,
   type FetchLike,
   manifestIssuesText,
   PLUGIN_ID_PATTERN,
@@ -1027,6 +1028,17 @@ export async function fetchDetail(
     tokenOverride,
   )
   const body = (await response.json()) as MarketDetail
+  // Older marketplaces can still return a Worker with a passing verdict.
+  // Stop before preparing consent, fetching an artifact or waking a desktop.
+  if (
+    body &&
+    (declaresWorker(body.manifest) || Object.hasOwn(body, "workerReview"))
+  )
+    throw new HttpError(
+      403,
+      "Marketplace Worker distribution is disabled",
+      "worker_distribution_disabled",
+    )
   if (!response.ok || !body?.plugin || !body.manifest) {
     throw new HttpError(404, "plugin not found", "plugin_not_found")
   }

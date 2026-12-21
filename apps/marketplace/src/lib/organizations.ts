@@ -2,7 +2,12 @@ import {
   isOrganizationPricing,
   type OrganizationPricing,
 } from "@open-bot/plugin-kit"
-import { getVersionRow, type PluginRow, type VersionRow } from "./db"
+import {
+  blockedRelease,
+  getVersionRow,
+  type PluginRow,
+  type VersionRow,
+} from "./db"
 
 export function organizationAdmin(db: D1Database, id: string, user: string) {
   return db
@@ -13,7 +18,7 @@ export function organizationAdmin(db: D1Database, id: string, user: string) {
 }
 
 function offer(row: VersionRow | null) {
-  if (row?.security_status !== "pass") return null
+  if (row?.security_status !== "pass" || blockedRelease(row)) return null
   try {
     const pricing = JSON.parse(row.manifest)?.pricing?.organization
     return isOrganizationPricing(pricing) ? pricing : null
@@ -86,6 +91,8 @@ export async function entitlement(
   const listingOk =
     plugin.status === "approved" &&
     Boolean(plugin.price_cents) &&
+    !!latest &&
+    !blockedRelease(latest) &&
     (Boolean(offer(latest)) || latest?.security_status === "unreviewed")
   if (!offer(release) || !listingOk)
     return denied("organization_distribution_unavailable")
