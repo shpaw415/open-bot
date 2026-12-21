@@ -1,92 +1,134 @@
+import { DesktopDemo, PluginDemo } from "../components/ProductDemo";
 import { FeatureGrid } from "../components/FeatureGrid";
-import { Logo } from "../components/Logo";
 
-<div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8">
+<div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
 
-  <div className="mx-auto max-w-3xl py-16 text-center sm:py-24">
-    <Logo className="mx-auto h-20 w-20" />
-    <h1 className="mt-6 text-5xl font-bold tracking-tight text-foreground sm:text-6xl">
-      {"open-bot"}
-    </h1>
-    <p className="mt-4 text-xl text-muted">
-      {"The self-hosted conversational bot with an operated desktop."}
-    </p>
-    <p className="mx-auto mt-4 max-w-2xl text-base leading-relaxed text-muted">
-      {"Each user gets a chat plus an isolated Linux desktop the bot can see and operate — browse, run apps, write code, and manage files on your behalf."}
-    </p>
-    <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-      <a
-        href="/docs"
-        className="rounded-lg bg-accent px-6 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90"
-      >
-        {"Read the docs"}
-      </a>
-      <a
-        href="https://github.com/shpaw415/open-bot"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="rounded-lg border border-border bg-card px-6 py-3 text-sm font-semibold text-foreground transition-colors hover:bg-card-hover"
-      >
-        {"View on GitHub"}
+  <section id="plugins" className="grid scroll-mt-20 items-center gap-8 pt-10 pb-8 sm:py-12 lg:grid-cols-[5fr_6fr] lg:gap-14 lg:py-16">
+    <div>
+      <p className="mb-4 flex items-center gap-3 text-sm font-semibold text-muted">
+        <span className="h-px w-8 bg-accent" aria-hidden="true" />
+        {"The WordPress of the AI workstation."}
+      </p>
+      <h1 className="max-w-xl text-balance text-[clamp(1.8rem,8.25vw,2.25rem)] font-bold tracking-tight sm:text-5xl lg:text-[4vw] xl:text-[3.25rem] leading-[1.12]">
+        {"Build your AI desktop with plugins"}
+      </h1>
+      <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
+        {"Host open-bot on your server. Install apps you and your AI can use together. Update stock in the dashboard, then plan your next order in chat."}
+      </p>
+      <div className="mt-7 flex flex-wrap items-center gap-3">
+        <a href="https://market.open-bot.app" className="rounded-lg bg-violet-700 px-3 py-3 text-sm font-semibold text-white hover:bg-violet-800 sm:px-5">
+          {"Browse plugins"}
+        </a>
+        <a href="/docs/setup" className="rounded-lg border border-border px-3 py-3 text-sm font-semibold hover:bg-card-hover sm:px-5">
+          {"Install open-bot"}
+        </a>
+      </div>
+      <p className="mt-5 text-lg">
+        {"Tell your workstation what "}<strong>{"you"}</strong>{" need."}
+      </p>
+      <a href="/docs/plugins#plugin-creator" className="mt-2 inline-block text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
+        {"Build it with Plugin Creator →"}
       </a>
     </div>
-  </div>
+    <PluginDemo />
+  </section>
 
-  <div className="mx-auto max-w-5xl pb-4">
-    <h2 className="text-2xl font-bold text-foreground">{"Why open-bot?"}</h2>
-    <p className="mt-2 text-base text-muted">
-      {"Chat is just the surface — every conversation is backed by a real desktop."}
-    </p>
-    <div className="mt-6">
-      <FeatureGrid
-        features={[
-          {
-            title: "Operated desktop",
-            description:
-              "Every user gets an isolated Linux desktop the bot can see and control — windows, apps, browser, terminal.",
-            icon: "🖥️",
-          },
-          {
-            title: "Chat-first control",
-            description:
-              "Drive the desktop from conversation. The agent opens apps, runs commands, and reports back with context.",
-            icon: "💬",
-          },
-          {
-            title: "Voice in and out",
-            description:
-              "Hold-to-talk speech input and read-aloud replies, with per-user provider configuration.",
-            icon: "🎙️",
-          },
-          {
-            title: "Media vault",
-            description:
-              "Images, video, and 3D models shared in chat are filed into per-thread albums automatically.",
-            icon: "🗂️",
-          },
-          {
-            title: "Plugin system",
-            description:
-              "Extend the agent with skills, personas, cron jobs, desktop tools, and dashboard tabs.",
-            icon: "🧩",
-          },
-          {
-            title: "Self-hosted",
-            description:
-              "Your server, your data. Multi-user with per-user config, key vault, and admin controls.",
-            icon: "🔒",
-          },
-        ]}
-      />
+  <section className="rounded-2xl border border-accent/30 bg-accent/5 p-6 sm:p-8">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">{"What can a plugin add?"}</h2>
+      <a href="/docs/plugins" className="text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
+        {"Explore the plugin guide →"}
+      </a>
     </div>
-  </div>
-
-  <div className="mx-auto max-w-3xl py-12">
-    <h2 className="text-2xl font-bold text-foreground">{"Quick start"}</h2>
-    <p className="mt-2 text-base text-muted">
-      {"Clone the repo and bring up your own instance:"}
+    <div className="mt-6 grid gap-6 md:grid-cols-3 sm:gap-8">
+      <div>
+        <h3 className="font-semibold">{"Apps for your workspace"}</h3>
+        <p className="mt-2 leading-relaxed text-muted">{"Edit records in a dashboard, open a file in a custom viewer or check a Home widget without opening the app."}</p>
+      </div>
+      <div>
+        <h3 className="font-semibold">{"Tools for your assistant"}</h3>
+        <p className="mt-2 leading-relaxed text-muted">{"Give the assistant skills and MCP tools. Run a check on a schedule or connect an outside service with a webhook."}</p>
+      </div>
+      <div>
+        <h3 className="font-semibold">{"Actions inside chat"}</h3>
+        <p className="mt-2 leading-relaxed text-muted">{"Mention an item, open a notes panel that follows the conversation or turn a reply into an interactive diagram."}</p>
+      </div>
+    </div>
+    <p className="mt-6 border-t border-accent/20 pt-5 leading-relaxed">
+      {"Keep a plugin private, distribute it to colleagues in a "}
+      <a className="font-semibold underline decoration-accent underline-offset-4 hover:decoration-2" href="/docs/team#team-sharing">{"Team Pack"}</a>
+      {" or submit it for "}
+      <a className="font-semibold underline decoration-accent underline-offset-4 hover:decoration-2" href="/docs/marketplace">{"marketplace review"}</a>
+      {"."}
     </p>
-  </div>
+  </section>
+
+  <section className="grid items-center gap-8 border-b border-border py-12 sm:py-16 lg:grid-cols-2 lg:gap-12">
+    <div>
+      <h2 className="text-balance text-2xl font-bold tracking-tight sm:text-3xl">{"Turn a price check into a weekly report"}</h2>
+      <p className="mt-4 leading-relaxed">{"Your supplier switched from cases of 12 to cases of 24. Did the unit price go up? Watch open-bot visit the supplier portal on its Linux desktop. Take over to sign in, then hand the browser back."}</p>
+      <p className="mt-3 leading-relaxed text-muted">{"Show open-bot how to compare unit prices in Teach Mode. Save the steps as a skill and schedule a Monday report. Approve each run or let it run automatically with your browser closed."}</p>
+      <a href="/docs/dashboard#teach-mode" className="mt-5 inline-block text-sm font-semibold underline decoration-accent underline-offset-4 hover:decoration-2">
+        {"How Teach Mode works →"}
+      </a>
+    </div>
+    <DesktopDemo />
+  </section>
+
+  <section className="py-12 sm:py-16">
+    <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">{"Why choose open-bot?"}</h2>
+    <p className="mt-3 mb-6 max-w-3xl leading-relaxed text-muted">
+      {"Each person has a separate desktop that persists across conversations. Switch models for a second opinion and keep working with the same files, apps and skills."}
+    </p>
+    <FeatureGrid
+      features={[
+        {
+          title: "Memory across conversations",
+          href: "/docs/openviking",
+          description: "Keep project references, preferences and reusable skills in OpenViking so the next conversation can pick up where you left off.",
+        },
+        {
+          title: "Councils of agents",
+          href: "/docs/councils",
+          description: "Give research and review to different agents, choose a model for each and follow their work live as the lead assistant gathers the results.",
+        },
+        {
+          title: "Disposable sandbox threads",
+          href: "/docs/sandbox",
+          description: "Try an unfamiliar script in a temporary workspace. Choose the tools and network access it gets, then export the files you want to keep.",
+        },
+        {
+          title: "Interactive replies",
+          href: "/docs/plugins#inline-chat-previews",
+          description: "Choose a plugin to render diagrams or interactive controls inside a conversation. Inspect the original code or stop sharing at any time.",
+        },
+        {
+          title: "Model access for your tools",
+          href: "/docs/plugins#ai-connectors",
+          description: "Give a plugin or an OpenAI-compatible client access to one model. Check usage and revoke access from the dashboard.",
+        },
+        {
+          title: "Team projects and packs",
+          href: "/docs/team#team-sharing",
+          description: "Share a project folder with selected people. Publish skills, plugins and guided tours together in a Team Pack while everyone keeps a separate desktop.",
+        },
+      ]}
+    />
+  </section>
+
+  <section className="grid items-center gap-6 border-t border-border py-12 lg:grid-cols-2">
+    <div>
+      <h2 className="text-2xl font-bold tracking-tight">{"Quick start"}</h2>
+      <p className="mt-2 max-w-lg leading-relaxed text-muted">
+        {"With Git, Bun and Docker Compose v2 installed, run the setup wizard. Connect your first chat model in Config → Providers."}
+      </p>
+      <div className="mt-4 flex flex-wrap gap-5 text-sm font-semibold underline decoration-accent underline-offset-4">
+        <a href="/docs/setup" className="hover:decoration-2">{"Setup guide"}</a>
+        <a href="/docs" className="hover:decoration-2">{"Read the docs"}</a>
+        <a href="https://github.com/shpaw415/open-bot" className="hover:decoration-2">{"View on GitHub"}</a>
+      </div>
+    </div>
+    <div className="prose min-w-0 [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere">
 
 ```bash
 git clone https://github.com/shpaw415/open-bot.git
@@ -94,14 +136,7 @@ cd open-bot
 bun run setup
 ```
 
-  <div className="mx-auto max-w-3xl pb-16">
-    <p className="mt-6 text-base text-muted">
-      {"New here? Start with the "}
-      <a href="/docs" className="font-medium text-accent hover:underline">
-        {"documentation"}
-      </a>
-      {"."}
-    </p>
-  </div>
+    </div>
+  </section>
 
 </div>
