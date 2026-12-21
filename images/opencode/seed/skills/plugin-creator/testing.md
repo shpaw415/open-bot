@@ -4,7 +4,7 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
 
 ## The ladder
 
-1. **Source review first** (`review.md`): Security, Good practices, UI/UX for any dashboard or textbox buttons/renderers, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.
+1. **Source review first** (`review.md`): Security, Good practices, UI/UX for dashboards, textbox buttons/renderers or `chat.renderers`, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.
 2. **Typecheck & test in isolation.** From the approved plugin root, follow the `sandbox` skill: `ob-sandbox check`, then:
    - `ob-sandbox run --copy -- tsc --noEmit -p tsconfig.json` (when `tsconfig.json` is present — must pass with zero strict-TS errors).
    - `ob-sandbox run --copy -- bun test` for hermetic zero-port tests including `smoke.test.ts` (`verifyPluginServer(app)` and `createPluginTestHarness(app)` run with zero ports and no `--loopback`).

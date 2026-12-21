@@ -12,6 +12,7 @@ Run `ob-plugin list`. It marks `(local)`, `(disabled)`, `(team pack)`, `(pack re
 | Skill sync warning or interrupted install | [Read the receipt first](install.md) |
 | New version, local checkout or Team Pack | [Check who controls updates](update.md) |
 | Disabled or pack removed | [Restore or remove](remove.md) |
+| A diagram or widget appears as code | [Check inline chat renderers](chat-renderers.md) |
 | Unexpected shortcut, dock or theme | [Check conflicts](workspace.md) |
 | A reproducible defect | [Report it](report.md) |
 

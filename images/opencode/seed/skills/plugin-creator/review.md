@@ -10,10 +10,10 @@ Installing a maintained marketplace plugin skips this card. For source work, onl
 | --- | --- | --- |
 | **Security** | `Security` | **Always** |
 | **Good practices** | `Good practices` | **Always** |
-| **UI/UX** | `UI/UX` | **Whenever the plugin has a dashboard** (`dashboard.tabs`, `dashboard.pages`, `dashboard.actions`, or `dashboard.mentions` — plus `textbox` renderers/buttons when present) |
+| **UI/UX** | `UI/UX` | **Whenever the plugin has a dashboard**, `textbox` renderers/buttons or `chat.renderers` |
 | **Directive** | `Directive` | **Whenever `DIRECTIVE.md` exists in the plugin checkout** (standard for every plugin built or updated with `plugin-creator`) |
 
-Skip the UI/UX member only when the manifest declares no `dashboard` section (and no `textbox` UI). Control adds `Directive` automatically whenever `DIRECTIVE.md` is present in the checkout.
+Control adds `Directive` automatically whenever `DIRECTIVE.md` is present in the checkout.
 
 ## What each member audits
 
@@ -39,9 +39,11 @@ Inspect the whole plugin against `shape.md`, `manifest.md`, `tools-cron.md`, `pa
 - **No request/reload loops:** check for unbounded polling/retry loops, `location.reload()` in error paths, root-absolute redirects that escape the frame prefix, or `onContext`/`db.onChange`/`theme.onChange` callbacks that unconditionally trigger writes/re-fetches in a cycle.
 - **Manifest, docs, and tests:** typed `configs[]` with sensible defaults and a tested missing-config path, real `CONFIG.md` (when configs or vault exist), clear `README.md`, hermetic `*.test.ts` covering pure logic, bad input, throwaway server, and guard silence tests, and comfortable payload size-budget headroom.
 
-### 3. UI/UX (`--role "UI/UX"`, whenever the plugin has a dashboard)
+### 3. UI/UX (`--role "UI/UX"`, for dashboards, textbox UI or chat renderers)
 
-Inspect `dashboard` in the manifest and all frontend/server UI files against `pages-theme.md` and `panels.md`:
+For [inline chat renderers](../plugin/chat-renderers.md), check the HTML entry and scripts for safe handling of untrusted blocks, incomplete updates, narrow layouts and local interactions. Flag navigation or forwarding block contents outside the preview.
+
+For dashboard surfaces, inspect `dashboard` in the manifest and all frontend/server UI files against `pages-theme.md` and `panels.md`.
 
 - **Right surface and real files:** declarative `kind: "page"` cards chosen over `kind: "app"` when view-only (clean `span` and `emptyText`); `kind: "app"` uses real `index.html`, `app.ts`, and `styles.css` files (never HTML template strings in `server.ts`).
 - **Theme and visual polish:** CSS variables in `:root` with `@media (prefers-color-scheme: dark)` override and `:root[data-ob-theme]` mapping to live `--ob-*` dashboard tokens, no hardcoded palette colors outside `:root`, no theme toggle, `system-ui` only (no webfonts), clear hierarchy, readable contrast, and clean spacing.

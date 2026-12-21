@@ -54,4 +54,4 @@ Include every section below concisely and concretely (no filler prose):
 
 ## 4. Independent Directive review
 
-Because `DIRECTIVE.md` exists in the checkout, `ob-plugin council start DIR --from SESSION` automatically spawns an independent read-only **`Directive`** reviewer alongside `Security`, `Good practices`, and `UI/UX` (for dashboards/textbox UI). That reviewer reads `DIRECTIVE.md`, `open-bot.plugin.json`, and the implementation to confirm every agreed requirement was built accurately without missing flows or unapproved scope creep (`review.md`).
+Because `DIRECTIVE.md` exists in the checkout, `ob-plugin council start DIR --from SESSION` automatically spawns an independent read-only **`Directive`** reviewer alongside `Security`, `Good practices`, and `UI/UX` (for dashboards, textbox UI or chat renderers). That reviewer reads `DIRECTIVE.md`, `open-bot.plugin.json`, and the implementation to confirm every agreed requirement was built accurately without missing flows or unapproved scope creep (`review.md`).
