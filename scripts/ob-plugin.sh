@@ -2924,7 +2924,12 @@ EOF
       "\(.pluginId) v\(.version) · \(if .enabled then "enabled" else "paused" end)",
       (if .manifest.worker then
         "Worker · no desktop wake",
-        (if .manifest.worker.objects then
+        (if .manifest.worker.objects[0].version == 2 then
+          "ROOMS · rooms.v2 · count and peak · membership and increment, optional decrement and reset alarm",
+          (if .manifest.worker.socket then
+            "Owner-only WebSocket /rooms · openbot.rooms.v2 · count and peak events"
+          else empty end)
+        elif .manifest.worker.objects then
           "ROOMS · rooms.v1 · requires room membership, increment and alarm grants",
           (if .manifest.worker.socket then
             "Owner-only WebSocket /rooms · openbot.rooms.v1 · increment and count events"

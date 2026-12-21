@@ -15,6 +15,8 @@ export function LiveWorkerRoom({
   target,
   room,
   period,
+  version,
+  decrement,
   live,
   fr,
   busy,
@@ -23,6 +25,8 @@ export function LiveWorkerRoom({
   target: WorkerRef
   room: string
   period: string
+  version: 1 | 2
+  decrement?: boolean
   live: NonNullable<RoomStatus["live"]>
   fr: boolean
   busy: boolean
@@ -34,7 +38,7 @@ export function LiveWorkerRoom({
   useDirtyFlag(!!view?.pending)
   const t = (en: string, french: string) => (fr ? french : en)
   function join() {
-    client.current ??= roomClient(target, room, period, setView)
+    client.current ??= roomClient(target, room, period, setView, version)
     client.current.join()
   }
   function leave() {
@@ -42,8 +46,8 @@ export function LiveWorkerRoom({
       view?.pending &&
       !window.confirm(
         t(
-          "The increment may have committed. Leave and stop waiting for its receipt?",
-          "L’incrément a peut-être été enregistré. Quitter sans attendre le reçu ?",
+          "The change may have committed. Leave and stop waiting for its receipt?",
+          "La modification a peut-être été enregistrée. Quitter sans attendre le reçu ?",
         ),
       )
     )
@@ -74,8 +78,14 @@ export function LiveWorkerRoom({
       {view && (
         <Typography variant="body2" aria-live="polite">
           {status} {view.count !== undefined && <strong>{view.count}</strong>}
+          {view.peak !== undefined && ` · ${t("Peak", "Maximum")} ${view.peak}`}
+          {view.conflict &&
+            t(
+              " · Change refused. Check the current count.",
+              " · Modification refusée. Vérifiez le compteur.",
+            )}
           {view.pending &&
-            ` · ${t("Increment unconfirmed", "Incrément non confirmé")}`}
+            ` · ${version === 2 ? t("Change unconfirmed", "Modification non confirmée") : t("Increment unconfirmed", "Incrément non confirmé")}`}
         </Typography>
       )}
       <Stack direction="row" flexWrap="wrap" alignItems="center">
@@ -97,6 +107,16 @@ export function LiveWorkerRoom({
             onClick={() => client.current?.increment()}
           >
             {t("Add 1", "Ajouter 1")}
+          </Button>
+        )}
+        {view?.phase === "live" && version === 2 && decrement && (
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={busy || view.pending || !view.count}
+            onClick={() => client.current?.decrement()}
+          >
+            {t("Subtract 1", "Retirer 1")}
           </Button>
         )}
         {view && (

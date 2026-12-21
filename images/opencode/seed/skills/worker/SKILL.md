@@ -14,7 +14,7 @@ Static hosting needs operator setup. Supabase Workers, dynamic site APIs and roo
 - [Create a Worker](create.md) — choose a starter, define the manifest and handler.
 - [Webhook API](webhook.md) — map typed POST events to a private call, name a verifier and retry safely.
 - [SQLite provider](ledger.md) — match typed services to private tables and commit receipts.
-- [Durable Objects](rooms.md) — update a room counter and schedule reset alarms.
+- [Durable Objects](rooms.md) — migrate a counter, track occupancy and peak, schedule resets.
 - [Plugin WebSockets](socket.md) — declare live rooms, reconnect and revoke sessions.
 - [Review and test](checks.md) — validate source, review grants and interpret static reports.
 - [Manage a deployment](manage.md) — handoff, staging, grants, rollback and deletion.

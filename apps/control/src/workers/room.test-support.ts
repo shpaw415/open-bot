@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import {
   isRoomServerFrame,
   ROOM_PROTOCOL,
+  ROOM_PROTOCOL_V2,
   type RoomServerFrame,
 } from "../../../../packages/plugin-kit/src/worker-room"
 import { sha256 } from "../passwords"
@@ -47,6 +48,32 @@ export async function activate(h: Listener, account = user) {
   return { room, period, target }
 }
 
+export const occupancyPath = `${management}/rooms/occupancy/${room}`
+export const v2Headers = { "sec-websocket-protocol": ROOM_PROTOCOL_V2 }
+export async function activateOccupancy(
+  h: Listener,
+  account = user,
+  decrement = true,
+  alarms = true,
+) {
+  const row = await h.service.activate(
+    fixture(h.db, "occupancy", undefined, account).stage(),
+  )
+  const target = { plugin: "occupancy", revision: required(row.frameRevision) }
+  const { period } = await h.run({
+    op: "grantRoom",
+    target,
+    room,
+    period: null,
+    approval: null,
+    version: 2,
+    from: null,
+    decrement,
+    alarms,
+  })
+  return { target, room, period }
+}
+
 export function connect(
   h: Pick<Listener, "port">,
   session = cookie,
@@ -54,6 +81,10 @@ export function connect(
   extra: Record<string, string> = {},
   tls?: { ca: string; serverName: string },
 ) {
+  const protocol =
+    extra["sec-websocket-protocol"] === ROOM_PROTOCOL_V2
+      ? ROOM_PROTOCOL_V2
+      : ROOM_PROTOCOL
   const Socket = WebSocket as typeof WebSocket & {
     new (
       url: string,
@@ -76,7 +107,7 @@ export function connect(
   let changed = Promise.withResolvers<void>()
   ws.onmessage = ({ data }) => {
     const frame = JSON.parse(String(data))
-    if (!isRoomServerFrame(frame)) throw Error("Invalid server frame")
+    if (!isRoomServerFrame(frame, protocol)) throw Error("Invalid server frame")
     queue.push(frame)
     changed.resolve()
   }

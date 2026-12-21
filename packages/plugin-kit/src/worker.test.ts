@@ -72,14 +72,7 @@ test("the room namespace is closed and exclusive", () => {
   const room = w.objects[0]
   const declaration = schema.properties.worker.properties.objects.items
   expect([...declaration.required].sort()).toEqual(Object.keys(room).sort())
-  expect(
-    Object.fromEntries(
-      Object.entries(declaration.properties).map(([name, rule]) => [
-        name,
-        rule.const,
-      ]),
-    ),
-  ).toEqual(room)
+  expect(declaration.oneOf[0].const).toEqual(room)
   expect(check({ ...counter, dashboard: ledger.dashboard }).ok).toBe(false)
   for (const patch of [
     { triggers: intake.worker.triggers },

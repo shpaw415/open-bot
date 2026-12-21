@@ -9,7 +9,10 @@ export const roomLogLimits = {
   alarmReserve: 32,
   batch: 32,
 } as const
+type VersionGrant = { version: 2; from: 1 | 2 | null; decrement: boolean }
 type SocketAccess = {
+  version: 1 | 2
+  decrement: number
   sessionId: string
   expiresAt: number
   installation: string
@@ -24,9 +27,18 @@ export type ObjectDelivery = ObjectScope & {
   generation: string
   delivery: string
 }
-export type ObjectReceipt = { eventId: string; sequence: number; count: number }
+export type ObjectReceipt = {
+  eventId: string
+  sequence: number
+  count: number
+  peak?: number
+}
 export type ObjectSnapshot = {
   scope: ObjectScope
+  version: 1 | 2
+  peak: number | null
+  method: "increment" | "decrement" | "reset"
+  alarms: number
   installation: string
   generation: string
   period: string
@@ -37,7 +49,8 @@ export type ObjectSnapshot = {
   eventId: string
   amount: number
 }
-type State = {
+type StoredVersion = { version: 1 | 2; peak: number | null; decrement: number }
+type State = StoredVersion & {
   count: number
   sequence: number
   generation: string
@@ -46,6 +59,8 @@ type State = {
   floor: number
 }
 type Listing = {
+  version: 1 | 2
+  decrement: number
   generation: string
   alarmGeneration: string | null
   floor: number | null
@@ -62,8 +77,8 @@ const unavailable = () => Error("Room unavailable")
 const quota = () => Error("Room quota exceeded")
 const retryWindow = 86400000
 
-// rooms.v1 is owner-only. An explicit period grants increment, and optionally
-// a reset alarm. Changing either permission starts a new period and history floor.
+// Each owner-only period grants increment and optionally decrement and reset.
+// Changing permissions starts a new period and history floor.
 // All state, receipt and batch data are bounded scalar columns. With bounded IDs
 // the row limits also cap logical bytes regardless of a handler's return size.
 export function objectStore(sql: Database, path: string) {
@@ -101,15 +116,42 @@ export function objectStore(sql: Database, path: string) {
       .query<
         State,
         [string, string, string]
-      >(`SELECT count,sequence,period,generation,alarms,floor
+      >(`SELECT state_version AS version,peak,can_decrement AS decrement,count,sequence,period,generation,alarms,floor
       FROM worker_rooms_v1 WHERE installation=? AND room=? AND revision=? AND period IS NOT NULL`)
       .get(...id, scope.revision)
-    if (!row) throw unavailable()
+    if (
+      !row ||
+      !Number.isSafeInteger(row.count) ||
+      row.count < 0 ||
+      (row.version === 1
+        ? row.peak !== null || row.decrement !== 0
+        : row.version !== 2 ||
+          row.peak === null ||
+          !Number.isSafeInteger(row.peak) ||
+          row.peak < row.count)
+    )
+      throw unavailable()
     return { ...row, installation: id[0] }
   }
 
-  function grant(scope: ObjectScope, alarms: boolean) {
+  function grant(scope: ObjectScope, alarms: boolean, consent?: VersionGrant) {
     const [id, room] = key(scope)
+    const version = consent ? 2 : 1
+    const previous = sql
+      .query<{ version: number }, [string, string]>(
+        "SELECT state_version AS version FROM worker_rooms_v1 WHERE installation=? AND room=?",
+      )
+      .get(id, room)
+    if (consent !== undefined) {
+      if (
+        consent?.version !== 2 ||
+        typeof consent.decrement !== "boolean" ||
+        consent.from !== (previous?.version ?? null) ||
+        (consent.from !== null && consent.from !== 1 && consent.from !== 2)
+      )
+        throw unavailable()
+    } else if (previous && previous.version !== 1) throw unavailable()
+    const decrement = consent?.decrement ? 1 : 0
     // The manifest on the installed row is deliberately inert. Check the
     // approved bundle once here. Its revision fences all subsequent calls.
     if (
@@ -120,20 +162,38 @@ export function objectStore(sql: Database, path: string) {
       WHERE d.installation_id=? AND json_array_length(b.payload,'$.snapshot.manifest.worker.objects')=1
         AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].namespace')='rooms'
         AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].binding')='ROOMS'
-        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].version')=1
-        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].methods')='["increment"]'
+        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].version')=?
+        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].methods')=?
         AND json_type(b.payload,'$.snapshot.manifest.worker.objects[0].alarms')='true'`)
-        .get(id)
+        .get(
+          id,
+          version,
+          version === 1 ? '["increment"]' : '["increment","decrement"]',
+        )
     )
       throw unavailable()
     const period = crypto.randomUUID()
-    if (
-      !sql.run(
-        `UPDATE worker_rooms_v1 SET period=?,revision=?,alarms=?,floor=sequence
-      WHERE installation=? AND room=?`,
-        [period, scope.revision, +alarms, id, room],
-      ).changes
-    ) {
+    if (previous) {
+      // Never infer an all-time peak from a compacted log. The new peak
+      // starts at migration, and an existing v2 peak survives reapproval.
+      sql.run(
+        `UPDATE worker_rooms_v1 SET period=?,revision=?,alarms=?,floor=sequence,
+          generation=?,state_version=?,can_decrement=?,
+          peak=CASE WHEN state_version=1 AND ?=2 THEN count ELSE peak END
+         WHERE installation=? AND room=?`,
+        [
+          period,
+          scope.revision,
+          +alarms,
+          crypto.randomUUID(),
+          version,
+          decrement,
+          version,
+          id,
+          room,
+        ],
+      )
+    } else {
       if (
         sql
           .query(
@@ -143,9 +203,19 @@ export function objectStore(sql: Database, path: string) {
       )
         throw quota()
       sql.run(
-        `INSERT INTO worker_rooms_v1(installation,room,generation,count,sequence,period,revision,floor,alarms)
-        VALUES(?,?,?,0,0,?,?,0,?)`,
-        [id, room, crypto.randomUUID(), period, scope.revision, +alarms],
+        `INSERT INTO worker_rooms_v1(installation,room,generation,count,sequence,period,revision,floor,alarms,state_version,can_decrement,peak)
+        VALUES(?,?,?,0,0,?,?,0,?,?,?,?)`,
+        [
+          id,
+          room,
+          crypto.randomUUID(),
+          period,
+          scope.revision,
+          +alarms,
+          version,
+          decrement,
+          version === 2 ? 0 : null,
+        ],
       )
     }
     if (alarms) {
@@ -202,7 +272,10 @@ export function objectStore(sql: Database, path: string) {
     if (
       state.installation !== s.installation ||
       state.generation !== s.generation ||
-      state.period !== s.period
+      state.period !== s.period ||
+      state.version !== s.version ||
+      state.alarms !== s.alarms ||
+      (s.method === "decrement" && (state.version !== 2 || !state.decrement))
     )
       throw unavailable()
     return state
@@ -211,21 +284,41 @@ export function objectStore(sql: Database, path: string) {
   // Alarm IDs use a separate domain from client-provided event IDs. The
   // fingerprint is the canonical, lossless encoding of this closed command.
   function fingerprint(s: ObjectSnapshot) {
-    return s.alarm ? "reset" : `increment:${s.amount}`
+    return s.alarm ? "reset" : `${s.method}:${s.amount}`
+  }
+
+  function eventState(version: 1 | 2, count: number, peak: number | null) {
+    if (version === 1 && peak === null) return {}
+    if (
+      version !== 2 ||
+      peak === null ||
+      !Number.isSafeInteger(peak) ||
+      peak < count
+    )
+      throw unavailable()
+    return { peak }
   }
 
   function receipt(s: ObjectSnapshot): ObjectReceipt | undefined {
     const row = sql
       .query<
-        ObjectReceipt & { fingerprint: string },
+        Omit<ObjectReceipt, "peak"> & {
+          peak: number | null
+          fingerprint: string
+        },
         [string, string, string, string, string]
-      >(`SELECT sequence,event_id AS eventId,count,fingerprint
+      >(`SELECT sequence,event_id AS eventId,count,peak,fingerprint
       FROM worker_room_log_v1 WHERE installation=? AND room=? AND actor=? AND period=? AND event_id=?`)
       .get(s.installation, s.scope.room, s.scope.actor, s.period, s.eventId)
     if (!row) return
     if (row.fingerprint !== fingerprint(s))
       throw new RoomEventConflict("Room event conflict")
-    return { sequence: row.sequence, eventId: row.eventId, count: row.count }
+    return {
+      sequence: row.sequence,
+      eventId: row.eventId,
+      count: row.count,
+      ...eventState(s.version, row.count, row.peak),
+    }
   }
 
   // Probe the two expiry indexes before taking a write lock. Even when
@@ -294,6 +387,7 @@ export function objectStore(sql: Database, path: string) {
     scope: ObjectScope,
     eventId: string,
     amount: number,
+    method: "increment" | "decrement" = "increment",
   ): { receipt: ObjectReceipt } | { snapshot: ObjectSnapshot } {
     if (
       !identifier(eventId) ||
@@ -302,8 +396,15 @@ export function objectStore(sql: Database, path: string) {
       amount > 1000
     )
       throw unavailable()
+    const state = read(scope)
+    if (
+      method !== "increment" &&
+      (method !== "decrement" || state.version !== 2 || !state.decrement)
+    )
+      throw unavailable()
     const snapshot = Object.freeze({
-      ...read(scope),
+      ...state,
+      method,
       scope: Object.freeze({ ...scope }),
       eventId,
       amount,
@@ -312,6 +413,12 @@ export function objectStore(sql: Database, path: string) {
     issued.add(snapshot)
     const saved = receipt(snapshot)
     if (saved) return { receipt: saved }
+    if (
+      method === "decrement"
+        ? amount > state.count
+        : !Number.isSafeInteger(state.count + amount)
+    )
+      throw new RoomEventConflict("Room count out of range")
     capacity(snapshot, false, Date.now())
     return { snapshot }
   }
@@ -319,6 +426,7 @@ export function objectStore(sql: Database, path: string) {
   function alarm(d: ObjectDelivery): ObjectSnapshot {
     const snapshot = Object.freeze({
       ...checkDelivery(d),
+      method: "reset" as const,
       scope: Object.freeze({ ...d }),
       delivery: Object.freeze({ ...d }),
       eventId: `alarm:${d.delivery}`,
@@ -372,10 +480,16 @@ export function objectStore(sql: Database, path: string) {
     if (
       state.sequence !== s.sequence ||
       state.count !== s.count ||
+      state.peak !== s.peak ||
       !Number.isSafeInteger(sequence) ||
       !Number.isSafeInteger(count) ||
       count < 0 ||
-      count !== (s.alarm ? 0 : s.count + s.amount) ||
+      count !==
+        (s.alarm
+          ? 0
+          : s.method === "decrement"
+            ? s.count - s.amount
+            : s.count + s.amount) ||
       !Number.isSafeInteger(alarmMs) ||
       alarmMs < -1 ||
       alarmMs > retryWindow ||
@@ -390,13 +504,14 @@ export function objectStore(sql: Database, path: string) {
     compact(now, s.installation)
     compact(now)
     capacity(s, true, now)
+    const peak = state.peak === null ? null : Math.max(state.peak, count)
     sql.run(
-      "UPDATE worker_rooms_v1 SET count=?,sequence=? WHERE installation=? AND room=?",
-      [count, sequence, s.installation, s.scope.room],
+      "UPDATE worker_rooms_v1 SET count=?,peak=?,sequence=? WHERE installation=? AND room=?",
+      [count, peak, sequence, s.installation, s.scope.room],
     )
     sql.run(
-      `INSERT INTO worker_room_log_v1(installation,room,sequence,actor,period,event_id,fingerprint,count,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO worker_room_log_v1(installation,room,sequence,actor,period,event_id,fingerprint,count,created_at,peak)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`,
       [
         s.installation,
         s.scope.room,
@@ -407,10 +522,16 @@ export function objectStore(sql: Database, path: string) {
         fingerprint(s),
         count,
         now,
+        peak,
       ],
     )
     schedule(s, alarmMs, now)
-    return { sequence, count, eventId: s.eventId }
+    return {
+      sequence,
+      count,
+      eventId: s.eventId,
+      ...eventState(s.version, count, peak),
+    }
   }
 
   function replay(scope: ObjectScope, after: number) {
@@ -423,21 +544,59 @@ export function objectStore(sql: Database, path: string) {
       throw unavailable()
     const rows = sql
       .query<
-        { sequence: number; count: number },
+        { sequence: number; count: number; peak: number | null },
         [string, string, string, string, number]
-      >(`SELECT sequence,count FROM worker_room_log_v1
+      >(`SELECT sequence,count,peak FROM worker_room_log_v1
       WHERE installation=? AND room=? AND actor=? AND period=? AND sequence>? ORDER BY sequence LIMIT 128`)
       .all(state.installation, scope.room, scope.actor, state.period, after)
     if (rows.length !== Math.min(state.sequence - after, 128))
       throw unavailable()
-    return rows.map(({ sequence, count }, index) => {
+    return rows.map(({ sequence, count, peak }, index) => {
       if (sequence !== after + index + 1) throw unavailable()
-      return { sequence, events: [{ type: "count" as const, value: count }] }
+      return {
+        sequence,
+        events: [
+          {
+            type: "count" as const,
+            value: count,
+            ...eventState(state.version, count, peak),
+          },
+        ],
+      }
     })
   }
 
   return {
     path,
+    assertReady() {
+      sql
+        .query(
+          "SELECT state_version,peak,can_decrement FROM worker_rooms_v1 LIMIT 0",
+        )
+        .all()
+      sql.query("SELECT peak FROM worker_room_log_v1 LIMIT 0").all()
+      sql
+        .query(`SELECT installation,room,generation,delivery,actor,revision,period,effect,due,attempts,status
+        FROM worker_room_alarms_v1 LIMIT 0`)
+        .all()
+      if (
+        !sql
+          .query(`SELECT 1 FROM (SELECT count(*) AS n FROM sqlite_master
+        WHERE type='trigger' AND name IN (
+          'worker_room_pause','worker_room_purge','worker_room_uninstall','worker_room_owner_remove',
+          'worker_room_owner_revoke','worker_room_replaced','worker_log_charge','worker_log_release',
+          'worker_room_version_guard','worker_room_event_guard'
+        )) WHERE n=10`)
+          .get()
+      )
+        throw unavailable()
+      if (
+        !sql
+          .query("SELECT 1 FROM worker_room_usage_v1 WHERE scope='global'")
+          .get()
+      )
+        throw unavailable()
+    },
     // One indexed read on every socket operation. Pin the verified bundle by
     // ID and its deployment by authority, without loading the guest source.
     socketAccess(
@@ -450,7 +609,7 @@ export function objectStore(sql: Database, path: string) {
       const access = sql
         .query<SocketAccess, [string, string, string, string]>(
           `SELECT s.id AS sessionId,s.expires_at AS expiresAt,p.id AS installation,
-        p.frame_revision AS revision,d.authority,b.id AS bundle,r.period,r.floor
+        p.frame_revision AS revision,d.authority,b.id AS bundle,r.period,r.floor,r.state_version AS version,r.can_decrement AS decrement
         FROM sessions s JOIN users u ON u.id=s.user_id
         JOIN installed_plugins p ON p.user_id=u.id
         JOIN worker_deployments d ON d.installation_id=p.id
@@ -491,11 +650,16 @@ export function objectStore(sql: Database, path: string) {
         .query<
           Listing,
           [string]
-        >(`SELECT r.room,r.generation,a.generation AS alarmGeneration,r.period,CASE WHEN r.period IS NOT NULL THEN r.floor END AS floor,r.alarms,a.status,a.due,coalesce(a.attempts,0) AS attempts
+        >(`SELECT r.room,r.state_version AS version,r.can_decrement AS decrement,r.generation,a.generation AS alarmGeneration,r.period,CASE WHEN r.period IS NOT NULL THEN r.floor END AS floor,r.alarms,a.status,a.due,coalesce(a.attempts,0) AS attempts
         FROM worker_rooms_v1 r LEFT JOIN worker_room_alarms_v1 a USING(installation,room)
         WHERE r.installation=? ORDER BY r.room`)
         .all(installation(binding))
-        .map((row) => ({ ...row, granted: !!row.period, alarms: !!row.alarms }))
+        .map((row) => ({
+          ...row,
+          decrement: !!row.period && !!row.decrement,
+          granted: !!row.period,
+          alarms: !!row.alarms,
+        }))
     },
     // Also drain an expired backlog when no new writes can be admitted.
     compact: () => compact(Date.now()),
@@ -507,8 +671,8 @@ export function objectStore(sql: Database, path: string) {
     commit: sql.transaction(commit).immediate,
     replay: sql.transaction(replay).deferred,
     projection: sql.transaction((scope: ObjectScope) => {
-      const { sequence, count } = read(scope)
-      return { sequence, count }
+      const { sequence, count, version, peak } = read(scope)
+      return { sequence, count, ...eventState(version, count, peak) }
     }).deferred,
     due(user: string, now = Date.now()) {
       return sql

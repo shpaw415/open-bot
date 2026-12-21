@@ -10,6 +10,7 @@ import {
   type Approval,
   digest,
   objectInput,
+  objectInputV2,
   prepare,
   runtime,
   unavailable,
@@ -102,7 +103,11 @@ export function member(snapshot: Snapshot): Approval {
     entry: worker.entry,
   }
   if (worker.objects?.length === 1)
-    return { ...base, input: objectInput, target: { effect: "object.commit" } }
+    return {
+      ...base,
+      input: worker.objects[0].version === 2 ? objectInputV2 : objectInput,
+      target: { effect: "object.commit" },
+    }
   if (worker.exports?.length === 1 && worker.exports[0].methods.length === 1) {
     return {
       ...base,

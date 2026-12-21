@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   ROOM_PROTOCOL,
+  ROOM_PROTOCOL_V2,
   type RoomServerFrame,
 } from "../../../../packages/plugin-kit/src/worker-room"
 import { sha256 } from "../passwords"
@@ -10,7 +11,9 @@ import { workerObjects } from "./objects"
 import { command, path, plugin, room } from "./room.test-support"
 import { type RoomSocket, roomGateway } from "./room-gateway"
 
-async function fixtureGateway() {
+async function fixtureGateway(v2 = false) {
+  const protocol = v2 ? ROOM_PROTOCOL_V2 : ROOM_PROTOCOL
+  const name = v2 ? "occupancy" : plugin
   const h = setup()
   const { db, service } = h
   const token = crypto.randomUUID()
@@ -20,15 +23,19 @@ async function fixtureGateway() {
     tokenHash: sha256(token),
     expiresAt: Date.now() + 600000,
   })
-  const row = await service.activate(fixture(db, plugin).stage())
+  const row = await service.activate(fixture(db, name).stage())
   const scope = {
     user,
     actor: user,
-    plugin,
+    plugin: name,
     room,
     revision: required(row.frameRevision),
   }
-  const period = db.objects.grant(scope, true)
+  const period = db.objects.grant(
+    scope,
+    true,
+    v2 ? { version: 2, from: null, decrement: true } : undefined,
+  )
   const pilot = {
     owner: user,
     origin,
@@ -39,17 +46,17 @@ async function fixtureGateway() {
   } as const
   const objects = workerObjects(db, service, user)
   const gateway = roomGateway(db, pilot, objects)
-  const request = new Request(origin + path, {
+  const request = new Request(origin + path.replace(plugin, name), {
     headers: {
       ...headers,
       origin,
       cookie: `ob_session=${token}`,
-      "x-original-uri": path,
+      "x-original-uri": path.replace(plugin, name),
       upgrade: "websocket",
       connection: "Upgrade",
       "sec-websocket-version": "13",
       "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
-      "sec-websocket-protocol": ROOM_PROTOCOL,
+      "sec-websocket-protocol": protocol,
     },
   })
   function open() {
@@ -75,7 +82,7 @@ async function fixtureGateway() {
     }
     expect(
       gateway.upgrade(request, pilot.proxyIp, (data, headers) => {
-        expect(headers["sec-websocket-protocol"]).toBe(ROOM_PROTOCOL)
+        expect(headers["sec-websocket-protocol"]).toBe(protocol)
         socket = data
         socket.open(peer)
         return true
@@ -114,7 +121,7 @@ test("replay hands off exactly once to a commit during catch-up, using a project
     })
     b.resume(initial.cursor)
     expect(b.messages).toHaveLength(2)
-    await h.objects.increment(
+    await h.objects.command(
       h.scope,
       room,
       h.period,
@@ -192,6 +199,37 @@ test("disconnect releases admission and heartbeats are subject to the frame rate
       b.socket.message(JSON.stringify({ type: "ping" }))
     expect(b.peer.code).toBe(1013)
     expect(h.gateway.status(h.scope, room, h.period).connections).toEqual([])
+  } finally {
+    await h.close()
+  }
+})
+
+test("v2 retention gaps restore count and peak while a slow peer is dropped", async () => {
+  const h = await fixtureGateway(true)
+  try {
+    const slow = h.open()
+    slow.resume()
+    await slow.ready
+    const first = slow.messages[1]
+    if (first.type !== "projection") throw Error("missing projection")
+    h.fill(1, 129)
+    const resumed = h.open()
+    resumed.resume(first.cursor)
+    await resumed.ready
+    expect(resumed.messages[1]).toMatchObject({
+      type: "projection",
+      sequence: 129,
+      count: 129,
+      peak: 129,
+    })
+    slow.peer.buffered = 32768
+    slow.socket.message(JSON.stringify({ type: "ping" }))
+    expect(slow.peer.code).toBe(1006)
+    resumed.socket.message(JSON.stringify({ type: "ping" }))
+    expect(resumed.messages.at(-1)).toEqual({ type: "pong" })
+    expect(h.gateway.status(h.scope, room, h.period).connections).toHaveLength(
+      1,
+    )
   } finally {
     await h.close()
   }

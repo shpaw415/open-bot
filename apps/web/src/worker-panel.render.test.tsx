@@ -543,3 +543,73 @@ test("an SDK grant confirms the actual route, host verifier, destination and rev
     },
   )
 })
+
+test("occupancy migration discloses the peak, revision and separate method and alarm grants", async () => {
+  const target = { plugin: "occupancy", revision: "new-revision" }
+  await mount(
+    {
+      installed: [
+        {
+          ...target,
+          name: "Occupancy",
+          version: "1",
+          digest: "c".repeat(64),
+          enabled: true,
+          roomVersion: 2,
+          socket: true,
+          rooms: [
+            {
+              room: "blue",
+              version: 1,
+              period: null,
+              approval: "prior",
+              alarms: false,
+              status: "paused",
+            },
+          ],
+        },
+      ],
+      staged: [],
+    },
+    async (el, click, requests) => {
+      expect(el.textContent).toContain("rooms.v1 → rooms.v2")
+      const boxes = el.querySelectorAll<HTMLInputElement>("fieldset input")
+      expect(boxes.length).toBe(2)
+      expect([...boxes].every((b) => !b.checked)).toBeTrue()
+      await act(async () => boxes[0].click())
+      let detail = ""
+      window.confirm = (msg) => {
+        detail = String(msg)
+        return true
+      }
+      await click("Migrate and authorize room")
+      for (const part of [
+        "Migrate permanently",
+        "join over WebSocket",
+        "dedicated Worker",
+        "new-revision",
+        "Allow decrement",
+        "Pause alarms",
+        "blue",
+      ])
+        expect(detail).toContain(part)
+      expect(
+        requests
+          .filter((s) => s.startsWith("{"))
+          .map((s) => JSON.parse(s).action),
+      ).toEqual([
+        {
+          op: "grantRoom",
+          room: "blue",
+          target,
+          version: 2,
+          from: 1,
+          period: null,
+          approval: "prior",
+          decrement: true,
+          alarms: false,
+        },
+      ])
+    },
+  )
+})

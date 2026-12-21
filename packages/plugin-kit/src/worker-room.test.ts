@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import intake from "../../../examples/workers/intake/open-bot.plugin.json"
 import ledger from "../../../examples/workers/ledger/open-bot.plugin.json"
 import live from "../../../examples/workers/live-room/open-bot.plugin.json"
+import occupancy from "../../../examples/workers/occupancy/open-bot.plugin.json"
 import counter from "../../../examples/workers/room-counter/open-bot.plugin.json"
 import schema from "../schema/open-bot.plugin.schema.json"
 import { parsePluginManifest, pluginPermissionSummary } from "./manifest"
@@ -14,6 +15,7 @@ import {
   type RoomServerFrame,
   workerDescriptor,
 } from "./worker"
+import { ROOM_PROTOCOL_V2 } from "./worker-room"
 
 const author = (input: unknown) =>
   parsePluginManifest(JSON.stringify(input), "author")
@@ -41,14 +43,7 @@ test("live rooms are an explicit owner-only authoring contract", () => {
   expect([...declaration.required].sort()).toEqual(
     Object.keys(ROOM_SOCKET).sort(),
   )
-  expect(
-    Object.fromEntries(
-      Object.entries(declaration.properties).map(([name, rule]) => [
-        name,
-        rule.const,
-      ]),
-    ),
-  ).toEqual(ROOM_SOCKET)
+  expect(declaration.oneOf[0].const).toEqual(ROOM_SOCKET)
 })
 
 test("a WebSocket declaration requires the exact room, protocol, operations and event shapes", () => {
@@ -178,4 +173,44 @@ test("room server frames carry only complete authorized projections, batches and
     { type: "error", code: "unknown", eventId: "abc" },
   ])
     expect(isRoomServerFrame(frame)).toBe(false)
+})
+
+test("occupancy requires matching v2 methods, socket and complete peak events", () => {
+  const valid = author(occupancy)
+  expect(valid.ok).toBeTrue()
+  if (!valid.ok || !valid.manifest.worker)
+    throw Error("Occupancy fixture invalid")
+  expect(
+    schema.properties.worker.properties.objects.items.oneOf[1].const,
+  ).toEqual(occupancy.worker.objects[0])
+  expect(schema.properties.worker.properties.socket.oneOf[1].const).toEqual(
+    occupancy.worker.socket,
+  )
+  expect(pluginPermissionSummary(valid.manifest).join(" ")).toContain(
+    "decrement",
+  )
+  for (const [base, socket] of [
+    [live, occupancy.worker.socket],
+    [occupancy, live.worker.socket],
+  ] as const) {
+    expect(
+      author({ ...base, worker: { ...base.worker, socket } }).ok,
+    ).toBeFalse()
+  }
+  const frame = { type: "decrement", amount: 1, eventId: "leave" }
+  expect(isRoomClientFrame(frame)).toBeFalse()
+  expect(isRoomClientFrame(frame, ROOM_PROTOCOL_V2)).toBeTrue()
+  const batch = {
+    type: "batch",
+    cursor: "x",
+    sequence: 2,
+    events: [
+      { type: "count", value: 2, peak: 2 },
+      { type: "count", value: 1, peak: 2 },
+    ],
+  }
+  expect(isRoomServerFrame(batch)).toBeFalse()
+  expect(isRoomServerFrame(batch, ROOM_PROTOCOL_V2)).toBeTrue()
+  batch.events[1].peak = 0
+  expect(isRoomServerFrame(batch, ROOM_PROTOCOL_V2)).toBeFalse()
 })

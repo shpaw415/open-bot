@@ -54,6 +54,7 @@ test("the desktop image ships the manifest and entry for each Worker starter", (
     "station-log",
     "room-counter",
     "live-room",
+    "occupancy",
   ]) {
     const from = `examples/workers/${name}`
     const dest = `/opt/open-bot/seed/skills/worker/examples/${name}/`

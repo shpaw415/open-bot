@@ -59,6 +59,18 @@ For the interactive example use an isolated pilot with objects and sockets enabl
 
 The original room counter omits `worker.socket` and exposes no live room. These examples have different installation IDs and separate counters. Adding `worker.socket` to an existing counter requires a new review and grant. Keep credentials out of WebSocket URLs, and leave cross-account rooms and production deployment disabled.
 
+## Versioned occupancy
+
+Run `bun scripts/plugin-dev.ts test examples/workers/occupancy`. The [manifest](occupancy/open-bot.plugin.json) pairs `rooms.v2` with `openbot.rooms.v2`. Check `ROOMS.membership`, `ROOMS.increment`, `ROOMS.decrement` and `ROOMS.alarm` in the static report. The owner decides which permissions to grant. This example runs on the isolated listener.
+
+1. Review and activate [the handler](occupancy/worker.ts). Create a room named `hall`. Approve increment and leave both optional permissions off. Join in two sessions of the same owner. Add one twice. Both sessions should show a count and peak of two.
+2. Allow decrement and renew access. Rejoin the room. Subtract one and check that the count falls to one while the peak stays at two. Control rejects an attempt to subtract more than the current count.
+3. Allow resets, renew access and join again. Add one. After 60 seconds without a change the example resets the count to zero and keeps the peak. Refresh and reconnect to verify both values.
+
+The SDK type `WorkerObjectInputV2` includes the host-selected `method`, `version`, `peak` and `alarms` in addition to the v1 fields. A handler returns `room.commit({count, alarmMs})`. The host computes the peak and rejects another operation or an unauthorized alarm. Preserve the current alarm with `-1` when scheduling is disabled.
+
+To upgrade an existing counter, keep its plugin ID, update the object declaration, handler and optional socket together, then follow [the migration procedure](../../images/worker/README.md#versioned-room-state). Installing `occupancy` as a separate plugin starts with independent storage.
+
 ## Order walkthrough
 
 The Stage 5 harness exercises both example directories against an isolated control listener and a disposable SQLite ledger. Use a Linux amd64 host with Bun, the workspace dependencies and Docker. Run the two static checks above first. For an explicit sandbox run, build the pinned adapter from the repository root and use the resulting local image ID.

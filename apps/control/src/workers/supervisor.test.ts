@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { expect, spyOn, test } from "bun:test"
 import { copyFileSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
@@ -313,4 +314,29 @@ dockerTest(
     }
   },
   30000,
+)
+
+linux(
+  "object storage must be ready before admitting live connections",
+  async () => {
+    const h = setup()
+    const control = workerSupervisor(h.dir, {
+      ...enabled,
+      OPEN_BOT_DURABLE_OBJECTS: "1",
+      OPEN_BOT_WEBSOCKETS: "1",
+    })
+    const reap = spyOn(runner, "reapOrphans").mockResolvedValue()
+    const sql = new Database(h.path)
+    sql.exec("DROP TRIGGER worker_room_version_guard")
+    sql.close()
+    try {
+      expect(control.pilot(identity)).toBeUndefined()
+      expect(await control.start(h.db)).toBe("storage")
+      expect(control.pilot(identity)).toBeUndefined()
+    } finally {
+      reap.mockRestore()
+      await control.shutdown()
+      await h.close()
+    }
+  },
 )

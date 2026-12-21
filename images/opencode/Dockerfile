@@ -157,6 +157,7 @@ COPY examples/workers/sensor-hook/open-bot.plugin.json examples/workers/sensor-h
 COPY examples/workers/station-log/open-bot.plugin.json examples/workers/station-log/worker.ts /opt/open-bot/seed/skills/worker/examples/station-log/
 COPY examples/workers/room-counter/open-bot.plugin.json examples/workers/room-counter/worker.ts /opt/open-bot/seed/skills/worker/examples/room-counter/
 COPY examples/workers/live-room/open-bot.plugin.json examples/workers/live-room/worker.ts /opt/open-bot/seed/skills/worker/examples/live-room/
+COPY examples/workers/occupancy/open-bot.plugin.json examples/workers/occupancy/worker.ts /opt/open-bot/seed/skills/worker/examples/occupancy/
 COPY examples/sites/field-notes/open-bot.app.json /opt/open-bot/seed/skills/worker/examples/field-notes/
 COPY examples/sites/field-notes/public/index.html examples/sites/field-notes/public/notes.css /opt/open-bot/seed/skills/worker/examples/field-notes/public/
 COPY examples/sites/field-notes-live/open-bot.app.json /opt/open-bot/seed/skills/worker/examples/field-notes-live/

@@ -11,6 +11,12 @@ import {
 // Keep destructive fault injection in separate disposable fixtures, outside
 // the browser's happy path. An absent or skipped assertion fails the release.
 const required = [
+  "object storage must be ready",
+  "v2 alarm retries retain peak",
+  "v2 retention gaps restore count",
+  "occupancy migration requires matching consent",
+  "occupancy commands bind the method",
+  "two authorized sessions race for the last occupant",
   "every example binding has an explicit Worker journey",
   "future Worker capabilities cannot be requested",
   "mixed and API-only digests bind private code",

@@ -262,11 +262,19 @@ export function beforeLedgerMigration(file: string) {
     expect(db.query("SELECT contract FROM worker_ledgers").all()).toEqual([
       { contract: "orders.v1" },
     ])
-    db.exec("ALTER TABLE worker_ledgers DROP COLUMN contract")
+    // Restore the complete pre-0056 layout. Leaving a later journal entry
+    // would cause the migrator to skip the ledger upgrade.
+    db.exec(`DROP TRIGGER worker_room_version_guard;
+      DROP TRIGGER worker_room_event_guard;
+      ALTER TABLE worker_room_log_v1 DROP COLUMN peak;
+      ALTER TABLE worker_rooms_v1 DROP COLUMN peak;
+      ALTER TABLE worker_rooms_v1 DROP COLUMN state_version;
+      ALTER TABLE worker_rooms_v1 DROP COLUMN can_decrement;
+      ALTER TABLE worker_ledgers DROP COLUMN contract;`)
     expect(
-      db.run("DELETE FROM __drizzle_migrations WHERE created_at=1797829234061")
+      db.run("DELETE FROM __drizzle_migrations WHERE created_at>=1797829234061")
         .changes,
-    ).toBe(1)
+    ).toBe(2)
   } finally {
     db.close()
   }

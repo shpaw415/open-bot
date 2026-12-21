@@ -12,9 +12,12 @@ import {
 } from "../apps/control/src/workers/listener.test-support"
 import {
   activate,
+  activateOccupancy,
   command,
   connect,
+  occupancyPath,
   secondSession,
+  v2Headers,
 } from "../apps/control/src/workers/room.test-support"
 import * as runner from "../apps/control/src/workers/runner"
 import { docker, runners, summarize } from "./worker-metrics"
@@ -23,6 +26,7 @@ const idleMs = 1000
 const sizes = [2, 8, 16]
 const target = process.env.BENCH_WORKER_ROOMS
 type Setup = {
+  v2: boolean
   port: number
   instance: string
   sessions: string[]
@@ -30,10 +34,15 @@ type Setup = {
   paced: boolean
 }
 
-async function clients({ port, instance, sessions, size, paced }: Setup) {
+async function clients({ v2, port, instance, sessions, size, paced }: Setup) {
   const open = async () => {
     const peers = Array.from({ length: size }, (_, i) =>
-      connect({ port }, sessions[i % 2]),
+      connect(
+        { port },
+        sessions[i % 2],
+        v2 ? occupancyPath : undefined,
+        v2 ? v2Headers : {},
+      ),
     )
     await Promise.all(peers.map((p) => p.join()))
     return peers
@@ -59,21 +68,32 @@ async function clients({ port, instance, sessions, size, paced }: Setup) {
     }
   }
   const peers = await open()
-  let sequence = 0
+  let sequence = 0,
+    count = 0,
+    peak = 0
   const cold: number[] = [],
     warm: number[] = []
   async function hit(times: number[]) {
     const sender = peers[sequence % size]
     const eventId = `sample-${++sequence}`
+    const decrement = v2 && sequence % 2 === 0
+    count += decrement ? -1 : 1
+    peak = Math.max(count, peak)
     const start = performance.now()
-    sender.send({ ...command, eventId })
+    sender.send({
+      ...command,
+      eventId,
+      type: decrement ? "decrement" : "increment",
+    })
     const batches = await Promise.all(peers.map((p) => p.next("batch")))
     const ack = await sender.next("receipt")
     times.push(performance.now() - start)
     expect(ack).toEqual({ type: "receipt", eventId, sequence })
     for (const batch of batches) {
       expect(batch.sequence).toBe(sequence)
-      expect(batch.events).toEqual([{ type: "count", value: sequence }])
+      expect(batch.events).toEqual([
+        { type: "count", value: count, ...(v2 ? { peak } : {}) },
+      ])
     }
   }
   try {
@@ -129,9 +149,12 @@ test.skipIf(!target || target === "clients")(
     const launches = spyOn(runner, "launch")
     const h = harness(true, { objects: true, sockets: true, idleMs })
     try {
-      await activate(h)
+      const v2 = process.env.BENCH_ROOM_VERSION === "2"
+      if (v2) await activateOccupancy(h)
+      else await activate(h)
       launches.mockClear()
       const setup: Setup = {
+        v2,
         port: required(h.port),
         instance: h.instance,
         sessions: [cookie, secondSession(h)],
@@ -209,6 +232,7 @@ test.skipIf(!target || target === "clients")(
       console.log(
         JSON.stringify({
           roomSize: size,
+          version: v2 ? 2 : 1,
           paced,
           image,
           idleMs,

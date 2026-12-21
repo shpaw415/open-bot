@@ -52,6 +52,8 @@ test("every example binding has an explicit Worker journey", () => {
       "ledger orders.v1.record database.receipt orders",
       "room-counter ROOMS rooms.v1 increment alarms=true",
       "live-room ROOMS rooms.v1 increment alarms=true",
+      "occupancy ROOMS rooms.v2 increment,decrement alarms=true",
+      "occupancy /rooms ROOMS openbot.rooms.v2",
       "live-room /rooms ROOMS openbot.rooms.v1",
     ].sort(),
   )

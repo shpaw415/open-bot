@@ -163,7 +163,7 @@ Use the [release verification prerequisites](#release-verification) and a truste
 bun --no-env-file scripts/verify-workers.ts --e2e
 ```
 
-The [Stage 19a suite](../../docs/open-bot-workers-plan.md#19a--worker-and-binding-end-to-end-tests) uses a disposable desktop with login and online hooks. It runs the same three cases awake and asleep. Chromium opens the real Worker panel over local HTTPS. The test supplies a disposable owner session and closed council records for the exact sample files. It checks the CLI report, UI confirmation, both revisions and the physical SQLite change. A separate browser exercises the site’s member socket. Nginx terminates TLS on loopback with a temporary certificate.
+The [Stage 19a suite](../../docs/open-bot-workers-plan.md#19a--worker-and-binding-end-to-end-tests) uses a disposable desktop with login and online hooks. It runs the same three cases awake and asleep. Chromium opens the real Worker panel over local HTTPS. The test supplies a disposable owner session and closed council records for the exact sample files. It checks the CLI report, UI confirmation, both revisions and the physical SQLite change. A separate browser exercises the site’s member socket. Dedicated webhook runs pair with a v1 plugin room and shared webhook runs pair with a v2 plugin room. Both rooms use dedicated runners. Nginx terminates TLS on loopback with a temporary certificate.
 
 The sender drops its connection after a successful status and before reading the receipt. After restart, 16 concurrent retries must recover the same receipt without dispatch or another write. The legacy case recreates the pre-0056 ledger layout and checks the original order hashes and migration. Separate cases cover revoked grants, loss of one shared runner, paired snapshot recovery, replay gaps, disk limits and slow clients.
 
@@ -202,7 +202,7 @@ The [listener tests](../../apps/control/src/workers/objects.test.ts) use a dispo
 
 The [coordinator](../../apps/control/src/workers/objects.ts) requires a local filesystem, a private database directory and Linux `/usr/bin/flock`. The first listener holds an exclusive nonblocking lock on the database's `.rooms.lock` sidecar until service shutdown. Leave this file in place. A second writer fails startup. Multi-host writers are unsupported. A queue admits at most eight jobs per room, 24 per installation and 64 per listener, including running work. Separate rooms can progress independently within the existing pool limits.
 
-[Migration 0050](../../packages/db/drizzle/0050_worker_objects.sql) adds private control tables. The only mutable value is one nonnegative safe integer per room. Each installation can have 64 rooms and 32 outstanding alarms including paused or failed ones. A fresh isolate proposes one change outside the SQLite transaction. Control checks current authority and snapshot version, commits the state, receipt, event and alarm together, then acknowledges.
+[Migration 0050](../../packages/db/drizzle/0050_worker_objects.sql) adds private control tables. Each v1 room stores one nonnegative safe integer as its count. Each installation can have 64 rooms and 32 outstanding alarms including paused or failed ones. A fresh isolate proposes one change outside the SQLite transaction. Control checks current authority and snapshot version, commits the state, receipt, event and alarm together, then acknowledges.
 
 [Migration 0055](../../packages/db/drizzle/0055_worker_room_usage.sql) builds an expiry index and counts existing receipt and batch rows without rewriting them. Triggers maintain both totals across inserts, purges and rollback. Before upgrading, stop control and pilot listeners, back up control and the matching private ledgers, and allow space for the index and journal. Ship DB and control together. On downgrade keep 0055 and the triggers. Older binaries may refuse writes above their 4,096-row limit until receipts expire. Never truncate a live log to make a downgrade fit.
 
@@ -212,6 +212,33 @@ The [store](../../packages/db/src/worker-objects.ts) allows 196,608 rows per ins
 - Identical retries can still read receipts at capacity. New increments that cannot fit stop before starting a runner. Control checks space again at commit to catch concurrent writers. On refusal, HTTP returns 429 with `Retry-After: 60` and sockets return `retry`. The delay is a retry hint. Space may take longer to return. Reuse the same ID within the window. After it, reconcile uncertain results against the projection before submitting another command.
 
 Approved upgrades preserve counters under the same installation and require new grants. An uninstall, replacement by an ordinary plugin or account deletion purges live room data. Reinstalling starts empty. Include control SQLite in backups for room recovery. A desktop-only restore cannot recover a counter. Stop the writer before swapping a control snapshot. A full restore rotates generations and retains counters with deployments disabled and alarms paused. Resume the reviewed installation and authorize rooms explicitly. Keep 0050 and 0055 with their triggers on rollback. The [backup test](../../apps/control/src/backup-plugin-db.test.ts) exercises restore alongside private plugin databases.
+
+## Versioned room state
+
+Stage 20 adds [occupancy](../../examples/workers/README.md#versioned-occupancy) to the isolated pilot. `rooms.v1` still exposes a counter. `rooms.v2` also records the peak since creation or migration. One approved room grants the owner increment. Decrement and background reset are separate opt-ins. The owner’s sessions can join a socket-enabled room over `openbot.rooms.v2`. Website sockets keep `openbot.rooms.v1`.
+
+### Upgrade one room
+
+1. Back up control and the matching ledgers offline. Ship control, DB, plugin-kit and dashboard together. Keep [migration 0057](../../packages/db/drizzle/0057_worker_room_versions.sql) and its guards on rollback. Refresh the CLI and desktop seed for the new example. The Supabase adapter is unchanged.
+2. Stage and activate the reviewed v2 revision for the same installation. Activation closes old sessions and pauses grants and alarms. Open the room and review **Migrate and authorize room**. Check decrement only if the owner needs to subtract. Enabling reset also resumes any pending alarm and permits delivery while signed out.
+3. Confirm the room and revision. Control atomically preserves count and sequence, initializes the peak from the current count and starts a new membership period and history floor. Prior logs may already have expired. The peak covers activity from migration onward. A different room can remain at v1.
+4. Reconnect clients and verify the new projection. Rolling back code leaves migrated rooms inaccessible until a compatible v2 release is active and the owner grants access again. Restoring a backup pauses the installation, room access and alarms. Never edit version columns to downgrade.
+
+The pilot’s confirmed `grantRoom` action adds `version: 2`, `from` and `decrement` to the existing target, room, period, approval and alarms. Use `from: null` for a new room, `1` for migration and `2` for renewal. Echo the displayed approval and period. Stale decisions fail. A `decrement` request has the same positive amount range and event ID rules as `increment`. Identical retries recover the original count and peak even if newer changes have committed. Reusing an event ID for a different method conflicts.
+
+The gateway pins the approved protocol, revision and period. Each v2 projection carries `count` and `peak`. Each committed event carries `type: "count"`, `value` and `peak` together. A cursor from another period or missing history requires a fresh projection. A slow client disconnects independently. The gateway keeps the socket while the dedicated runner sleeps.
+
+### Verify versioned rooms
+
+Use the [release verification prerequisites](#release-verification). The supervisor checks the pinned Worker image and runtime probe, object tables, quota accounting and migration guards before offering a pilot. The object coordinator requires the local writer lock. Request Workers, Durable Objects and WebSockets together. Normal production ingress stays closed.
+
+```sh
+bun --no-env-file scripts/verify-workers.ts --rooms-v2
+bun --no-env-file scripts/verify-workers.ts --rooms-v2 --pressure
+bun --no-env-file scripts/verify-workers.ts --e2e
+```
+
+Run the timing checks separately. Both modes require 16 connected clients, 20 cold starts and 100 warm samples in the eviction test, then one cold start and 124 warm samples sustained for at least a minute. Require all clients to receive the expected count and peak, warm p95 below 100 ms, at least 1.9 commands per second in the sustained run and zero desktop activity. Keep the existing v1 and HTTP checks.
 
 ## Live room pilot
 

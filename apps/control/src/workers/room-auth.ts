@@ -3,6 +3,7 @@ import {
   isWorkerSocket,
   ROOM_PATH,
   ROOM_PROTOCOL,
+  ROOM_PROTOCOL_V2,
 } from "../../../../packages/plugin-kit/src/worker-room"
 import { sha256 } from "../passwords"
 import type { WorkerPilot } from "./http"
@@ -19,6 +20,7 @@ function handshake(pilot: WorkerPilot, req: Request, peer?: string) {
   const url = new URL(req.url)
   const origin = new URL(pilot.origin)
   const h = req.headers
+  const protocol = h.get("sec-websocket-protocol")
   const match = route.exec(url.pathname)
   if (
     !match ||
@@ -40,7 +42,7 @@ function handshake(pilot: WorkerPilot, req: Request, peer?: string) {
     ) ||
     h.get("sec-websocket-version") !== "13" ||
     !/^[A-Za-z0-9+/]{22}==$/.test(h.get("sec-websocket-key") ?? "") ||
-    h.get("sec-websocket-protocol") !== ROOM_PROTOCOL ||
+    (protocol !== ROOM_PROTOCOL && protocol !== ROOM_PROTOCOL_V2) ||
     h.has("transfer-encoding") ||
     (h.has("content-length") && h.get("content-length") !== "0") ||
     h.has("authorization") ||
@@ -59,7 +61,12 @@ function handshake(pilot: WorkerPilot, req: Request, peer?: string) {
     cookies[0] ?? "",
   )?.[1]
   if (!token || cookies.length !== 1) throw unavailable()
-  return { plugin: match[1], room: match[2], session: sha256(token) }
+  return {
+    protocol,
+    plugin: match[1],
+    room: match[2],
+    session: sha256(token),
+  } as const
 }
 
 export type RoomAccess = ReturnType<typeof roomAuth>
@@ -71,7 +78,7 @@ export function roomAuth(
   peer: string | undefined,
   admit?: (session: string, scope: ObjectScope, period: string) => boolean,
 ) {
-  const { plugin, room, session } = handshake(pilot, req, peer)
+  const { protocol, plugin, room, session } = handshake(pilot, req, peer)
   const { owner: user, service } = pilot
   service.stopped.throwIfAborted()
   const read = () => db.objects.socketAccess(user, plugin, room, session)
@@ -89,7 +96,9 @@ export function roomAuth(
   if (
     approved.installation !== installation ||
     approved.authority !== authority ||
-    !approved.descriptor.objects.length ||
+    approved.descriptor.objects[0]?.version !== pin.version ||
+    (pin.version === 2 ? ROOM_PROTOCOL_V2 : ROOM_PROTOCOL) !== protocol ||
+    approved.descriptor.socket?.protocol !== protocol ||
     !isWorkerSocket(approved.descriptor.socket)
   )
     throw unavailable()
@@ -107,6 +116,8 @@ export function roomAuth(
       now.authority !== authority ||
       now.bundle !== pin.bundle ||
       now.period !== period ||
+      now.version !== pin.version ||
+      now.decrement !== pin.decrement ||
       now.floor !== floor
     )
       throw unavailable()
@@ -120,6 +131,8 @@ export function roomAuth(
     floor,
     expiresAt,
     session,
+    protocol,
+    decrement: pin.version === 2 && !!pin.decrement,
     check,
   }
 }

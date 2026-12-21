@@ -1,8 +1,16 @@
-import { isRoomEvents } from "../../../packages/plugin-kit/src/worker-room"
+import {
+  isRoomEvents,
+  ROOM_PROTOCOL,
+  ROOM_PROTOCOL_V2,
+} from "../../../packages/plugin-kit/src/worker-room"
 
 // A cursor belongs to a single room and membership period. Start from the
 // authorized snapshot again on a grant change or after replay expires.
-export type RoomState = Readonly<{ sequence: number; count: number }>
+export type RoomState = Readonly<{
+  sequence: number
+  count: number
+  peak?: number
+}>
 
 function pair(
   value: unknown,
@@ -36,9 +44,22 @@ export function applyRoomBatches(
     const { sequence, events } = batch
     if (!integer(sequence) || sequence === 0) break
     if (sequence <= state.sequence) continue
-    if (!isRoomEvents(events) || sequence !== state.sequence + events.length)
+    if (
+      !isRoomEvents(
+        events,
+        state.peak === undefined ? ROOM_PROTOCOL : ROOM_PROTOCOL_V2,
+      ) ||
+      sequence !== state.sequence + events.length
+    )
       break
-    state = { sequence, count: events[events.length - 1].value }
+    if (state.peak !== undefined) {
+      let peak = state.peak
+      for (const event of events) {
+        peak = Math.max(peak, event.value)
+        if (event.peak !== peak) return state
+      }
+      state = { sequence, count: events[events.length - 1].value, peak }
+    } else state = { sequence, count: events[events.length - 1].value }
   }
   return state
 }

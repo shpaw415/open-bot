@@ -1192,6 +1192,7 @@ test("Worker test validates frozen source and service bindings without executing
   expect(check(true).descriptor.services[0].effect).toBe("database.receipt")
   for (const [kind, grants] of [
     ["sensor-hook", ["SENSOR_TOKEN.verify", "LOG.observe"]],
+    ["occupancy", ["ROOMS.membership", "ROOMS.increment", "ROOMS.decrement", "ROOMS.alarm"]],
     ["station-log", ["telemetry.v1.observe → database.receipt (observations)"]],
   ] as const) {
     cpSync(join(import.meta.dir, "../examples/workers", kind), dir, {

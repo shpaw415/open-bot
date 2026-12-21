@@ -18,10 +18,12 @@ if (
   (mode === "--e2e" && pressure) ||
   process.argv.length > (pressure ? 4 : 3) ||
   (mode !== undefined &&
-    !["--benchmark", "--rooms", "--isolation", "--e2e"].includes(mode))
+    !["--benchmark", "--rooms", "--rooms-v2", "--isolation", "--e2e"].includes(
+      mode,
+    ))
 )
   throw Error(
-    "Expected no options, --e2e, --benchmark, --rooms or --isolation, with optional --pressure for timings",
+    "Expected no options, --e2e, --benchmark, --rooms, --rooms-v2 or --isolation, with optional --pressure for timings",
   )
 const image = process.env.TEST_WORKER_IMAGE
 if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
@@ -76,8 +78,11 @@ try {
     )
     if (!report.split("\n").includes("Worker pressure verified"))
       throw Error("Missing runner pressure evidence")
-  } else if (mode === "--rooms") {
-    for (const size of ["2", "8", "16", "paced"]) {
+  } else if (mode === "--rooms" || mode === "--rooms-v2") {
+    const version = mode === "--rooms-v2" ? 2 : 1
+    for (const size of version === 2
+      ? ["16", "paced"]
+      : ["2", "8", "16", "paced"]) {
       const output = await run(
         [
           "test",
@@ -85,9 +90,9 @@ try {
           "-t",
           "isolated room benchmark",
         ],
-        { BENCH_WORKER_ROOMS: size },
+        { BENCH_WORKER_ROOMS: size, BENCH_ROOM_VERSION: String(version) },
       )
-      checkRoomReport(output, size, image)
+      checkRoomReport(output, size, image, version)
     }
   } else if (mode === "--benchmark") {
     const desktop = JSON.parse(

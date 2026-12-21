@@ -2,6 +2,8 @@
 export type WorkerRef = { plugin: string; revision: string }
 export type WorkerDelivery = { receipt: string; at: number }
 export type RoomStatus = {
+  version?: 1 | 2
+  decrement?: boolean
   live?: { connections: { id: string; backlog: number }[] }
   room: string
   period: string | null
@@ -22,6 +24,7 @@ export type WorkerStatus = WorkerRef & {
   placement?: { id: string; peers: string[]; health: string }
   cleanupPending: boolean
   socket?: true
+  roomVersion?: 1 | 2
   rooms?: RoomStatus[]
   route?: {
     path: string
@@ -57,7 +60,7 @@ export type WorkerCandidate = {
   digest: string
   id: string
   parent: string | null
-  namespace?: "rooms.v1"
+  namespace?: "rooms.v1" | "rooms.v2"
   socket?: true
   connection?: string
 }
@@ -91,6 +94,9 @@ export type WorkerCommand =
   | { op: "remove"; target: WorkerRef; digest: string }
   | {
       op: "grantRoom"
+      version?: 2
+      from?: 1 | 2 | null
+      decrement?: boolean
       target: WorkerRef
       room: string
       period: string | null
@@ -106,7 +112,11 @@ export type WorkerCommand =
       period: string | null
       approval: string
     }
-  | (RoomTarget & { op: "increment"; eventId: string; amount: number })
+  | (RoomTarget & {
+      op: "increment" | "decrement"
+      eventId: string
+      amount: number
+    })
   | (RoomTarget & { op: "replay"; after: number | null })
   | { op: "activate"; candidate: WorkerCandidate; operationId: string }
   | { op: "progress"; operationId: string }

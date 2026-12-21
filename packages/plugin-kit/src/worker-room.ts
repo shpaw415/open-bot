@@ -9,19 +9,33 @@ export const ROOM_SOCKET = {
   commands: { increment: { amount: "integer" } },
   events: { count: { value: "integer" } },
 } as const
-export type WorkerSocket = typeof ROOM_SOCKET
+export const ROOM_PROTOCOL_V2 = "openbot.rooms.v2"
+export const ROOM_SOCKET_V2 = {
+  ...ROOM_SOCKET,
+  protocol: ROOM_PROTOCOL_V2,
+  commands: { ...ROOM_SOCKET.commands, decrement: { amount: "integer" } },
+  events: { count: { value: "integer", peak: "integer" } },
+} as const
+export type WorkerSocket = typeof ROOM_SOCKET | typeof ROOM_SOCKET_V2
+export type RoomProtocol = WorkerSocket["protocol"]
 
 export type RoomClientFrame =
   | { type: "resume"; cursor: string | null }
-  | { type: "increment"; eventId: string; amount: number }
+  | { type: "increment" | "decrement"; eventId: string; amount: number }
   | { type: "ping" }
 
 export const REPLAY_GROUP = 8
-type Count = { type: "count"; value: number }
+type Count = { type: "count"; value: number; peak?: number }
 
 export type RoomServerFrame =
   | { type: "hello"; connection: string; period: string; revision: string }
-  | { type: "projection"; sequence: number; count: number; cursor: string }
+  | {
+      type: "projection"
+      sequence: number
+      count: number
+      peak?: number
+      cursor: string
+    }
   | {
       type: "batch"
       sequence: number
@@ -49,19 +63,25 @@ function exact(value: Fields, ...fields: string[]) {
 export function isWorkerSocket(value: unknown): value is WorkerSocket {
   if (!record(value) || !exact(value, ...Object.keys(ROOM_SOCKET))) return false
   const { binding, protocol, path, commands, events } = value
+  const v2 = protocol === ROOM_PROTOCOL_V2
   return (
     binding === ROOM_SOCKET.binding &&
-    protocol === ROOM_PROTOCOL &&
+    (v2 || protocol === ROOM_PROTOCOL) &&
     path === ROOM_PATH &&
     record(commands) &&
-    exact(commands, "increment") &&
+    exact(commands, "increment", ...(v2 ? ["decrement"] : [])) &&
+    (!v2 ||
+      (record(commands.decrement) &&
+        exact(commands.decrement, "amount") &&
+        commands.decrement.amount === "integer")) &&
     record(commands.increment) &&
     exact(commands.increment, "amount") &&
     commands.increment.amount === ROOM_SOCKET.commands.increment.amount &&
     record(events) &&
     exact(events, "count") &&
     record(events.count) &&
-    exact(events.count, "value") &&
+    exact(events.count, "value", ...(v2 ? ["peak"] : [])) &&
+    (!v2 || events.count.peak === "integer") &&
     events.count.value === ROOM_SOCKET.events.count.value
   )
 }
@@ -82,7 +102,10 @@ function uuid(v: unknown) {
   )
 }
 
-export function isRoomClientFrame(value: unknown): value is RoomClientFrame {
+export function isRoomClientFrame(
+  value: unknown,
+  protocol: RoomProtocol = ROOM_PROTOCOL,
+): value is RoomClientFrame {
   if (!record(value)) return false
   switch (value.type) {
     case "ping":
@@ -92,8 +115,10 @@ export function isRoomClientFrame(value: unknown): value is RoomClientFrame {
         exact(value, "type", "cursor") &&
         (value.cursor === null || cursor(value.cursor))
       )
+    case "decrement":
     case "increment":
       return (
+        (value.type === "increment" || protocol === ROOM_PROTOCOL_V2) &&
         exact(value, "type", "eventId", "amount") &&
         eventId(value.eventId) &&
         integer(value.amount, 1) &&
@@ -106,21 +131,29 @@ export function isRoomClientFrame(value: unknown): value is RoomClientFrame {
 
 // A replay frame covers consecutive commits ending at its sequence.
 // Validate every absolute count before the client advances its cursor.
-export function isRoomEvents(events: unknown): events is Count[] {
+export function isRoomEvents(
+  events: unknown,
+  protocol: RoomProtocol = ROOM_PROTOCOL,
+): events is Count[] {
   if (!Array.isArray(events) || !events.length || events.length > REPLAY_GROUP)
     return false
+  const v2 = protocol === ROOM_PROTOCOL_V2
   for (const event of events)
     if (
       !record(event) ||
-      !exact(event, "type", "value") ||
+      !exact(event, "type", "value", ...(v2 ? ["peak"] : [])) ||
       event.type !== "count" ||
-      !integer(event.value)
+      !integer(event.value) ||
+      (v2 && !integer(event.peak, event.value))
     )
       return false
   return true
 }
 
-export function isRoomServerFrame(value: unknown): value is RoomServerFrame {
+export function isRoomServerFrame(
+  value: unknown,
+  protocol: RoomProtocol = ROOM_PROTOCOL,
+): value is RoomServerFrame {
   if (!record(value)) return false
   switch (value.type) {
     case "pong":
@@ -135,15 +168,23 @@ export function isRoomServerFrame(value: unknown): value is RoomServerFrame {
       )
     case "projection":
       return (
-        exact(value, "type", "sequence", "count", "cursor") &&
+        exact(
+          value,
+          "type",
+          "sequence",
+          "count",
+          "cursor",
+          ...(protocol === ROOM_PROTOCOL_V2 ? ["peak"] : []),
+        ) &&
         integer(value.sequence) &&
         integer(value.count) &&
+        (protocol !== ROOM_PROTOCOL_V2 || integer(value.peak, value.count)) &&
         cursor(value.cursor)
       )
     case "batch":
       return (
         exact(value, "type", "sequence", "events", "cursor") &&
-        isRoomEvents(value.events) &&
+        isRoomEvents(value.events, protocol) &&
         integer(value.sequence, value.events.length) &&
         cursor(value.cursor)
       )

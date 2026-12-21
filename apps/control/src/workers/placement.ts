@@ -73,6 +73,31 @@ export const objectInput = {
   alarm: "boolean",
 } as const
 
+export const objectInputV2 = {
+  ...objectInput,
+  version: "integer",
+  peak: "integer",
+  method: "string",
+  alarms: "boolean",
+} as const
+
+function validObjectInput(
+  shape: WorkerShape,
+  value: unknown,
+): value is WorkerValue<typeof objectInput> {
+  if (!Object.hasOwn(shape, "version"))
+    return matchesWorkerValue(objectInput, value)
+  return (
+    matchesWorkerValue(objectInputV2, value) &&
+    value.version === 2 &&
+    value.peak >= value.count &&
+    (value.alarm
+      ? value.alarms && value.method === "reset"
+      : value.method === "increment" ||
+        (value.method === "decrement" && value.count >= value.amount))
+  )
+}
+
 // Only the host selects an entity, a delivery and a sequence. The same closed
 // proposal applies to both incremental commands and explicit alarm grants.
 export function objectProposal(value: unknown): WorkerObjectProposal {
@@ -153,7 +178,11 @@ export function prepare(placement: Placement, image: string) {
       if (m.compiled !== undefined || !isDeepStrictEqual(m.input, siteInput))
         throw unavailable()
     } else if (target.effect === "object.commit") {
-      if (!isDeepStrictEqual(m.input, objectInput)) throw unavailable()
+      if (
+        !isDeepStrictEqual(m.input, objectInput) &&
+        !isDeepStrictEqual(m.input, objectInputV2)
+      )
+        throw unavailable()
     } else if (target.effect !== "database.receipt") throw unavailable()
     const source = compileModule(m.entry, m.source, m.compiled)
     const key = digest(
@@ -210,7 +239,7 @@ export function payload(slot: Slot, value: unknown) {
   }
   if ("effect" in target && target.effect === "object.commit") {
     if (
-      !matchesWorkerValue(objectInput, value) ||
+      !validObjectInput(slot.input, value) ||
       !/^[a-zA-Z0-9_-]{1,64}$/.test(value.room) ||
       value.count < 0 ||
       (value.alarm

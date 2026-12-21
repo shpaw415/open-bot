@@ -3,6 +3,7 @@ import {
   isRoomServerFrame,
   ROOM_PATH,
   ROOM_PROTOCOL,
+  ROOM_PROTOCOL_V2,
   type RoomClientFrame,
   type RoomServerFrame,
 } from "../../../packages/plugin-kit/src/worker-room"
@@ -12,8 +13,10 @@ type Phase = "joining" | "live" | "retrying" | "offline" | "closed"
 export type RoomView = {
   phase: Phase
   pending: boolean
+  conflict?: boolean
   connection?: string
   count?: number
+  peak?: number
 }
 
 // One mounted client owns one membership and at most one unconfirmed command.
@@ -23,9 +26,13 @@ export function roomClient(
   room: string,
   period: string,
   update: (view: RoomView) => void,
+  version: 1 | 2 = 1,
 ) {
+  const protocol = version === 2 ? ROOM_PROTOCOL_V2 : ROOM_PROTOCOL
   let socket: WebSocket | undefined
-  let pending: { eventId: string; at: number } | undefined
+  let pending:
+    | { method: "increment" | "decrement"; eventId: string; at: number }
+    | undefined
   let checkpoint: (RoomState & { cursor: string }) | undefined
   let attempts = 0
   let phase: Phase = "offline"
@@ -34,12 +41,14 @@ export function roomClient(
   let heartbeat: ReturnType<typeof setTimeout> | undefined
   let receipt: ReturnType<typeof setTimeout> | undefined
 
-  function publish(next: Phase) {
+  function publish(next: Phase, conflict = false) {
     phase = next
     update({
       phase,
       pending: !!pending,
+      ...(conflict ? { conflict } : {}),
       connection,
+      peak: phase === "live" ? checkpoint?.peak : undefined,
       count: phase === "live" ? checkpoint?.count : undefined,
     })
   }
@@ -77,7 +86,7 @@ export function roomClient(
     const elapsed = Date.now() - pending.at
     if (elapsed < 0 || elapsed >= 86400000 - 60000) return stop()
     receipt = setTimeout(retry, 15000)
-    send({ type: "increment", eventId: pending.eventId, amount: 1 })
+    send({ type: pending.method, eventId: pending.eventId, amount: 1 })
   }
   function ping() {
     timeout = setTimeout(retry, 10000)
@@ -98,7 +107,7 @@ export function roomClient(
       case "projection": {
         if (phase !== "joining") return stop()
         const { sequence, count, cursor } = frame
-        checkpoint = { sequence, count, cursor }
+        checkpoint = { sequence, count, cursor, peak: frame.peak }
         return
       }
       case "batch": {
@@ -126,13 +135,16 @@ export function roomClient(
         attempts = 0
         return publish("live")
       case "error":
-        if (
-          phase !== "live" ||
-          frame.eventId !== pending?.eventId ||
-          frame.code !== "retry"
-        )
+        if (phase !== "live" || frame.eventId !== pending?.eventId)
           return stop()
-        return retry()
+        if (frame.code === "retry") return retry()
+        clearTimeout(receipt)
+        pending = undefined
+        attempts = 0
+        // Two sessions can race to subtract the last occupant. The loser
+        // has a definite refusal and can continue from the winning batch.
+        if (version === 2) return publish("live", true)
+        return stop()
       case "pong":
         if (phase !== "live") return stop()
         clearTimeout(timeout)
@@ -154,7 +166,7 @@ export function roomClient(
     try {
       ws = new WebSocket(
         `wss://${window.location.host}/api/worker-pilot${ROOM_PATH}/${target.plugin}/${room}`,
-        ROOM_PROTOCOL,
+        protocol,
       )
     } catch {
       return stop()
@@ -164,7 +176,7 @@ export function roomClient(
     ws.onmessage = ({ data }) => {
       if (socket !== ws) return
       if (
-        ws.protocol !== ROOM_PROTOCOL ||
+        ws.protocol !== protocol ||
         typeof data !== "string" ||
         data.length > 1024
       )
@@ -175,7 +187,7 @@ export function roomClient(
       } catch {
         return retry()
       }
-      if (!isRoomServerFrame(frame)) return stop()
+      if (!isRoomServerFrame(frame, protocol)) return stop()
       receive(frame)
     }
     ws.onclose = ({ code }) => {
@@ -184,14 +196,17 @@ export function roomClient(
       else stop()
     }
   }
+  function change(method: "increment" | "decrement") {
+    if (phase !== "live" || pending) return
+    if (method === "decrement" && (version !== 2 || !checkpoint?.count)) return
+    pending = { method, eventId: crypto.randomUUID(), at: Date.now() }
+    publish("live")
+    submit()
+  }
   return {
     join,
-    increment() {
-      if (phase !== "live" || pending) return
-      pending = { eventId: crypto.randomUUID(), at: Date.now() }
-      publish("live")
-      submit()
-    },
+    increment: () => change("increment"),
+    decrement: () => change("decrement"),
     close,
   }
 }

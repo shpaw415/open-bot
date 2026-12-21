@@ -183,7 +183,7 @@ test("one FIFO per entity bounds work and fences in-flight and queued commands o
     const scope = { ...target, user, actor: user, room }
     const period = h.db.objects.grant(scope, false)
     const send = (id: string, name = room, grant = period) =>
-      service.increment(target, name, grant, id, 1, () => {}, h.service.stopped)
+      service.command(target, name, grant, id, 1, () => {}, h.service.stopped)
     const pending = Promise.allSettled(
       Array.from({ length: 8 }, (_, i) => send(`id${i}`)),
     )

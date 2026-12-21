@@ -43,6 +43,7 @@ export function workerSupervisor(
 
   async function recover(db: Db) {
     db.workers.recover()
+    if (flags.durableObjects) db.objects.assertReady()
     if ((await reapWorkerLedgers(db)).length) throw unavailable()
   }
 

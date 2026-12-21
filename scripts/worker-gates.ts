@@ -84,7 +84,12 @@ export function workerGates(desktop: DesktopReport, reports: OrderReport[]) {
 }
 
 // An empty test filter or an accidentally skipped benchmark can exit zero.
-export function checkRoomReport(output: string, mode: string, image: string) {
+export function checkRoomReport(
+  output: string,
+  mode: string,
+  image: string,
+  version: 1 | 2 = 1,
+) {
   const lines = output
     .split("\n")
     .filter((line) => line.startsWith('{"roomSize":'))
@@ -92,6 +97,7 @@ export function checkRoomReport(output: string, mode: string, image: string) {
   const report = JSON.parse(lines[0])
   const paced = mode === "paced"
   if (
+    report.version !== version ||
     report.image !== image ||
     report.paced !== paced ||
     report.roomSize !== (paced ? 16 : Number(mode)) ||

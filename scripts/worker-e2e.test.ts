@@ -76,7 +76,7 @@ for (const placement of ["dedicated", "shared", "legacy"] as const) {
         const room = !legacy
           ? await withEdge(async (edge) => {
               await edge.start(required(h.port))
-              return joinRooms(h, edge, account)
+              return joinRooms(h, edge, account, placement === "shared")
             })
           : undefined
         await restart(legacy)

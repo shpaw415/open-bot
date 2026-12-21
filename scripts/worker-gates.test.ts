@@ -90,6 +90,7 @@ test("a tie misses each strict gate and a wake after reopening also blocks relea
 test("a skipped, duplicate or wrong-image room benchmark cannot pass verification", () => {
   const row = JSON.stringify({
     roomSize: 16,
+    version: 1,
     paced: true,
     image: "reviewed",
     starts: 1,
@@ -120,12 +121,14 @@ test("a skipped, duplicate or wrong-image room benchmark cannot pass verificatio
     ].map((fields) => JSON.stringify({ ...JSON.parse(row), ...fields })),
   ])
     expect(() => check(bad)).toThrow()
+  expect(() => checkRoomReport(row, "paced", "reviewed", 2)).toThrow()
   expect(() => checkRoomReport(row, "16", "reviewed")).toThrow()
 })
 
 test("eviction runs require paired socket and control samples", () => {
   const row = {
     roomSize: 8,
+    version: 1,
     paced: false,
     image: "reviewed",
     starts: 20,

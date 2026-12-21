@@ -32,6 +32,7 @@ export function auditOwner(operation: string, revision?: string) {
       "revokeRoom",
       "cancelAlarm",
       "increment",
+      "decrement",
       "replay",
       "activate",
       "inspect",
@@ -139,11 +140,15 @@ export function workerAudit() {
         (response) => response.status,
       )
     },
-    room<T>(revision: string, run: () => Promise<T>) {
+    room<T>(
+      revision: string,
+      run: () => Promise<T>,
+      method: "increment" | "decrement" = "increment",
+    ) {
       return trace(
         "room",
         () => {
-          auditOwner("increment", revision)
+          auditOwner(method, revision)
           return run()
         },
         () => 200,

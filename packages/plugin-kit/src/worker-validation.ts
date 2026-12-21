@@ -3,6 +3,8 @@ import {
   isWorkerShape,
   isWorkerSocket,
   type PluginWorker,
+  ROOM_PROTOCOL,
+  ROOM_PROTOCOL_V2,
   WORKER_API_VERSION,
   WORKER_BINDING,
   WORKER_ENTRY,
@@ -149,7 +151,7 @@ export function validateWorker(
   )
     issue(
       "worker.socket",
-      "declare /rooms with openbot.rooms.v1, ROOMS, increment and count on a rooms.v1 Worker",
+      "declare /rooms with the exact ROOMS protocol, methods and events",
     )
   if (w.objects !== undefined) {
     if (
@@ -170,16 +172,28 @@ export function validateWorker(
       if (room.binding !== "ROOMS") issue(`${path}.binding`, "expected ROOMS")
       if (room.namespace !== "rooms")
         issue(`${path}.namespace`, "expected rooms")
-      if (room.version !== 1)
-        issue(`${path}.version`, "only version 1 is supported")
+      if (room.version !== 1 && room.version !== 2)
+        issue(`${path}.version`, "expected room version 1 or 2")
+      const v2 = room.version === 2
       if (
         !Array.isArray(room.methods) ||
-        room.methods.length !== 1 ||
-        room.methods[0] !== "increment"
+        room.methods.length !== (v2 ? 2 : 1) ||
+        room.methods[0] !== "increment" ||
+        (v2 && room.methods[1] !== "decrement")
       )
-        issue(`${path}.methods`, "expected only the increment method")
+        issue(
+          `${path}.methods`,
+          v2
+            ? "expected increment and decrement"
+            : "expected only the increment method",
+        )
       if (room.alarms !== true)
-        issue(`${path}.alarms`, "expected true for rooms.v1")
+        issue(`${path}.alarms`, "expected reset alarm support")
+      if (
+        isWorkerSocket(w.socket) &&
+        w.socket.protocol !== (v2 ? ROOM_PROTOCOL_V2 : ROOM_PROTOCOL)
+      )
+        issue("worker.socket.protocol", "match the declared room version")
     }
   } else if (w.exports !== undefined) {
     if (w.triggers !== undefined || w.imports !== undefined)

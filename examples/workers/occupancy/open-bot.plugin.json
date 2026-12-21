@@ -1,0 +1,53 @@
+{
+  "id": "occupancy",
+  "name": "Live occupancy",
+  "version": "0.1.0",
+  "description": "Track the current occupancy and peak across owner sessions. Reset occupancy after a minute if authorized.",
+  "author": "Open Bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": {
+    "minApiVersion": "1.3.0"
+  },
+  "files": [
+    {
+      "name": "worker.ts",
+      "source": "worker.ts",
+      "exec": false
+    }
+  ],
+  "worker": {
+    "entry": "worker.ts",
+    "socket": {
+      "path": "/rooms",
+      "protocol": "openbot.rooms.v2",
+      "binding": "ROOMS",
+      "commands": {
+        "increment": {
+          "amount": "integer"
+        },
+        "decrement": {
+          "amount": "integer"
+        }
+      },
+      "events": {
+        "count": {
+          "value": "integer",
+          "peak": "integer"
+        }
+      }
+    },
+    "objects": [
+      {
+        "binding": "ROOMS",
+        "namespace": "rooms",
+        "version": 2,
+        "methods": [
+          "increment",
+          "decrement"
+        ],
+        "alarms": true
+      }
+    ]
+  }
+}

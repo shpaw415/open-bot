@@ -7,7 +7,7 @@ afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn()
   jest.useRealTimers()
 })
-function setup() {
+function setup(version: 1 | 2 = 1) {
   jest.useFakeTimers()
   const { Socket, sockets } = wire()
   const originalSocket = globalThis.WebSocket
@@ -25,9 +25,15 @@ function setup() {
     else Reflect.deleteProperty(globalThis, "window")
   })
   let state: RoomView | undefined
-  const client = roomClient(target, "blue", period, (v) => {
-    state = v
-  })
+  const client = roomClient(
+    target,
+    "blue",
+    period,
+    (v) => {
+      state = v
+    },
+    version,
+  )
   cleanup.push(client.close)
   client.join()
   return { ...client, sockets, first: sockets[0], view: () => state }
@@ -169,4 +175,79 @@ test("discard a partial frame and recover a compacted cursor with a fresh projec
   jest.advanceTimersByTime(30000)
   expect(h.sockets).toHaveLength(2)
   expect(h.view()?.phase).toBe("closed")
+})
+
+test("v2 reconnect retries the exact decrement and refuses a regressing peak", () => {
+  const h = setup(2)
+  expect(h.first.protocol).toBe("openbot.rooms.v2")
+  h.first.hello()
+  h.first.receive({
+    type: "projection",
+    sequence: 2,
+    count: 3,
+    peak: 5,
+    cursor: "two",
+  })
+  h.first.ready(2)
+  h.decrement()
+  const cmd = h.first.sent[1]
+  expect(cmd).toMatchObject({ type: "decrement", amount: 1 })
+  h.first.receive({
+    type: "batch",
+    sequence: 3,
+    events: [{ type: "count", value: 2, peak: 5 }],
+    cursor: "three",
+  })
+  expect(h.view()).toMatchObject({ count: 2, peak: 5, pending: true })
+  h.first.onclose({ code: 1006 })
+  jest.advanceTimersByTime(500)
+  const retry = h.sockets[1]
+  retry.hello()
+  expect(retry.sent[0]).toEqual({ type: "resume", cursor: "three" })
+  retry.ready(3)
+  expect(retry.sent[1]).toEqual(cmd)
+  retry.receive({
+    type: "batch",
+    sequence: 5,
+    events: [
+      { type: "count", value: 5, peak: 5 },
+      { type: "count", value: 4, peak: 4 },
+    ],
+    cursor: "five",
+  })
+  expect(h.view()?.phase).toBe("retrying")
+})
+
+test("a competing decrement clears the refused command without losing the live count", () => {
+  const h = setup(2)
+  h.first.hello()
+  h.first.receive({
+    type: "projection",
+    sequence: 1,
+    count: 1,
+    peak: 2,
+    cursor: "one",
+  })
+  h.first.ready(1)
+  h.decrement()
+  const command = h.first.sent[1]
+  if (command.type !== "decrement") throw Error("Expected decrement")
+  h.first.receive({
+    type: "batch",
+    sequence: 2,
+    events: [{ type: "count", value: 0, peak: 2 }],
+    cursor: "two",
+  })
+  h.first.receive({ type: "error", eventId: command.eventId, code: "conflict" })
+  expect(h.view()).toMatchObject({
+    count: 0,
+    peak: 2,
+    phase: "live",
+    pending: false,
+    conflict: true,
+  })
+  h.decrement()
+  expect(h.first.sent).toHaveLength(2)
+  h.increment()
+  expect(h.first.sent[2].type).toBe("increment")
 })

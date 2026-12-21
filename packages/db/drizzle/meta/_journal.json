@@ -400,6 +400,13 @@
       "when": 1797829234061,
       "tag": "0056_worker_ledger_contract",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1797832453797,
+      "tag": "0057_worker_room_versions",
+      "breakpoints": true
     }
   ]
 }

@@ -53,6 +53,7 @@ export function workerObjects(
 ) {
   const { stopped } = service
   stopped.throwIfAborted()
+  db.objects.assertReady()
   const file = realpathSync(db.objects.path)
   if (statSync(file).nlink !== 1) throw unavailable()
   const { release } = lockSidecar(`${file}.rooms.lock`)
@@ -84,7 +85,14 @@ export function workerObjects(
       .map(({ generation, alarmGeneration, ...row }) => ({
         ...row,
         approval: digest(
-          JSON.stringify([generation, alarmGeneration, row.period]),
+          JSON.stringify([
+            generation,
+            alarmGeneration,
+            row.period,
+            row.version,
+            row.decrement,
+            row.alarms,
+          ]),
         ),
       }))
   }
@@ -130,7 +138,18 @@ export function workerObjects(
     if (!placement) service.connect([binding], service.placementKey([binding]))
     const result = await service.dispatch(
       binding,
-      { room, count, amount, alarm },
+      snapshot.version === 2
+        ? {
+            room,
+            count,
+            amount,
+            alarm,
+            version: 2,
+            peak: snapshot.peak,
+            method: snapshot.method,
+            alarms: !!snapshot.alarms,
+          }
+        : { room, count, amount, alarm },
       signal,
       authorize,
     )
@@ -155,7 +174,7 @@ export function workerObjects(
     return receipt
   }
 
-  async function increment(
+  async function command(
     target: WorkerRef,
     room: string,
     period: string,
@@ -163,6 +182,7 @@ export function workerObjects(
     amount: number,
     check: () => void,
     signal: AbortSignal,
+    method: "increment" | "decrement" = "increment",
   ) {
     check()
     eligible(target)
@@ -175,7 +195,7 @@ export function workerObjects(
     return submit(scope, async () => {
       deadline.throwIfAborted()
       check()
-      const next = db.objects.command(scope, eventId, amount)
+      const next = db.objects.command(scope, eventId, amount, method)
       if ("receipt" in next) {
         roomScope(scope, room, period)
         return next.receipt
@@ -233,7 +253,7 @@ export function workerObjects(
   return {
     list,
     roomScope,
-    increment,
+    command,
     scan,
     onCommit(
       notify: (snapshot: ObjectSnapshot, receipt: ObjectReceipt) => void,

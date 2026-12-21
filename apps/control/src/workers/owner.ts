@@ -78,7 +78,7 @@ export function workerOwner(
     )
     if (!manifest.worker) throw unavailable()
     pilotRole(workerDescriptor(manifest.worker), manifest.dashboard?.database)
-    const room = manifest.worker.objects?.length
+    const room = manifest.worker.objects?.[0]
     if ((room && !objects) || (manifest.worker?.socket && !rooms))
       throw unavailable()
     const connection = parent
@@ -88,7 +88,7 @@ export function workerOwner(
       plugin,
       version: manifest.version,
       ...(manifest.worker?.socket ? { socket: true as const } : {}),
-      ...(room ? { namespace: "rooms.v1" as const } : {}),
+      ...(room ? { namespace: `rooms.v${room.version}` as const } : {}),
       digest: bundle.digest,
       id: bundle.id,
       parent,
@@ -132,6 +132,7 @@ export function workerOwner(
     }
     if (manifest.worker.objects?.length) {
       if (!objects) throw unavailable()
+      result.roomVersion = manifest.worker.objects[0].version
       result.rooms = enabled ? objects.list(target) : []
       if (manifest.worker.socket) {
         if (!rooms) throw unavailable()
@@ -292,7 +293,15 @@ export function workerOwner(
         if (!isDeepStrictEqual(action.preview, preview)) throw unavailable()
         const sample =
           role === "live" || role === "rooms"
-            ? { room: "sample", count: 0, amount: 1, alarm: false }
+            ? {
+                room: "sample",
+                count: 0,
+                amount: 1,
+                alarm: false,
+                ...(manifest.worker?.objects?.[0].version === 2
+                  ? { version: 2, method: "increment", peak: 0, alarms: false }
+                  : {}),
+              }
             : Object.fromEntries(
                 Object.entries(placement.members[0].input).map(
                   ([key, type]) => [
@@ -448,6 +457,7 @@ export function workerOwner(
       case "grantRoom":
       case "revokeRoom":
       case "cancelAlarm":
+      case "decrement":
       case "increment":
       case "replay": {
         if (!objects || !current.rooms || !current.enabled) throw unavailable()
@@ -455,7 +465,24 @@ export function workerOwner(
         if (typeof room !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(room))
           throw unavailable()
         if (action.op === "grantRoom") {
-          exact(action, "alarms approval op period room target")
+          const v2 = current.roomVersion === 2
+          exact(
+            action,
+            v2
+              ? "alarms approval decrement from op period room target version"
+              : "alarms approval op period room target",
+          )
+          let consent: Parameters<typeof db.objects.grant>[2]
+          if (v2) {
+            const { version, from, decrement } = action
+            if (
+              version !== 2 ||
+              typeof decrement !== "boolean" ||
+              from === undefined
+            )
+              throw unavailable()
+            consent = { version, from, decrement } as const
+          }
           if (typeof action.alarms !== "boolean") throw unavailable()
           return db.atomic(() => {
             check()
@@ -465,7 +492,9 @@ export function workerOwner(
               period,
               action.approval,
             )
-            return { period: db.objects.grant(scope, action.alarms) }
+            return {
+              period: db.objects.grant(scope, action.alarms, consent),
+            }
           })
         }
         if (action.op === "cancelAlarm") {
@@ -484,10 +513,10 @@ export function workerOwner(
           })
         }
         if (typeof period !== "string" || !period) throw unavailable()
-        if (action.op === "increment") {
+        if (action.op === "increment" || action.op === "decrement") {
           exact(action, "amount eventId op period room target")
           return {
-            receipt: await objects.increment(
+            receipt: await objects.command(
               target,
               room,
               period,
@@ -495,6 +524,7 @@ export function workerOwner(
               action.amount,
               check,
               signal,
+              action.op,
             ),
           }
         }

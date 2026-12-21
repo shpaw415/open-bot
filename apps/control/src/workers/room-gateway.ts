@@ -2,7 +2,6 @@ import { type Db, type ObjectReceipt, RoomEventConflict } from "@open-bot/db"
 import type { WorkerRef } from "../../../../packages/plugin-kit/src/worker-pilot"
 import {
   isRoomClientFrame,
-  ROOM_PROTOCOL,
   type RoomServerFrame,
 } from "../../../../packages/plugin-kit/src/worker-room"
 import { workerAudit } from "./audit"
@@ -111,7 +110,11 @@ function connection(
     } catch {
       return finish(1008)
     }
-    if (!isRoomClientFrame(frame)) return finish(1008)
+    if (
+      !isRoomClientFrame(frame, access.protocol) ||
+      (frame.type === "decrement" && !access.decrement)
+    )
+      return finish(1008)
     if (frame.type === "resume") {
       if (resuming) return finish(1008)
       resuming = true
@@ -127,16 +130,20 @@ function connection(
       return send({ type: "error", eventId, code: "retry" })
     pending++
     try {
-      const result = await audit.room(scope.revision, () =>
-        objects.increment(
-          scope,
-          scope.room,
-          period,
-          eventId,
-          amount,
-          check,
-          signal,
-        ),
+      const result = await audit.room(
+        scope.revision,
+        () =>
+          objects.command(
+            scope,
+            scope.room,
+            period,
+            eventId,
+            amount,
+            check,
+            signal,
+            frame.type,
+          ),
+        frame.type,
       )
       send({ type: "receipt", eventId, sequence: result.sequence })
     } catch (error) {
@@ -264,7 +271,7 @@ export function roomGateway(db: Db, pilot: WorkerPilot, objects: Objects) {
       let ok = false
       try {
         access.check()
-        ok = accept(client.data, { "sec-websocket-protocol": ROOM_PROTOCOL })
+        ok = accept(client.data, { "sec-websocket-protocol": access.protocol })
         return ok
       } finally {
         if (!ok) client.finish()

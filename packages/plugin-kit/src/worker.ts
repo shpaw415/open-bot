@@ -33,20 +33,27 @@ export type WorkerImport = {
   methods: readonly WorkerMethod[]
 }
 export type WorkerService = { interface: string; methods: WorkerExport[] }
-// The pilot supports one versioned namespace and one state shape. The host
+// The pilot supports one namespace with two closed state versions. The host
 // selects the authorized room and passes a fresh snapshot for each invocation.
 export type WorkerObject = {
   binding: "ROOMS"
   namespace: "rooms"
-  version: 1
-  methods: readonly ["increment"]
   alarms: true
-}
+} & (
+  | { version: 1; methods: readonly ["increment"] }
+  | { version: 2; methods: readonly ["increment", "decrement"] }
+)
 export type WorkerObjectInput = {
   room: string
   count: number
   amount: number
   alarm: boolean
+}
+export type WorkerObjectInputV2 = WorkerObjectInput & {
+  version: 2
+  peak: number
+  method: "increment" | "decrement" | "reset"
+  alarms: boolean
 }
 export type WorkerObjectChange = {
   count: number
@@ -232,13 +239,14 @@ export function workerPermissionSummary(worker: PluginWorker): string[] {
     workerDescriptor(worker)
   return [
     "Worker preview only. Deployment is disabled.",
-    ...objects.map(
-      (o) =>
-        `Persistent room counter ${o.namespace}.v${o.version} via ${o.binding} (requires room membership, increment and alarm grants)`,
+    ...objects.map((o) =>
+      o.version === 2
+        ? `Persistent occupancy rooms.v2 via ${o.binding} (count and peak, membership, increment, optional decrement and reset alarm)`
+        : `Persistent room counter ${o.namespace}.v${o.version} via ${o.binding} (requires room membership, increment and alarm grants)`,
     ),
     ...(socket
       ? [
-          `Owner-only WebSocket ${socket.path} · ${socket.protocol} via ${socket.binding} (increment and replay count events in approved rooms)`,
+          `Owner-only WebSocket ${socket.path} · ${socket.protocol} via ${socket.binding} (${socket.protocol === "openbot.rooms.v2" ? "increment, authorized decrement and replay count and peak" : "increment and replay count events"} in approved rooms)`,
         ]
       : []),
     ...routes.map(

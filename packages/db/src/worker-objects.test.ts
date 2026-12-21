@@ -25,13 +25,14 @@ function install(
   id = "installation",
   version = "1",
   namespace = "rooms",
+  stateVersion: 1 | 2 = 1,
 ) {
   const objects = [
     {
       binding: "ROOMS",
       namespace,
-      version: 1,
-      methods: ["increment"],
+      version: stateVersion,
+      methods: stateVersion === 1 ? ["increment"] : ["increment", "decrement"],
       alarms: true,
     },
   ]
@@ -308,7 +309,7 @@ test("a full day of installation receipts survives restart and pressure, then ex
     // and accounting triggers without waiting for 196,000 isolate launches.
     raw.run(
       `WITH RECURSIVE ids(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM ids WHERE i<?)
-      INSERT INTO worker_room_log_v1
+      INSERT INTO worker_room_log_v1(installation,room,sequence,actor,period,event_id,fingerprint,count,created_at)
       SELECT installation,room,i,?,period,'evt-'||i,'increment:1',i,?+i*439
       FROM worker_rooms_v1 CROSS JOIN ids WHERE room=?`,
       [limit - 1, owner, start, scope.room],
@@ -523,4 +524,72 @@ test("SQLITE_FULL during commit rolls back state, batch, receipt and alarm toget
   expect(objects.replay(scope, 1)).toEqual([
     { sequence: 2, events: [{ type: "count", value: 2 }] },
   ])
+})
+
+test("v2 alarm retries retain peak and restored rooms require fresh method grants", () => {
+  const { db, scope, objects: o, reopen } = setup()
+  o.grant(scope, true)
+  o.commit(command(db, scope), schedule)
+  advance()
+  const [old] = o.due(owner)
+  const upgraded = install(db, "installation", "2", "rooms", 2)
+  expect(() => o.grant(upgraded, true)).toThrow()
+  o.grant(upgraded, true, { version: 2, from: 1, decrement: true })
+  expect(() => o.alarm(old)).toThrow()
+  const [delivery] = o.due(owner)
+  expect(delivery.delivery).not.toBe(old.delivery)
+  o.fail(delivery)
+  expect(o.due(owner)).toEqual([])
+  advance()
+  expect(o.due(owner)).toEqual([delivery])
+  const reset = o.alarm(delivery)
+  expect(reset).toMatchObject({ method: "reset", peak: 1, version: 2 })
+  expect(() => o.commit(reset, schedule)).toThrow()
+  expect(o.commit(reset, { count: 0, alarmMs: 0 })).toMatchObject({
+    count: 0,
+    peak: 1,
+    sequence: 2,
+  })
+  expect(() => o.commit(reset, { count: 0, alarmMs: 0 })).toThrow()
+  expect(o.due(owner)).toEqual([])
+  const restored = reopen(true)
+  const row = restored.setInstalledPluginEnabled(owner, plugin, true)
+  const active = restored.workers.bundle(owner, plugin, "active")
+  if (!row?.frameRevision || !active) throw Error("missing backup")
+  restored.workers.resume(
+    row.id,
+    active.id,
+    row.frameRevision,
+    crypto.randomUUID(),
+  )
+  const target = { ...scope, revision: row.frameRevision }
+  expect(restored.objects.list(target)[0]).toMatchObject({
+    version: 2,
+    granted: false,
+    decrement: false,
+    alarms: false,
+  })
+  expect(() => restored.objects.projection(target)).toThrow()
+  restored.objects.grant(target, false, {
+    version: 2,
+    from: 2,
+    decrement: false,
+  })
+  expect(restored.objects.projection(target)).toEqual({
+    count: 0,
+    peak: 1,
+    sequence: 2,
+  })
+})
+
+test("missing alarm storage prevents object startup", () => {
+  const { objects, path } = setup()
+  objects.assertReady()
+  const sql = new Database(path)
+  try {
+    sql.exec("DROP TABLE worker_room_alarms_v1")
+  } finally {
+    sql.close()
+  }
+  expect(() => objects.assertReady()).toThrow()
 })

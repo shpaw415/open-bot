@@ -1120,8 +1120,7 @@ export const workerLedgers = sqliteTable("worker_ledgers", {
   contract: text("contract").notNull().default("orders.v1"),
 })
 
-// Host-private rooms.v1. One owner membership per room in this pilot.
-// A count is both the complete state and the complete outbound batch.
+// Host-private rooms. A non-null peak belongs to the version 2 state and event.
 export const workerRooms = sqliteTable(
   "worker_rooms_v1",
   {
@@ -1130,10 +1129,15 @@ export const workerRooms = sqliteTable(
     generation: text("generation").notNull(),
     count: integer("count").notNull(),
     sequence: integer("sequence").notNull(),
+    peak: integer("peak"),
     period: text("period"),
     revision: text("revision"),
     floor: integer("floor").notNull(),
     alarms: integer("alarms", { mode: "boolean" }).notNull(),
+    stateVersion: integer("state_version").notNull().default(1),
+    canDecrement: integer("can_decrement", { mode: "boolean" })
+      .notNull()
+      .default(false),
   },
   (t) => [primaryKey({ columns: [t.installation, t.room] })],
 )
@@ -1144,6 +1148,7 @@ export const workerRoomLog = sqliteTable(
     installation: text("installation").notNull(),
     room: text("room").notNull(),
     sequence: integer("sequence").notNull(),
+    peak: integer("peak"),
     actor: text("actor").notNull(),
     period: text("period").notNull(),
     eventId: text("event_id").notNull(),
@@ -1350,5 +1355,5 @@ export const chatRendererFiles = sqliteTable(
     source: text("source").notNull(),
     content: text("content").notNull(),
   },
-  table => [primaryKey({ columns: [table.installId, table.source] })],
+  (table) => [primaryKey({ columns: [table.installId, table.source] })],
 )

@@ -10,6 +10,7 @@ Choose the contract first. Use [site APIs](api.md) for a website with its own JS
 | [ledger](ledger.md) | Propose a private SQLite receipt for that call |
 | [room-counter](rooms.md) | Increment one durable counter and deliver reset alarms |
 | [live-room](socket.md) | Add owner sessions to the counter |
+| [occupancy](rooms.md) | Track count and peak with optional decrement, resets and [v2 sockets](socket.md) |
 
 For new plugins follow [the directive guide](../plugin-creator/directive.md), check for an existing solution with `ob-plugin search` and record the agreed scope, inputs, effects and grant boundaries in `DIRECTIVE.md` before coding. Use a new checkout. For example, from the desktop shell.
 

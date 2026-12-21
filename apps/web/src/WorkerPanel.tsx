@@ -174,10 +174,16 @@ export function WorkerPanel({
       </Button>
     )
   }
-  const socketPermission = t(
-    "Owner sessions can join approved rooms over WebSocket, increment counters and receive live counts.",
-    "Les sessions du propriétaire peuvent rejoindre les salons autorisés par WebSocket, incrémenter les compteurs et voir les mises à jour en direct.",
-  )
+  const socketPermission = (namespace?: string) =>
+    namespace === "rooms.v2"
+      ? t(
+          "Owner sessions can join approved rooms over WebSocket, see the count and peak, increment and, with permission, decrement.",
+          "Les sessions du propriétaire peuvent rejoindre les salons autorisés par WebSocket, voir le compteur et le maximum, incrémenter et, sur autorisation, décrémenter.",
+        )
+      : t(
+          "Owner sessions can join approved rooms over WebSocket, increment counters and receive live counts.",
+          "Les sessions du propriétaire peuvent rejoindre les salons autorisés par WebSocket, incrémenter les compteurs et voir les mises à jour en direct.",
+        )
   const reset = t(
     "This stops the process and its peers. Approve placement and access again.",
     "Le processus et ses voisins s’arrêteront. Autorisez de nouveau le placement et l’accès.",
@@ -300,6 +306,7 @@ export function WorkerPanel({
             <WorkerRooms
               key={item.revision}
               rooms={item.rooms}
+              version={item.roomVersion}
               socket={item.socket}
               target={target}
               fr={fr}
@@ -398,7 +405,14 @@ export function WorkerPanel({
                   operationId: crypto.randomUUID(),
                 },
                 [
-                  previous.socket ? socketPermission : "",
+                  previous.socket ? socketPermission(previous.namespace) : "",
+                  previous.namespace === "rooms.v1" &&
+                  item.rooms?.some((row) => row.version === 2)
+                    ? t(
+                        "Migrated rooms stay unavailable until rooms.v2 returns.",
+                        "Les salons migrés resteront indisponibles jusqu’au retour de rooms.v2.",
+                      )
+                    : "",
                   previous.namespace ?? "",
                   previous.digest,
                   t(
@@ -625,11 +639,16 @@ export function WorkerPanel({
           >
             {c.plugin} · v{c.version} · <code>{c.digest.slice(0, 12)}</code>
             {c.socket && (
-              <Typography variant="body2">{socketPermission}</Typography>
+              <Typography variant="body2">
+                {socketPermission(c.namespace)}
+              </Typography>
             )}
             {c.namespace && (
               <Typography variant="body2">
                 {c.namespace} ·{" "}
+                {c.namespace === "rooms.v2"
+                  ? "increment · decrement · peak · "
+                  : ""}
                 {t(
                   "Persistent counters with reset alarms. Each room requires separate approval.",
                   "Compteurs persistants avec alarmes de remise à zéro. Chaque salon nécessite une autorisation distincte.",
@@ -643,10 +662,12 @@ export function WorkerPanel({
                 candidate: c,
                 operationId: crypto.randomUUID(),
               },
-              (c.socket ? `${socketPermission}\n` : "") +
+              (c.socket ? `${socketPermission(c.namespace)}\n` : "") +
                 (c.namespace
                   ? c.namespace +
-                    " · increment · " +
+                    (c.namespace === "rooms.v2"
+                      ? " · increment · decrement · peak · "
+                      : " · increment · ") +
                     t("reset alarm", "alarme de remise à zéro") +
                     "\n"
                   : "") +

@@ -4598,6 +4598,19 @@ test("Worker doctor validates as an author and status discloses no credentials",
             endpointDigest: "PRIVATE",
           },
           {
+            pluginId: "occupancy",
+            version: "1",
+            enabled: true,
+            manifest: {
+              worker: {
+                entry: "worker.ts",
+                objects: [{ binding: "ROOMS", version: 2 }],
+                socket: { path: "/rooms", protocol: "openbot.rooms.v2" },
+              },
+            },
+            connections: [{ id: "PRIVATE" }],
+          },
+          {
             pluginId: "room-counter",
             version: "1",
             enabled: true,
@@ -4635,6 +4648,11 @@ test("Worker doctor validates as an author and status discloses no credentials",
     )
     expect(rooms.stdout).not.toContain("PRIVATE")
     expect(rooms.stdout).not.toContain("WebSocket")
+    const occupancy = await run(home, ["status", "occupancy"], bin)
+    expect(occupancy.code).toBe(0)
+    expect(occupancy.stdout).toContain("optional decrement and reset alarm")
+    expect(occupancy.stdout).toContain("openbot.rooms.v2")
+    expect(occupancy.stdout).not.toContain("PRIVATE")
     const live = await run(home, ["status", "live-room"], bin)
     expect(live.code).toBe(0)
     expect(live.stdout).toContain("Owner-only WebSocket /rooms · openbot.rooms.v1")

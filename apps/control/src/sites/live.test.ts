@@ -193,7 +193,7 @@ test("the gateway handles replay, deduplication, conflicts and heartbeat without
     { type: "receipt", sequence: 1, eventId: "evt" },
     { type: "error", eventId: "evt", code: "conflict" },
   ])
-  expect(first.frames.every(isRoomServerFrame)).toBeTrue()
+  expect(first.frames.every((frame) => isRoomServerFrame(frame))).toBeTrue()
   live.shutdown()
   const restarted = gateway()
   const same = restarted.open()
@@ -328,7 +328,7 @@ test("a replay gap, cursor forgery or renewed membership yields only a current p
   replay.resume(cursor)
   expect(replay.frames.filter((f) => f.type === "batch")).toHaveLength(16)
   expect(replay.frames.at(-1)).toEqual({ type: "ready", sequence: 128 })
-  expect(replay.frames.every(isRoomServerFrame)).toBeTrue()
+  expect(replay.frames.every((frame) => isRoomServerFrame(frame))).toBeTrue()
   replay.socket.close()
   fill(129, 129)
   const gap = open(grant)

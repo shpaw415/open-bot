@@ -2,7 +2,6 @@ import { createHmac, timingSafeEqual } from "node:crypto"
 import type { Db, ObjectReceipt } from "@open-bot/db"
 import {
   REPLAY_GROUP,
-  ROOM_PROTOCOL,
   type RoomServerFrame,
 } from "../../../../packages/plugin-kit/src/worker-room"
 import { unavailable } from "./placement"
@@ -13,7 +12,7 @@ import type { RoomAccess } from "./room-auth"
 function cursors(access: RoomAccess) {
   const { scope, installation, authority, period, floor } = access
   const context = JSON.stringify([
-    ROOM_PROTOCOL,
+    access.protocol,
     scope.user,
     installation,
     scope.plugin,
@@ -56,13 +55,15 @@ export function roomFeed(
     high = 0,
     started = false,
     ready = false
-  function batch(next: number, value: number) {
+  function batch(next: number, value: number, peak?: number) {
     if (next <= sequence) return
     if (next !== sequence + 1) throw unavailable()
     send({
       type: "batch",
       sequence: next,
-      events: [{ type: "count", value }],
+      events: [
+        { type: "count", value, ...(peak === undefined ? {} : { peak }) },
+      ],
       cursor: cursor.issue(next),
     })
     sequence = next
@@ -117,8 +118,8 @@ export function roomFeed(
     ready = true
     send({ type: "ready", sequence })
   }
-  function commit({ sequence: next, count }: ObjectReceipt) {
-    if (ready) batch(next, count)
+  function commit({ sequence: next, count, peak }: ObjectReceipt) {
+    if (ready) batch(next, count, peak)
     else high = Math.max(high, next)
   }
   return { resume, commit, ready: () => ready }

@@ -497,7 +497,7 @@ The [verifier](../scripts/worker-e2e/verify.ts) also requires the [binding inven
 | Private service | Deny undeclared operations, mismatched versions, foreign providers and stale dashboard confirmations. Revoke while queued and before commit. Prove no later hop or write occurs after revocation. Reconcile effects already admitted to SQLite by event ID. |
 | SQLite | Reject extra row fields, an undeclared table and type drift across revisions, including boolean to integer. A full disk leaves no partial write. Restore matching control and ledger backups paused. Require fresh authority before resuming. |
 | Website `DB` and `ROOMS` | Verify read-only notes, member-only search and `/live` over WSS. Deny writes, anonymous member access and cross-site or preview access to live data. Static hits and denied requests start no Worker. |
-| Plugin `ROOMS` and WebSockets | Use two authorized clients. Race increments, disconnect, restart, replay from a cursor and deliver an alarm once. Check retention gaps, slow readers and revocation. Stage 20 extends these cases to versioned state and migrations. |
+| Plugin `ROOMS` and WebSockets | Use two authorized clients. Race increments, disconnect, restart, replay from a cursor and deliver an alarm once. Check retention gaps, slow readers and revocation. Verify versioned state and explicit migration. |
 | Runtime and lifecycle | Pause, upgrade, roll back and delete. Old handles and grants must fail. Kill a shared runner during a call, recover an unaffected owner and verify no reply or authority crosses owners. Missing capacity must never fall back to Linux. |
 
 **Exit criteria.** Check wake, start, touch, page launch and desktop exec counters, actual Docker state and last activity throughout. Repeat with the desktop already awake and login hooks enabled. Require zero Worker-induced wakes or activity changes. Tear down containers, certificates and temporary data even on failure.
@@ -508,7 +508,18 @@ Every new binding must add a successful call, a denied call, revocation and reco
 
 ### 20 · Production objects and WebSockets
 
-Extend the counter contract to versioned object state and authorized methods, alarms and migrations. Retain gateway-owned sessions, resumable cursors and bounded queues. Gate live connections behind object and Worker readiness. Test slow readers, reconnect after restart, alarm retries, retention gaps, revocation and a real TLS upgrade. Repeat the Stage 16 targets with 16 connected clients.
+**Implemented in the isolated pilot.** [Versioned rooms](../images/worker/README.md#versioned-room-state) add an [occupancy example](../examples/workers/README.md#versioned-occupancy), a host-maintained peak, separately authorized decrement and reset, and an explicit one-way migration for each authorized room. Migration 0057 preserves existing v1 grants until a revision changes. The gateway owns sessions, protocol selection, bounded queues and resumable cursors. Startup requires Worker and object readiness. Existing website sockets remain on v1.
+
+The [end-to-end checks](#19a--worker-and-binding-end-to-end-tests) exercise both protocol versions over TLS, including reconnect after restart and revocation. Dedicated tests cover slow readers, alarm retries, retention gaps, concurrent subtraction, backup recovery and rollback.
+
+**Local measurements · 2026-12-21.** The [16-client verifier](../images/worker/README.md#verify-versioned-rooms) used the Stage 16 Supabase image. Each observation covers the sender’s receipt and delivery of the committed count and peak to all clients. Both runs passed with zero desktop activity.
+
+| Load | Cold p95 (ms) | Warm p95 (ms) | Sustained p95 (ms) | Sustained commands/s |
+|---|---:|---:|---:|---:|
+| Quiet | 280.19 | 34.24 | 32.86 | 1.92 |
+| Concurrent disk writes | 223.57 | 33.07 | 28.08 | 1.92 |
+
+Each row includes 20 cold commands interleaved with 100 warm commands. A separate run started one runner and delivered 124 more commands over 64.5 seconds. The [Stage 16 holds](#stage-16-load-checks) still apply. Repeat on the target host before rollout.
 
 ### 21 · Operations and incident response
 
