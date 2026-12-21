@@ -435,7 +435,10 @@ Bun.serve({
   development: false,
   fetch(req) {
     const url = new URL(req.url)
-    if (url.pathname === "/healthz") return new Response("ok")
+    if (url.pathname === "/healthz") {
+      if (req.headers.has("x-open-bot-page-token") || req.headers.has("x-open-bot-owner-token")) process.exit(2)
+      return new Response("ok")
+    }
     if (req.headers.get("x-open-bot-page-token") !== tok) return new Response("unauth", { status: 401 })
     if (url.pathname === "/") return new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI), { headers: { "content-type": "text/html" } })
     if (url.pathname === "/vendor.js") return existsSync(vendorUrl) ? new Response(Bun.file(vendorUrl)) : new Response("missing", { status: 404 })

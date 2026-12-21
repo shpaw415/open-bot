@@ -945,16 +945,19 @@ function htmlResponse(body: string, frame: boolean) {
   })
 }
 
-function reserveLoopbackPort(): number {
-  const probe = Bun.serve({
-    hostname: "127.0.0.1",
+function selectPagePort(): number {
+  // Page servers bind all IPv4 interfaces. A loopback-only probe can choose
+  // a port already in use on another address. Close the socket in this turn
+  // without serving anything, just before starting the child.
+  const probe = Bun.listen({
+    hostname: "0.0.0.0",
     port: 0,
-    fetch: () => new Response(),
+    socket: { data() {} },
   })
   const port = probe.port
   probe.stop(true)
   if (typeof port !== "number" || port <= 0)
-    throw new Error("Failed to reserve ephemeral loopback port")
+    throw new Error("Failed to select ephemeral page port")
   return port
 }
 
@@ -1065,7 +1068,6 @@ async function startPageBackend(opts: {
   mkdirSync(join(opts.runDir, "data"), { recursive: true })
   seedPluginConfig(opts.runDir, opts.manifest, opts.language)
 
-  const backendPort = reserveLoopbackPort()
   const pageToken = randomBytes(32).toString("hex")
   const ownerToken = randomBytes(32).toString("hex")
   const secrets = [...opts.secretsToScrub, pageToken, ownerToken]
@@ -1122,7 +1124,6 @@ async function startPageBackend(opts: {
     NODE_ENV: "production",
     PATH: process.env.PATH ?? "",
     ...(devNodePath ? { NODE_PATH: devNodePath } : {}),
-    OPEN_BOT_PAGE_PORT: String(backendPort),
     OPEN_BOT_PAGE_TOKEN: pageToken,
     OPEN_BOT_PAGE_OWNER_TOKEN: ownerToken,
     OPEN_BOT_PLUGIN_ID: opts.manifest.id,
@@ -1131,6 +1132,8 @@ async function startPageBackend(opts: {
   if (opts.controlPort)
     env.OPEN_BOT_CONTROL_URL = `http://127.0.0.1:${opts.controlPort}`
 
+  const backendPort = selectPagePort()
+  env.OPEN_BOT_PAGE_PORT = String(backendPort)
   const child = Bun.spawn(
     [
       process.execPath,
@@ -1236,10 +1239,9 @@ async function startPageBackend(opts: {
     }
     try {
       const res = await fetch(`http://127.0.0.1:${backendPort}/healthz`, {
-        headers: {
-          "x-open-bot-page-token": pageToken,
-          "x-open-bot-owner-token": ownerToken,
-        },
+        // A port selection is not a lease. Readiness is public and must
+        // never send credentials or follow a redirect during handoff.
+        redirect: "error",
         signal: AbortSignal.timeout(500),
       })
       if (res.status !== 503) {
