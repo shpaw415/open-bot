@@ -20,8 +20,9 @@ import {
   v2Headers,
 } from "../apps/control/src/workers/room.test-support"
 import * as runner from "../apps/control/src/workers/runner"
+import { slowWarm, trace } from "./worker-diagnostics"
 import { docker, runners, summarize } from "./worker-metrics"
-import { requestWake, trace } from "./worker-overlap"
+import { requestWake } from "./worker-overlap"
 
 const idleMs = 1000
 const sizes = [2, 8, 16]
@@ -323,6 +324,7 @@ test.skipIf(!target || target === "clients")(
               warmP95Ms,
               messagesPerSecond,
               entries: attempts.slice(-6).map(trace),
+              slow: slowWarm(attempts),
             }),
           )
         }

@@ -13,8 +13,8 @@ import {
   secondSession,
 } from "../apps/control/src/workers/room.test-support"
 import { exerciseSdk } from "../apps/control/src/workers/sdk.test-support"
+import { trace } from "./worker-diagnostics"
 import { desktopGuard, resetSoon } from "./worker-e2e/desktop"
-import { trace } from "./worker-overlap"
 
 const account = process.env.DESKTOP_BENCH_USER
 const phase = process.env.DESKTOP_BENCH_STATE

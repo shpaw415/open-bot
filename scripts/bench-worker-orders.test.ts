@@ -14,8 +14,9 @@ import {
   path,
   ref,
 } from "../apps/control/src/workers/listener.test-support"
+import { slowWarm, trace } from "./worker-diagnostics"
 import { docker, runnerMemory, runners, summarize } from "./worker-metrics"
-import { requestWake, trace } from "./worker-overlap"
+import { requestWake } from "./worker-overlap"
 
 const enabled = process.env.BENCH_WORKER_ORDERS === "1"
 const trials = process.env.WORKER_SMOKE === "1" ? 1 : 20
@@ -59,6 +60,9 @@ async function measure(placement: Placement) {
   }
   let h = harness(true, { idleMs })
   let failures = 0
+  let phase = "setup"
+  let slow: ReturnType<typeof slowWarm> | undefined
+  const failed: ReturnType<typeof trace>[] = []
   const count = placement === "dedicated" ? 2 : 1
   try {
     const disk = statfsSync(h.dir)
@@ -93,16 +97,13 @@ async function measure(placement: Placement) {
       const elapsed = performance.now() - start
       if (response.status !== 200) {
         failures++
-        console.error(
-          "order failed",
-          placement,
-          id,
-          response.status,
-          h.audit
-            .recent()
-            .filter((e) => e.trigger === "order" && e.status !== 200)
-            .map(trace),
-        )
+        const recent = h.audit
+          .recent()
+          .filter((e) => e.trigger === "order" && e.status !== 200)
+          .slice(-8)
+          .map(trace)
+        failed.splice(0, failed.length, ...recent)
+        console.error("order failed", placement, id, response.status, recent)
         return
       }
       expect(body.receipt).toMatch(/^[0-9a-f]{64}$/)
@@ -110,6 +111,7 @@ async function measure(placement: Placement) {
       receipts.add(body.receipt)
       times.push(elapsed)
     }
+    phase = "trials"
     for (let trial = 0; trial < trials; trial++) {
       expect(runners(h.instance)).toHaveLength(0)
       await hit(`cold-${trial}`, samples.coldMs)
@@ -126,7 +128,9 @@ async function measure(placement: Placement) {
       samples.evictionMs.push(await evicted(h, last))
     }
     const stats = h.audit.recent().filter((e) => e.trigger === "order")
+    slow = slowWarm(stats)
     const before = h.wakeCounts()
+    phase = "restart"
     const previous = h.dir
     await h.cleanup(true)
     let processRestartMs: number | undefined
@@ -176,12 +180,14 @@ async function measure(placement: Placement) {
     await hit("restart", samples.reopenMs)
     if (samples.reopenMs.length)
       samples.reopenMs[0] = performance.now() - restart
+    phase = "burst"
     await Promise.all(
       Array.from({ length: 8 }, (_, i) =>
         hit(`batch-${i}`, samples.concurrentMs),
       ),
     )
     stats.push(...h.audit.recent().filter((e) => e.trigger === "order"))
+    phase = "metrics"
     samples.queueMs.push(...stats.map((e) => e.queueMs))
     const writes = stats.filter((e) => e.status === 200)
     const report = {
@@ -218,7 +224,25 @@ async function measure(placement: Placement) {
     console.log(JSON.stringify(report))
     expect(failures).toBe(0)
     if (placement !== "single") expect(stats).toHaveLength(trials * 6 + 9)
+    phase = "complete"
   } finally {
+    console.log(
+      JSON.stringify({
+        orderTrace: placement,
+        phase,
+        failures,
+        slow:
+          slow ??
+          slowWarm(h.audit.recent().filter((e) => e.trigger === "order")),
+        cold: samples.coldMs.length,
+        warm: samples.warmMs.length,
+        burst: samples.concurrentMs.length,
+        warmP95Ms: samples.warmMs.length
+          ? summarize(samples.warmMs).p95
+          : undefined,
+        entries: failed,
+      }),
+    )
     await h.cleanup()
   }
 }

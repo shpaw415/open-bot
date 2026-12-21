@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { orderDiagnostics, roomDiagnostics } from "./worker-diagnostics"
 import {
   checkRoomReport,
   desktopImages,
@@ -6,12 +7,7 @@ import {
   workerGates,
 } from "./worker-gates"
 import { summarize } from "./worker-metrics"
-import {
-  checkOverlap,
-  checkWindow,
-  failureTrace,
-  roomDiagnostics,
-} from "./worker-overlap"
+import { checkOverlap, checkWindow, failureTrace } from "./worker-overlap"
 
 const sample = (n: number, value: number) => summarize(Array(n).fill(value))
 const desktop = {
@@ -285,6 +281,7 @@ test("failed overlap diagnostics discard test logs, credentials and unknown stag
 test("room diagnostics retain a failed command or missed timing gate without raw fields", () => {
   const row = {
     roomTrace: "2",
+    slow: [],
     phase: "client",
     elapsedMs: 33000,
     desktopCalls: 0,
@@ -304,6 +301,7 @@ test("room diagnostics retain a failed command or missed timing gate without raw
     { entries: [] },
     { version: 3 },
     { roomTrace: "private" },
+    { slow: [{ stage: "private" }] },
     { phase: "private" },
     { desktopCalls: "private" },
     { attempts: -1 },
@@ -313,4 +311,25 @@ test("room diagnostics retain a failed command or missed timing gate without raw
     expect(() =>
       roomDiagnostics(JSON.stringify({ ...row, ...change })),
     ).toThrow()
+})
+
+test("order diagnostics retain failures and named gates only", () => {
+  const row = {
+    orderTrace: "shared",
+    slow: [],
+    phase: "burst",
+    warm: 100,
+    cold: 20,
+    burst: 1,
+    failures: 7,
+    entries: [{ stage: "retired", secret: "private" }],
+  }
+  const output =
+    JSON.stringify(row) +
+    '\n{"gates":{"successful":false,"noWake":true,"warm":true,"cold":true,"idle":true,"private":false}}'
+  const report = orderDiagnostics(output)
+  expect(report.missed).toEqual(["successful"])
+  expect(report.orders[0].entries[0].stage).toBe("retired")
+  expect(JSON.stringify(report)).not.toContain("private")
+  expect(() => orderDiagnostics(output.replace("retired", "private"))).toThrow()
 })

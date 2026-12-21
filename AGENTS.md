@@ -46,7 +46,7 @@ Stage 13 adds [hosting operations and release checks](docs/standalone-sites.md#h
 
 [Stage 23](images/worker/README.md#limited-rollout-and-release-decision) keeps Worker ingress on hold. On a trusted clean Linux host with pinned local images, run `bun --no-env-file scripts/verify-worker-release.ts preflight`. Keep the full suite isolated per file and require executed evidence for the release legs. Never reuse a monitor run or infer release authority from a report. External checks, incident resolution, one trusted owner and 24 hours of live evidence are required. Test `scripts/worker-release.test.ts`, `scripts/worker-gates.test.ts` and `scripts/worker-e2e/contracts.test.ts`. Operator tools and docs only, no migration.
 
-[Stage 24](images/worker/README.md#concurrent-startup-check) requires `bun --no-env-file scripts/verify-workers.ts --overlap` in preflight. Keep Worker calls independent of the disposable desktop wake and persist only bounded host traces. Test `scripts/worker-gates.test.ts` and `apps/control/src/workers/pool.test.ts`. Run the full matrix on the integrated commit before any target exercise. Control and operator tools change together. No migration or image change.
+[Stage 24](images/worker/README.md#concurrent-startup-check) requires `bun --no-env-file scripts/verify-workers.ts --overlap` in preflight. Keep Worker calls independent of the disposable desktop wake and persist only bounded host traces. Test `scripts/worker-gates.test.ts` and `apps/control/src/workers/pool.test.ts`. Run the full matrix on the integrated commit before any target exercise. Ship control and operator tools together. Refresh the desktop image for the plugin simulator port check. No migration or Worker image change.
 
 ## CLI harness parity (2026-12-21)
 

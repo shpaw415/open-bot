@@ -12,9 +12,10 @@ import {
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import { orderDiagnostics, roomDiagnostics } from "./worker-diagnostics"
 import { asserted } from "./worker-e2e/evidence"
 import { desktopImages } from "./worker-gates"
-import { checkOverlap, failureTrace, roomDiagnostics } from "./worker-overlap"
+import { checkOverlap, failureTrace } from "./worker-overlap"
 import {
   type Candidate,
   claim,
@@ -133,17 +134,39 @@ async function run(
     stderr: "ignore",
   })
   const output = child.stdout ? await new Response(child.stdout).text() : ""
-  const passed = (await child.exited) === 0
-  if (["rooms", "roomsLoaded", "v2", "v2Loaded"].includes(gate)) {
-    const rooms = roomDiagnostics(output)
-    if (rooms.length) {
-      mkdirSync(state, { recursive: true, mode: 0o700 })
-      writeFileSync(
-        join(state, `${runId}.${gate}.json`),
-        JSON.stringify({ passed, rooms }),
-        { flag: "wx", mode: 0o600 },
+  let passed = (await child.exited) === 0
+  if (gate === "workers" || gate === "orders" || gate === "ordersLoaded") {
+    const reports = output
+      .split("\n")
+      .filter((line) => line.startsWith('{"desktopImages":'))
+    passed =
+      passed &&
+      reports.length === 1 &&
+      isDeepStrictEqual(
+        JSON.parse(reports[0]).desktopImages,
+        candidate.desktopImages,
       )
-    }
+  }
+  if (
+    [
+      "orders",
+      "ordersLoaded",
+      "rooms",
+      "roomsLoaded",
+      "v2",
+      "v2Loaded",
+    ].includes(gate)
+  ) {
+    const diagnostics =
+      gate === "orders" || gate === "ordersLoaded"
+        ? orderDiagnostics(output)
+        : { rooms: roomDiagnostics(output) }
+    mkdirSync(state, { recursive: true, mode: 0o700 })
+    writeFileSync(
+      join(state, `${runId}.${gate}.json`),
+      JSON.stringify({ passed, ...diagnostics }),
+      { flag: "wx", mode: 0o600 },
+    )
   }
   if (!passed) {
     if (gate === "overlap") {
@@ -236,18 +259,6 @@ async function run(
       flag: "wx",
       mode: 0o600,
     })
-  }
-  if (gate === "workers" || gate === "orders" || gate === "ordersLoaded") {
-    const reports = output
-      .split("\n")
-      .filter((line) => line.startsWith('{"desktopImages":'))
-    return (
-      reports.length === 1 &&
-      isDeepStrictEqual(
-        JSON.parse(reports[0]).desktopImages,
-        candidate.desktopImages,
-      )
-    )
   }
   return true
 }

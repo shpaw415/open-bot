@@ -2,40 +2,9 @@
 // listener under test must still make zero desktop calls of its own.
 
 import { join } from "node:path"
-import type { workerAudit } from "../apps/control/src/workers/audit"
-import { workerStages } from "../apps/control/src/workers/stages"
+import { duration, safeEntries, trace } from "./worker-diagnostics"
 import { checkRoomReport, desktopImages } from "./worker-gates"
 import { diskPressure } from "./worker-pressure"
-
-type Entry = Omit<
-  ReturnType<ReturnType<typeof workerAudit>["recent"]>[number],
-  "id" | "trigger"
->
-export function trace({
-  at,
-  elapsedMs,
-  status,
-  stage,
-  depth,
-  queueMs,
-  starts,
-  startupMs,
-  commitMs,
-  fanoutMs,
-}: Entry) {
-  return {
-    at,
-    elapsedMs,
-    status,
-    stage,
-    depth,
-    queueMs,
-    starts,
-    startupMs,
-    commitMs,
-    fanoutMs,
-  }
-}
 
 export async function requestWake() {
   if (!process.send) throw Error("Missing wake coordinator")
@@ -64,9 +33,6 @@ type Report = {
   desktopImages: ReturnType<typeof desktopImages>
   windows: Window[]
   pressure: Awaited<ReturnType<Awaited<ReturnType<typeof diskPressure>>>>
-}
-function duration(n: unknown) {
-  return typeof n === "number" && Number.isFinite(n) && n >= 0
 }
 export function checkWindow({
   scenario,
@@ -185,69 +151,6 @@ export function failureTrace(output: string) {
   )
     return
   return { failedOverlap, entries: safeEntries(entries) }
-}
-
-function safeEntries(entries: Entry[]) {
-  return entries.map((e) => {
-    const { stage, ...numbers } = trace(e)
-    if (
-      (stage !== undefined && !workerStages.includes(stage)) ||
-      !Object.values(numbers).every((n) => n === undefined || duration(n))
-    )
-      throw Error("Invalid diagnostic")
-    return { stage, ...numbers }
-  })
-}
-
-export function roomDiagnostics(output: string) {
-  const lines = output
-    .split("\n")
-    .filter((line) => line.startsWith('{"roomTrace":'))
-  if (lines.length > 4) throw Error("Too many room reports")
-  return lines.map((line) => {
-    if (line.length > 8192) throw Error("Invalid room report")
-    const {
-      roomTrace,
-      phase,
-      elapsedMs,
-      desktopCalls,
-      version,
-      attempts,
-      starts,
-      warmP95Ms,
-      messagesPerSecond,
-      entries,
-    } = JSON.parse(line)
-    if (
-      !["2", "8", "16", "paced"].includes(roomTrace) ||
-      ![1, 2].includes(version) ||
-      !["setup", "client", "metrics", "cleanup", "complete"].includes(phase) ||
-      !duration(elapsedMs) ||
-      !Number.isSafeInteger(desktopCalls) ||
-      desktopCalls < 0 ||
-      ![attempts, starts].every(
-        (n) => Number.isSafeInteger(n) && n >= 0 && n <= 125,
-      ) ||
-      ![warmP95Ms, messagesPerSecond].every(
-        (n) => n === undefined || duration(n),
-      ) ||
-      !Array.isArray(entries) ||
-      entries.length !== Math.min(attempts, 6)
-    )
-      throw Error("Invalid room diagnostic")
-    return {
-      roomTrace,
-      phase,
-      elapsedMs,
-      desktopCalls,
-      version,
-      attempts,
-      starts,
-      warmP95Ms,
-      messagesPerSecond,
-      entries: safeEntries(entries),
-    }
-  })
 }
 
 export async function exerciseOverlap(
