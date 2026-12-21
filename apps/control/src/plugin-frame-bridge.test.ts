@@ -461,7 +461,7 @@ describe("the plugin frame bridge (window.openbot)", () => {
 
   test("info waits for the shell; supports tracks exact names and boot database", async () => {
     const { api, answer } = run("?lang=en", false)
-    expect(api.apiVersion).toBe("1.2.0")
+    expect(api.apiVersion).toBe("1.3.0")
     for (const name of ["system.info", "theme.onChange", "lifecycle.on", "window.state"]) {
       expect(api.supports(name)).toBe(true)
     }

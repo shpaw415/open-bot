@@ -1867,13 +1867,13 @@ describe("plugin remove/reinstall orphans", () => {
   test("incompatible marketplace and local installs stop before the first apply phase", async () => {
     for (const source of ["marketplace", "local"] as const) {
       const entry = skillEntry()
-      entry.manifest.compatibility = { minApiVersion: "1.2.1" }
+      entry.manifest.compatibility = { minApiVersion: "1.3.1" }
       const phases: string[] = []
       await expect(applyPluginInstall(db, user(), entry, {
         source,
         localPath: "/home/agent/plugins-create/weather-pro",
         progress: (phase) => phases.push(phase),
-      })).rejects.toThrow(/1\.2\.1.*1\.2\.0/)
+      })).rejects.toThrow(/1\.3\.1.*1\.3\.0/)
       expect(phases).toEqual([])
       expect(db.installedPlugins("a")).toHaveLength(0)
     }

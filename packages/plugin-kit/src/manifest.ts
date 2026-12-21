@@ -40,7 +40,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.2.0"
+export const PLUGIN_API_VERSION = "1.3.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -56,6 +56,39 @@ export function compareApiVersion(a: string, b: string): number {
   }
   return 0
 }
+// Stable releases only. Dev tags can be republished in place.
+export function validPluginRange(range: unknown): range is string {
+  if (typeof range !== "string" || range.length > 96) return false
+  const bounds = /^>=(\S+) <(\S+)$/.exec(range)
+  if (bounds)
+    return (
+      compareApiVersion(bounds[1]!, bounds[2]!) < 0 &&
+      PLUGIN_API_VERSION_PATTERN.test(bounds[1]!) &&
+      PLUGIN_API_VERSION_PATTERN.test(bounds[2]!)
+    )
+  return PLUGIN_API_VERSION_PATTERN.test(range.replace(/^\^/, ""))
+}
+
+export function matchesPluginRange(version: string, range: string) {
+  if (!PLUGIN_API_VERSION_PATTERN.test(version) || !validPluginRange(range))
+    return false
+  if (range.startsWith(">=")) {
+    const [min, max] = range.slice(2).split(" <")
+    return (
+      compareApiVersion(version, min!) >= 0 &&
+      compareApiVersion(version, max!) < 0
+    )
+  }
+  if (!range.startsWith("^")) return version === range
+  const min = range.slice(1)
+  const [major, minor] = min.split(".")
+  if (major === "0" && minor === "0") return version === min
+  return (
+    version.startsWith(major === "0" ? `0.${minor}.` : `${major}.`) &&
+    compareApiVersion(version, min) >= 0
+  )
+}
+
 export const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[\dA-Za-z.-]+)?$/
 // Development tags (beta-1, staging.2, rc) for stress-testing before a stable
@@ -897,6 +930,8 @@ export type PluginManifest = {
   category: string
   tags: string[]
   // Declares a paid plugin (one-time purchase, lifetime license). Absent = free.
+  dependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
   compatibility?: { minApiVersion: string; maxApiVersion?: string }
   pricing?: PluginPricing
   permissions?: PluginPermissions
@@ -1565,6 +1600,46 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     })
   }
 
+  for (const field of ["dependencies", "optionalDependencies"] as const) {
+    const map = input[field]
+    if (map === undefined) continue
+    if (!isRecord(map) || Object.keys(map).length > 32) {
+      issues.push({
+        path: field,
+        message: "Expected up to 32 plugin id to range entries",
+      })
+      continue
+    }
+    if (
+      !isRecord(input.compatibility) ||
+      typeof input.compatibility.minApiVersion !== "string" ||
+      compareApiVersion(input.compatibility.minApiVersion, "1.3.0") < 0
+    )
+      issues.push({
+        path: "compatibility.minApiVersion",
+        message: "Plugin dependencies require plugin API 1.3.0 or later",
+      })
+    for (const [key, range] of Object.entries(map)) {
+      const path = `${field}.${key}`
+      if (
+        !PLUGIN_ID_PATTERN.test(key) ||
+        RESERVED_PLUGIN_IDS.has(key) ||
+        key === id ||
+        (field === "optionalDependencies" &&
+          isRecord(input.dependencies) &&
+          Object.hasOwn(input.dependencies, key))
+      )
+        issues.push({
+          path,
+          message: "Expected another plugin id, declared once",
+        })
+      if (!validPluginRange(range))
+        issues.push({
+          path,
+          message: "Use X.Y.Z, ^X.Y.Z or >=X.Y.Z <X.Y.Z with ascending bounds",
+        })
+    }
+  }
   const compatibilityIssue = pluginCompatibilityIssue(input.compatibility)
   if (compatibilityIssue) issues.push(compatibilityIssue)
 
@@ -2817,6 +2892,15 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     repo,
     category,
     tags: tags ?? [],
+    ...(input.dependencies !== undefined && {
+      dependencies: input.dependencies as Record<string, string>,
+    }),
+    ...(input.optionalDependencies !== undefined && {
+      optionalDependencies: input.optionalDependencies as Record<
+        string,
+        string
+      >,
+    }),
     ...(input.compatibility !== undefined && {
       compatibility: input.compatibility as PluginManifest["compatibility"],
     }),

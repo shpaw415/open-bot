@@ -72,7 +72,11 @@ Usage:
   ob-plugin overrides undo UNDO_ID               restore a previous name
   ob-plugin overrides history                    recent undoable changes
   ob-plugin outdated                 installed plugins with a newer marketplace version
-  ob-plugin update ID [VERSION]      update an installed plugin (defaults to the newest known stable)
+  ob-plugin update ID [VERSION | --version X]   update an installed plugin
+  ob-plugin dependencies ID | dependents ID | check | doctor --dependencies
+  ob-plugin history ID | rollback ID [POINT]    review an earlier release
+  install/update/rollback: --preview, --approve-plan DIGEST [--override]
+      Review the exact changes first. --override also accepts incompatible versions.
   ob-plugin remove ID                uninstall a plugin
   ob-plugin enable ID | disable ID   toggle a plugin (disable pauses its cron jobs and unloads its skills)
   ob-plugin setup ID                 re-run a plugin's root setup commands (retry after a failure)
@@ -186,6 +190,11 @@ install_request() {
   operation=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   echo "ob-plugin: install receipt $operation — inspect: ob-plugin install-status $operation" >&2
   payload=$(printf '%s' "$1" | jq --arg id "$operation" '. + {operationId: $id}')
+  if [ -n "${plan_digest:-}" ]; then
+    payload=$(printf '%s' "$payload" | jq --arg digest "$plan_digest" --argjson override "${plan_override:-false}" '. + {confirm:true,dependencyDigest:$digest,override:$override}')
+  elif [ "${plan_preview:-false}" = true ]; then
+    payload=$(printf '%s' "$payload" | jq '. + {preview:true}')
+  fi
   if result=$(request POST /api/plugins/install "$payload" 15); then
     if printf '%s' "$result" | jq -e 'type == "object" and (.operation == null) and (has("plugin") or has("error") or has("needsConfirm"))' >/dev/null 2>&1; then
       printf '%s' "$result"
@@ -270,6 +279,12 @@ non_json_digest() {
 }
 
 fail_on_error() {
+  if printf '%s' "$1" | jq -e '.code == "dependency_plan" and .dependencyPlan.digest' >/dev/null 2>&1; then
+    printf '%s' "$1" | jq '.dependencyPlan'
+    printf '%s' "$1" | jq -r '.dependencyPlan | "Review permissions and setup with the user. Re-run with --approve-plan " + .digest + (if (.conflicts | length)>0 then " --override only if the user accepts the compatibility risk" else "" end)' >&2
+    [ "${plan_preview:-false}" = true ] && exit 0
+    exit 2
+  fi
   msg=$(printf '%s' "$1" | jq -r 'if type == "object" then (.error // empty) else empty end' 2>/dev/null) || msg=""
   if [ -n "$msg" ]; then
     echo "ob-plugin: $msg" >&2
@@ -930,6 +945,10 @@ bundle_line() {
 [ $# -ge 1 ] || { usage; exit 2; }
 cmd="$1"
 shift
+plan_preview=false
+plan_override=false
+plan_digest=""
+if [ "$cmd" = doctor ] && [ "${1:-}" = --dependencies ]; then cmd=check; shift; fi
 
 review_check() {
   review_path=$(realpath -e -- "$1") || exit 1
@@ -945,6 +964,15 @@ review_check() {
 interaction() {
   reply=$(request POST /api/plugins/interactions "$1" 10) || exit 1
   fail_on_error "$reply"
+}
+
+validate_plan_options() {
+  if [ -n "$plan_digest" ]; then
+    [ "$plan_preview" = false ] && printf '%s' "$plan_digest" | grep -Eq '^[a-f0-9]{64}$' || { usage; exit 2; }
+  elif [ "$plan_override" = true ]; then
+    echo "ob-plugin: --override requires --approve-plan DIGEST" >&2
+    exit 2
+  fi
 }
 
 case "$cmd" in
@@ -2795,6 +2823,23 @@ EOF
     fail_on_error "$out"
     printf '%s' "$out" | jq '{id: .plugin.id, name: .plugin.name, version: .plugin.version, status: .plugin.status, description: .plugin.description, author: .plugin.author, repo: .plugin.repo, category: .plugin.category, tags: .plugin.tags, downloads: .plugin.downloads, priceCents: .plugin.priceCents, trust: (.trust // null), versions: [.versions[].version | . + (if test("^[0-9]+\\.[0-9]+\\.[0-9]+$") then "" else " (dev)" end)], review: {latest: (.security.status // null), versions: [.versions[] | {version, status: (.securityStatus // null)}]}}'
     ;;
+  dependencies|dependents|history|check)
+    if [ "$cmd" = check ]; then
+      [ $# -eq 0 ] || { usage; exit 2; }
+    else
+      [ $# -eq 1 ] || { usage; exit 2; }
+    fi
+    out=$(request GET /api/plugins/dependencies)
+    fail_on_error "$out"
+    case "$cmd" in
+      dependencies) printf '%s' "$out" | jq --arg id "$1" '[.locks[] | select(.consumer==$id)]' ;;
+      dependents) printf '%s' "$out" | jq --arg id "$1" '[.locks[] | select(.provider==$id)]' ;;
+      history) printf '%s' "$out" | jq --arg id "$1" '[.history[] | select(.pluginId==$id)]' ;;
+      check)
+        printf '%s' "$out" | jq '{locks,pinned}'
+        printf '%s' "$out" | jq -e 'all(.locks[]; .optional or .status=="ok")' >/dev/null || exit 1 ;;
+    esac
+    ;;
   install)
     path=""
     id=""
@@ -2805,6 +2850,9 @@ EOF
         --path) [ $# -ge 2 ] || { usage; exit 2; }; path="$2"; shift 2 ;;
         --version) [ $# -ge 2 ] || { usage; exit 2; }; version="$2"; shift 2 ;;
         --yes) yes=1; shift ;;
+        --preview) plan_preview=true; shift ;;
+        --approve-plan) [ $# -ge 2 ] || { usage; exit 2; }; plan_digest="$2"; yes=1; shift 2 ;;
+        --override) plan_override=true; shift ;;
         --allow-unreviewed)
           echo "ob-plugin: unreviewed plugins cannot be installed by the desktop agent — open the open-bot Dashboard (Plugins → Marketplace) to review the risk warning and install it yourself." >&2
           exit 2
@@ -2821,6 +2869,7 @@ EOF
           ;;
       esac
     done
+    validate_plan_options
     if [ -n "$path" ] && { [ -n "$id" ] || [ -n "$version" ]; }; then
       echo "ob-plugin: --path cannot be combined with an id or --version" >&2
       exit 2
@@ -2916,15 +2965,43 @@ EOF
       echo "ob-plugin: $held installed plugin(s) come from a team pack and are updated from the pack, for every recipient at once (ob-pack releases <pack ID>, then ob-pack update <pack ID> <plugin> on an administrator desktop; the pack skill)" >&2
     fi
     ;;
-  update)
+  update|rollback)
     [ $# -ge 1 ] || { usage; exit 2; }
     plugin_id="$1"
-    target="${2:-}"
+    shift
+    target=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --preview) plan_preview=true; shift ;;
+        --approve-plan) [ $# -ge 2 ] || { usage; exit 2; }; plan_digest="$2"; shift 2 ;;
+        --override) plan_override=true; shift ;;
+        --version) [ "$cmd" = update ] && [ $# -ge 2 ] || { usage; exit 2; }; target="$2"; shift 2 ;;
+        -*) usage; exit 2 ;;
+        *) [ -z "$target" ] || { usage; exit 2; }; target="$1"; shift ;;
+      esac
+    done
+    validate_plan_options
+    if [ "$cmd" = rollback ]; then
+      if [ -z "$target" ]; then
+        report=$(request GET /api/plugins/dependencies)
+        fail_on_error "$report"
+        target=$(printf '%s' "$report" | jq -r --arg id "$plugin_id" '[.history[] | select(.pluginId==$id)][0].id // empty')
+      fi
+      [ -n "$target" ] || { echo "ob-plugin: no recovery point for $plugin_id" >&2; exit 1; }
+      body=$(jq -n --arg id "$plugin_id" --arg point "$target" '{pluginId:$id,rollback:$point,confirm:true}')
+      out=$(install_request "$body")
+      install_pending "$out"
+      fail_on_error "$out"
+      printf '%s' "$out" | jq '{pluginId:.plugin.pluginId,version:.plugin.version,operation}'
+      exit 0
+    fi
     # The installed list, for the two things this verb reads off it: whether a
     # team pack provides the plugin, and the newest version when none is
     # pinned. A pinned version needs neither: an unreadable list is then left
     # to the install request to report, as it always did.
-    out=$(request GET /api/plugins/installed) || out=""
+    list_path=/api/plugins/installed
+    if [ "$plan_preview" = true ] || [ -n "$plan_digest" ]; then list_path="$list_path?preview=1"; fi
+    out=$(request GET "$list_path") || out=""
     if [ -n "$out" ] && ! printf '%s' "$out" | jq -e '(.plugins | type) == "array"' >/dev/null 2>&1; then
       [ -n "$target" ] || fail_on_error "$out"
       out=""
@@ -2940,7 +3017,7 @@ EOF
       exit 1
     fi
     if [ -z "$target" ]; then
-      [ -n "$out" ] || out=$(request GET /api/plugins/installed)
+      [ -n "$out" ] || out=$(request GET "$list_path")
       fail_on_error "$out"
       target=$(printf '%s' "$out" | jq -r --arg id "$plugin_id" '.plugins[] | select(.pluginId == $id) | .updateAvailable // empty')
       if [ -z "$target" ]; then

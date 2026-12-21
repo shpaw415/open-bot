@@ -633,8 +633,8 @@ describe("docs drift", () => {
       "install needs confirmation but stdin is not a terminal — re-run with --yes",
     )
     cites(
-      control("plugins.ts"),
-      '!confirm && (currentPolicy === "manual" || needsMessageConsent(',
+      control("plugins.ts").replace(/\s+/g, " "),
+      'body.preview !== true && !confirm && (currentPolicy === "manual" || needsMessageConsent(',
     )
     cites(install, "re-run with `--yes` once they agree")
     // The two sentences that were wrong: a dialog the agent never shows,

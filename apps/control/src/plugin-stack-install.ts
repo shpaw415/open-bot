@@ -19,6 +19,12 @@ import {
 import { validTourTargets } from "../../../packages/plugin-kit/src/plugin-tour-targets"
 import { marketplaceUrl } from "./env"
 import { HttpError } from "./http-error"
+import {
+  conflicts,
+  dependencyOrder,
+  installedGraph,
+  refusal,
+} from "./plugin-dependencies"
 import { packHold, packRefusal } from "./pack-state"
 import { sha256 } from "./passwords"
 import {
@@ -641,6 +647,17 @@ export async function previewStackInstall(
     }
   }
 
+  const order = dependencyOrder(
+    new Map(
+      [...manifests].map(([id, manifest]) => [id, { manifest, enabled: true }]),
+    ),
+  )
+  const rank = new Map(order.map((id, index) => [id, index]))
+  members.sort(
+    (a, b) =>
+      (rank.get(a.pluginId) ?? order.length) -
+      (rank.get(b.pluginId) ?? order.length),
+  )
   const digestPayload = [
     "stack-preview-v2",
     stack.id,
@@ -1022,6 +1039,56 @@ export async function runStackInstall(args: {
     }
   }
 
+  const existingPlugins = db.installedPlugins(user.id)
+  const projected = installedGraph(existingPlugins)
+  const changing = new Set<string>()
+  for (const member of selectedMembers) {
+    const id = member.pluginId
+    if (
+      member.status === "already_installed" ||
+      member.status === "team_managed"
+    )
+      continue
+    const manifest =
+      member.status === "enable"
+        ? projected.get(id)?.manifest
+        : details.get(id)?.manifest
+    if (!manifest) continue
+    const current = projected.get(id)
+    if (
+      current &&
+      current.manifest.version !== manifest.version &&
+      (!current.enabled ||
+        existingPlugins.some((row) =>
+          Object.hasOwn(
+            (row.manifest as PluginManifest).dependencies ?? {},
+            id,
+          ),
+        ))
+    )
+      return {
+        ok: false,
+        status: 409,
+        body: {
+          code: "dependency_review",
+          error: `Review the update to ${id}@${manifest.version} and enable it in Plugins before installing this stack.`,
+        },
+      }
+    changing.add(id)
+    projected.set(id, { manifest, enabled: true })
+  }
+  const issues = conflicts(projected, changing)
+  if (issues.length)
+    return {
+      ok: false,
+      status: 409,
+      body: {
+        error:
+          refusal(issues).message +
+          ". Resolve the dependencies in Plugins before installing this stack.",
+        code: "dependency_conflict",
+      },
+    }
   const selectedUnreviewed = selectedMembers.filter((m) => m.unreviewed)
   if (selectedUnreviewed.length > 0) {
     if (agent) {

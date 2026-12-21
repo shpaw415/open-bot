@@ -117,6 +117,88 @@ test("removal names the database loss and disable keeps the installation", async
   }
 })
 
+test("dependency plans show the affected consumer and require a separate override click", async () => {
+  const original = globalThis.fetch
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  const writes: Record<string, unknown>[] = []
+  const refresh = async () => {}
+  function Fixture() {
+    const { install, panel } = usePluginInstall("deps", refresh)
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            void install({ pluginId: "ledger", rollback: "point" })
+          }
+        >
+          Restore
+        </button>
+        {panel}
+      </>
+    )
+  }
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body))
+    writes.push(body)
+    const operation = { id: body.operationId, state: "failed", step: "review" }
+    if (writes.length === 2)
+      return Response.json({
+        operation: { ...operation, state: "completed" },
+        plugin: { pluginId: "ledger", version: "1.0.0" },
+      })
+    return Response.json({
+      operation,
+      dependencyPlan: {
+        digest: "digest",
+        rollback: "point",
+        changes: [
+          {
+            id: "ledger",
+            version: "1.0.0",
+            permissions: ["reads mail"],
+            setup: ["prepare"],
+            risky: true,
+          },
+        ],
+        conflicts: [
+          {
+            consumer: "invoice",
+            provider: "ledger",
+            range: "2.0.0",
+            version: "1.0.0",
+          },
+        ],
+      },
+    })
+  }) as typeof fetch
+  try {
+    await act(async () => root.render(<Fixture />))
+    await act(async () => host.querySelector("button")!.click())
+    expect(host.textContent).toContain("invoice requires ledger 2.0.0")
+    expect(host.textContent).toContain("reads mail")
+    expect(host.textContent).toContain("prepare")
+    expect(writes).toHaveLength(1)
+    await act(async () =>
+      Array.from(host.querySelectorAll("button"))
+        .find((b) => b.textContent?.includes("Accept risk"))!
+        .click(),
+    )
+    expect(writes[1]).toMatchObject({
+      pluginId: "ledger",
+      rollback: "point",
+      override: true,
+      dependencyDigest: "digest",
+    })
+    expect(host.textContent).toContain("Installed ledger v1.0.0")
+  } finally {
+    await act(async () => root.unmount())
+    globalThis.fetch = original
+    sessionStorage.removeItem("ob.plugin-install:deps")
+  }
+})
+
 test("rejects a mismatched receipt or completion without a plugin", () => {
   const operation = {
     id: "someone-else",

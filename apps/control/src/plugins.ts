@@ -57,6 +57,12 @@ import {
   isStructuredVaultValue,
   parseVaultCommitRequest,
 } from "./plugin-vault-store"
+import {
+  automaticUpdateAllowed,
+  dependencyReport,
+  recoveryPoint,
+} from "./plugin-dependencies"
+import { deployPlugin } from "./plugin-deployment"
 import { managedPlugin } from "./pack-plugin-state"
 import { type PackHold, packHold, packRefusal } from "./pack-state"
 import {
@@ -296,20 +302,27 @@ async function refreshPluginUpdates(
           null
         if (
           autoUpdate(db) === "stable" &&
+          automaticUpdateAllowed(db, user.id, row.pluginId) &&
+          !detail.manifest.dependencies &&
           detail.plugin.status === "approved" &&
           latestSecurity === "pass" &&
           STABLE_VERSION_RE.test(detail.plugin.version) &&
           detail.plugin.version !== row.version &&
           !needsMessageConsent(db.installedPlugin(user.id, row.pluginId)?.manifest as PluginManifest | undefined, detail.manifest)
         ) {
-          await applyPluginInstall(db, user, {
-            id: detail.plugin.id,
-            version: detail.plugin.version,
-            status: detail.plugin.status,
-            manifest: detail.manifest,
-            readme: detail.readme,
-            downloads: detail.plugin.downloads,
-          })
+          await applyPluginInstall(
+            db,
+            user,
+            {
+              id: detail.plugin.id,
+              version: detail.plugin.version,
+              status: detail.plugin.status,
+              manifest: detail.manifest,
+              readme: detail.readme,
+              downloads: detail.plugin.downloads,
+            },
+            { automaticFrom: row.version },
+          )
           hub.emit(user.id, { type: "plugins.changed" })
         }
       } catch {
@@ -554,6 +567,90 @@ function localDigest(source: {
   return sha256(
     JSON.stringify(["local", source.path, source.manifest, source.revision]),
   )
+}
+
+export async function prepareMarketplace(
+  db: Db,
+  user: User,
+  detail: MarketDetail,
+  pinned: boolean,
+  progress?: InstallProgress,
+  restartDownload = false,
+) {
+  const { id: pluginId, version } = detail.manifest
+  const review = pinned ? marketReview(detail) : null
+  let archive: string | null | undefined
+  let requireManifestMatch = false
+  let configGuideSha256: string | null | undefined
+  let artifactMeta:
+    | {
+        sha256: string
+        source: "github_release" | "marketplace_r2"
+        configGuideSha256?: string | null
+      }
+    | undefined
+  if (review) {
+    archive = null
+    if (review.artifact) {
+      progress?.("downloading_artifact")
+      const artifact = await fetchPluginArtifact(
+        db,
+        pluginId,
+        version,
+        user.id,
+        review.artifact,
+        undefined,
+        {
+          expectedRepo: detail.plugin.repo,
+          restartDownload,
+          onProgress: (transfer) => {
+            const step =
+              transfer.phase === "verifying_integrity"
+                ? "verifying_integrity"
+                : transfer.phase === "verified"
+                  ? "integrity_verified"
+                  : transfer.phase === "integrity_failed"
+                    ? "integrity_failed"
+                    : transfer.phase === "interrupted"
+                      ? "download_interrupted"
+                      : "downloading_artifact"
+            progress?.(step, transfer)
+          },
+        },
+      )
+      if (artifact.sha256 !== review.artifact)
+        throw new HttpError(
+          409,
+          "Plugin artifact changed. Review again.",
+          "plugin_review_changed",
+        )
+      archive = artifact.tarballPath
+      requireManifestMatch = artifact.source === "github_release"
+      configGuideSha256 = artifact.configGuideSha256
+      artifactMeta = {
+        sha256: artifact.sha256,
+        source: artifact.source ?? "marketplace_r2",
+        ...(artifact.configGuideSha256 !== undefined
+          ? { configGuideSha256: artifact.configGuideSha256 }
+          : {}),
+      }
+    } else if (
+      detail.manifest.files?.length ||
+      detail.manifest.dashboard?.pages?.ui
+    )
+      throw new HttpError(
+        409,
+        "Plugin artifact changed. Review again.",
+        "plugin_review_changed",
+      )
+  }
+  return {
+    progress,
+    archive,
+    requireManifestMatch,
+    configGuideSha256,
+    artifactMeta,
+  }
 }
 
 function changedReview() {
@@ -1398,7 +1495,8 @@ async function installLocalPlugin(
   confirm: boolean,
   settings: Record<string, string> | undefined,
   agent: boolean,
-  progress?: InstallProgress,
+  progress: InstallProgress | undefined,
+  body: Record<string, unknown>,
   reinstall?: { id: string; digest: unknown },
 ) {
   progress?.("reading_local_manifest")
@@ -1414,7 +1512,15 @@ async function installLocalPlugin(
   if (reinstall && loaded.manifest.id !== reinstall.id) return changedReview()
   const currentPolicy = policy(db)
   const previous = db.installedPlugin(user.id, loaded.manifest.id)
-  if (!confirm && (currentPolicy === "manual" || needsMessageConsent(previous?.manifest as PluginManifest | undefined, loaded.manifest))) {
+  if (
+    body.preview !== true &&
+    !confirm &&
+    (currentPolicy === "manual" ||
+      needsMessageConsent(
+        previous?.manifest as PluginManifest | undefined,
+        loaded.manifest,
+      ))
+  ) {
     return json(
       {
         needsConfirm: true,
@@ -1436,7 +1542,10 @@ async function installLocalPlugin(
       : null
   const source =
     reviewed ??
-    (reinstall?.digest !== undefined
+    (reinstall?.digest !== undefined ||
+    loaded.manifest.dependencies ||
+    body.preview ||
+    body.dependencyDigest
       ? await checkoutRevision(user.id, loaded, true)
       : null)
   const snapshot = source?.snapshot
@@ -1461,9 +1570,10 @@ async function installLocalPlugin(
       snapshot ?? loaded.path,
       loaded.manifest,
     )
-    const row = await applyPluginInstall(
+    const row = await deployPlugin(
       db,
       user,
+      body,
       {
         id: loaded.manifest.id,
         version: loaded.manifest.version,
@@ -1484,7 +1594,11 @@ async function installLocalPlugin(
         files,
         progress,
       },
+      undefined,
+      () => hub.emit(user.id, { type: "plugins.changed" }),
+      source?.revision,
     )
+    if (row instanceof Response) return row
     hub.emit(user.id, { type: "plugins.changed" })
     return json({ plugin: publicInstalled(db, row) })
   } finally {
@@ -1736,17 +1850,31 @@ export function handlePlugins(
     } })
   }
 
+  if (path === "/api/plugins/dependencies" && req.method === "GET")
+    return json(dependencyReport(db, user.id))
   if (path === "/api/plugins/installed" && req.method === "GET") {
-    void refreshPluginUpdates(db, user, hub)
-    void schedulePluginCompatSweep(db, user.id, hub)
+    if (url.searchParams.get("preview") !== "1") {
+      void refreshPluginUpdates(db, user, hub)
+      void schedulePluginCompatSweep(db, user.id, hub)
+    }
     const rows = db.installedPlugins(user.id)
     const names = composerNames(db, user.id, rows)
+    const report = dependencyReport(db, user.id)
     return json({
       theme: names.find((item) => item.kind === "theme"),
       dock: names.find((item) => item.kind === "dock"),
       layout: names.find((item) => item.kind === "layout"),
       fileDefaults: names.filter((item) => item.kind === "file"),
-      plugins: rows.map((row) => publicInstalled(db, row, names)),
+      plugins: rows.map((row) => ({
+        ...publicInstalled(db, row, names),
+        dependencyLocks: report.locks.filter(
+          (e) => e.consumer === row.pluginId || e.provider === row.pluginId,
+        ),
+        recoveryPoints: report.history
+          .filter((h) => h.pluginId === row.pluginId)
+          .map(({ id, version, at, risky }) => ({ id, version, at, risky })),
+        versionPinned: report.pinned.includes(row.pluginId),
+      })),
       policy: policy(db),
       autoUpdate: autoUpdate(db),
       publicOrigin: instancePublicOrigin(db),
@@ -2508,17 +2636,23 @@ export function handlePlugins(
           ? packHold(db, user.id, pluginId)
           : null
         if (installHold) return packAnswer(pluginId, installHold)
-        const version = String(body.version ?? "").trim()
+        const rollback =
+          typeof body.rollback === "string"
+            ? recoveryPoint(db, user.id, body.rollback, pluginId)
+            : undefined
+        if (rollback && (body.path || body.local || body.settings))
+          return changedReview()
+        const version = rollback?.version ?? String(body.version ?? "").trim()
         const rawPath = String(body.path ?? "").trim()
         const local = body.local === true
         const confirm = body.confirm === true
         const allowUnreviewed = body.allowUnreviewed === true
-        const restartDownload = body.restartDownload === true
         if (
           (!agent &&
             pluginId &&
             (progress || hasCookie || allowUnreviewed) &&
-            !body.reviewDigest) ||
+            !body.reviewDigest &&
+            !rollback) ||
           (body.reviewDigest !== undefined &&
             (typeof body.reviewDigest !== "string" ||
               !/^[a-f0-9]{64}$/.test(body.reviewDigest) ||
@@ -2555,6 +2689,7 @@ export function handlePlugins(
             settings,
             agent,
             progress,
+            body,
           )
         }
         if (local) {
@@ -2575,6 +2710,7 @@ export function handlePlugins(
             settings,
             agent,
             progress,
+            body,
             { id: pluginId, digest: body.reviewDigest },
           )
         }
@@ -2664,6 +2800,7 @@ export function handlePlugins(
         }
         if (
           !confirm &&
+          body.preview !== true &&
           (currentPolicy === "manual" ||
             needsMessageConsent(
               db.installedPlugin(user.id, pluginId)?.manifest as
@@ -2721,85 +2858,29 @@ export function handlePlugins(
             )
           }
         }
-        let archive: string | null | undefined
-        let requireManifestMatch = false
-        let configGuideSha256: string | null | undefined
-        let artifactMeta:
-          | {
-              sha256: string
-              source: "github_release" | "marketplace_r2"
-              configGuideSha256?: string | null
-            }
-          | undefined
-        if (review) {
-          archive = null
-          if (review.artifact) {
-            progress?.("downloading_artifact")
-            const artifact = await fetchPluginArtifact(
-              db,
-              pluginId,
-              version,
-              user.id,
-              review.artifact,
-              undefined,
-              {
-                expectedRepo: detail.plugin.repo,
-                restartDownload,
-                onProgress: (transfer) => {
-                  const step =
-                    transfer.phase === "verifying_integrity"
-                      ? "verifying_integrity"
-                      : transfer.phase === "verified"
-                        ? "integrity_verified"
-                        : transfer.phase === "integrity_failed"
-                          ? "integrity_failed"
-                          : transfer.phase === "interrupted"
-                            ? "download_interrupted"
-                            : "downloading_artifact"
-                  progress?.(step, transfer)
-                },
-              },
-            )
-            if (artifact.sha256 !== review.artifact) return changedReview()
-            archive = artifact.tarballPath
-            requireManifestMatch = artifact.source === "github_release"
-            configGuideSha256 = artifact.configGuideSha256
-            artifactMeta = {
-              sha256: artifact.sha256,
-              source: artifact.source ?? "marketplace_r2",
-              ...(artifact.configGuideSha256 !== undefined
-                ? { configGuideSha256: artifact.configGuideSha256 }
-                : {}),
-            }
-          } else if (
-            detail.manifest.files?.length ||
-            detail.manifest.dashboard?.pages?.ui
-          )
-            return changedReview()
-        }
-        const row = await applyPluginInstall(
+        if (
+          detail.manifest.id !== pluginId ||
+          detail.plugin.id !== pluginId ||
+          (!version && detail.manifest.version !== detail.plugin.version)
+        )
+          return changedReview()
+        const row = await deployPlugin(
           db,
           user,
+          body,
           {
-            id: detail.plugin.id,
-            // A pinned `--version` install must record and fetch that exact
-            // version — detail.plugin.version is the listing pointer, which
-            // dev publishes never move.
-            version: version || detail.plugin.version,
+            id: pluginId,
+            version: detail.manifest.version,
             status: detail.plugin.status,
             manifest: detail.manifest,
             readme: detail.readme,
             downloads: detail.plugin.downloads,
           },
-          {
-            settings,
-            progress,
-            archive,
-            requireManifestMatch,
-            configGuideSha256,
-            artifactMeta,
-          },
+          { settings, progress },
+          detail,
+          () => hub.emit(user.id, { type: "plugins.changed" }),
         )
+        if (row instanceof Response) return row
         if (marketplaceConfigured(db)) {
           void fetch(
             `${marketplaceUrl}/api/plugins/${encodeURIComponent(detail.plugin.id)}/download`,

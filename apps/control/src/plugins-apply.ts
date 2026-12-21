@@ -5,7 +5,14 @@ import type {
   PluginAppliedLog,
   User,
 } from "@open-bot/db"
-import { compareApiVersion, type PluginManifest, pageLifecycle, pluginCompatibilityIssue } from "@open-bot/plugin-kit"
+import {
+  configIsSecret,
+  compareApiVersion,
+  type PluginManifest,
+  pageLifecycle,
+  pluginCompatibilityIssue,
+  validatePluginManifest,
+} from "@open-bot/plugin-kit"
 import {
   cleanupGuardJobReviews,
   cleanupGuardSharedThread,
@@ -36,7 +43,23 @@ import {
 } from "./docker"
 import {parseTour} from '../../../packages/plugin-kit/src/tours'
 import { HttpError, RetryableError } from "./http-error"
-import { frozenPlugin, managedPlugin, type ManagedPlugin, packSync, saveManagedPlugin } from "./pack-plugin-state"
+import {
+  assertChange,
+  automaticUpdateAllowed,
+  checkpoint,
+  type Checkpoint,
+  type Edge,
+  dependencyOrder,
+  installedGraph,
+  saveDependencies,
+} from "./plugin-dependencies"
+import {
+  frozenPlugin,
+  managedPlugin,
+  type ManagedPlugin,
+  packSync,
+  saveManagedPlugin,
+} from "./pack-plugin-state"
 import { personalMutation } from "./pack-state"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
@@ -183,7 +206,14 @@ export type MarketplaceEntry = {
   downloads: number
 }
 
+export const dependencyInstall = Symbol("validated dependency plan")
 export type PluginInstallOptions = {
+  [dependencyInstall]?: {
+    approved: Edge[]
+    rollback?: boolean
+    previous?: Checkpoint
+  }
+  automaticFrom?: string
   [packSync]?: ManagedPlugin
   guide?: string | null
   // Pinned dashboard release. null denotes a manifest-only release.
@@ -541,6 +571,10 @@ function inlineToolFiles(manifest: PluginManifest): PluginToolFile[] {
 export function assertPluginCompatible(manifest: PluginManifest) {
   const issue = pluginCompatibilityIssue(manifest.compatibility)
   if (issue) throw new HttpError(400, issue.message, "plugin_api_incompatible")
+  if (manifest.dependencies !== undefined || manifest.optionalDependencies !== undefined) {
+    const parsed = validatePluginManifest(manifest)
+    if (!parsed.ok) throw new HttpError(400, parsed.issues[0]?.message ?? "Invalid plugin manifest", "manifest_invalid")
+  }
 }
 
 export async function applyPluginInstall(
@@ -550,8 +584,44 @@ export async function applyPluginInstall(
   options: PluginInstallOptions = {},
 ): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
   assertPluginCompatible(entry.manifest)
-  const run = () => installPlugin(db, user, entry, options)
-  return options[packSync] ? run() : personalMutation(db, user.id, entry.manifest.id, run)
+  const id = entry.manifest.id
+  const run = async () => {
+    const previous = db.installedPlugin(user.id, id)
+    const plan = options[dependencyInstall]
+    if (
+      options.automaticFrom &&
+      (previous?.version !== options.automaticFrom ||
+        !automaticUpdateAllowed(db, user.id, id) ||
+        entry.manifest.dependencies)
+    )
+      throw new HttpError(
+        409,
+        "Automatic update paused by dependency lock",
+        "dependency_locked",
+      )
+    if (!options[packSync] && !plan)
+      assertChange(db, user.id, id, {
+        manifest: entry.manifest,
+        enabled: previous?.enabled ?? true,
+      })
+    const point =
+      !options[packSync] && options.source !== "local"
+        ? (plan?.previous ?? checkpoint(db, user.id, entry.manifest))
+        : undefined
+    if (point) saveDependencies(db, user.id, { point })
+    const installed = await installPlugin(db, user, entry, options)
+    saveDependencies(db, user.id, {
+      approved: plan?.approved,
+      ...(plan?.rollback ? { pin: id } : { unpin: id }),
+      ...(options[packSync] || options.source === "local"
+        ? { removed: id }
+        : {}),
+    })
+    return installed
+  }
+  return options[packSync] || options[dependencyInstall]
+    ? run()
+    : personalMutation(db, user.id, id, run)
 }
 
 async function replacePluginPayload(
@@ -700,7 +770,16 @@ async function replacePluginPayload(
     // win, then everything the user configured keeps its value.
     progress?.("applying_settings_and_personas")
     const savedSettings: Record<string, string> = {}
+    const wasSecret = new Set(
+      (existing?.manifest as PluginManifest | undefined)?.configs
+        ?.filter(configIsSecret)
+        .map((c) => c.key),
+    )
+    const stillSecret = new Set(
+      manifest.configs?.filter(configIsSecret).map((c) => c.key),
+    )
     for (const setting of db.pluginSettings(user.id, manifest.id)) {
+      if (wasSecret.has(setting.key) && !stillSecret.has(setting.key)) continue
       savedSettings[setting.key] = setting.value
     }
     const wantedSettings = pluginSettingsFor(manifest, {
@@ -1201,6 +1280,7 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
         })
         page.running = true
       } catch (error) {
+        if (error instanceof RetryableError) page.pending = true
         page.error =
           error instanceof RetryableError
             ? `page server is still starting — ob-plugin page ${manifest.id} says when it is up`
@@ -1312,7 +1392,24 @@ export async function applyPluginUninstall(
     db,
     user.id,
     row.pluginId,
-    () => uninstallPlugin(db, user, row),
+    async () => {
+      const current = db.installedPlugin(user.id, row.pluginId)
+      if (
+        !current ||
+        current.id !== row.id ||
+        current.frameRevision !== row.frameRevision
+      )
+        throw new HttpError(
+          409,
+          "Plugin changed before removal",
+          "plugin_changed",
+        )
+      if (!managedPlugin(db, user.id, row.pluginId))
+        assertChange(db, user.id, row.pluginId)
+      const result = await uninstallPlugin(db, user, current)
+      saveDependencies(db, user.id, { removed: row.pluginId })
+      return result
+    },
     true,
   )
 }
@@ -1433,10 +1530,28 @@ export async function setPluginEnabled(
   user: User,
   row: InstalledPlugin,
   enable: boolean,
-  authority?: typeof packSync,
+  authority?: typeof packSync | typeof dependencyInstall,
 ): Promise<InstalledPlugin> {
-  const run = () => togglePlugin(db, user, row, enable)
-  return authority === packSync ? run() : personalMutation(db, user.id, row.pluginId, run)
+  const run = async () => {
+    const current = db.installedPlugin(user.id, row.pluginId)
+    if (
+      !current ||
+      current.id !== row.id ||
+      current.frameRevision !== row.frameRevision
+    )
+      throw new HttpError(409, "Plugin changed before toggle", "plugin_changed")
+    if (authority !== packSync)
+      assertChange(db, user.id, row.pluginId, {
+        manifest: current.manifest as PluginManifest,
+        enabled: enable,
+      })
+    const result = await togglePlugin(db, user, current, enable)
+    saveDependencies(db, user.id)
+    return result
+  }
+  return authority === packSync || authority === dependencyInstall
+    ? run()
+    : personalMutation(db, user.id, row.pluginId, run)
 }
 
 async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: boolean): Promise<InstalledPlugin> {
@@ -1887,8 +2002,18 @@ export async function resyncPluginsForLanguage(db: Db, user: User) {
 // throws.
 export async function reapplyPluginSetup(db: Db, userId: string) {
   const user = db.userById(userId)
-  for (const row of db.installedPlugins(userId)) {
-    if (!row.enabled) continue
+  const rows = db.installedPlugins(userId)
+  const byId = new Map(rows.map(row => [row.pluginId, row]))
+  let order: string[]
+  try {
+    order = dependencyOrder(installedGraph(rows))
+  } catch (error) {
+    console.error("Plugin setup order unavailable", error)
+    order = [...byId.keys()]
+  }
+  for (const id of order) {
+    const row = byId.get(id)
+    if (!row?.enabled) continue
     const manifest = row.manifest as PluginManifest
     const commands = manifest.setup?.commands ?? []
     if (commands.length > 0) {

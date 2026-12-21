@@ -23,3 +23,5 @@ Save the operation receipt ID printed before submission. A slow install returns 
 Large releases up to 1 GiB support HTTP Range resume. The host checks SHA-256, manifest and `CONFIG.md`. Use **Resume download** in the dashboard after a drop, or **Restart download** on integrity failure.
 
 Once complete, [check the installed features](status.md) and [configure](configure.md) any missing settings or keys.
+
+For a dependency plan, use `ob-plugin install ID --preview` and follow the [approval and recovery guide](update.md). The user's approval must cover all listed plugins, permissions and setup commands. An ordinary `--yes` cannot accept a version override.
