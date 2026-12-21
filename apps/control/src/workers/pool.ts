@@ -8,6 +8,7 @@ import {
   proposal,
   unavailable,
 } from "./placement"
+import { controlResources, workerLimits } from "./resources"
 import { launch, type Runner } from "./runner"
 
 // A failed removal must not let the next controller take ownership while
@@ -19,11 +20,11 @@ export async function drain(tasks: (Promise<void> | undefined)[]) {
 }
 
 const defaults = {
-  processes: 4,
-  perAccount: 2,
-  queue: 64,
+  processes: workerLimits.processes,
+  perAccount: workerLimits.perAccount,
+  queue: workerLimits.queue,
   perSlot: 8,
-  perOwner: 24,
+  perOwner: workerLimits.perOwner,
   perGroup: 16,
   idleMs: 900_000,
   deadlineMs: 10_000,
@@ -33,6 +34,7 @@ type Group = {
   plan: Prepared
   beforeDispatch?: () => void
   running: Set<number>
+  reservation?: ReturnType<typeof controlResources.reserve>
   runner?: Runner
   starting?: boolean
   closing?: Promise<void>
@@ -56,6 +58,7 @@ type Job = {
   body: unknown
   deadline: number
   authorize?: () => void
+  ticket: symbol
   started: (ms: number) => void
   dequeued: () => void
   finish: (result?: Proposal) => void
@@ -66,9 +69,11 @@ type Job = {
 export function workerPool(
   instance: string,
   image: string,
-  options: Partial<typeof defaults> = {},
+  options: Partial<Record<keyof typeof defaults, number>> = {},
   start = launch,
+  resources = controlResources,
 ) {
+  const pool = Symbol()
   const limits = { ...defaults, ...options }
   const groups = new Map<string, Group>()
   const jobs: Job[] = []
@@ -82,12 +87,17 @@ export function workerPool(
     const process = g.runner
     if (!process) return Promise.resolve()
     g.runner = undefined
+    const reservation = g.reservation
+    reservation?.retiring()
     g.closing = process.retire().then(() => {
+      reservation?.release()
+      g.reservation = undefined
       g.closing = undefined
-      pump()
+      queueMicrotask(pump)
     })
-    // Keep failed removals counted against capacity until orphan reconciliation.
+    // Keep failed removals counted against capacity until controller restart.
     void g.closing.catch(() => {
+      reservation?.failed()
       g.cleanupFailed = true
       pump()
     })
@@ -138,14 +148,15 @@ export function workerPool(
   // A cold owner may displace an idle process, never one with work in flight.
   function pump() {
     if (closed) return
-    const draining = new Set<Group>()
+    const waitingForRunner = new Set<Group>()
     const rank = (job: Job) => turns.get(job.group.plan.account) ?? 0
     for (const job of [...jobs].sort((a, b) => rank(a) - rank(b))) {
       const { group: g, slot } = job
       if (
         g.revoked ||
         g.closing ||
-        draining.has(g) ||
+        g.reservation?.draining() ||
+        waitingForRunner.has(g) ||
         g.running.has(slot) ||
         !jobs.includes(job)
       )
@@ -156,44 +167,45 @@ export function workerPool(
       }
       // Reject over-budget work before it can evict an idle peer. Charge
       // only after a slot is available, including failed launch attempts.
-      if (job.budget) {
-        // A queued site request can lose its session or authority before
-        // a slot opens. Recheck here and again after the runner is ready.
-        try {
-          job.authorize?.()
-        } catch {
-          job.finish()
-          continue
-        }
-        if (!job.budget.allows(!g.runner)) {
-          job.finish()
-          continue
-        }
+      // Recheck the caller and every member before displacing another
+      // pool's runner. Recheck again after asynchronous launch.
+      try {
+        job.authorize?.()
+        g.beforeDispatch?.()
+      } catch {
+        job.finish()
+        continue
       }
       const account = g.plan.account
+      if (
+        !jobs.includes(job) ||
+        performance.now() >= job.deadline ||
+        (job.budget && !job.budget.allows(!g.runner)) ||
+        !resources.allows(account)
+      ) {
+        job.finish()
+        continue
+      }
       if (!g.runner) {
-        const busy = [...groups.values()].filter((x) => x.runner || x.closing)
-        const owned = busy.filter((x) => x.plan.account === account)
-        const full =
-          owned.length >= limits.perAccount
-            ? owned
-            : busy.length >= limits.processes
-              ? busy
-              : null
-        if (full) {
-          if (!full.some((x) => x.closing && !x.cleanupFailed)) {
-            // Stop admitting work to one occupied group so a continuously
-            // queued owner cannot monopolize the last available process.
-            const candidate =
-              full.find((x) => x.runner && !x.running.size) ??
-              full.find((x) => x.runner)
-            if (candidate) {
-              if (candidate.running.size) draining.add(candidate)
-              else void close(candidate)
-            }
-          }
+        const reservation = resources.reserve(
+          account,
+          job.ticket,
+          pool,
+          limits,
+          {
+            idle: () => !!g.runner && !g.running.size,
+            close: () => {
+              void close(g)
+            },
+          },
+        )
+        if (!reservation) {
+          // One group needs only one replacement even with many queued keys.
+          waitingForRunner.add(g)
           continue
         }
+        g.reservation = reservation
+        resources.charge(account)
         job.dequeued()
         job.budget?.charge(true)
         try {
@@ -206,10 +218,15 @@ export function workerPool(
           )
           g.starting = true
         } catch {
+          if (!g.runner) {
+            reservation.release()
+            g.reservation = undefined
+          }
           fail(g)
           continue
         }
       } else {
+        resources.charge(account)
         job.dequeued()
         job.budget?.charge(false)
       }
@@ -247,6 +264,7 @@ export function workerPool(
         throw unavailable()
       const body = payload(group.plan.slots[slot], input)
       const entered = performance.now()
+      const ticket = resources.queue(group.plan.account, pump)
       const leave = queued()
       let waiting = true
       const job: Job = {
@@ -258,10 +276,12 @@ export function workerPool(
         dequeued() {
           if (!waiting) return
           waiting = false
+          ticket.leave()
           leave()
           budget?.waited(performance.now() - entered)
         },
         authorize,
+        ticket: ticket.key,
         started: startupObserver(),
         deadline: entered + limits.deadlineMs,
       }
@@ -275,6 +295,7 @@ export function workerPool(
           if (!group.running.size && group.runner) {
             group.idle = setTimeout(() => void close(group), limits.idleMs)
             group.idle.unref()
+            group.reservation?.idle()
           }
         } else {
           const index = jobs.indexOf(job)

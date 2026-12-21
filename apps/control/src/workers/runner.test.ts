@@ -351,3 +351,124 @@ dockerTest(
   },
   30000,
 )
+
+dockerTest(
+  "two accounts saturate four dedicated runners and CPU pressure stays local",
+  async () => {
+    const name = instance()
+    const pool = workerPool(name, image)
+    function register(account: string, installation: string) {
+      const source = `export default function run(input,env) {
+      if(input.id==="cpu") {
+        const end = Date.now()+2500
+        while(Date.now()<end) {}
+      }
+      return env.receipt(input)
+    }`
+      const group = pool.register({
+        account,
+        generation: "one",
+        members: [
+          { ...member(installation, source), account, sharing: undefined },
+        ],
+      })
+      return (id = installation) =>
+        group.invoke(installation, { ...input, id }, signal)
+    }
+    try {
+      const calls = [
+        register("alice", "one"),
+        register("alice", "two"),
+        register("bob", "three"),
+        register("bob", "four"),
+      ]
+      const results = await Promise.all(calls.map((c) => c()))
+      expect(results).toEqual(
+        ["one", "two", "three", "four"].map((id) => ({
+          effect: "database.receipt",
+          row: { ...input, id },
+        })),
+      )
+      const ids = containers(name)
+      expect(ids).toHaveLength(4)
+      const inspect = Bun.spawnSync(["docker", "inspect", ...ids])
+      expect(inspect.exitCode).toBe(0)
+      for (const container of JSON.parse(inspect.stdout.toString())) {
+        const read = (file: string) =>
+          readFileSync(
+            `/sys/fs/cgroup/system.slice/docker-${container.Id}.scope/${file}`,
+            "utf8",
+          ).trim()
+        const [quota, period] = read("cpu.max").split(" ").map(Number)
+        expect(quota / period).toBe(2)
+        expect(Number(read("memory.max"))).toBe(512 * 1024 * 1024)
+        expect(Number(read("memory.swap.max"))).toBe(0)
+        expect(Number(read("pids.max"))).toBe(100)
+        expect(container.HostConfig.NetworkMode).toBe("none")
+      }
+      const [busy, peer] = await Promise.allSettled([
+        calls[0]("cpu"),
+        calls[2](),
+      ])
+      expect(busy.status).toBe("rejected")
+      expect(peer).toEqual({ status: "fulfilled", value: results[2] })
+      expect(await calls[3]()).toEqual(results[3])
+    } finally {
+      await pool.shutdown()
+    }
+    expect(containers(name)).toHaveLength(0)
+    console.log("Worker pressure verified")
+  },
+  60000,
+)
+
+dockerTest(
+  "four approved keys stay separate across overlapping calls and replacement",
+  async () => {
+    const name = instance()
+    const pool = workerPool(name, image)
+    const members = ["a", "b", "c", "d"].map((id) =>
+      member(
+        id,
+        `
+    let seen = 0
+    export default async function run(input,env) {
+      await new Promise(resolve=>setTimeout(resolve,25))
+      return env.receipt({id:"${id}",amount:++seen})
+    }
+  `,
+      ),
+    )
+    try {
+      expect(() =>
+        pool.register(approved(...members, member("ledger"))),
+      ).toThrow()
+      const group = pool.register(approved(...members))
+      const batch = () =>
+        Promise.all(
+          members.map((m) => group.invoke(m.installation, input, signal)),
+        )
+      const expected = members.map((m) => ({
+        effect: "database.receipt" as const,
+        row: { id: m.installation, amount: 1 },
+      }))
+      expect(await batch()).toEqual(expected)
+      expect(await batch()).toEqual(expected)
+      const before = containers(name)
+      expect(before).toHaveLength(1)
+      await group.revoke()
+      await expect(group.invoke("a", input, signal)).rejects.toThrow()
+      const next = pool.register({
+        ...approved(...members.slice(1)),
+        generation: "next",
+      })
+      await expect(next.invoke("a", input, signal)).rejects.toThrow()
+      expect(await next.invoke("b", input, signal)).toEqual(expected[1])
+      expect(containers(name)).not.toEqual(before)
+    } finally {
+      await pool.shutdown()
+    }
+    expect(containers(name)).toHaveLength(0)
+  },
+  30000,
+)

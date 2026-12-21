@@ -120,14 +120,33 @@ test.skipIf(!account)(
         await h.run({ op: "bind", target, provider })
         const grant = required((await h.intake()).route?.grant).id
         await h.run({ op: "share", target, grant, provider })
+        const responses = await Promise.all(
+          Array.from({ length: 16 }, () => h.send(secret)),
+        )
+        const orders = h.audit.recent().filter((e) => e.trigger === "order")
+        // Record the writer and its waiters without printing credentials,
+        // request data or receipts. Never retry a failed burst in the verifier.
+        if (responses.some((r) => r.status !== 200))
+          console.error("Order burst failed", {
+            phase,
+            hooks,
+            calls: orders.map(
+              ({ status, depth, starts, startupMs, queueMs, commitMs }) => ({
+                status,
+                depth,
+                starts,
+                startupMs,
+                queueMs,
+                commitMs,
+              }),
+            ),
+          })
         const results = await Promise.all(
-          Array.from({ length: 16 }, async () => {
-            const response = await h.send(secret)
+          responses.map(async (response) => {
             expect(response.status).toBe(200)
             return (await response.json()).receipt
           }),
         )
-        const orders = h.audit.recent().filter((e) => e.trigger === "order")
         expect(orders).toHaveLength(16)
         expect(orders.filter((e) => e.depth > 0)).toHaveLength(1)
         expect(orders.filter((e) => e.commitMs !== undefined)).toHaveLength(1)

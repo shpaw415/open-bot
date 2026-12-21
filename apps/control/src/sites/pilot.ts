@@ -1,5 +1,5 @@
 import type { Db } from "@open-bot/db"
-import { reapOrphans } from "../workers/runner"
+import { checkWorkerImage, reapOrphans } from "../workers/runner"
 import {
   emptyWorkerMetrics,
   type SiteRevision,
@@ -18,6 +18,7 @@ export async function sitePilot(
   idleMs?: number,
 ) {
   await reapOrphans(instance)
+  await checkWorkerImage(image)
   let current: ReturnType<typeof siteRuntime> | undefined
   let metrics: ReturnType<typeof siteRuntime>["metrics"] = emptyWorkerMetrics
   let closed = false

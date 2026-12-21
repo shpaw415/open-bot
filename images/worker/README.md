@@ -19,8 +19,38 @@ The [benchmark](../../scripts/bench-worker.ts) expects systemd and a readable lo
 - The [placement check](../../apps/control/src/workers/placement.ts) takes host-owned records. Each names an account, installation, authority, revision, approved digest, schema and target. A shared process needs an explicit matching group for every member. Dedicated placement holds one member. The checker verifies both the original module and emitted JavaScript. The host sends only the emitted code and derived keys at startup.
 - The [runner](../../apps/control/src/workers/runner.ts) creates a non-root, read-only, network-isolated container with a 96 MiB temporary filesystem, two CPUs, 512 MiB of memory and 100 processes or threads. The [supervisor](supervisor.js) writes fixed service directories once, starts the trusted [main service](main/index.js) and waits for readiness. A private, random loopback token lives only in these two processes. Supabase logs cannot enter the framed control channel.
 - Each request gets a fresh isolate and a new request containing only validated input and the selected helper names. The [guest adapter](guest.js) returns one proposal. The host verifies its exact shape, dispatch ID and process incarnation. A rejected order fails that request. A timeout, active cancellation or broken transport retires the process and interrupts its peers. No automatic retries. Queued cancellation drops only the waiter.
-- The [pool](../../apps/control/src/workers/pool.ts) permits four processes per instance and two per account, with at most four members per process and one active call per member. It starts on demand, rotates waiting accounts, evicts after 15 minutes idle and bounds admission and execution together to ten seconds. A removal failure continues to consume capacity. Before starting a replacement control instance, the future lifecycle manager must hold its exclusive instance lease and reap only that instance's labeled orphans.
+- The [pool](../../apps/control/src/workers/pool.ts) permits four processes per instance and two per account, with at most four members per process and one active call per member. It starts on demand, rotates waiting accounts, evicts after 15 minutes idle and bounds admission and execution together to ten seconds. A removal failure continues to consume capacity. Keep the instance lease through shutdown. On restart, reap only that instance's labeled orphans.
 - These tests cover trusted local fixtures. A shared native process cannot provide a hostile-code isolation guarantee. Public access, the owner grant UI and HTTP endpoints remain gated by the [implementation plan](../../docs/open-bot-workers-plan.md#delivery-plan). Never wire this adapter directly to uploads, desktop agents or marketplace content.
+
+## Isolation and resource limits
+
+The [resource manager](../../apps/control/src/workers/resources.ts) counts plugin and website runners together within one control process. Each surface keeps its own code, credentials, grants, groups and Docker labels. Dedicated placement is the default. Sharing requires an explicit group of up to four trusted deployments from one account and one surface. Every invocation still gets a fresh isolate. Control checks the caller and the group before displacement and again after startup. The [site pilot](../../apps/control/src/sites/pilot.ts) checks the local daemon and image before it accepts approvals.
+
+| Resource | One account | All accounts in one control process |
+| --- | ---: | ---: |
+| Runner containers | 2 | 4 |
+| CPU quota across runners | 4 CPUs | 8 CPUs |
+| Memory across runners, no swap | 1 GiB | 2 GiB |
+| Simultaneous handler calls | 8 | 16 |
+| Waiting calls | 24 | 64 |
+| Reply frame reservations per rolling 60 seconds | 1,024 | 4,096 |
+| Guest network access | None | None |
+
+CPU and memory are ceilings derived from the per-container cgroup limits. A runner consumes its entire reservation from launch through confirmed removal, including idle time. A failed removal keeps the slot charged until control restarts and reconciles orphans. A waiting group can displace an idle runner or stop a busy group accepting more work while its active calls finish. Cancelling the waiting request lets the busy group accept work again. Each member runs at most one call at a time. A dedicated deployment therefore runs one call, even with spare host capacity.
+
+Each dispatch attempt reserves a full 256 KiB control reply frame in advance, including failed launches. This bounds the admitted work to 256 MiB of reply capacity per account and 1 GiB overall per rolling minute. These are admission limits. Actual delivery may occur later. The supervisor also caps the guest response at 128 KiB and site JSON is limited to 16 KiB. A two-handler order costs two reservations. Replaying a saved receipt costs none. Pool replacement keeps the budget. Restarting control resets the window. Separate control processes, the desktop, control itself and SQLite need independent host capacity. Apply client bandwidth and connection limits at the proxy.
+
+### Run the isolation checks
+
+Use a disposable Linux amd64 host with the [reviewed runner image](#run-the-checks), readable systemd cgroup v2 files, OpenSSL and Nginx with TLS on `PATH`. Use the pinned `TEST_WORKER_IMAGE` ID. Run the regular verifier and the isolation check separately.
+
+```sh
+bun --no-env-file scripts/verify-workers.ts
+bun --no-env-file scripts/verify-workers.ts --isolation --pressure
+bun --no-env-file scripts/verify-sites.ts --with-workers
+```
+
+The [TLS test](../../scripts/worker-isolation.test.ts) launches a temporary loopback Nginx process with a disposable certificate and checks the certificate on the client. It verifies proxy header replacement and wrong-host, cookie and query refusals. It pauses a real provider result, revokes the grant through HTTPS and checks the ledger after rebinding. A second owner's site must keep answering. The [runner tests](../../apps/control/src/workers/runner.test.ts) inspect live cgroups, exercise CPU, memory and output limits, and check fresh isolates and denied ambient access. Missing prerequisites or missing test evidence fail the command. The loopback configuration is a test fixture only. Keep public Worker traffic closed.
 
 ## Upgrading pre-integration deployments
 

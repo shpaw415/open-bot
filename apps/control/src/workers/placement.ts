@@ -14,6 +14,7 @@ import {
   type WorkerValue,
 } from "@open-bot/plugin-kit/worker"
 import { checkWorkerModule } from "../../../../packages/plugin-kit/src/worker-module"
+import { workerLimits } from "./resources"
 
 export const runtime = {
   edge: "1.83.0",
@@ -111,7 +112,7 @@ export function prepare(placement: Placement, image: string) {
     !account ||
     !generation ||
     !members.length ||
-    members.length > 4 ||
+    members.length > workerLimits.members ||
     (group !== undefined && !group) ||
     (!group && members.length !== 1)
   )

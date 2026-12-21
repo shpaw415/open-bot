@@ -252,6 +252,27 @@ function harness(
   }
 }
 
+test("the site pilot refuses approvals when runner protections are unavailable", async () => {
+  const db = openDatabase(":memory:")
+  const reap = spyOn(runner, "reapOrphans").mockResolvedValue(undefined)
+  const check = spyOn(runner, "checkWorkerImage").mockRejectedValue(
+    Error("unsupported"),
+  )
+  const launch = spyOn(runner, "launch")
+  try {
+    const image = `sha256:${"1".repeat(64)}`
+    await expect(sitePilot(db, "test", image)).rejects.toThrow("unsupported")
+    expect(reap).toHaveBeenCalledWith("test")
+    expect(check).toHaveBeenCalledWith(image)
+    expect(launch).not.toHaveBeenCalled()
+  } finally {
+    launch.mockRestore()
+    check.mockRestore()
+    reap.mockRestore()
+    db.close()
+  }
+})
+
 test("a normal control listener has no site management surface", async () => {
   const h = harness()
   const control = createServer(h.db, {} as never, "127.0.0.1", {} as never, {

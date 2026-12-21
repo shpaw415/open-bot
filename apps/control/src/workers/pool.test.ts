@@ -2,22 +2,23 @@ import { expect, test } from "bun:test"
 import { workerAudit } from "./audit"
 import { digest, type Placement, prepare, proposal } from "./placement"
 import { workerPool } from "./pool"
+import { workerLimits, workerResources } from "./resources"
 
 const source =
   "export default function handle(input, env) { return env.receipt(input) }"
 const image = `sha256:${"a".repeat(64)}`
 const signal = new AbortController().signal
-function fixture(account = "a", ids = ["ledger"]): Placement {
+function fixture(account = "a", ids = ["ledger"], group = "test"): Placement {
   return {
     account,
     generation: "one",
-    group: "test",
+    group,
     members: ids.map((installation) => ({
       account,
       installation,
       authority: "grant",
       revision: "1",
-      sharing: "test",
+      sharing: group,
       trust: "operator-approved-local",
       source,
       digest: digest(source),
@@ -27,31 +28,40 @@ function fixture(account = "a", ids = ["ledger"]): Placement {
     })),
   }
 }
-function harness(options: Parameters<typeof workerPool>[2] = {}) {
+function harness(
+  options: Parameters<typeof workerPool>[2] = {},
+  resources = workerResources(),
+) {
   const calls: number[] = []
   const started: string[] = []
   const stopped: string[] = []
   const blocked = new Map<number, Promise<void>>()
   const faults = new Set<string>()
   const removals = new Map<string, Promise<void>>()
-  const pool = workerPool("test", image, options, (_instance, _image, plan) => {
-    started.push(plan.account)
-    return {
-      ready: Promise.resolve(),
-      alive: true,
-      async invoke(_slot, body) {
-        const { input } = body as { input: { id: number } }
-        calls.push(input.id)
-        await blocked.get(input.id)
-        return { effect: "database.receipt", row: input }
-      },
-      async retire() {
-        stopped.push(plan.account)
-        if (faults.has(plan.account)) throw Error("cleanup failed")
-        await removals.get(plan.account)
-      },
-    }
-  })
+  const pool = workerPool(
+    "test",
+    image,
+    options,
+    (_instance, _image, plan) => {
+      started.push(plan.account)
+      return {
+        ready: Promise.resolve(),
+        alive: true,
+        async invoke(_slot, body) {
+          const { input } = body as { input: { id: number } }
+          calls.push(input.id)
+          await blocked.get(input.id)
+          return { effect: "database.receipt", row: input }
+        },
+        async retire() {
+          stopped.push(plan.account)
+          if (faults.has(plan.account)) throw Error("cleanup failed")
+          await removals.get(plan.account)
+        },
+      }
+    },
+    resources,
+  )
   return { pool, calls, started, stopped, blocked, faults, removals }
 }
 type Handle = ReturnType<ReturnType<typeof workerPool>["register"]>
@@ -461,5 +471,179 @@ test("a cold launch belongs to the submitting request and is separate from queue
     expect(warm).toMatchObject({ starts: 0, startupMs: 0 })
   } finally {
     await pool.shutdown()
+  }
+})
+
+test("control and owner queue and output limits survive pool churn until the rolling minute expires", async () => {
+  let now = 0
+  const resources = workerResources(() => now)
+  const tickets = Array.from({ length: workerLimits.queue }, (_, i) =>
+    resources.queue(String(Math.floor(i / workerLimits.perOwner)), () => {}),
+  )
+  expect(() => resources.queue("next", () => {})).toThrow()
+  tickets.pop()?.leave()
+  expect(() => resources.queue("0", () => {})).toThrow()
+  for (const ticket of tickets) ticket.leave()
+  const h = harness({}, resources)
+  const group = h.pool.register(fixture())
+  try {
+    for (let i = 0; i < workerLimits.framesPerMinute; i++) {
+      const owner = ["a", "b", "c", "d"][
+        Math.floor(i / workerLimits.framesPerOwner)
+      ]
+      if (i === workerLimits.framesPerOwner) {
+        await expect(run(group, 1)).rejects.toThrow()
+        expect(resources.allows("b")).toBeTrue()
+        now = 1000
+      }
+      expect(resources.allows(owner)).toBeTrue()
+      resources.charge(owner)
+    }
+    now = 59999
+    expect(resources.allows("new")).toBeFalse()
+    expect(h.started).toEqual([])
+    now = 60000
+    await run(group, 2)
+    expect(resources.allows("b")).toBeFalse()
+  } finally {
+    await h.pool.shutdown()
+  }
+})
+
+for (const ownerLimit of [true, false])
+  test(`a cold pool drains a busy group without interrupting peers at the ${ownerLimit ? "owner" : "control"} limit`, async () => {
+    const resources = workerResources()
+    const a = harness({}, resources),
+      b = harness({}, resources)
+    const gate = Promise.withResolvers<void>(),
+      retiring = Promise.withResolvers<void>()
+    a.blocked.set(1, gate.promise)
+    a.removals.set("a", retiring.promise)
+    const first = a.pool.register(fixture("a", ["ledger", "peer"]))
+    const groups = ownerLimit
+      ? [a.pool.register(fixture("a", ["second"], "second"))]
+      : ["b", "c", "d"].map((owner) => a.pool.register(fixture(owner)))
+    const cold = b.pool.register(fixture(ownerLimit ? "a" : "e"))
+    try {
+      const active = [
+        run(first, 1),
+        ...groups.map((g) =>
+          g.invoke(ownerLimit ? "second" : "ledger", { id: 1 }, signal),
+        ),
+      ]
+      const waiting = run(cold, 3)
+      const refill = first.invoke("peer", { id: 2 }, signal)
+      await Bun.sleep(2)
+      expect(a.calls).not.toContain(2)
+      expect(a.stopped).toEqual([])
+      gate.resolve()
+      await Promise.all(active)
+      await Bun.sleep(2)
+      expect(a.stopped).toEqual(["a"])
+      expect(b.started).toEqual([])
+      retiring.resolve()
+      await Promise.all([waiting, refill])
+      expect(b.calls).toEqual([3])
+      expect(a.calls).toContain(2)
+    } finally {
+      gate.resolve()
+      retiring.resolve()
+      await Promise.all([a.pool.shutdown(), b.pool.shutdown()])
+    }
+  })
+
+test("an owner drain leaves unrelated idle capacity available and cancellation unblocks refill", async () => {
+  const resources = workerResources()
+  const a = harness({}, resources),
+    b = harness({}, resources),
+    c = harness({}, resources)
+  const gate = Promise.withResolvers<void>()
+  a.blocked.set(1, gate.promise)
+  b.blocked.set(1, gate.promise)
+  const first = a.pool.register(fixture("a", ["ledger", "peer"]))
+  const second = b.pool.register(fixture("a"))
+  const abort = new AbortController()
+  try {
+    const active = Promise.all([run(first, 1), run(second, 1)])
+    await Promise.all([
+      run(a.pool.register(fixture("b")), 2),
+      run(b.pool.register(fixture("b")), 2),
+    ])
+    const cold = run(c.pool.register(fixture("a")), 3, abort.signal)
+    await run(c.pool.register(fixture("c")), 4)
+    expect(c.calls).toEqual([4])
+    abort.abort()
+    await expect(cold).rejects.toThrow()
+    await first.invoke("peer", { id: 5 }, signal)
+    expect(a.calls).toContain(5)
+    gate.resolve()
+    await active
+  } finally {
+    gate.resolve()
+    await Promise.all([a.pool.shutdown(), b.pool.shutdown(), c.pool.shutdown()])
+  }
+})
+
+test("a revoked group cannot displace an idle owner or launch its old source", async () => {
+  const h = harness({ processes: 1 })
+  try {
+    await run(h.pool.register(fixture("a")), 1)
+    const stale = h.pool.register(fixture("b"), () => {
+      throw Error("revoked")
+    })
+    await expect(run(stale, 2)).rejects.toThrow()
+    expect(h.started).toEqual(["a"])
+    expect(h.stopped).toEqual([])
+  } finally {
+    await h.pool.shutdown()
+  }
+})
+
+test("a stalled removal stays charged but cannot block an unrelated idle replacement", async () => {
+  const resources = workerResources()
+  const h = harness({}, resources)
+  const other = harness({ deadlineMs: 500 }, resources)
+  const removal = Promise.withResolvers<void>()
+  h.removals.set("a", removal.promise)
+  const groups = ["a", "b", "c", "d"].map((account) =>
+    h.pool.register(fixture(account)),
+  )
+  try {
+    await Promise.all(groups.map((g) => run(g, 1)))
+    const retiring = groups[0].revoke()
+    await run(other.pool.register(fixture("e")), 2)
+    expect(groups[0].health()).toBe("revoked")
+    expect(h.stopped).toEqual(["a", "b"])
+    expect(other.calls).toEqual([2])
+    removal.resolve()
+    await retiring
+  } finally {
+    removal.resolve()
+    await Promise.all([h.pool.shutdown(), other.pool.shutdown()])
+  }
+})
+
+test("a failed launch spends its frame and releases its runner reservation", async () => {
+  const resources = workerResources()
+  for (let i = 1; i < workerLimits.framesPerOwner; i++) resources.charge("a")
+  const pool = workerPool(
+    "test",
+    image,
+    {},
+    () => {
+      throw Error("unavailable")
+    },
+    resources,
+  )
+  const other = harness({}, resources)
+  try {
+    await expect(run(pool.register(fixture()), 1)).rejects.toThrow()
+    await expect(run(other.pool.register(fixture()), 2)).rejects.toThrow()
+    expect(other.started).toEqual([])
+    for (const owner of ["b", "c", "d", "e"])
+      await run(other.pool.register(fixture(owner)), 1)
+    expect(other.stopped).toEqual([])
+  } finally {
+    await Promise.all([pool.shutdown(), other.pool.shutdown()])
   }
 })

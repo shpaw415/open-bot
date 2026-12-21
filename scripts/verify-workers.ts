@@ -15,10 +15,11 @@ const mode = process.argv[2]
 const pressure = process.argv[3] === "--pressure"
 if (
   process.argv.length > (pressure ? 4 : 3) ||
-  (mode !== undefined && !["--benchmark", "--rooms"].includes(mode))
+  (mode !== undefined &&
+    !["--benchmark", "--rooms", "--isolation"].includes(mode))
 )
   throw Error(
-    "Expected no options, --benchmark or --rooms, with optional --pressure for timings",
+    "Expected no options, --benchmark, --rooms or --isolation, with optional --pressure for timings",
   )
 const image = process.env.TEST_WORKER_IMAGE
 if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
@@ -53,7 +54,26 @@ try {
   if (local.exitCode !== 0 || local.stdout.toString().trim() !== image)
     throw Error("Reviewed Worker image unavailable")
   if (pressure) stopPressure = await diskPressure(dir)
-  if (mode === "--rooms") {
+  if (mode === "--isolation") {
+    const output = await run(["test", "scripts/worker-isolation.test.ts"], {
+      TEST_WORKER_ISOLATION: "1",
+    })
+    if (!output.split("\n").includes("Worker TLS isolation verified"))
+      throw Error("Missing TLS isolation evidence")
+    const report = await run(
+      [
+        "test",
+        "--timeout",
+        "60000",
+        "apps/control/src/workers/runner.test.ts",
+        "apps/control/src/workers/pool.test.ts",
+        "apps/control/src/workers/broker.test.ts",
+      ],
+      { TEST_WORKER_DOCKER: "1" },
+    )
+    if (!report.split("\n").includes("Worker pressure verified"))
+      throw Error("Missing runner pressure evidence")
+  } else if (mode === "--rooms") {
     for (const size of ["2", "8", "16", "paced"]) {
       const output = await run(
         [

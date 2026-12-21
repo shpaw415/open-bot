@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import { type Prepared, unavailable } from "./placement"
+import { workerLimits } from "./resources"
 
 export interface Runner {
   readonly ready: Promise<void>
@@ -7,7 +8,7 @@ export interface Runner {
   invoke(slot: number, body: unknown): Promise<unknown>
   retire(): Promise<void>
 }
-const maxFrame = 256 * 1024
+const maxFrame = workerLimits.frameBytes
 const containerId = /^[0-9a-f]{64}$/
 
 function owner(instance: string) {
@@ -119,11 +120,11 @@ export function launch(
     "--security-opt",
     "no-new-privileges",
     "--memory",
-    "512m",
+    `${workerLimits.memoryMiB}m`,
     "--memory-swap",
-    "512m",
+    `${workerLimits.memoryMiB}m`,
     "--cpus",
-    "2",
+    String(workerLimits.cpus),
     "--pids-limit",
     "100",
     "--ulimit",
@@ -190,7 +191,11 @@ export function launch(
       for (;;) {
         const end = buffer.indexOf("\n")
         if (end === -1) break
-        if (end > maxFrame) throw unavailable()
+        if (
+          end > maxFrame ||
+          Buffer.byteLength(buffer.slice(0, end)) > maxFrame
+        )
+          throw unavailable()
         const frame = JSON.parse(buffer.slice(0, end))
         buffer = buffer.slice(end + 1)
         const task = pending.get(frame.id)
@@ -206,7 +211,7 @@ export function launch(
         pending.delete(frame.id)
         task.resolve(frame.action)
       }
-      if (buffer.length > maxFrame) throw unavailable()
+      if (Buffer.byteLength(buffer) > maxFrame) throw unavailable()
     }
     failed()
   }
