@@ -40,7 +40,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.1.0"
+export const PLUGIN_API_VERSION = "1.2.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -875,7 +875,18 @@ export type PluginProvider = {
   name: string
 } & (({ kind: "chat" } & (HttpProvider | RuntimeProvider)) | ServiceProvider)
 
+export type ChatRenderer = {
+  id: string
+  languages: string[]
+  /** Non-executable files[].source paths. Scripts run before the HTML entry. */
+  entry: string
+  scripts?: string[]
+  interactive?: boolean
+  autoHeight?: boolean
+}
+
 export type PluginManifest = {
+  chat?: { renderers: ChatRenderer[] }
   providers?: PluginProvider[]
   id: string
   name: string
@@ -1168,6 +1179,8 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
     summary.push(
       "Keeps a synced SQLite database for its own data (a server copy in the control plane, a copy in the browser)",
     )
+  for (const renderer of manifest.chat?.renderers ?? [])
+    summary.push(`Can render ${renderer.languages.join(", ")} code blocks from assistant replies after you allow it${renderer.interactive ? " (interactive)" : ""}`)
   if (manifest.textbox) summary.push("Extends the chat composer")
   const agents = Object.keys(manifest.opencode?.agents ?? {})
   if (agents.length > 0)
@@ -1236,6 +1249,46 @@ function validateCard(card: unknown, path: string, issues: ManifestIssue[]) {
         message: `card emptyText must be a string of at most ${CARD_EMPTY_TEXT_MAX} characters`,
       })
     }
+  }
+}
+
+export const CHAT_LANGUAGE = /^[a-z0-9][a-z0-9_+.-]{0,31}$/
+
+function validateChat(chat: unknown, files: unknown, issues: ManifestIssue[]) {
+  const list = isRecord(chat) && chat.renderers
+  if (!Array.isArray(list) || !list.length || list.length > 8) {
+    issues.push({ path: "chat.renderers", message: "Declare 1–8 chat renderers" })
+    return
+  }
+  const ids = new Set<string>()
+  const languages = new Set<string>()
+  const declared = (source: unknown, suffix: string) =>
+    typeof source === "string" && source.endsWith(suffix) && Array.isArray(files) &&
+    files.some(f => f?.source === source && f.exec === false && (suffix !== ".html" || !f.vendored))
+  for (const [index, r] of list.entries()) {
+    const path = `chat.renderers[${index}]`
+    if (!isRecord(r)) {
+      issues.push({ path, message: "Expected a renderer object" })
+      continue
+    }
+    if (typeof r.id !== "string" || !SLUG_PATTERN.test(r.id) || ids.has(r.id))
+      issues.push({ path: path + ".id", message: "Expected a unique renderer slug" })
+    else ids.add(r.id)
+    if (!Array.isArray(r.languages) || !r.languages.length || r.languages.length > 8)
+      issues.push({ path: path + ".languages", message: "Declare 1–8 fence languages" })
+    else for (const language of r.languages) {
+      if (typeof language !== "string" || !CHAT_LANGUAGE.test(language) || language === "plugin-card" || languages.has(language))
+        issues.push({ path: path + ".languages", message: "Use unique lowercase fence languages (plugin-card is reserved)" })
+      else languages.add(language)
+    }
+    if (!declared(r.entry, ".html"))
+      issues.push({ path: path + ".entry", message: "Expected a non-vendored .html files[].source with exec: false" })
+    if (r.scripts !== undefined && (!Array.isArray(r.scripts) || r.scripts.length > 8 ||
+      new Set(r.scripts).size !== r.scripts.length || r.scripts.some(s => !declared(s, ".js"))))
+      issues.push({ path: path + ".scripts", message: "Use up to 8 unique .js files[].source paths with exec: false" })
+    for (const field of ["interactive", "autoHeight"])
+      if (r[field] !== undefined && typeof r[field] !== "boolean")
+        issues.push({ path: path + "." + field, message: "Expected a boolean" })
   }
 }
 
@@ -1889,6 +1942,13 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
         if (entry) issues.push({ path: `${path}.vendored`, message: entry })
       }
     }
+  }
+
+  if (input.chat !== undefined) {
+    validateChat(input.chat, files, issues)
+    const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
+    if (typeof min !== "string" || compareApiVersion(min, "1.2.0") < 0)
+      issues.push({ path: "compatibility.minApiVersion", message: "Chat renderers require plugin API 1.2.0 or later" })
   }
 
   const setupCommands = validateSetupCommands(input.setup, "commands", issues)
@@ -2747,6 +2807,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     return { ok: false, issues }
   }
   const manifest: PluginManifest = {
+    ...(input.chat !== undefined && { chat: input.chat as PluginManifest["chat"] }),
     ...(input.providers ? { providers: input.providers as PluginProvider[] } : {}),
     id,
     name,

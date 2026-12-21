@@ -1064,3 +1064,14 @@ export const threadVikingProjects = sqliteTable(
     index("thread_viking_projects_project").on(table.projectId),
   ],
 )
+
+// Keep large browser bundles off the installed-plugin list and its hot read path.
+export const chatRendererFiles = sqliteTable(
+  "chat_renderer_files",
+  {
+    installId: text("install_id").notNull(),
+    source: text("source").notNull(),
+    content: text("content").notNull(),
+  },
+  table => [primaryKey({ columns: [table.installId, table.source] })],
+)

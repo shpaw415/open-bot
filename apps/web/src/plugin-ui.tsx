@@ -134,6 +134,7 @@ export type InstalledPluginInfo = {
   settings?: Record<string, string>
   updateAvailable?: string | null
   manifest: {
+    chat?: { renderers: import("../../../packages/plugin-kit/src/manifest").ChatRenderer[] }
     configs?: {
       key: string
       label: string

@@ -1715,6 +1715,27 @@ export function handlePlugins(
     )
   }
 
+  const rendererPath = /^\/api\/plugins\/installed\/([a-z0-9-]+)\/chat-renderers\/([a-z0-9_-]+)$/.exec(path)
+  if (rendererPath && req.method === "GET") {
+    if (agent) return json({ error: "Dashboard session required" }, 403)
+    const row = db.installedPlugin(user.id, rendererPath[1])
+    if (!row?.enabled || !row.frameRevision || url.searchParams.get("revision") !== row.frameRevision)
+      return json({ error: "Renderer unavailable" }, 404)
+    const renderer = (row.manifest as PluginManifest).chat?.renderers.find(r => r.id === rendererPath[2])
+    if (!renderer) return json({ error: "Renderer unavailable" }, 404)
+    const html = db.chatRendererFile(row.id, renderer.entry)
+    const scripts = (renderer.scripts ?? []).map(source => db.chatRendererFile(row.id, source))
+    // Another connection can replace a same-version install during the reads.
+    if (db.installedPlugin(user.id, row.pluginId)?.frameRevision !== row.frameRevision ||
+        packHold(db, user.id, row.pluginId) === "released")
+      return json({ error: "Renderer unavailable" }, 404)
+    if (!html || scripts.some(script => !script)) return json({ error: "Reinstall this renderer" }, 404)
+    return Response.json({ html, scripts }, { headers: {
+      "cache-control": "private, no-store", "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+    } })
+  }
+
   if (path === "/api/plugins/installed" && req.method === "GET") {
     void refreshPluginUpdates(db, user, hub)
     void schedulePluginCompatSweep(db, user.id, hub)

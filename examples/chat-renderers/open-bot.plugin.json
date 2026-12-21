@@ -1,0 +1,25 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "chat-previews",
+  "name": "Chat Previews",
+  "version": "1.0.0",
+  "description": "Draw Mermaid diagrams and interactive OpenUI checklists in assistant replies.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": { "minApiVersion": "1.2.0" },
+  "files": [
+    { "name": "diagram.html", "source": "diagram.html", "exec": false },
+    { "name": "mermaid.min.js", "source": "mermaid.min.js", "exec": false, "vendored": {
+      "name": "mermaid", "version": "11.12.0", "path": "dist/mermaid.min.js"
+    } },
+    { "name": "checklist.html", "source": "checklist.html", "exec": false },
+    { "name": "openui.js", "source": "openui.js", "exec": false }
+  ],
+  "chat": {
+    "renderers": [
+      { "id": "diagram", "languages": ["mermaid"], "entry": "diagram.html", "scripts": ["mermaid.min.js"], "autoHeight": true },
+      { "id": "checklist", "languages": ["openui"], "entry": "checklist.html", "scripts": ["openui.js"], "interactive": true }
+    ]
+  }
+}

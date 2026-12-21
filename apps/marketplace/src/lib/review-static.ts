@@ -653,6 +653,7 @@ export function staticPreScan(input: StaticScanInput): StaticScanResult {
       hooks: manifest.hooks,
       cron: manifest.cron,
       dashboard: manifest.dashboard,
+      chat: manifest.chat,
       textbox: manifest.textbox,
       providers: manifest.providers,
     },
@@ -704,6 +705,7 @@ export function assessPluginRisk(
     | Record<string, unknown>
     | undefined
 
+  if (manifest.chat?.renderers.length) highRiskReasons.push("chat.renderers")
   if (manifest.setup?.commands?.length) highRiskReasons.push("setup.commands")
   if (manifest.setup?.uninstall?.length) highRiskReasons.push("setup.uninstall")
   if (manifest.dashboard?.pages?.public)
@@ -800,6 +802,7 @@ export function assessPluginRisk(
   // permissions, hooks, providers, agentsMd/mcp/plugin, privileged personas,
   // or cron scripts).
   const hasAlwaysMediumSurface =
+    Boolean(manifest.chat?.renderers.length) ||
     Boolean(manifest.dashboard?.pages?.public) ||
     Boolean(manifest.setup?.commands?.length) ||
     Boolean(manifest.setup?.uninstall?.length) ||

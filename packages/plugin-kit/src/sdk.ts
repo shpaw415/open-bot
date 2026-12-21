@@ -917,3 +917,19 @@ export function createMessageHandler(hooks: MessageHooks) {
     }
   }
 }
+
+/** Only available in an approved chat.renderers HTML entry. Each update
+ * replaces the full source of this one assistant code block. */
+export type ChatRenderInput = {
+  language: string
+  source: string
+  streaming: boolean
+}
+export type ChatRendererApi = {
+  onRender(draw: (input: ChatRenderInput) => void | Promise<void>): void
+}
+declare global {
+  interface Window {
+    openbotRenderer?: ChatRendererApi
+  }
+}

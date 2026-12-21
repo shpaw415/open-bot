@@ -108,6 +108,7 @@ test("roles cover dashboards and chat UI; guards hand off releases", () => {
       ...plain,
       textbox: { buttons: [{ id: "test", label: "Test", template: "Test" }] },
     },
+    { ...plain, chat: { renderers: [{ id: "draw", languages: ["mermaid"], entry: "draw.html" }] } },
     { ...plain, textbox: { renderers: [{ type: "t", title: "T", spec: [] }] } },
   ])
     expect(reviewRoles(m)).toEqual(["Security", "Good practices", "UI/UX"])

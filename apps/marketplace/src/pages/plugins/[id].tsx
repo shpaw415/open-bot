@@ -1290,6 +1290,12 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
         detail: parts.join(", "),
       })
   }
+  for (const renderer of manifest.chat?.renderers ?? [])
+    rows.push({
+      icon: icons.message,
+      label: renderer.interactive ? "Interactive chat renderer" : "Chat renderer",
+      detail: `Can read and display ${renderer.languages.join(", ")} code blocks in assistant replies after you allow it.`,
+    })
   if (manifest.textbox)
     rows.push({
       icon: icons.message,
