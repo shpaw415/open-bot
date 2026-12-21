@@ -2,6 +2,10 @@
 
 Run the ladder in order and stop at the first failure. Each rung is an order of magnitude more expensive than the one before — a manifest typo caught by rung 1 must never reach the browser rung. Never tell the user a plugin is ready until every rung for its surfaces passes — especially the live dashboard landing and request-loop check.
 
+## Worker pilot
+
+For a Worker checkout, follow [Worker checks](../worker/checks.md) and stop before the desktop release steps. Use the [Worker directory](../worker/SKILL.md) for contracts, room examples and owner actions.
+
 ## The ladder
 
 1. **Source review first** (`review.md`): Security, Good practices, UI/UX for dashboards, textbox buttons/renderers or `chat.renderers`, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.

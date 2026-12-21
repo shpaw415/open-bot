@@ -14,6 +14,7 @@ import {
   edges,
   graphRevision,
   installedGraph,
+  isWorkerInstall,
   manifestHash,
   recoveryPoint,
   refusal,
@@ -134,6 +135,13 @@ export async function deployPlugin(
   localRevision?: string,
 ) {
   const rows = db.installedPlugins(user.id)
+  // Reject the whole plan before preparing or applying any of its providers.
+  if (rows.some((row) => row.pluginId === root.id && isWorkerInstall(row)))
+    throw new HttpError(
+      409,
+      "A Worker occupies this plugin ID",
+      "worker_conflict",
+    )
   const revision = graphRevision(db, user.id, rows)
   const installed = installedGraph(rows)
   const rollback =
@@ -183,7 +191,10 @@ export async function deployPlugin(
     restore,
     fixed: (id) =>
       !!managedPlugin(db, user.id, id) ||
-      rows.some((r) => r.pluginId === id && r.source === "local"),
+      rows.some(
+        (r) =>
+          r.pluginId === id && (r.source === "local" || isWorkerInstall(r)),
+      ),
     async versions(id) {
       const detail = listings.get(id) ?? (await read(id))
       listings.set(id, detail)

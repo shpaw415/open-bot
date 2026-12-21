@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import type { PluginDatabase } from "@open-bot/plugin-kit"
-import { DbEngineError, PluginDbEngine } from "./plugin-db-engine"
+import { DbEngineError, PluginDbEngine, receiptTable } from "./plugin-db-engine"
 
 const spec: PluginDatabase = {
   tables: [
@@ -718,4 +718,150 @@ describe("plugin database engine (server copy)", () => {
     again.close()
     reopened.close()
   })
+})
+
+test("a receipt and its change log commit together and survive ordinary deduplication eviction", async () => {
+  const { default: ledger } = await import(
+    "../../../examples/workers/ledger/open-bot.plugin.json"
+  )
+  const engine = PluginDbEngine.open(
+    ":memory:",
+    ledger.dashboard.database as PluginDatabase,
+  )
+  const args = {
+    table: "orders",
+    receipt: "a".repeat(64),
+    fingerprint: "b".repeat(64),
+    row: { id: "sample", amount: 2 },
+  }
+  try {
+    engine.db.exec(
+      "CREATE TRIGGER fail_log BEFORE INSERT ON _ob_log BEGIN SELECT RAISE(ABORT,'write failed'); END",
+    )
+    expect(() => engine.receipt(args)).toThrow()
+    expect(engine.receipt({ ...args, row: undefined })).toEqual({
+      status: "missing",
+      seq: 0,
+    })
+    expect(rows(engine, "SELECT id FROM orders")).toEqual([])
+    engine.db.exec("DROP TRIGGER fail_log")
+    expect(engine.receipt(args)).toEqual({
+      status: "inserted",
+      receipt: args.receipt,
+      seq: 1,
+    })
+    engine.compact()
+    engine.db.exec("DELETE FROM _ob_receipts")
+    const seq = engine.cursor()
+    expect(engine.receipt(args)).toEqual({
+      status: "replayed",
+      receipt: args.receipt,
+      seq,
+    })
+    expect(engine.receipt({ ...args, fingerprint: "c".repeat(64) })).toEqual({
+      status: "conflict",
+      seq,
+    })
+    expect(engine.cursor()).toBe(seq)
+  } finally {
+    engine.close()
+  }
+})
+
+test("the SQLite page limit stops new orders while earlier receipts remain readable", async () => {
+  const { default: ledger } = await import(
+    "../../../examples/workers/ledger/open-bot.plugin.json"
+  )
+  const engine = PluginDbEngine.open(
+    ":memory:",
+    ledger.dashboard.database as PluginDatabase,
+  )
+  const order = (index: number) => ({
+    table: "orders",
+    receipt: index.toString(16).padStart(64, "0"),
+    fingerprint: "f".repeat(64),
+    row: { id: "x".repeat(1024), amount: 2 },
+  })
+  try {
+    engine.receipt(order(0))
+    const pages = engine.db.query("PRAGMA page_count").values()[0][0]
+    engine.db.exec(`PRAGMA max_page_count=${pages}`)
+    let i = 1
+    while (i < 30 && codeOf(() => engine.receipt(order(i))) === "no error") i++
+    expect(i).toBeLessThan(30)
+    expect(codeOf(() => engine.receipt(order(i)))).toBe("plugin_db_full")
+    expect(engine.receipt({ ...order(i), row: undefined })).toEqual({
+      status: "missing",
+      seq: i,
+    })
+    expect(engine.receipt(order(0))).toEqual({
+      status: "replayed",
+      receipt: order(0).receipt,
+      seq: i,
+    })
+    engine.db.exec("PRAGMA max_page_count=16384")
+    expect(engine.receipt(order(i)).status).toBe("inserted")
+  } finally {
+    engine.close()
+  }
+})
+
+test("delivery history shows only the intake's latest committed receipts and survives compaction", async () => {
+  const { default: ledger } = await import(
+    "../../../examples/workers/ledger/open-bot.plugin.json"
+  )
+  const engine = PluginDbEngine.open(
+    ":memory:",
+    ledger.dashboard.database as PluginDatabase,
+  )
+  try {
+    const order = (source: string, n: number) => ({
+      source,
+      table: "orders",
+      receipt: n.toString(16).padStart(64, "0"),
+      fingerprint: "a".repeat(64),
+      row: { id: "private", amount: 42 },
+    })
+    expect(engine.deliveries("quiet")).toEqual([])
+    engine.receipt(order("quiet", 0))
+    for (let i = 1; i < 25; i++) engine.receipt(order("busy", i))
+    engine.compact()
+    expect(engine.deliveries("busy")).toHaveLength(20)
+    expect(engine.deliveries("quiet")).toEqual([
+      { receipt: order("quiet", 0).receipt, at: expect.any(Number) },
+    ])
+    for (let i = 25; i <= 100; i++) engine.receipt(order("busy", i))
+    expect(engine.deliveries("quiet")).toEqual([])
+    expect(engine.receipt(order("quiet", 0)).status).toBe("replayed")
+    expect(engine.deliveries("quiet")).toEqual([])
+    expect(engine.deliveries("busy")[0].receipt).toBe(
+      order("busy", 100).receipt,
+    )
+  } finally {
+    engine.close()
+  }
+})
+
+test("a receipt table must contain each declared column exactly once", () => {
+  for (const name of [
+    "constructor",
+    "fingerprint",
+    "receipt",
+    "absent",
+    "enabled",
+  ]) {
+    expect(
+      receiptTable(
+        {
+          name: "events",
+          columns: [
+            { name: "receipt", type: "text", primaryKey: true },
+            { name: "fingerprint", type: "text", notNull: true },
+            { name, type: "integer", notNull: true },
+          ],
+        },
+        { enabled: "boolean" },
+      ),
+    ).toBe(name === "enabled")
+  }
 })

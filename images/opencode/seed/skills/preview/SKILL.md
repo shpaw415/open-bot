@@ -5,6 +5,8 @@ description: Serve a quick one-off page or mock from this desktop and embed it i
 
 # Preview
 
+For a persistent website or API that stays available while the desktop sleeps, open [worker](../worker/SKILL.md).
+
 Show a page in the thread. Do not paste the HTML as the only deliverable. Do not use the desktop browser as the deliverable for a page you are building (use it only for framed E2E testing below).
 
 SESSION is the screen id in this thread's system instructions.

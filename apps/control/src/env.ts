@@ -31,6 +31,16 @@ export const maxSandboxesPerUser = Number(
   process.env.MAX_SANDBOXES_PER_USER ?? 3,
 )
 export const maxSandboxesInstance = Number(process.env.MAX_SANDBOXES ?? 8)
+// Readiness and pilot features only. Production ingress remains closed.
+export function workerFeatureRequests(
+  env: Record<string, string | undefined> = process.env,
+) {
+  const workers = env.OPEN_BOT_WORKERS === "1"
+  const durableObjects = workers && env.OPEN_BOT_DURABLE_OBJECTS === "1"
+  const webSockets = durableObjects && env.OPEN_BOT_WEBSOCKETS === "1"
+  return { workers, durableObjects, webSockets }
+}
+
 export const cookieSecure = process.env.COOKIE_SECURE === "1"
 // Set to "1" only when a trusted reverse proxy terminates TLS in front of
 // the control plane; x-forwarded-proto is honored then (see origin-guard).

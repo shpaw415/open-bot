@@ -104,6 +104,11 @@ export default function PublishDocs() {
             <Code>open-bot.plugin.json</Code>.
           </p>
 
+          <p className="mt-6 text-sm text-muted">
+            Worker publishing is disabled. A marketplace review grants no
+            service access. Third-party Workers require dedicated isolation and
+            separate owner approval for each binding.
+          </p>
           <section id="capabilities" className="mt-12 scroll-mt-24">
             <SectionHeading
               label="What a plugin can do"

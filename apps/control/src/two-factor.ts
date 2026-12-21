@@ -174,7 +174,7 @@ function failAttempt(
 }
 
 /** Verifies a TOTP code (replay-safe) or a recovery code for the user. */
-function verifyCode(db: Db, userId: string, code: string): boolean {
+export function verifyCode(db: Db, userId: string, code: string): boolean {
   const clean = code.trim()
   const totp = db.getTotp(userId)
   if (totp?.confirmedAt != null && /^\d{6}$/.test(clean.replace(/\s/g, ""))) {

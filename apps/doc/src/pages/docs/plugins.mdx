@@ -55,6 +55,14 @@ Key fields:
 
 Unknown fields are rejected wherever the schema closes an object: a misspelled section (`tool`, `cron[].everySecond`) fails `ob-plugin validate`, publish, and local install instead of validating cleanly and shipping without that feature, with the exact entry (`cron[0].everySecond`) and the nearest known name when one is close enough (`did you mean "tools"?`). Only the maps an author names stay free (`opencode.mcp`, `opencode.agents`, `opencode.agentTools`). `ob-plugin publish` validates the manifest before it commits or moves a tag. A polled page tab (`kind: "page"` with a `dataUrl`) must declare `dashboard.pages.entry` — the dashboard polls that page server. `files[].exec` omitted means executable; set `false` for a plain data file.
 
+## Worker authoring preview
+
+The `worker` section has a separate [static authoring workflow](/docs/ob-plugin#worker-authoring-preview). Check the [sensor, order and room examples](/docs/worker-examples) before trying the [isolated Supabase pilot](/docs/worker-runtime). Ordinary installation and marketplace publishing remain disabled for Worker manifests.
+
+Use `worker.imports` and `worker.exports` for pilot bindings. Desktop `services` and dependencies have separate permissions and cannot appear in a Worker manifest. An installed Worker reserves its ID. Choose a different ID for a desktop plugin, even if its version matches. A Worker cannot satisfy a desktop dependency.
+
+For a site that needs no plugin installation, use `open-bot.app.json` and the [standalone hosting guide](/docs/standalone-sites).
+
 <h2 id="ai-connectors" className="scroll-mt-24">AI connectors and OpenAI clients</h2>
 
 **Config → Providers → Manage access** grants a single model to a plugin or an external tool. The tool receives a one-time display of a scoped key, the base URL ending in `/api/ai/v1`, and the exact model ID. Keep the key in its secret store. Use GET `/models`, POST `/chat/completions`, stateless text `/responses`, or `/embeddings` with the corresponding grant. Revoke access here and refresh to check usage.

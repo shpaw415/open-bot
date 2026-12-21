@@ -35,4 +35,4 @@ The dashboard uses `GET /api/plugins/services` and submits the displayed choice 
 - Request and result limits are 32 KiB each. Control admits 60 calls per minute and two concurrent calls per account, eight concurrent calls per process. Each container runs as a non-root user with a read-only root, 32 MiB scratch space, one CPU, 384 MiB memory and a nine-second process deadline. The worker has a three-second deadline. Missing runtime, timeouts and invalid responses fail the call.
 - Ship control, dashboard, plugin-kit and marketplace validation together. Refresh the desktop image for the server SDK, CLI and seed guides. Check any plugin with a maximum host API below 1.4.0. Grants use per-account settings and frozen sources use the install log. No database migration is needed.
 
-Run `TEST_SERVICE_DOCKER=1 bun test apps/control/src/workers` with the image provisioned. Run the plugin-kit, plugin-server, dashboard service rendering and CLI suites separately.
+Run `TEST_SERVICE_DOCKER=1 bun test apps/control/src/plugin-services` with the image provisioned. Run the plugin-kit, plugin-server, dashboard service rendering and CLI suites separately.

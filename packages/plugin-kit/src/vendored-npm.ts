@@ -417,6 +417,9 @@ function paxPath(records: Uint8Array): string | null {
 }
 
 export type TarStreamOptions = {
+  // Offline Worker review accepts a single complete ustar, with no
+  // extensions, links or nonzero bytes after the terminator.
+  strictUstar?: boolean
   // The unpacked bytes the archive may claim in all: an entry that would
   // take it past this is refused before anything is allocated for it.
   maxUnpackedBytes: number
@@ -458,7 +461,7 @@ export async function readTarStream(
   const entries = new Map<string, TarEntry>()
   const duplicated = new Set<string>()
   const seen = new Set<string>()
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder("utf-8", { fatal: options.strictUstar })
   const nameOf = options.nameOf ?? ((name: string) => name)
   const chunks: Uint8Array[] = []
   let queued = 0
@@ -595,11 +598,20 @@ export async function readTarStream(
         // stop parsing headers and drain any trailing record padding so the
         // compressed-stream integrity digest covers every byte.
         if (zeroBlocks >= 2) {
-          await drain()
+          if (options.strictUstar) {
+            while (queued || (await arrive())) {
+              const chunk = chunks.shift()
+              if (!chunk || chunk.some((b) => b !== 0))
+                return { detail: "Invalid archive padding" }
+              queued -= chunk.length
+            }
+          } else await drain()
           break
         }
         continue
       }
+      if (options.strictUstar && zeroBlocks)
+        return { detail: "Incomplete archive terminator" }
       zeroBlocks = 0
       const field = (at: number, length: number) =>
         decoder
@@ -610,7 +622,24 @@ export async function readTarStream(
       if (prefix) name = `${prefix}/${name}`
       const typeflag = String.fromCharCode(header[156] ?? 0x30)
       const regular = typeflag === "0" || typeflag === "\0"
+      if (options.strictUstar) {
+        const checksum = field(148, 8).trim()
+        const sum = header.reduce(
+          (n, b, i) => n + (i >= 148 && i < 156 ? 32 : b),
+          0,
+        )
+        if (
+          field(257, 6) !== "ustar" ||
+          (!regular && typeflag !== "5") ||
+          (regular && name.endsWith("/")) ||
+          !/^[0-7]+$/.test(checksum) ||
+          parseInt(checksum, 8) !== sum
+        )
+          return { detail: "Invalid ustar header" }
+      }
       const size = tarSize(header.subarray(124, 136), regular)
+      if (options.strictUstar && !regular && size !== 0)
+        return { detail: "Invalid directory size" }
       // A size that is not one: nothing after it can be walked past.
       if (size === null)
         return { detail: "a tar header carries a size that does not parse" }
@@ -686,6 +715,8 @@ export async function readTarStream(
       }
       if (!(await drop(padded))) break
     }
+    if (options.strictUstar && (zeroBlocks !== 2 || arrived % 512))
+      return { detail: "Incomplete archive" }
     finished = true
     return { entries, duplicated }
   } catch (error) {

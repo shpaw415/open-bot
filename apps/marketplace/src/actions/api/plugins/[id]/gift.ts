@@ -1,7 +1,7 @@
 "no action"
 
 import { getSessionUser } from "../../../../lib/auth"
-import { getPluginRow } from "../../../../lib/db"
+import { blockedListing, getPluginRow } from "../../../../lib/db"
 import { revalidatePluginPage } from "../../../../lib/page-cache"
 import {
   createGift,
@@ -71,6 +71,11 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
       { status: 400 },
     )
   }
+  if (await blockedListing(DB, plugin))
+    return Response.json(
+      { error: "This release cannot be distributed" },
+      { status: 403 },
+    )
   let body: { email?: unknown; note?: unknown }
   try {
     body = (await context.request.json()) as typeof body

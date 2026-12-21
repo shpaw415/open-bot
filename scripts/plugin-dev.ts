@@ -53,8 +53,10 @@ import {
   parseDbStatement,
   parsePluginManifest,
   SERVICE_SOURCE_MAX,
+  workerDescriptor,
   publicRouteAllowed,
 } from "../packages/plugin-kit/src/index"
+import { checkWorkerModule } from "../packages/plugin-kit/src/worker-module"
 import { parseTour } from "../packages/plugin-kit/src/tours"
 import {
   type AuthMode,
@@ -399,7 +401,22 @@ type NoneBuild = {
   }
 }
 
-type AnyBuild = FullstackBuild | UiBuild | ApiBuild | NoneBuild
+type WorkerBuild = {
+  kind: "worker"
+  manifest: PluginManifest
+  report: {
+    ok: true
+    mode: "worker"
+    pluginId: string
+    revision: string
+    descriptor: ReturnType<typeof workerDescriptor>
+    deployment: "disabled"
+    execution: "static"
+    requiresOwnerGrant: string[]
+  }
+}
+
+type AnyBuild = FullstackBuild | UiBuild | ApiBuild | NoneBuild | WorkerBuild
 
 function buildPlugin(
   { files, revision }: ReturnType<typeof snapshot>,
@@ -408,13 +425,44 @@ function buildPlugin(
   const raw = files.get("open-bot.plugin.json")
   if (!raw || raw.length > 1048576)
     throw new Error("Missing or oversized open-bot.plugin.json")
-  const parsed = parsePluginManifest(raw.toString())
+  const parsed = parsePluginManifest(raw.toString(), "author")
   if (!parsed.ok)
     throw new Error(
       parsed.issues.map((i) => `${i.path}: ${i.message}`).join("; "),
     )
   const manifest = parsed.manifest
   const { id: pluginId, dashboard } = manifest
+  if (manifest.worker) {
+    const file = manifest.files?.find(f => f.name === manifest.worker?.entry)
+    const bytes = file && files.get(file.source)
+    if (!file || !bytes) throw new Error("Missing worker.entry source")
+    checkWorkerModule(file.source, bytes)
+    if (dashboard?.database)
+      PluginDbEngine.open(":memory:", dashboard.database).close()
+    const descriptor = workerDescriptor(manifest.worker)
+    return {
+      kind: "worker",
+      manifest,
+      report: {
+        ok: true, mode: "worker", pluginId, revision,
+        descriptor,
+        deployment: "disabled",
+        execution: "static",
+        requiresOwnerGrant: [
+          ...descriptor.routes.flatMap((r) => r.secret ? [`${r.secret}.verify`] : []),
+          ...descriptor.services.map(
+            (m) => `${m.interface}.${m.name} → ${m.effect} (${m.table})`,
+          ),
+          ...descriptor.imports.map((m) => `${m.binding}.${m.name}`),
+          ...descriptor.objects.flatMap(({ binding, methods }) => [
+            `${binding}.membership`,
+            ...methods.map((name) => `${binding}.${name}`),
+            `${binding}.alarm`,
+          ]),
+        ],
+      },
+    }
+  }
   const ui = dashboard?.pages?.ui
   const entry = dashboard?.pages?.entry
   if (!ui && !entry)
@@ -898,16 +946,19 @@ function htmlResponse(body: string, frame: boolean) {
   })
 }
 
-function reserveLoopbackPort(): number {
-  const probe = Bun.serve({
-    hostname: "127.0.0.1",
+function selectPagePort(): number {
+  // Page servers bind all IPv4 interfaces. A loopback-only probe can choose
+  // a port already in use on another address. Close the socket in this turn
+  // without serving anything, just before starting the child.
+  const probe = Bun.listen({
+    hostname: "0.0.0.0",
     port: 0,
-    fetch: () => new Response(),
+    socket: { data() {} },
   })
   const port = probe.port
   probe.stop(true)
   if (typeof port !== "number" || port <= 0)
-    throw new Error("Failed to reserve ephemeral loopback port")
+    throw new Error("Failed to select ephemeral page port")
   return port
 }
 
@@ -1018,7 +1069,6 @@ async function startPageBackend(opts: {
   mkdirSync(join(opts.runDir, "data"), { recursive: true })
   seedPluginConfig(opts.runDir, opts.manifest, opts.language)
 
-  const backendPort = reserveLoopbackPort()
   const pageToken = randomBytes(32).toString("hex")
   const ownerToken = randomBytes(32).toString("hex")
   const secrets = [...opts.secretsToScrub, pageToken, ownerToken]
@@ -1075,7 +1125,6 @@ async function startPageBackend(opts: {
     NODE_ENV: "production",
     PATH: process.env.PATH ?? "",
     ...(devNodePath ? { NODE_PATH: devNodePath } : {}),
-    OPEN_BOT_PAGE_PORT: String(backendPort),
     OPEN_BOT_PAGE_TOKEN: pageToken,
     OPEN_BOT_PAGE_OWNER_TOKEN: ownerToken,
     OPEN_BOT_PLUGIN_ID: opts.manifest.id,
@@ -1084,6 +1133,8 @@ async function startPageBackend(opts: {
   if (opts.controlPort)
     env.OPEN_BOT_CONTROL_URL = `http://127.0.0.1:${opts.controlPort}`
 
+  const backendPort = selectPagePort()
+  env.OPEN_BOT_PAGE_PORT = String(backendPort)
   const child = Bun.spawn(
     [
       process.execPath,
@@ -1189,10 +1240,9 @@ async function startPageBackend(opts: {
     }
     try {
       const res = await fetch(`http://127.0.0.1:${backendPort}/healthz`, {
-        headers: {
-          "x-open-bot-page-token": pageToken,
-          "x-open-bot-owner-token": ownerToken,
-        },
+        // A port selection is not a lease. Readiness is public and must
+        // never send credentials or follow a redirect during handoff.
+        redirect: "error",
         signal: AbortSignal.timeout(500),
       })
       if (res.status !== 503) {
@@ -3160,6 +3210,8 @@ async function main() {
     const tours = checkTours(current.manifest, initial.files)
     return tours.length ? { ...current.report, tours } : current.report
   }
+  if (current.kind === "worker")
+    throw new Error("Worker preview is disabled. Use ob-plugin test for static validation.")
   if (current.kind === "none")
     throw new Error(
       `Nothing to preview: ${current.report.pluginId} declares neither dashboard.pages.ui nor dashboard.pages.entry`,

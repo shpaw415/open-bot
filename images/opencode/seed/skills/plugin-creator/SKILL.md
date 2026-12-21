@@ -15,6 +15,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 
 | Feature / capability | Load only when needed |
 | --- | --- |
+| Build a Worker plugin, webhook, durable room or hosted site API. Use the Worker workflow instead of the desktop release steps below | `../worker/SKILL.md` |
 | Add an AI provider, connect a custom protocol or consume a granted model | `ai-connectors.md` |
 | **Agent skills, personas & standing instructions** (`skills[]`, `personas[]`, `agentsMd`) | `shape.md`, `manifest.md` |
 | **Desktop CLI tools, scripts & system setup** (`tools[]`, `files[]`, `setup`) | `tools-cron.md` |

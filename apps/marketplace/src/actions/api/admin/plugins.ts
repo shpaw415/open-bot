@@ -1,7 +1,12 @@
 "no action"
 
 import { adminAuthorized } from "../../../lib/auth"
-import { getPluginRow, pluginFromRow, searchPlugins } from "../../../lib/db"
+import {
+  blockedListing,
+  getPluginRow,
+  pluginFromRow,
+  searchPlugins,
+} from "../../../lib/db"
 import { revalidatePluginPage } from "../../../lib/page-cache"
 
 export async function onRequestGet(context: EventContext<Env, never, never>) {
@@ -56,6 +61,11 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
   }
   const row = await getPluginRow(context.env.DB, id)
   if (!row) return Response.json({ error: "plugin not found" }, { status: 404 })
+  if (status === "approved" && (await blockedListing(context.env.DB, row)))
+    return Response.json(
+      { error: "This release cannot be distributed" },
+      { status: 403 },
+    )
   if (ownerUserId) {
     // Legacy ownerless rows (instance-token publishes before ownership
     // existed) can never be claimed by an account — the admin assigns the

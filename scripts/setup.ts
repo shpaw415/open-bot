@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process"
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   rmdirSync,
@@ -32,7 +33,9 @@ import {
   parseSetupArgs,
   renderDeployEnv,
   resolvePromptValue,
+  type ServiceAnswers,
   stubAiSource,
+  validateHosting,
   validatePublish,
   validateServices,
   vikingImage,
@@ -168,6 +171,8 @@ async function main() {
     answers = { ...publish, ...services }
   }
 
+  const issues = validateHosting(answers, answers.publicUrl)
+  if (issues.length) throw Error(issues.join("\n"))
   step(3, 4, "Review & write config", "saving deploy/.env")
   printReview(answers)
   if (!useQuick) {
@@ -177,6 +182,49 @@ async function main() {
     }
   }
   mkdirSync(join(root, "deploy"), { recursive: true })
+  // Pre-create bind sources even for a quick start. Otherwise Docker creates
+  // root-owned directories with permissions unsuited to trusted sockets.
+  const hostingDir = join(root, "deploy", "hosting")
+  mkdirSync(hostingDir, { recursive: true })
+  for (const name of ["sockets", "certificates"])
+    mkdirSync(join(hostingDir, name), { recursive: true, mode: 0o700 })
+  if (answers.hosting) {
+    // A first-run wizard has no workspace dependencies. Only hosting
+    // needs the public suffix database before writing the configuration.
+    try {
+      Bun.resolveSync("tldts", join(root, "apps", "control"))
+    } catch {
+      if (
+        (await runInherit("bun", [
+          "install",
+          "--ignore-scripts",
+          "--frozen-lockfile",
+        ])) !== 0
+      )
+        throw Error(
+          "Install the workspace dependencies to validate the hosting domain",
+        )
+    }
+    const { signInHosts, validatePlatform } = await import(
+      "../apps/control/src/sites/platform"
+    )
+    validatePlatform(
+      answers.hostingDomain,
+      answers.publicUrl,
+      answers.pagesOrigin,
+      signInHosts(answers.signInSites),
+    )
+    const sockets = lstatSync(join(hostingDir, "sockets"))
+    if (!sockets.isDirectory() || (sockets.mode & 0o027) !== 0)
+      throw Error(
+        "Restrict deploy/hosting/sockets to the trusted proxy group (mode 2750). See docs/standalone-sites.md",
+      )
+    const leaf = join(root, "deploy", "hosting", "certificates", "platform.pem")
+    if (!existsSync(leaf))
+      throw Error(
+        `Export the public wildcard leaf to ${leaf} before enabling hosting. See docs/standalone-sites.md`,
+      )
+  }
   writeFileSync(envPath, renderDeployEnv(answers, env.others), { mode: 0o600 })
   console.log(`  wrote ${envPath}`)
   ensureStubAiConfig()
@@ -492,7 +540,11 @@ function printReview(answers: DeployAnswers) {
         : "off (plain HTTP works)",
     ],
   ]
+  if (answers.hosting)
+    rows.push(["hosting", `${answers.hostingDomain} · local proxy sockets`])
   if (answers.desktopMode) rows.push(["Desktop Mode", "enabled at /desk"])
+  if (answers.workers)
+    rows.push(["Worker supervisor", "requested (requires OPEN_BOT_WORKER_IMAGE, routes stay closed)"])
   if (answers.pagesOrigin) rows.push(["pages origin", answers.pagesOrigin])
   if (answers.pluginRuntimes)
     rows.push(["plugin runtimes", "set (desktop runtime registry)"])
@@ -657,7 +709,7 @@ async function collectServices(
   publicUrl: string,
   saved: Partial<DeployAnswers>,
   answered: Partial<DeployAnswers> = {},
-): Promise<ServiceAnswersShape> {
+): Promise<ServiceAnswers> {
   let marketplaceUrl = answered.marketplaceUrl ?? saved.marketplaceUrl ?? ""
   let marketplaceToken =
     answered.marketplaceToken ?? saved.marketplaceToken ?? ""
@@ -712,18 +764,52 @@ async function collectServices(
   let pluginRuntimes = answered.pluginRuntimes ?? saved.pluginRuntimes ?? ""
   let signInSites = answered.signInSites ?? saved.signInSites ?? ""
   let desktopMode = answered.desktopMode ?? saved.desktopMode ?? false
+  let workers = answered.workers ?? saved.workers ?? false
+  let durableObjects = answered.durableObjects ?? saved.durableObjects ?? false
+  let webSockets = answered.webSockets ?? saved.webSockets ?? false
+  let hosting = answered.hosting ?? saved.hosting ?? false
+  let hostingDomain = answered.hostingDomain ?? saved.hostingDomain ?? ""
   const hasAdvanced =
-    desktopMode || pagesOrigin !== "" || pluginRuntimes !== "" || signInSites !== ""
+    hosting ||
+    desktopMode ||
+    workers ||
+    pagesOrigin !== "" ||
+    pluginRuntimes !== "" ||
+    signInSites !== ""
   const configureAdvanced = await confirm(
-    "  Configure advanced options (Desktop Mode, Pages origin, plugin runtimes, sign-in adapters)?",
+    "  Configure advanced options (Desktop Mode, Workers, Hosting, Pages origin, plugin runtimes, sign-in adapters)?",
     hasAdvanced,
   )
   if (configureAdvanced) {
-    desktopMode = await confirm("  Enable the optional Desktop Mode at /desk?", desktopMode)
+    desktopMode = await confirm(
+      "  Enable the optional Desktop Mode at /desk?",
+      desktopMode,
+    )
+    console.log(
+      "  Set OPEN_BOT_WORKER_IMAGE separately to check the runner on startup. Production routes stay closed.",
+    )
+    workers = await confirm("  Check Worker readiness on startup?", workers)
+    durableObjects =
+      workers &&
+      (await confirm(
+        "  Request Durable Objects when available?",
+        durableObjects,
+      ))
+    webSockets =
+      durableObjects &&
+      (await confirm("  Request Worker WebSockets when available?", webSockets))
     console.log(
       "  Pages origin is an optional https origin serving plugin app-tab frames.",
     )
     pagesOrigin = normalizeOriginUrl(await ask("Pages origin", pagesOrigin))
+    console.log(
+      "  Hosting requires a separate registrable domain, a local TLS proxy and deploy/hosting/certificates/platform.pem. See docs/standalone-sites.md.",
+    )
+    hosting = await confirm("  Enable standalone website hosting?", hosting)
+    if (hosting)
+      hostingDomain = (await ask("Hosting domain", hostingDomain))
+        .trim()
+        .toLowerCase()
     console.log(
       '  Desktop runtimes: JSON like {"name":{"protocol":"cli","argv":["/opt/tool"]}}.',
     )
@@ -732,6 +818,10 @@ async function collectServices(
     signInSites = await ask("Sign-in sites (Enter skips)", signInSites)
   } else {
     desktopMode = false
+    hosting = false
+    workers = false
+    durableObjects = false
+    webSockets = false
     pagesOrigin = ""
     pluginRuntimes = ""
     signInSites = ""
@@ -757,24 +847,20 @@ async function collectServices(
     pluginRuntimes,
     signInSites,
     desktopMode,
+    workers,
+    durableObjects,
+    webSockets,
+    hosting,
+    hostingDomain,
     cookieSecure,
   }
-  const errors = validateServices(next)
+  const errors = [
+    ...validateServices(next),
+    ...validateHosting(next, publicUrl),
+  ]
   if (errors.length === 0) return next
   for (const error of errors) console.log(`  error: ${error}`)
   return collectServices(publicUrl, saved, { ...answered, ...next })
-}
-
-type ServiceAnswersShape = {
-  marketplaceUrl: string
-  marketplaceToken: string
-  githubToken: string
-  githubRepo: string
-  pagesOrigin: string
-  pluginRuntimes: string
-  signInSites: string
-  desktopMode: boolean
-  cookieSecure: boolean
 }
 
 // Best-effort proof the marketplace answers before it is written to .env:

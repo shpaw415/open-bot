@@ -84,6 +84,30 @@ function response(receipt: Receipt) {
   )
 }
 
+// Only Worker operations are visible to the protected deployment panel.
+// The journal can survive a crash on either side of the atomic promotion.
+export function workerOperation(db: Db, userId: string, id?: string) {
+  const row = read(db, userId)
+    .reverse()
+    .find((r) => r.step === "activating_worker" && (!id || r.id === id))
+  if (!row) return
+  return {
+    id: row.id,
+    failure:
+      row.state !== "failed"
+        ? undefined
+        : row.result?.code === "worker_commit"
+          ? ("commit" as const)
+          : row.result?.code === "worker_validation"
+            ? ("validation" as const)
+            : ("deployment" as const),
+    state:
+      row.state === "running" && row.epoch !== epoch
+        ? ("unknown" as const)
+        : row.state,
+  }
+}
+
 export function installReceipt(db: Db, userId: string, id: string) {
   const receipt = read(db, userId).find((row) => row.id === id)
   if (!receipt)
@@ -123,6 +147,9 @@ export function startInstall(
   id: string,
   body: Record<string, unknown>,
   run: (progress: InstallProgress) => Promise<Response>,
+  initialStep:
+    | "activating_worker"
+    | "validating_request" = "validating_request",
 ): Response {
   if (!/^[a-zA-Z0-9-]{16,64}$/.test(id))
     return Response.json(
@@ -162,7 +189,7 @@ export function startInstall(
     fingerprint,
     epoch,
     state: "running",
-    step: "validating_request",
+    step: initialStep,
     startedAt: Date.now(),
     updatedAt: Date.now(),
     ...(resumeTarget ? { resumeTarget } : {}),

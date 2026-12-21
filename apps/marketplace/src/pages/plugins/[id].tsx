@@ -1,5 +1,12 @@
 "use dynamic"
-import { messagePermissionSummary, pluginHookSummary, type PluginManifest } from "@open-bot/plugin-kit"
+import {
+  declaresWorker,
+  workerDistributionRefusal,
+  workerMarketplace,
+  messagePermissionSummary,
+  pluginHookSummary,
+  type PluginManifest,
+} from "@open-bot/plugin-kit"
 import { OrganizationCheckout } from "../../components/Organizations"
 import { useLoader } from "frame-master-plugin-cloudflare-pages-dynamic-ssr/client/hooks"
 import {
@@ -54,7 +61,7 @@ import {
 import { type MarketStack, searchStacks } from "../../lib/stacks"
 
 type PluginPageData =
-  | { ok: false; error: string }
+  | { ok: false; error: string; capabilities?: string[] }
   | {
       ok: true
       detail: MarketDetail
@@ -100,6 +107,17 @@ export const loader_plugin = createLoader({
     const versions = await getVersions(event.env.DB, id)
     const detail = detailFromRows(row, versions)
     if (!detail) return { ok: false, error: "version not found" }
+    if (declaresWorker(detail.manifest)) {
+      const refusal = workerDistributionRefusal(
+        detail.manifest,
+        workerMarketplace.contract,
+      )
+      return {
+        ok: false,
+        error: refusal.error,
+        capabilities: "capabilities" in refusal ? refusal.capabilities : [],
+      }
+    }
     const [comments, trust, stacks] = await Promise.all([
       getComments(event.env.DB, id),
       getTrustSummary(event.env.DB, id, detail.manifest.version, null),
@@ -1362,6 +1380,19 @@ export default function PluginDetail() {
     return (
       <div className="mx-auto max-w-3xl px-5 py-16 text-center sm:px-8">
         <p className="text-2xl font-semibold text-ink">{data.error}</p>
+        {data.capabilities && (
+          <div className="mt-4 space-y-4 text-left [overflow-wrap:anywhere]">
+            <ul className="list-disc pl-5">
+              {data.capabilities.map((capability) => (
+                <li key={capability}>{capability}</li>
+              ))}
+            </ul>
+            <p>
+              Third-party Workers require dedicated isolation and separate owner
+              approval for each binding.
+            </p>
+          </div>
+        )}
         <a
           href="/"
           className="mt-4 inline-block text-[14px] font-semibold text-accent underline-offset-4 hover:underline"

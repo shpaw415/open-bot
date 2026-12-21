@@ -14,7 +14,10 @@ mock.module("./shell", () => ({
     if (args.includes("cat") && args.some((a) => a.endsWith("opencode.json"))) {
       return { code: 0, stdout: configJson, stderr: "" }
     }
-    if (args.some((a) => a.includes("oc-provider"))) {
+    if (
+      args.includes("-i") &&
+      args.some((a) => a.includes('mv "$tmp" "$dir/opencode.json"'))
+    ) {
       writtenConfig = input ?? null
       return { code: 0, stdout: "", stderr: "" }
     }

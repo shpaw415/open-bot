@@ -1,5 +1,10 @@
 "no action"
 
+import {
+  declaresWorker,
+  workerDistributionRefusal,
+  workerMarketplace,
+} from "@open-bot/plugin-kit"
 import { detailFromRows, getPluginRow, getVersions } from "../../../lib/db"
 import {
   getTrustSummary,
@@ -24,6 +29,11 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
   if (!detail) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }
+  if (declaresWorker(detail.manifest))
+    return Response.json(
+      workerDistributionRefusal(detail.manifest, workerMarketplace.contract),
+      { status: 403, headers: { "cache-control": "no-store" } },
+    )
   const matchedVer = versions.find(
     (item) => item.version === detail.manifest.version,
   )

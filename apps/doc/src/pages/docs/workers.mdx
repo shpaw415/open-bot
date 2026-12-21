@@ -1,0 +1,62 @@
+import { Callout } from "../../components/Callout";
+import { DocsShell } from "../../components/DocsShell";
+
+<DocsShell>
+
+# Hosting and Workers
+
+A website can stay online while its author's Linux desktop sleeps. Build the site once and upload it to Open Bot. The control plane serves the stored files at a dedicated HTTPS address. The desktop can shut down, and the original checkout can go away.
+
+<Callout type="note">
+Standalone static hosting is available when your operator enables it. Worker APIs, Durable Objects and WebSockets run only in the isolated pilot. Operators can [check a pinned runner at startup](/docs/worker-runtime#supervisor-readiness) without waking a desktop. Production routes stay closed.
+</Callout>
+
+## Choose a starting point
+
+| What you want to do | Where to start | What needs to run |
+| --- | --- | --- |
+| Share a website or single-page app | [Publish a static site](/docs/standalone-sites#publish-the-example) | Control, DNS and the TLS proxy |
+| Show work in progress inside a conversation | [Thread preview](/docs/thread-preview) | The desktop and its development server |
+| Add an app tab to the dashboard | [Plugin pages](/docs/plugins#dashboard-pages) | A page server can wake the desktop |
+| Try an API with optional static assets | [Dynamic website pilot](/docs/standalone-sites#dynamic-site-pilot) | The gateway starts the approved Worker on demand |
+| Translate a webhook into a private SQLite write | [Typed Worker SDK](/docs/worker-runtime#typed-webhooks-and-private-services) | Control verifies the sender and grants. Two plugins process each new event. |
+| Process orders or run a shared counter | [Worker examples](/docs/worker-examples) | Control holds the grants and SQLite state. Supabase runs the handler |
+
+Worker publishing and installation through the marketplace are disabled. Operators can [inspect a release offline](/docs/worker-runtime#marketplace-distribution) and review requested capabilities without running its code.
+
+## Ask an agent
+
+The built-in `worker` skill on an updated desktop has one index and 13 short feature guides. The agent opens the guides relevant to your request and can copy a bundled starter into a new project.
+
+- “Package my landing page as a standalone site and check the archive before I upload it.”
+- “Prepare an order webhook and SQLite receipt provider. Show me which grants they need.”
+- “Add a member-only search API to my public site. Keep the notes private.”
+
+The agent can prepare files and explain the checks. You control promotion, audience and credentials. Dynamic builds also need operator approval in the isolated pilot. Existing desktops need a [seed refresh](/docs/agent#skills).
+
+## Publish your first site
+
+1. Ask the operator to [configure the hosting domain and HTTPS proxy](/docs/standalone-sites#operator-setup). Keep dashboard and site origins separate.
+2. Put `open-bot.app.json` beside your built assets. Start with the [field notes example](/docs/standalone-sites#publish-the-example) or follow the [project format](/docs/standalone-sites#project-format-and-limits). You can use any framework that produces static files.
+3. Open **Config → Public access & webhooks → Hosting → Sites**. Upload the archive, check the inventory and open the private preview. Choose an audience and confirm **Promote**.
+4. Invite [private viewers](/docs/standalone-sites#private-viewers) or [connect a custom domain](/docs/standalone-sites#custom-domains). For repeat deployments, a [CLI upload token](/docs/standalone-sites#upload-from-a-cli-or-ci-job) lets CI stage a revision. The owner still decides when to publish.
+
+## Try the isolated Worker pilot
+
+A Worker is a small JavaScript or TypeScript handler. The self-hosted Supabase Edge Runtime runs the code. Open Bot checks the active revision and grants, holds secrets, and validates proposed changes before applying them. Dedicated processes are the default. An operator can explicitly group trusted workloads under one owner. Site and plugin groups stay separate.
+
+- **Worker owners** can [import a reviewed release, stage it privately, deploy, roll back or delete it](/docs/worker-runtime#owner-deployment-lifecycle) in the isolated pilot.
+- **Plugin authors** can [check a Worker manifest](/docs/ob-plugin#worker-authoring-preview), then try a [sensor webhook and private station log](/docs/worker-examples#sensor-webhook-and-private-station-log) or follow an [order from intake to SQLite receipt](/docs/worker-examples#order-walkthrough).
+- **Website authors** can declare exact JSON routes and a member-only `/live` socket in the site manifest. See the [site handler and data limits](/docs/standalone-sites#handler-and-data-limits).
+- **Room developers** can try a [durable counter](/docs/worker-examples#room-counter), [versioned occupancy](/docs/worker-examples#versioned-occupancy) or [two browser sessions](/docs/worker-examples#live-room-with-two-sessions). Control keeps the connection, cursor and replay history while the Worker is idle. A new command can restart it. See [migration and rollback](/docs/worker-runtime#versioned-room-state).
+- **Operators** can [inspect usage, drain a group and recover a backup](/docs/worker-runtime#operations-and-incident-response), [build the pinned adapter](/docs/worker-runtime#run-the-checks), [check isolation and shared limits](/docs/worker-runtime#isolation-and-resource-limits), [verify site recovery](/docs/standalone-sites#hosting-operations-and-release-checks) and [review shutdown and rollback](/docs/worker-runtime#stop-or-downgrade).
+
+Operators can [run the end-to-end suite](/docs/worker-runtime#end-to-end-binding-checks) to follow a delivery from owner approval to a SQLite receipt. The [binding coverage](/docs/open-bot-workers-plan#binding-coverage) includes revocation, failure and recovery while the desktop sleeps.
+
+Production rollout is on hold. The [operator release procedure](/docs/worker-runtime#limited-rollout-and-release-decision) explains the local checks, target verification and 24-hour observation period for a single trusted owner.
+
+## What the benchmarks mean
+
+The [measurements](/docs/open-bot-workers-plan#how-to-measure-the-gain) separate desktop boot, Worker startup and warm requests. Start with the [Stage 16 storage and load checks](/docs/open-bot-workers-plan#stage-16-load-checks) and [room quotas and recovery](/docs/worker-runtime#storage-and-recovery). Use the [HTTP results](/docs/open-bot-workers-plan#integrated-http-pilot) and [room results](/docs/open-bot-workers-plan#live-room-measurements) to understand the remaining release holds. The [pilot stages](/docs/open-bot-workers-plan#delivery-plan) cover the first 13 steps. [Stages 14–24](/docs/open-bot-workers-plan#production-readiness) describe integration, performance checks and rollout. The [concurrent startup check](/docs/worker-runtime#concurrent-startup-check) covers order bursts and room delivery during a separate desktop wake. The current pilot grants only the operations shown in its examples.
+
+</DocsShell>

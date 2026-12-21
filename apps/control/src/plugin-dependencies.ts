@@ -8,7 +8,7 @@ import {
 import { HttpError } from "./http-error"
 import { managedPlugin } from "./pack-plugin-state"
 import { sha256 } from "./passwords"
-import { grants as serviceGrants } from "./workers/grants"
+import { grants as serviceGrants } from "./plugin-services/grants"
 
 export type Node = {
   manifest: PluginManifest
@@ -31,16 +31,23 @@ export type Edge = {
     | "overridden"
 }
 
+// A pilot deployment reserves its ID but cannot satisfy desktop dependencies.
+export function isWorkerInstall(row: InstalledPlugin) {
+  return !!row.applied?.worker || Object.hasOwn(row.manifest, "worker")
+}
+
 export function installedGraph(rows: InstalledPlugin[]): Graph {
   return new Map(
-    rows.map((row) => [
-      row.pluginId,
-      {
-        manifest: row.manifest as PluginManifest,
-        enabled: row.enabled,
-        failed: row.applied.init?.ok === false,
-      },
-    ]),
+    rows
+      .filter((row) => !isWorkerInstall(row))
+      .map((row) => [
+        row.pluginId,
+        {
+          manifest: row.manifest as PluginManifest,
+          enabled: row.enabled,
+          failed: row.applied.init?.ok === false,
+        },
+      ]),
   )
 }
 
@@ -249,7 +256,9 @@ export function automaticUpdateAllowed(db: Db, user: string, id: string) {
   const current = state(db, user)
   return (
     !current.pinned.includes(id) &&
-    !serviceGrants(db, user).some(g => g.consumer === id || g.provider === id) &&
+    !serviceGrants(db, user).some(
+      (g) => g.consumer === id || g.provider === id,
+    ) &&
     !current.locks.some(
       (e) => !e.optional && (e.provider === id || e.consumer === id),
     )

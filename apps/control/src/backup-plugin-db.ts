@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { PLUGIN_ID_PATTERN } from "@open-bot/plugin-kit"
 import {
   decryptBuffer,
@@ -19,7 +19,12 @@ import {
   gunzipBounded,
   isEncryptedBuffer,
 } from "./backup-crypto"
-import { pluginDbDir, sharedPluginDbDir } from "./plugin-db"
+import {
+  pluginDbDir,
+  pluginDbRoot,
+  sharedPluginDbDir,
+  workerLedgerId,
+} from "./plugin-db"
 
 export type PluginSnapshot = {
   pluginId: string
@@ -29,6 +34,14 @@ export type PluginSnapshot = {
   sha256: string
 }
 
+// An underscore keeps Worker ledgers outside every valid desktop plugin ID.
+// Only private user inventories may carry these host-derived names.
+function storageId(id: string, privateDb: boolean) {
+  return (
+    PLUGIN_ID_PATTERN.test(id) ||
+    (privateDb && /^worker_[a-f0-9]{64}$/.test(id))
+  )
+}
 const ownerPattern = /^[a-f0-9]{64}$/
 const digest = (data: Uint8Array) =>
   createHash("sha256").update(data).digest("hex")
@@ -53,7 +66,10 @@ export function snapshotPlugins(
       if (!name.endsWith(".sqlite")) continue
       const pluginId = name.slice(0, -7)
       const source = join(dir, name)
-      if (!PLUGIN_ID_PATTERN.test(pluginId) || !lstatSync(source).isFile())
+      if (
+        !storageId(pluginId, userId !== undefined) ||
+        !lstatSync(source).isFile()
+      )
         throw new Error("Invalid plugin database file")
       const file = filename(pluginId, ownerHash)
       const tmp = join(destination, `${file}.tmp`)
@@ -107,6 +123,68 @@ export function checkSqlite(path: string) {
   }
 }
 
+// Control and private databases restore separately. A restored reservation
+// permits recovery to a fresh host, even when no live file exists yet.
+function reservedLedgers(control: string) {
+  const db = new Database(control, { readonly: true })
+  try {
+    const files = new Set<string>()
+    if (
+      db
+        .query(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_ledgers'",
+        )
+        .get()
+    ) {
+      for (const { installation, user_id } of db
+        .query<{ installation: string; user_id: string }, []>(
+          "SELECT installation,user_id FROM worker_ledgers",
+        )
+        .iterate()) {
+        files.add(
+          join(
+            basename(pluginDbDir(user_id)),
+            `${workerLedgerId(installation)}.sqlite`,
+          ),
+        )
+      }
+    }
+    return files
+  } finally {
+    db.close()
+  }
+}
+const ledgerFiles = (dir: string) =>
+  entries(dir).filter((name) => /^worker_[a-f0-9]{64}\.sqlite$/.test(name))
+const changed = () => Error("Worker ledger inventory changed")
+
+// A control-only rollback cannot orphan newer private files. Recheck at
+// startup in case another ledger was opened after restore preflight.
+export function checkControlLedgers(control: string, root = pluginDbRoot()) {
+  const reserved = reservedLedgers(control)
+  for (const owner of entries(root)) {
+    if (!/^[a-f0-9]{32}$/.test(owner)) continue
+    for (const file of ledgerFiles(join(root, owner))) {
+      if (!reserved.has(join(owner, file))) throw changed()
+    }
+  }
+}
+
+// Check inside the private restore fence before touching any volumes.
+export function checkLedgerInventory(
+  stage: string,
+  user: string,
+  control: string,
+) {
+  const live = pluginDbDir(user)
+  const incoming = new Set(ledgerFiles(stage))
+  if (ledgerFiles(live).some((file) => !incoming.has(file))) throw changed()
+  if (!incoming.size) return
+  const reserved = reservedLedgers(control)
+  for (const file of incoming)
+    if (!reserved.has(join(basename(live), file))) throw changed()
+}
+
 // Missing inventory is a legacy backup. An explicit [] restores an empty set.
 export function stagePlugins(
   source: string,
@@ -124,7 +202,7 @@ export function stagePlugins(
     for (const { pluginId, ownerHash, file, bytes, sha256 } of snapshots) {
       if (
         typeof pluginId !== "string" ||
-        !PLUGIN_ID_PATTERN.test(pluginId) ||
+        !storageId(pluginId, userId !== undefined) ||
         (userId === undefined
           ? typeof ownerHash !== "string" || !ownerPattern.test(ownerHash)
           : ownerHash !== undefined) ||

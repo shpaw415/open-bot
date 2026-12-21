@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  blob,
   check,
   index,
   integer,
@@ -1070,6 +1071,287 @@ export const threadVikingProjects = sqliteTable(
   ],
 )
 
+// Code stays in the control snapshot, never in an installed plugin's payload.
+export const workerBundles = sqliteTable(
+  "worker_bundles",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    pluginId: text("plugin_id").notNull(),
+    digest: text("digest").notNull(),
+    payload: text("payload").notNull(),
+    phase: text("phase", { enum: ["staged", "active", "previous"] }).notNull(),
+    parentRevision: text("parent_revision"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("worker_bundle_slot").on(
+      table.userId,
+      table.pluginId,
+      table.phase,
+    ),
+  ],
+)
+
+export const workerDeployments = sqliteTable("worker_deployments", {
+  installationId: text("installation_id").primaryKey(),
+  bundleId: text("bundle_id").notNull(),
+  revision: text("revision").notNull(),
+  authority: text("authority"),
+  endpointDigest: text("endpoint_digest"),
+})
+
+export const workerGrants = sqliteTable(
+  "worker_grants",
+  {
+    grantId: text("grant_id").notNull().default(""),
+    consumer: text("consumer").notNull(),
+    consumerRevision: text("consumer_revision").notNull(),
+    provider: text("provider").notNull(),
+    providerRevision: text("provider_revision").notNull(),
+    binding: text("binding").notNull(),
+    operation: text("operation").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.consumer, table.binding, table.operation] }),
+  ],
+)
+
+// Each reservation covers a full private DB ceiling, independent of grants.
+export const workerLedgers = sqliteTable("worker_ledgers", {
+  installation: text("installation").primaryKey(),
+  userId: text("user_id").notNull(),
+  tableName: text("table_name").notNull(),
+  contract: text("contract").notNull().default("orders.v1"),
+})
+
+// Host-private rooms. A non-null peak belongs to the version 2 state and event.
+export const workerRooms = sqliteTable(
+  "worker_rooms_v1",
+  {
+    installation: text("installation").notNull(),
+    room: text("room").notNull(),
+    generation: text("generation").notNull(),
+    count: integer("count").notNull(),
+    sequence: integer("sequence").notNull(),
+    peak: integer("peak"),
+    period: text("period"),
+    revision: text("revision"),
+    floor: integer("floor").notNull(),
+    alarms: integer("alarms", { mode: "boolean" }).notNull(),
+    stateVersion: integer("state_version").notNull().default(1),
+    canDecrement: integer("can_decrement", { mode: "boolean" })
+      .notNull()
+      .default(false),
+  },
+  (t) => [primaryKey({ columns: [t.installation, t.room] })],
+)
+
+export const workerRoomLog = sqliteTable(
+  "worker_room_log_v1",
+  {
+    installation: text("installation").notNull(),
+    room: text("room").notNull(),
+    sequence: integer("sequence").notNull(),
+    peak: integer("peak"),
+    actor: text("actor").notNull(),
+    period: text("period").notNull(),
+    eventId: text("event_id").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    count: integer("count").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.installation, t.room, t.sequence] }),
+    uniqueIndex("room_receipt").on(
+      t.installation,
+      t.room,
+      t.actor,
+      t.period,
+      t.eventId,
+    ),
+    index("room_expiry").on(t.installation, t.createdAt),
+    index("room_expiry_global").on(t.createdAt),
+  ],
+)
+
+export const workerRoomUsage = sqliteTable(
+  "worker_room_usage_v1",
+  {
+    scope: text("scope").primaryKey(),
+    entries: integer("entries").notNull(),
+  },
+  (t) => [check("room_usage_nonnegative", sql`${t.entries} >= 0`)],
+)
+
+export const workerRoomAlarms = sqliteTable(
+  "worker_room_alarms_v1",
+  {
+    installation: text("installation").notNull(),
+    room: text("room").notNull(),
+    generation: text("generation").notNull(),
+    delivery: text("delivery").notNull(),
+    actor: text("actor").notNull(),
+    revision: text("revision").notNull(),
+    period: text("period").notNull(),
+    effect: text("effect").notNull(),
+    due: integer("due").notNull(),
+    attempts: integer("attempts").notNull(),
+    status: text("status", {
+      enum: ["scheduled", "paused", "failed"],
+    }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.installation, t.room] }),
+    index("room_due").on(t.actor, t.status, t.due),
+  ],
+)
+
+// Static deployments have their own owner key. No plugin, service grant or
+// desktop installation is required to retain a site and its immutable files.
+export const hostedSites = sqliteTable(
+  "hosted_sites",
+  {
+    id: text("id").primaryKey(),
+    owner: text("owner")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    generation: integer("generation").notNull(),
+    active: text("active"),
+    public: integer("public", { mode: "boolean" }).notNull(),
+    tokenDigest: text("token_digest"),
+  },
+  (t) => [index("hosted_sites_owner").on(t.owner)],
+)
+
+export const siteBuilds = sqliteTable(
+  "site_builds",
+  {
+    id: text("id").primaryKey(),
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    digest: text("digest").notNull(),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    spaFallback: integer("spa_fallback", { mode: "boolean" }).notNull(),
+    lastPromotion: integer("last_promotion"),
+  },
+  (t) => [index("site_builds_site").on(t.site)],
+)
+
+export const siteFiles = sqliteTable(
+  "site_files",
+  {
+    build: text("build")
+      .notNull()
+      .references(() => siteBuilds.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    digest: text("digest").notNull(),
+    bytes: blob("bytes", { mode: "buffer" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.build, t.path] })],
+)
+
+// A reservation is independent of any particular build. The random claim
+// identity changes when a hostname is detached and later reclaimed.
+export const siteDomains = sqliteTable(
+  "site_domains",
+  {
+    id: text("id").primaryKey(),
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    host: text("host").notNull().unique(),
+    proof: text("proof").notNull(),
+    status: text("status", {
+      enum: ["pending", "active", "renewal-failed", "suspended"],
+    }).notNull(),
+    createdAt: integer("created_at").notNull(),
+    checkedAt: integer("checked_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    releaseAt: integer("release_at").notNull(),
+    epoch: text("epoch").notNull(),
+  },
+  (t) => [index("site_domains_site").on(t.site)],
+)
+
+export const siteViewers = sqliteTable(
+  "site_viewers",
+  {
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    viewer: text("viewer")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.site, t.viewer] }),
+    index("site_viewers_user").on(t.viewer),
+  ],
+)
+
+export const siteAudit = sqliteTable(
+  "site_audit",
+  {
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    at: integer("at").notNull(),
+    event: text("event").notNull(),
+    host: text("host"),
+  },
+  (t) => [index("site_audit_site").on(t.site)],
+)
+
+// No Worker source belongs in site_files, the visitor-readable asset inventory.
+export const sitePrograms = sqliteTable("site_programs", {
+  build: text("build")
+    .primaryKey()
+    .references(() => siteBuilds.id, { onDelete: "cascade" }),
+  metadata: text("metadata").notNull(),
+  source: text("source").notNull(),
+})
+
+// The notes binding exposes this single, operator-seeded projection.
+export const siteNotes = sqliteTable("site_notes", {
+  site: text("site")
+    .primaryKey()
+    .references(() => hostedSites.id, { onDelete: "cascade" }),
+  notes: text("notes").notNull(),
+})
+
+// Version one has a single room named "main" per site. Revisions change
+// authorization, but promoting or rolling back a build never rewinds state.
+export const siteRooms = sqliteTable("site_rooms", {
+  site: text("site")
+    .primaryKey()
+    .references(() => hostedSites.id, { onDelete: "cascade" }),
+  sequence: integer("sequence").notNull(),
+  count: integer("count").notNull(),
+  cursorKey: text("cursor_key").notNull(),
+})
+
+export const siteRoomEvents = sqliteTable(
+  "site_room_events",
+  {
+    site: text("site")
+      .notNull()
+      .references(() => siteRooms.site, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    count: integer("count").notNull(),
+    receipt: text("receipt").notNull(),
+    amount: integer("amount").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.site, t.sequence] }),
+    uniqueIndex("site_room_receipt").on(t.site, t.receipt),
+  ],
+)
+
 // Keep large browser bundles off the installed-plugin list and its hot read path.
 export const chatRendererFiles = sqliteTable(
   "chat_renderer_files",
@@ -1078,5 +1360,5 @@ export const chatRendererFiles = sqliteTable(
     source: text("source").notNull(),
     content: text("content").notNull(),
   },
-  table => [primaryKey({ columns: [table.installId, table.source] })],
+  (table) => [primaryKey({ columns: [table.installId, table.source] })],
 )

@@ -74,6 +74,25 @@ import {
   workspaceMedia,
 } from "./schema"
 
+import { hostingStore } from "./hosting"
+import { siteStore } from "./sites"
+import { objectStore } from "./worker-objects"
+import { workerStore } from "./workers"
+
+export type { DomainClaim, DomainStatus } from "./hosting"
+export { SiteEventConflict, type SiteRoomScope } from "./site-live"
+export type { SiteBuild, SiteRecord } from "./sites"
+export { siteDigest, siteLimits } from "./sites"
+export type {
+  ObjectDelivery,
+  ObjectReceipt,
+  ObjectScope,
+  ObjectSnapshot,
+} from "./worker-objects"
+export { WorkerStorageCapacity } from "./worker-capacity"
+export { RoomEventConflict, RoomLogCapacity } from "./worker-objects"
+export { pauseWorkerSnapshot } from "./workers"
+
 export type Role = "admin" | "user"
 
 export type User = {
@@ -936,6 +955,11 @@ export type PluginCompatTestReceipt = {
 }
 
 export type PluginAppliedLog = {
+  worker?: {
+    digest: string
+    revision: string
+    trigger?: { path: string; binding: string; operation: string }
+  }
   review?: { snapshot: string; revision: string; ownerSelected?: boolean }
   artifact?: {
     sha256: string
@@ -1293,7 +1317,12 @@ export function openDatabase(path: string) {
     },
   })
 
+  const workers = workerStore(sqlite)
   return {
+    workers,
+    sites: siteStore(sqlite),
+    hosting: hostingStore(sqlite),
+    objects: objectStore(sqlite, path),
     createUser(user: User) {
       orm.insert(users).values(user).run()
     },
@@ -5754,6 +5783,7 @@ export function openDatabase(path: string) {
     },
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
+        workers.pause(userId)
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
           .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))

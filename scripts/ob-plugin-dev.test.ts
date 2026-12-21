@@ -51,8 +51,9 @@ for (const cmd of ["dev", "test"]) {
       expect(calls).toHaveLength(2)
       const check = calls[0]!
       expect(check.at(-1)).toBe("http://fixture/api/plugins/council")
-      expect(JSON.parse(check[check.indexOf("-d") + 1]!)).toEqual({ action: "check", path: dir })
-      expect(calls[1]).toEqual(["bun", "/opt/open-bot/plugin-dev.js", cmd, dir, ...args, "--frozen", "--revision", revision])
+      expect(JSON.parse(check[check.indexOf("-d") + 1]!)).toEqual({ action: "check", path: dir, ...(cmd === "test" ? {purpose:"author"} : {}) })
+      const flags = cmd === "test" ? ["--install=disable","--no-env-file","--config=/opt/open-bot/empty-bunfig.toml","--tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json"] : []
+      expect(calls[1]).toEqual(["bun", ...flags, "/opt/open-bot/plugin-dev.js", cmd, dir, ...args, "--frozen", "--revision", revision])
     }
   })
 }

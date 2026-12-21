@@ -206,7 +206,7 @@ import {
   isPluginFileHandlersPath,
 } from "./plugin-file-handlers"
 import { dispatchPluginLifecycle } from "./plugin-hooks"
-import { invokeService } from "./workers/broker"
+import { invokeService } from "./plugin-services/broker"
 import { handlePluginInteractions } from "./plugin-interactions"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
@@ -235,6 +235,9 @@ import {
   pluginPrefix,
 } from "./plugin-providers"
 import { pluginSecretsFor } from "./plugin-secret-store"
+import type { RoomSocket } from "./workers/room-gateway"
+import { type SiteService, siteMissing } from "./sites"
+import { isWorkerPath, missingWorker, workerHttp, type WorkerPilot } from "./workers/http"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
 import { handlePluginStacks, isPluginStacksPath } from "./plugin-stacks"
@@ -591,6 +594,7 @@ type TermSocket = {
 type EventsSocket = EventsSocketData
 
 type SocketData =
+  | RoomSocket
   | ProxySocket
   | LoginSocket
   | TermSocket
@@ -1678,10 +1682,13 @@ export function createServer(
   options: {
     port?: number
     idleTimeout?: number
+    sites?: SiteService
+    workerPilot?: WorkerPilot
     uiControl?: UiControlHub
     uiControlSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"]
   } = {},
 ) {
+  const workers = options.workerPilot && workerHttp(db, hub, options.workerPilot)
   bindInferenceHub(db, hub)
   const uiControl = options.uiControl ?? new UiControlHub()
   const unregisterUiControl = registerUiControlHub(uiControl)
@@ -1699,6 +1706,28 @@ export function createServer(
     maxRequestBodySize: LARGE_ROUTE_BODY_MAX,
     async fetch(rawReq, server) {
       const url = new URL(rawReq.url)
+      const sites = options.sites
+      const authority = rawReq.headers.get("host")?.toLowerCase().split(":")[0].replace(/\.$/, "")
+      if (authority && sites?.siteAuthority(authority)) return siteMissing()
+      if (/^\/api\/hosting(?:[/%]|$)/.test(url.pathname)) {
+        return sites ? sites.manage(rawReq, server.requestIP(rawReq)?.address) : siteMissing()
+      }
+      // A closed or missing Worker must terminate here, before page, auth
+      // redirect, desktop or WebSocket dispatch. Workers bound their own body.
+      if (isWorkerPath(rawReq, url, !!workers)) {
+        if (!workers) return missingWorker()
+        if (rawReq.headers.has("upgrade")) {
+          const upgraded = workers.rooms?.upgrade(
+            rawReq,
+            server.requestIP(rawReq)?.address,
+            (data, headers) => server.upgrade(rawReq, { data, headers }),
+          )
+          return upgraded ? undefined : missingWorker()
+        }
+        return workers(rawReq, url, server.requestIP(rawReq)?.address, () =>
+          userFrom(rawReq, db),
+        )
+      }
       const bodyLimit = routeBodyLimitBytes(url.pathname)
       if (
         rawReq.method !== "GET" &&
@@ -1879,6 +1908,7 @@ export function createServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
           ws.data.stream = openDictation(ws, ws.data)
           return
@@ -2022,6 +2052,7 @@ export function createServer(
         })
       },
       message(ws, message) {
+        if (ws.data.kind === "worker-room") return ws.data.message(message)
         if (ws.data.kind === "dictation")
           return ws.data.stream?.message(message)
         if (ws.data.kind === "companion")
@@ -2100,6 +2131,7 @@ export function createServer(
         }
       },
       close(ws) {
+        if (ws.data.kind === "worker-room") return ws.data.close()
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
         if (ws.data.kind === "companion") return ws.data.stream?.close()
         if (ws.data.kind === "events") {
@@ -2137,6 +2169,7 @@ export function createServer(
   const origStop = server.stop.bind(server)
   server.stop = ((closeActiveConnections?: boolean) => {
     unregisterUiControl()
+    workers?.rooms?.shutdown()
     return origStop(closeActiveConnections)
   }) as typeof server.stop
   return server

@@ -142,6 +142,23 @@ const sampleStack: PluginStackManifest = {
 }
 
 describe("Marketplace plugin stacks", () => {
+  test("a stale passing Worker cannot be resolved by latest or pinned stacks", async () => {
+    const { db, raw } = makeDb()
+    expect((await publishStack(db, sampleStack, "u-alice")).ok).toBe(true)
+    raw.exec(
+      "UPDATE plugin_versions SET manifest=json_set(manifest,'$.worker',json('{}')), security_status='pass'",
+    )
+    const detail = await getStackDetail(db, "market-desk")
+    expect(detail?.members.map((member) => member.available)).toEqual([
+      false,
+      false,
+    ])
+    expect(
+      (await publishStack(db, { ...sampleStack, version: "1.0.1" }, "u-alice"))
+        .ok,
+    ).toBe(false)
+  })
+
   test("schema check, publish, author resolution, search, detail, downloads, and ownership", async () => {
     const { db } = makeDb()
     expect((await stacksSchemaSelfCheck(db)).ok).toBe(true)

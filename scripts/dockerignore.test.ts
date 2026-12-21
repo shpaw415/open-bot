@@ -33,6 +33,7 @@ describe(".dockerignore", () => {
       "**/.dev.vars",
       "config/ai.ts",
       "deploy/.env",
+      "deploy/hosting",
     ]) {
       expect(index(pattern)).toBeGreaterThan(-1)
     }

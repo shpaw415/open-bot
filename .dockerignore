@@ -18,6 +18,7 @@ data
 config/ai.ts
 config/ai.ts.bak.*
 deploy/.env
+deploy/hosting
 **/.env*
 !**/.env.example
 !**/.env.exemple

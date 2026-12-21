@@ -26,6 +26,8 @@ test("0046 upgrades existing installs and preserves revisions through unrelated 
     // Roll this fixture back to migration 0045 with both rows populated.
     const raw = new Database(path)
     raw.exec(`
+      DROP TRIGGER worker_room_pause;
+      DROP TRIGGER worker_revision;
       DROP TRIGGER chat_renderer_delete;
       DROP TRIGGER chat_renderer_replace;
       DROP TABLE chat_renderer_files;

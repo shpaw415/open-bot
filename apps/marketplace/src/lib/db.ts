@@ -1,4 +1,8 @@
-import { isDevVersion, type PluginManifest } from "@open-bot/plugin-kit"
+import {
+  declaresWorker,
+  isDevVersion,
+  type PluginManifest,
+} from "@open-bot/plugin-kit"
 import {
   getCatalogTrustMap,
   type TrustCounts,
@@ -187,6 +191,27 @@ export function securityFromRow(row: VersionRow): SecuritySummary {
   }
 }
 
+// Old, imported or in-flight Worker rows can still carry a positive verdict.
+// Keep those out of desktop release selection, including pinned versions.
+export function blockedRelease(version: VersionRow) {
+  try {
+    const value: unknown = JSON.parse(version.manifest)
+    return (
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      declaresWorker(value)
+    )
+  } catch {
+    return true
+  }
+}
+
+export async function blockedListing(db: D1Database, plugin: PluginRow) {
+  const version = await getVersionRow(db, plugin.id, plugin.latest_version)
+  return !version || blockedRelease(version)
+}
+
 export function detailFromRows(
   row: PluginRow,
   versions: VersionRow[],
@@ -198,6 +223,8 @@ export function detailFromRows(
   let manifest: PluginManifest
   try {
     manifest = JSON.parse(chosen.manifest) as PluginManifest
+    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
+      return null
   } catch {
     return null
   }
@@ -207,7 +234,7 @@ export function detailFromRows(
     readme: row.readme,
     security: securityFromRow(chosen),
     versions: versions
-      .slice()
+      .filter((row) => !blockedRelease(row))
       .sort((a, b) => b.created_at - a.created_at)
       .map((item) => ({
         version: item.version,
@@ -222,13 +249,19 @@ export function detailFromRows(
   }
 }
 
+// Match the current listing only. A refused update leaves the previous
+// desktop release discoverable. Apply before pagination and facet counts.
+const desktopListing = `EXISTS (SELECT 1 FROM plugin_versions pv
+  WHERE pv.plugin_id=plugins.id AND pv.version=plugins.latest_version
+  AND CASE WHEN json_valid(pv.manifest) THEN json_type(pv.manifest)='object' AND json_type(pv.manifest,'$.worker') IS NULL ELSE 0 END)`
+
 export async function searchPlugins(
   db: D1Database,
   opts: { q?: string; category?: string; includeAll?: boolean },
 ): Promise<MarketPlugin[]> {
   const clauses: string[] = []
   const params: (string | number)[] = []
-  if (!opts.includeAll) clauses.push("status = 'approved'")
+  if (!opts.includeAll) clauses.push("status = 'approved'", desktopListing)
   // Dev-only listings (the current listing version is a dev tag or a semver
   // prerelease) stay out of search until a stable version publishes.
   if (!opts.includeAll) {
@@ -303,7 +336,7 @@ export function buildCatalogQuery(opts: CatalogQuery): {
   const base: string[] = []
   const baseParams: (string | number)[] = []
   if (!opts.includeAll) {
-    base.push("status = 'approved'")
+    base.push("status = 'approved'", desktopListing)
     // Dev-only listings stay out of the public catalogue until a stable
     // version publishes (same rule as searchPlugins).
     base.push("latest_version GLOB '[0-9]*' AND latest_version NOT LIKE '%-%'")

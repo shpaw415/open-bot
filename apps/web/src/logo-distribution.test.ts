@@ -106,7 +106,7 @@ test("the web build copies the mark into dist", async () => {
   expect(build).toContain("public/logo-mark.png")
   // ...and lands it next to the other root assets, not inside icons/.
   expect(build).toMatch(
-    /cp public\/favicon\.ico public\/logo\.png public\/logo-mark\.png public\/manifest\.webmanifest dist\//,
+    /cp public\/favicon\.ico public\/logo\.png public\/logo-mark\.png public\/manifest\.webmanifest public\/sw\.js dist\//,
   )
 })
 

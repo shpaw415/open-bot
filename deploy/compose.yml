@@ -5,6 +5,7 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: open-bot
     restart: unless-stopped
+    stop_grace_period: 140s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/health"]
       interval: 30s
@@ -38,10 +39,23 @@ services:
       # Exact local provider pins. Empty keeps isolated service workers off.
       OPEN_BOT_SERVICE_WORKERS: ${OPEN_BOT_SERVICE_WORKERS:-}
       OPEN_BOT_DESKTOP_MODE: ${OPEN_BOT_DESKTOP_MODE:-0}
+      # The TLS proxy connects to dedicated local sockets only when enabled.
+      OPEN_BOT_HOSTING: ${OPEN_BOT_HOSTING:-0}
+      OPEN_BOT_HOSTING_DOMAIN: ${OPEN_BOT_HOSTING_DOMAIN:-}
+      OPEN_BOT_HOSTING_SOCKET_DIR: /run/hosting/sockets
+      OPEN_BOT_HOSTING_CERT_DIR: /run/hosting/certificates
+      OPEN_BOT_HOSTING_CERT_FILE: /run/hosting/certificates/platform.pem
+      # Check a separately provisioned local image. Public routes stay closed.
+      OPEN_BOT_WORKER_IMAGE: ${OPEN_BOT_WORKER_IMAGE:-}
+      OPEN_BOT_WORKERS: ${OPEN_BOT_WORKERS:-0}
+      OPEN_BOT_DURABLE_OBJECTS: ${OPEN_BOT_DURABLE_OBJECTS:-0}
+      OPEN_BOT_WEBSOCKETS: ${OPEN_BOT_WEBSOCKETS:-0}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - open-bot-data:/data
       - open-bot-vault-keys:/vault-keys
+      - ./hosting/sockets:/run/hosting/sockets
+      - ./hosting/certificates:/run/hosting/certificates:ro
       - ../config/ai.ts:/app/config/ai.ts:ro
 
 volumes:

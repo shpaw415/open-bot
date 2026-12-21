@@ -125,6 +125,7 @@ Every agent on OpenBot must know how the desktop, dashboard, and installed plugi
 - `thread` — Manage threads with ob-thread (read, activity, wait, post, stop, model, delete), run untrusted prompts in sandbox threads, relay authorized messages, or start a user-requested standalone thread.
 - `viking` — Import local files or repositories into OpenViking, manage shared company projects with ob-viking, and diagnose memory/search failures via /api/viking/health.
 - `watchdog` — Explains the desktop security watchdog — what it monitors, what happens when a finding stops your turn, and how to behave when that occurs.
+- `worker` — Build and manage Open Bot Workers, webhook APIs, SQLite receipts, Durable Objects, WebSockets and standalone websites that stay online while the desktop sleeps.
 <!-- skills:auto:end -->
 
 ## Team & Background Work

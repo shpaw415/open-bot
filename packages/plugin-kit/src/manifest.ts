@@ -20,6 +20,8 @@ import { type PluginTourTarget, validTourTargets } from "./plugin-tour-targets"
 export { type PluginTourTarget, validTourTargets } from "./plugin-tour-targets"
 import {tourRefs,type TourRef} from './tours'
 import { serviceIssue, type PluginServices } from "./plugin-services"
+import { type PluginWorker, workerPermissionSummary, WORKER_API_VERSION } from "./worker"
+import { validateWorker } from "./worker-validation"
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
 import { isMessageEventName, type MessageEventName } from "./sdk"
 export type { MessageEventName } from "./sdk"
@@ -921,6 +923,7 @@ export type ChatRenderer = {
 
 export type PluginManifest = {
   services?: PluginServices
+  worker?: PluginWorker
   chat?: { renderers: ChatRenderer[] }
   providers?: PluginProvider[]
   id: string
@@ -984,6 +987,10 @@ export type ManifestIssue = { path: string; message: string }
 
 // Marketplace installs can receive a manifest without running the full validator.
 export function pluginCompatibilityIssue(value: unknown): ManifestIssue | null {
+  return checkCompatibility(value, PLUGIN_API_VERSION)
+}
+
+function checkCompatibility(value: unknown, apiVersion: string): ManifestIssue | null {
   if (value === undefined) return null
   if (!isRecord(value))
     return { path: "compatibility", message: "compatibility must be an object" }
@@ -1002,16 +1009,16 @@ export function pluginCompatibilityIssue(value: unknown): ManifestIssue | null {
         message: `${maxPath} (${max}) cannot be lower than ${minPath} (${min})`,
       }
   }
-  if (compareApiVersion(min, PLUGIN_API_VERSION) > 0) {
+  if (compareApiVersion(min, apiVersion) > 0) {
     return {
       path: minPath,
-      message: `Plugin requires plugin API ${min} or newer; this host supports ${PLUGIN_API_VERSION}`,
+      message: `Plugin requires plugin API ${min} or newer; this host supports ${apiVersion}`,
     }
   }
-  if (typeof max === "string" && compareApiVersion(PLUGIN_API_VERSION, max) > 0) {
+  if (typeof max === "string" && compareApiVersion(apiVersion, max) > 0) {
     return {
       path: "compatibility.maxApiVersion",
-      message: `Plugin supports plugin API up to ${max}; this host runs ${PLUGIN_API_VERSION}`,
+      message: `Plugin supports plugin API up to ${max}; this host runs ${apiVersion}`,
     }
   }
   return null
@@ -1067,10 +1074,22 @@ function strArray(value: unknown, max: number): string[] | null {
 
 export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   const summary: string[] = []
-  for (const service of manifest.services?.imports ?? [])
-    summary.push(`Requests ${service.interface} (${service.methods.map((m) => m.name).join(", ")}). Select and authorize a provider separately in Plugins.`)
-  for (const service of manifest.services?.exports ?? [])
-    summary.push(`Provides ${service.interface} (${service.methods.map((m) => m.name).join(", ")}) in an isolated service worker.`)
+  if (serviceIssue(manifest)) {
+    summary.push("Invalid service declaration. Service access is disabled.")
+  } else {
+    for (const service of manifest.services?.imports ?? [])
+      summary.push(`Requests ${service.interface} (${service.methods.map((m) => m.name).join(", ")}). Select and authorize a provider separately in Plugins.`)
+    for (const service of manifest.services?.exports ?? [])
+      summary.push(`Provides ${service.interface} (${service.methods.map((m) => m.name).join(", ")}) in an isolated service worker.`)
+  }
+  // Some marketplace previews pass raw manifests. Never let an invalid Worker
+  // hide existing desktop permission disclosures or enter the descriptor builder.
+  if (Object.hasOwn(manifest, "worker")) {
+    const result = validateManifest(manifest, "author")
+    if (result.ok && result.manifest.worker)
+      return workerPermissionSummary(result.manifest.worker)
+    summary.push("Invalid Worker declaration. Deployment is disabled.")
+  }
   if (manifest.permissions?.ai?.length)
     summary.push("AI connector access requested (" + manifest.permissions.ai.join(", ") + "). Each model needs a separate grant in Config → Providers. Desktop agents may read or change your files.")
   for (const p of manifest.providers ?? []) {
@@ -1530,6 +1549,12 @@ export function validPluginProviders(value: unknown): value is PluginProvider[] 
 }
 
 export function validatePluginManifest(input: unknown): ManifestValidation {
+  return validateManifest(input, "install")
+}
+
+export type ManifestPurpose = "install" | "author"
+
+function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestValidation {
   const issues: ManifestIssue[] = []
   if (!isRecord(input))
     return {
@@ -1656,7 +1681,11 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     const message = serviceIssue(input)
     if (message) issues.push({ path: "services", message })
   }
-  const compatibilityIssue = pluginCompatibilityIssue(input.compatibility)
+  // Only explicit Worker authoring uses the isolated pilot API.
+  const authoringWorker = purpose === "author" && Object.hasOwn(input, "worker")
+  if (Object.hasOwn(input, "worker") && !authoringWorker)
+    issues.push({ path: "worker", message: "Worker installation and publishing are disabled" })
+  const compatibilityIssue = checkCompatibility(input.compatibility, authoringWorker ? WORKER_API_VERSION : PLUGIN_API_VERSION)
   if (compatibilityIssue) issues.push(compatibilityIssue)
 
   // Paid listing declaration: absent/0 stays free, anything present must be a
@@ -2722,12 +2751,12 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
         }
       }
 
-      // The synced database: declared tables only, served by the page
-      // server (the frame bridge and the server-side API both need it).
+      // Only a validated Worker provider can own a database without pages.
       const database = dashboard.database
       if (database !== undefined) {
         validatePluginDatabase(database, "dashboard.database", issues)
         if (
+          !authoringWorker &&
           !(isRecord(pages) && typeof pages.entry === "string") &&
           isRecord(database) &&
           Array.isArray(database.tables) &&
@@ -2897,6 +2926,18 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   if (!author || !repo || !category) {
     return { ok: false, issues }
   }
+  if (authoringWorker) {
+    const worker = validateWorker(input, issues)
+    if (!worker) return { ok: false, issues }
+    // Preserve the closed Worker shape on a second validation. Page and
+    // desktop defaults are not part of a Worker deployment.
+    return { ok: true, manifest: {
+      id, name, version, description, author, repo, category, tags: tags ?? [],
+      compatibility: input.compatibility as PluginManifest["compatibility"],
+      files: files as PluginFile[], worker,
+      ...(input.dashboard ? { dashboard: input.dashboard as PluginManifest["dashboard"] } : {}),
+    } }
+  }
   const manifest: PluginManifest = {
     ...(input.services ? { services: input.services as PluginServices } : {}),
     ...(input.chat !== undefined && { chat: input.chat as PluginManifest["chat"] }),
@@ -2979,7 +3020,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   return { ok: true, manifest }
 }
 
-export function parsePluginManifest(raw: string): ManifestValidation {
+export function parsePluginManifest(raw: string, purpose: ManifestPurpose = "install"): ManifestValidation {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -2994,7 +3035,7 @@ export function parsePluginManifest(raw: string): ManifestValidation {
       ],
     }
   }
-  return validatePluginManifest(parsed)
+  return validateManifest(parsed, purpose)
 }
 
 export function manifestIssuesText(issues: ManifestIssue[]): string {
