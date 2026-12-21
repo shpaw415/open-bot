@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  blob,
   check,
   index,
   integer,
@@ -1183,4 +1184,52 @@ export const workerRoomAlarms = sqliteTable(
     primaryKey({ columns: [t.installation, t.room] }),
     index("room_due").on(t.actor, t.status, t.due),
   ],
+)
+
+// Static deployments have their own owner key. No plugin, service grant or
+// desktop installation is required to retain a site and its immutable files.
+export const hostedSites = sqliteTable(
+  "hosted_sites",
+  {
+    id: text("id").primaryKey(),
+    owner: text("owner")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    generation: integer("generation").notNull(),
+    active: text("active"),
+    public: integer("public", { mode: "boolean" }).notNull(),
+    tokenDigest: text("token_digest"),
+  },
+  (t) => [index("hosted_sites_owner").on(t.owner)],
+)
+
+export const siteBuilds = sqliteTable(
+  "site_builds",
+  {
+    id: text("id").primaryKey(),
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    digest: text("digest").notNull(),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    spaFallback: integer("spa_fallback", { mode: "boolean" }).notNull(),
+    lastPromotion: integer("last_promotion"),
+  },
+  (t) => [index("site_builds_site").on(t.site)],
+)
+
+export const siteFiles = sqliteTable(
+  "site_files",
+  {
+    build: text("build")
+      .notNull()
+      .references(() => siteBuilds.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    digest: text("digest").notNull(),
+    bytes: blob("bytes", { mode: "buffer" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.build, t.path] })],
 )

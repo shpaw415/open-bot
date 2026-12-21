@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import type { workerBundles, workerDeployments } from "./schema"
+import { pauseSiteSnapshot } from "./sites"
 import { workerGrantStore } from "./worker-grants"
 
 type Bundle = typeof workerBundles.$inferSelect
@@ -260,6 +261,7 @@ export function pauseWorkerSnapshot(path: string) {
           if (hash(b.payload) !== b.digest)
             throw Error("Corrupt Worker snapshot")
         quarantine(sql)
+        pauseSiteSnapshot(sql)
       })
       .immediate()
   } finally {

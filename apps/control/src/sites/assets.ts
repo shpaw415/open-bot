@@ -1,0 +1,151 @@
+import { readBoundedBytes } from "../body-limit"
+import { type Hosting, siteCookie, siteHost, uuid } from "./access"
+import { isSitePath, reservedSitePath } from "./archive"
+
+const headers = {
+  "cache-control": "private, no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cross-origin-resource-policy": "same-origin",
+  "cross-origin-opener-policy": "same-origin",
+  "content-security-policy":
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'; worker-src 'none'",
+}
+export const deniedSite = (status = 404) =>
+  new Response(null, { status, headers })
+
+function htmlNavigation(req: Request) {
+  const dest = req.headers.get("sec-fetch-dest")
+  const mode = req.headers.get("sec-fetch-mode")
+  return (
+    (!dest || dest === "document") &&
+    (!mode || mode === "navigate") &&
+    (req.headers.get("accept") ?? "").split(",").some((v) => {
+      const [type, ...params] = v.trim().toLowerCase().split(";")
+      return (
+        type === "text/html" &&
+        !params.some((p) => /^\s*q=0(?:\.0*)?\s*$/.test(p))
+      )
+    })
+  )
+}
+
+function matches(tag: string, condition: string | null) {
+  return condition?.split(",").some((value) => {
+    const trimmed = value.trim()
+    return trimmed === "*" || trimmed.replace(/^W\//, "") === tag
+  })
+}
+
+// A dedicated listener. It has no dashboard, desktop or Worker fallback.
+export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
+  const h = req.headers
+  const host = h.get("host") ?? ""
+  const url = new URL(req.url)
+  const preview = host.startsWith("p-")
+  const id = host.slice(2, 38)
+  if (
+    peer !== "127.0.0.1" ||
+    !uuid.test(id) ||
+    siteHost(ctx.domain, id, preview) !== host ||
+    h.get("x-site-sni") !== host ||
+    h.get("x-forwarded-proto") !== "https" ||
+    h.get("x-original-uri") !== url.pathname + url.search ||
+    h.has("authorization") ||
+    h.has("upgrade") ||
+    h.has("service-worker") ||
+    h.get("sec-fetch-dest") === "serviceworker" ||
+    !ctx.ready()
+  )
+    return deniedSite()
+
+  const route = ctx.db.sites.route(id, preview)
+  if (!route) return deniedSite()
+  const { traffic } = ctx.metrics(route.id)
+  traffic.requests++
+  function deny(status = 404) {
+    traffic.denied++
+    return deniedSite(status)
+  }
+  if (req.method === "POST" && url.pathname === "/_ob/open" && !url.search) {
+    if (
+      h.get("origin") !== ctx.dashboard ||
+      h.get("content-type")?.split(";")[0] !==
+        "application/x-www-form-urlencoded"
+    )
+      return deny()
+    const raw = new TextDecoder().decode(
+      await readBoundedBytes(
+        req,
+        128,
+        undefined,
+        undefined,
+        AbortSignal.any([req.signal, AbortSignal.timeout(10000)]),
+      ),
+    )
+    const live = ctx.db.sites.route(id, preview)
+    if (!live || !ctx.ready() || !/^code=[a-f0-9]{64}$/.test(raw)) return deny()
+    const token = ctx.access.exchange(raw.slice(5), host, live)
+    if (!token) return deny()
+    return new Response(null, {
+      status: 303,
+      headers: {
+        ...headers,
+        location: "/",
+        "set-cookie": `${siteCookie}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=1800`,
+      },
+    })
+  }
+  if (!ctx.access.allowed(req, host, route)) return deny()
+  if (req.method !== "GET" && req.method !== "HEAD") return deny(405)
+  const path = url.pathname.slice(1)
+  const directory = !path || path.endsWith("/")
+  const relative = directory ? `${path}index.html` : path
+  if (!isSitePath(relative) || reservedSitePath(relative)) return deny()
+  const read = (key: string) => ctx.db.sites.file(route.id, route.build, key)
+  let asset = relative
+  let file = read(asset)
+  if (!file && !directory && !relative.split("/").at(-1)?.includes(".")) {
+    asset = `${relative}/index.html`
+    if (isSitePath(asset)) file = read(asset)
+    if (file)
+      return new Response(null, {
+        status: 308,
+        headers: { ...headers, location: `${url.pathname}/${url.search}` },
+      })
+  }
+  if (
+    !file &&
+    route.spaFallback &&
+    !path.includes(".") &&
+    htmlNavigation(req)
+  ) {
+    asset = "index.html"
+    file = read(asset)
+  }
+  if (!file) return deny()
+  const { bytes, digest } = file
+  const tag = `"${route.id}-${route.build}-${digest}"`
+  // Revalidate even fingerprinted files. A previously public site can turn
+  // private, and an old cache entry must not bypass the access decision.
+  const cache = route.public
+    ? "public, max-age=0, must-revalidate"
+    : "private, no-store"
+  const meta = {
+    ...headers,
+    vary: "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest",
+    etag: tag,
+    "cache-control": cache,
+  }
+  if (matches(tag, h.get("if-none-match")))
+    return new Response(null, { status: 304, headers: meta })
+  const head = req.method === "HEAD"
+  if (!head) traffic.bytes += bytes.byteLength
+  return new Response(head ? null : new Uint8Array(bytes), {
+    headers: {
+      ...meta,
+      "content-length": String(bytes.byteLength),
+      "content-type": Bun.file(asset).type || "application/octet-stream",
+    },
+  })
+}

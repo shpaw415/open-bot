@@ -235,6 +235,7 @@ import {
 } from "./plugin-providers"
 import { pluginSecretsFor } from "./plugin-secret-store"
 import type { RoomSocket } from "./workers/room-gateway"
+import { type SiteService, siteMissing } from "./sites"
 import { isWorkerPath, missingWorker, workerHttp, type WorkerPilot } from "./workers/http"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
@@ -1679,6 +1680,7 @@ export function createServer(
   options: {
     port?: number
     idleTimeout?: number
+    sites?: SiteService
     workerPilot?: WorkerPilot
     uiControl?: UiControlHub
     uiControlSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"]
@@ -1702,6 +1704,12 @@ export function createServer(
     maxRequestBodySize: LARGE_ROUTE_BODY_MAX,
     async fetch(rawReq, server) {
       const url = new URL(rawReq.url)
+      const sites = options.sites
+      const authority = rawReq.headers.get("host")?.toLowerCase().split(":")[0].replace(/\.$/, "")
+      if (sites && (authority === sites.domain || authority?.endsWith("." + sites.domain))) return siteMissing()
+      if (/^\/api\/hosting(?:[/%]|$)/.test(url.pathname)) {
+        return sites ? sites.manage(rawReq, server.requestIP(rawReq)?.address) : siteMissing()
+      }
       // A closed or missing Worker must terminate here, before page, auth
       // redirect, desktop or WebSocket dispatch. Workers bound their own body.
       if (isWorkerPath(rawReq, url, !!workers)) {

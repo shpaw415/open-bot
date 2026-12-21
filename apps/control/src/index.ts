@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { type AiConfigInput, defineAi } from "@open-bot/ai"
 import { openDatabase } from "@open-bot/db"
+import { configuredSites } from "./sites"
 import { reapWorkerLedgers } from "./plugin-db"
 import { applyPendingRestore, startBackupScheduler } from "./backup"
 import { startCronScheduler } from "./cron"
@@ -297,9 +298,10 @@ void sweepPageServers(hub).catch(() => {})
 setFileWatchSink((userId, files) => {
   hub.emit(userId, { type: "project.files", properties: { files } })
 })
+const sites = configuredSites(db)
 const servers = bindHosts.flatMap((host) => {
   try {
-    const server = createServer(db, ai, host, hub)
+    const server = createServer(db, ai, host, hub, { sites })
     console.log(`open-bot listening on http://${host}:${server.port ?? port}`)
     return [server]
   } catch (error) {

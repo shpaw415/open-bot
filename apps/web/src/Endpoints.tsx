@@ -5,6 +5,7 @@ import Paper from "@shpaw415/mui-lite/Paper"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useState } from "react"
+import { SitesPanel } from "./SitesPanel"
 import { WorkerPanel } from "./WorkerPanel"
 import { api } from "./api"
 import { Chip } from "./chip"
@@ -278,6 +279,7 @@ export function Endpoints({fr=false}:{fr?:boolean}={}) {
 
   return (
     <Stack spacing={2}>
+      {identityKey && <SitesPanel key={`sites/${identityKey}`} fr={fr} />}
       {identityKey && <WorkerPanel key={identityKey} fr={fr} onInstalled={refreshPlugins} />}
       <Stack
         direction="row"

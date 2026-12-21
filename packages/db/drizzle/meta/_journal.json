@@ -351,6 +351,13 @@
       "when": 1797811252488,
       "tag": "0049_worker_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1797816101428,
+      "tag": "0050_hosted_sites",
+      "breakpoints": true
     }
   ]
 }

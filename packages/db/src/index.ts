@@ -73,9 +73,12 @@ import {
   workspaceMedia,
 } from "./schema"
 
+import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
+export type { SiteBuild, SiteRecord } from "./sites"
+export { siteDigest, siteLimits } from "./sites"
 export type {
   ObjectDelivery,
   ObjectReceipt,
@@ -1310,6 +1313,7 @@ export function openDatabase(path: string) {
   const workers = workerStore(sqlite)
   return {
     workers,
+    sites: siteStore(sqlite),
     objects: objectStore(sqlite, path),
     createUser(user: User) {
       orm.insert(users).values(user).run()
