@@ -1699,11 +1699,18 @@ test("website vault defaults on without a site catalog, requires private owner r
       username: "private-user",
       password: "private-password",
     }
-    const login = await owner("login", opened.revision, credentials)
-    expect((await owner("login", opened.revision, credentials)).state).toBe(
+    const first = await owner("username", opened.revision, {
+      username: credentials.username,
+    })
+    expect(run.mock.calls.at(-1)?.[0]).toEqual({
+      action: "username",
+      username: credentials.username,
+    })
+    const login = await owner("login", first.revision, credentials)
+    expect((await owner("login", first.revision, credentials)).state).toBe(
       "stale",
     )
-    expect(run).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledTimes(3)
     expect((await agent(["read"])).status).toBe(403)
     const mfa = await owner("code", login.revision, { code: "754630" })
     const review = await owner("review", mfa.revision, { path: "/account" })
