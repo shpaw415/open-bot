@@ -3,6 +3,7 @@ import { expect, spyOn, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { subscribeDbChanges } from "../db-events"
+import { HttpError } from "../http-error"
 import {
   pluginDatabasePath,
   pluginDbRoot,
@@ -23,6 +24,7 @@ import {
   signal,
   user,
 } from "./fixtures.test-support"
+import { controlResources } from "./resources"
 
 type Fake = (plugin: string, value: unknown) => unknown
 const ok: Fake = (plugin, value) =>
@@ -444,6 +446,34 @@ test("a lost acknowledgement is recoverable by cursor after restart, without ano
     ).not.toEqual(retry)
     expect(counts(path)).toEqual({ rows: 2, log: 2 })
   } finally {
+    await p.close()
+  }
+})
+
+test("a late storage refusal counts once after the caller disconnects", async () => {
+  const started = Promise.withResolvers<void>(),
+    finish = Promise.withResolvers<void>()
+  const p = await pilot(async () => {
+    started.resolve()
+    await finish.promise
+    throw new HttpError(400, "private-sentinel", "plugin_db_full")
+  })
+  try {
+    const { choice, request } = await p.install(user)
+    p.broker.bind(choice)
+    const count = () => controlResources.usage(user).refusals.storage
+    const initial = count()
+    const abort = new AbortController()
+    const delivery = p.broker.deliver(request, abort.signal)
+    await started.promise
+    abort.abort()
+    await expect(delivery).rejects.toMatchObject({ status: 503 })
+    expect(count()).toBe(initial)
+    finish.resolve()
+    await p.broker.drain(user, [choice.provider.plugin], async () => {})
+    expect(count()).toBe(initial + 1)
+  } finally {
+    finish.resolve()
     await p.close()
   }
 })

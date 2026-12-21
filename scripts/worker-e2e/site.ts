@@ -104,7 +104,7 @@ export async function withSite(
       expect(await response.json()).toEqual({ notes: ["Wren"] })
       expect((await edge.browser({ host, session })).live).toBeTrue()
       // Both the example page and the explicit anonymous client attempt to join.
-      expect(edge.deniedUpgrades()).toEqual(["404", "404"])
+      expect(await edge.deniedUpgrades(2)).toEqual(["404", "404"])
     } finally {
       sites.close()
     }

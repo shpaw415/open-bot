@@ -241,15 +241,22 @@ export function workerBroker(
     try {
       // The caller can leave before a queued DB operation settles. Keep
       // charging capacity until that operation has really left the queue.
-      const work = run().finally(() => {
-        if (writer) {
-          writing.delete(key)
-          writer.resolve()
-        }
-        unsubscribe()
-        pending.delete(job)
-        job.done.resolve()
-      })
+      const work = run()
+        .catch((error: unknown) => {
+          // A cancelled caller can leave before SQLite reports a refusal.
+          if (error instanceof HttpError && error.code === "plugin_db_full")
+            controlResources.refuse(user, "storage")
+          throw error
+        })
+        .finally(() => {
+          if (writer) {
+            writing.delete(key)
+            writer.resolve()
+          }
+          unsubscribe()
+          pending.delete(job)
+          job.done.resolve()
+        })
       return await Promise.race([work, stopped.promise])
     } finally {
       combined.removeEventListener("abort", onAbort)
@@ -265,8 +272,6 @@ export function workerBroker(
     try {
       return await execute(request, signal, lookup, timeoutMs)
     } catch (error) {
-      if (error instanceof HttpError && error.code === "plugin_db_full")
-        controlResources.refuse(request.user, "storage")
       if (
         error instanceof HttpError &&
         (error.code === "worker_input" || error.code === "worker_conflict")

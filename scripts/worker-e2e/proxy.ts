@@ -125,9 +125,17 @@ export async function withEdge<T>(
     // distinguish a denied handshake from an unrelated transport failure.
     const statuses = (log: string) =>
       readFileSync(join(dir, log), "utf8").split(/\s+/).filter(Boolean)
-    const client = edgeClient(ca, port, start, () =>
-      statuses("upgrades.log").filter((code) => code !== "101"),
-    )
+    const client = edgeClient(ca, port, start, async (expected) => {
+      // The WebSocket close event can precede Nginx's access-log write.
+      // Wait for evidence, never repeat the handshake or discard a status.
+      const deadline = performance.now() + 1000
+      for (;;) {
+        const denied = statuses("upgrades.log").filter((code) => code !== "101")
+        if (denied.length >= expected || performance.now() >= deadline)
+          return denied
+        await Bun.sleep(10)
+      }
+    })
     const outcome = await run(client)
     if (statuses("statuses.log").some((code) => code.startsWith("5")))
       throw Error("Unexpected edge server error")
@@ -152,7 +160,7 @@ function edgeClient(
   ca: string,
   port: number,
   start: (control: number, site?: number) => Promise<void>,
-  deniedUpgrades: () => string[],
+  deniedUpgrades: (expected: number) => Promise<string[]>,
 ) {
   function request(
     path: string,

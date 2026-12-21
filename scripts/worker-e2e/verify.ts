@@ -18,6 +18,7 @@ const required = [
   "placement replacement while a request body",
   "failed atomic promotion keeps active",
   "storage refusals expose only a counter",
+  "a late storage refusal counts once",
   "object storage must be ready",
   "v2 alarm retries retain peak",
   "v2 retention gaps restore count",

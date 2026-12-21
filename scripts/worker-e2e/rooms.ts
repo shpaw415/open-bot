@@ -105,7 +105,7 @@ export async function resumeRoom(
     await h.run({ ...room.grant, op: "revokeRoom" })
     expect(await c.closed).toBe(1008)
     expect(await client(edge, room.v2).closed).toBe(1006)
-    expect(edge.deniedUpgrades()).toEqual(["404"])
+    expect(await edge.deniedUpgrades(1)).toEqual(["404"])
   } finally {
     c.ws.close()
   }
