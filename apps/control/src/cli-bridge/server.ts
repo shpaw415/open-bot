@@ -26,6 +26,7 @@ import {
 } from "./antigravity"
 import {
   continuationOf,
+  handoffOf,
   replyFingerprint,
   resentOf,
   threadMessages,
@@ -391,8 +392,8 @@ function prepareAntigravity(
 // harness keeps its own context — the files it read, the commands it
 // ran — and a follow-up turn is one small prompt instead of the
 // flattened thread and a cold start. Which conversation a request
-// belongs to is read off the thread itself (conversation.ts): opencode
-// names no thread on the wire. Each harness is spoken to over its own
+// belongs to is read from the dashboard session ID in the system prompt
+// and the turns it holds (conversation.ts). Each harness uses its own
 // protocol (session.ts, harness.ts, antigravity.ts).
 //
 // Nothing here is certain to work on every harness version, so a turn
@@ -578,6 +579,15 @@ function sessionKeyFor(
         threadSessionId,
         base,
         persona,
+        // A session holds these instructions at startup even while the
+        // dashboard is using another provider.
+        opts.systemPrompt
+          .split("\n")
+          .filter((line) =>
+            /^(This thread's active local project is |Company shared OpenViking is active|The user holds this screen\.)/.test(
+              line,
+            ),
+          ),
         skills,
         // Omitting effort on a reused Codex thread preserves the previous
         // override. Reopen on a switch between default and explicit effort.
@@ -669,15 +679,16 @@ async function runSession(
   config: unknown,
   pool: ConversationPool,
   effort: string | undefined,
-  scope: PersonaScope | undefined,
+  flat: ReturnType<typeof flattenMessages>,
   skills: string[],
 ): Promise<RunOutcome> {
+  opts.sweep?.()
   let conversations = pool.get(route.provider.id)
   if (!conversations) {
     conversations = []
     pool.set(route.provider.id, conversations)
   }
-  const flat = flattenMessages(body.messages)
+  const scope = opts.scope
   // Older ACP agents take the system prompt in the first user turn.
   // Include the scoped skill paths there as well as in session/new.
   if (route.provider.id === "antigravity" && scoped(scope)) {
@@ -706,21 +717,32 @@ async function runSession(
   const usable = conversations.filter(
     (item) => !item.session?.live || item.key === key,
   )
-  const continued = continuationOf(conversationView(usable), thread)
+  const view = conversationView(usable)
+  const continued = continuationOf(view, thread)
   // The same thread a live session already holds is a client's retry of
   // a turn it aborted: that session is asked for the turn again.
-  const resent = continued ? null : resentOf(conversationView(usable), thread)
-  const picked = continued ?? resent
+  const resent = continued ? null : resentOf(view, thread)
+  // A longer prefix alone cannot identify an unbound caller. Only catch
+  // up a named dashboard thread with an unchanged launch configuration.
+  const handoff =
+    threadSessionId && !continued && !resent ? handoffOf(view, thread) : null
+  const picked = continued ?? resent ?? handoff
   let conversation: SessionConversation
   let prompt: SessionBlock[] = []
   if (picked) {
     conversation = usable[picked.conversation] as SessionConversation
-    prompt = contentBlocks(
-      (picked.message as { content?: unknown } | null)?.content,
-    )
-    if (opts.trace) opts.trace.acp = continued ? "continued" : "resent"
+    if ("after" in picked) {
+      const messages = body.messages as unknown[]
+      const missing = messages.slice(messages.indexOf(picked.after) + 1)
+      prompt = catchUpBlocks(flattenMessages(missing, true), true)
+      if (opts.trace) opts.trace.acp = "handoff"
+    } else {
+      prompt = contentBlocks(
+        (picked.message as { content?: unknown } | null)?.content,
+      )
+      if (opts.trace) opts.trace.acp = continued ? "continued" : "resent"
+    }
   } else {
-    opts.sweep?.()
     const idle = conversations.filter((item) => !item.busy)
     while (conversations.length >= MAX_CONVERSATIONS && idle.length > 0) {
       const oldest = idle.shift() as SessionConversation
@@ -793,8 +815,6 @@ async function runSession(
       conversation.session = opened.session
       conversation.key = key
       prompt = catchUpBlocks(flat, opened.systemPromptAppended)
-      // The harness now holds the whole thread, the new user turn included.
-      conversation.turns = thread.map((item) => item.turn.fp)
     }
     const session = conversation.session as SessionHandle
     if (route.model.cliModel) await session.setModel?.(route.model.cliModel)
@@ -820,15 +840,12 @@ async function runSession(
       settled = true
       handlers.signal.removeEventListener("abort", onCancel)
     }
+    // Whether sent as full history, missed exchanges or a single follow-up,
+    // the session now has all user turns. A cancelled prompt can be retried
+    // on the same session without replaying intermediate work.
+    conversation.turns = thread.map((item) => item.turn.fp)
     const result = await session.prompt(prompt, ask).finally(() => settle?.())
     if (handlers.signal.aborted || result.stopReason === "cancelled") {
-      // A continued turn already delivered its user prompt to the live
-      // harness; record its fingerprint so a retry matches `resentOf`
-      // instead of double-sending as a brand-new continuation.
-      if (!fresh && continued) {
-        const sent = thread.at(-1)?.turn.fp
-        if (sent) conversation.turns.push(sent)
-      }
       throw new BridgeError(499, "request aborted")
     }
     // An agent refused a skill often gives up without a word: the
@@ -842,11 +859,6 @@ async function runSession(
       handlers.onDelta(refusal)
     }
     if (sawDelta) {
-      // Only a continued session received a new user turn beyond what
-      // conversation.turns already holds; both fresh and resent already
-      // recorded that user turn fingerprint.
-      const sent = !fresh && continued ? thread.at(-1)?.turn.fp : undefined
-      if (sent) conversation.turns.push(sent)
       conversation.turns.push(
         replyFingerprint(streamed) ?? `${conversation.turns.length}`,
       )
@@ -1036,7 +1048,7 @@ async function runCli(
         config,
         pool,
         effort,
-        runOpts.scope,
+        flat,
         skills,
       )
       if (runOpts.trace) runOpts.trace.transport = session.kind

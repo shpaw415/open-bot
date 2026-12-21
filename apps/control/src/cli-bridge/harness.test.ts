@@ -1067,3 +1067,109 @@ test("every harness refreshes persona instructions without confusing transient s
     )
   }
 }, 10000)
+
+test("a returning Codex thread gets missing exchanges, images and tool diagnostics once", async () => {
+  const ask = await completions()
+  const model = "gpt-6.2-sol"
+  const system = {
+    role: "system",
+    content:
+      "This thread's screen id (also your session id, for ob-thread --from) is ses_transfer.",
+  }
+  const image = (data: string) => ({
+    type: "image_url",
+    image_url: { url: `data:image/png;base64,${data}` },
+  })
+  const start = [
+    system,
+    {
+      role: "user",
+      content: [{ type: "text", text: "already known" }, image("QUFB")],
+    },
+  ]
+  const first = await ask({ model, messages: start })
+  const messages = [
+    ...start,
+    reply(answer(first) ?? ""),
+    user("check the build"),
+    {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        { id: "c1", function: { name: "bash", arguments: "never replay me" } },
+      ],
+    },
+    {
+      role: "tool",
+      tool_call_id: "c1",
+      content: `started${"x".repeat(8000)}final error`,
+    },
+    reply("the build failed"),
+    {
+      role: "user",
+      content: [{ type: "text", text: "fix it" }, image("QkJC")],
+    },
+  ]
+  const next = await ask({ model, messages })
+  expect(next.status).toBe(200)
+  const again = await ask({
+    model,
+    messages: [...messages, reply(answer(next) ?? ""), user("now what")],
+  })
+  expect(again.status).toBe(200)
+  const rows = launches("codex")
+  expect(rows.filter((r) => r.threadStart)).toHaveLength(1)
+  const prompts = rows.filter((r) => r.prompt)
+  const handoff = prompts[1]?.prompt ?? ""
+  expect(handoff).toContain("Conversation since your last reply")
+  expect(handoff).not.toContain("already known")
+  expect(handoff).toContain("check the build")
+  expect(handoff).toContain("[tool result from bash] started")
+  expect(handoff).toContain("tool output truncated")
+  expect(handoff).toContain("final error")
+  expect(handoff).not.toContain("never replay me")
+  expect(handoff).toContain("the build failed")
+  expect(handoff.endsWith("fix it\n[image attached]")).toBe(true)
+  const input = prompts[1]?.turnStart?.input as { type: string; path: string }[]
+  expect(input.map((block) => block.type)).toEqual(["text", "localImage"])
+  expect(readFileSync(input[1]?.path ?? "", "utf8")).toBe("BBB")
+  expect(prompts[2]?.prompt).toBe("now what")
+})
+
+test("a handoff falls back to fresh history without identity or after a fork, project, screen or persona change", async () => {
+  const id =
+    "This thread's screen id (also your session id, for ob-thread --from) is ses_a."
+  for (const [before, after] of [
+    ["", ""],
+    [id, id.replace("ses_a", "ses_b")],
+    [id, `${id}\nThis thread's active local project is new.`],
+    [id, `${id}\nThe user holds this screen. Do not click.`],
+    [id, `${id}\n<open-bot-persona-revision value="aa"/>`],
+    [id, `${id}\n<open-bot-persona-scope skills="" mcp=""/>`],
+  ] as const) {
+    const ask = await completions()
+    const model = "haiku"
+    const first = await ask({
+      model,
+      messages: [{ role: "system", content: before }, user("old")],
+    })
+    const next = await ask({
+      model,
+      messages: [
+        { role: "system", content: after },
+        user("old"),
+        reply(answer(first) ?? ""),
+        user("other agent"),
+        reply("updated"),
+        user("continue"),
+      ],
+    })
+    expect(next.status).toBe(200)
+    const prompt = launches("claude")
+      .filter((r) => r.prompt)
+      .at(-1)?.prompt
+    expect(prompt).toContain("Conversation so far")
+    expect(prompt).toContain("old")
+    expect(prompt).toContain("updated")
+  }
+})

@@ -8,6 +8,14 @@ The bridge translates tool starts and results into bounded `[ob-step]` records i
 
 Control's `HarnessSteps` handles fragments on the per-user event pump and sends only validated changes to the dashboard. History, pagination and message sync supply complete snapshots under the same part IDs. The browser reconciles terminal states even when an intervening text part separates start and result. Older `[tool]` history gets generic labels with no inferred success. After control restarts, an unfinished reasoning part can recover its earlier steps only once OpenCode flushes that part. Activity is limited to 1,000 calls per assistant message.
 
+OpenCode can turn reasoning into assistant text on a model change. The desktop’s seeded `tool-guards.ts` plugin filters CLI assistant reasoning from the model view before OpenCode converts messages or compacts history. This also handles legacy `[tool]` events. Saved dashboard steps, native reasoning, tool results and literal examples in chat text stay intact.
+
+## Switching providers
+
+Switch between turns in the same dashboard conversation. The first turn on a CLI receives the available OpenCode transcript and supported images. A return to a live CLI session sends only the intervening exchanges and the new request. This preserves its own tool context. The bridge requires a matching thread ID, launch settings, and conversation prefix ending in a completed reply. The session must be idle. A changed project, screen hold, persona or catalog can require a fresh session. After eviction, a restart, a fork or history compaction, a new session receives the available history, including any summary supplied by OpenCode.
+
+The handoff labels past tool results and keeps the beginning and end of each result within 4,000 characters. It never turns history into executable tool calls. An agent can inspect the shared workspace for up-to-date results. The other CLI’s private tool output, reasoning, running commands and pending approvals stay with that CLI. Switching does not transfer ownership of a running operation.
+
 ## Conversation settings
 
 A session belongs to a provider and thread. Persona identity and instructions, skill and MCP allowlists, the mirrored skill inventory, effective MCP configuration and startup-only provider options participate in reuse. Changes reopen the harness with the conversation history. Codex and Muse also recheck their scoped catalogs before continuing. Codex receives the current model and effort per turn. Muse receives the current effort. Returning to default effort reopens a session so a previous explicit override cannot persist.
@@ -28,6 +36,8 @@ A scoped session failure never retries through a less restrictive transport. The
 Run the suites in separate processes because some desktop and UI tests install process-wide mocks.
 
 ```sh
+bun test images/opencode/tool-guards.test.ts
+bun scripts/verify-harness-transfer.ts
 TEST_CODEX_OFFLINE=1 bun test apps/control/src/cli-bridge
 bun test apps/control/src/{harness-steps,events,messages-sync,messages-trim,personas,thread-post,prompt-send,threads}.test.ts
 bun test apps/control/src/mcp.test.ts
@@ -37,6 +47,8 @@ bun run --cwd apps/control typecheck
 bun run --cwd apps/web typecheck
 bun run --cwd apps/web build
 ```
+
+The transfer check uses the local `open-bot-opencode:local` Docker image with external networking disabled. It runs the real OpenCode server with the checkout’s bridge and plugin, local provider fixtures, all 20 ordered provider switches, a bridge restart and compaction.
 
 The optional Codex check uses a temporary home and local test servers. It needs the Codex binary. For a signed-in smoke test, start a conversation with a restricted persona, run two tools, reload while one is running and check that each call has one step. Change the persona instructions and effort, then disable all skills and servers. Verify the next turn uses the new settings. Repeat on each provider.
 

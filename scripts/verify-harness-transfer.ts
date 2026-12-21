@@ -1,0 +1,230 @@
+// Offline integration test. Run with bun scripts/verify-harness-transfer.ts.
+// Exercise the desktop's real OpenCode history conversion, bridge and seed
+// plugin. All five model endpoints are test doubles inside the container.
+import assert from "node:assert/strict"
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { resolve } from "node:path"
+
+if (process.argv[2] !== "--inside") {
+  const root = resolve(import.meta.dir, "..")
+  const run = Bun.spawn(
+    [
+      "docker",
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--user",
+      "agent",
+      "-v",
+      `${root}/apps/control/src/cli-bridge:/opt/open-bot/cli-bridge:ro`,
+      "-v",
+      `${root}/images/opencode/seed/plugins/tool-guards.ts:/tmp/tool-guards.ts:ro`,
+      "-v",
+      `${import.meta.path}:/tmp/transfer.ts:ro`,
+      "--entrypoint",
+      "bun",
+      "open-bot-opencode:local",
+      "/tmp/transfer.ts",
+      "--inside",
+    ],
+    { stdout: "inherit", stderr: "inherit" },
+  )
+  process.exit(await run.exited)
+}
+
+const bridge = "/opt/open-bot/cli-bridge"
+const { mergeCliProviderConfig } = await import(`${bridge}/providers.ts`)
+const { createBridge } = await import(`${bridge}/server.ts`)
+const workspace = `${homedir()}/workspace`
+mkdirSync(workspace, { recursive: true })
+process.chdir(workspace)
+for (const kind of ["claude", "codex", "muse", "agy"]) {
+  const stub = kind === "agy" ? "agy-stub.ts" : `harness-stub.ts ${kind}`
+  const path = `/tmp/${kind}`
+  writeFileSync(path, `#!/bin/sh\nexec bun ${bridge}/${stub} "$@"\n`, {
+    mode: 0o755,
+  })
+  process.env[`OPEN_BOT_${kind.toUpperCase()}_BIN`] = path
+}
+Object.assign(process.env, {
+  STUB_LOG: "/tmp/agy.log",
+  STUB_CAPTURE: "/tmp/cli.log",
+  STUB_TOOLS: "1",
+  STUB_AGY_REPLY: "agy-reply",
+})
+let nativeReply = "native-reply"
+let nativePrompt = ""
+const native = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch(req) {
+    nativePrompt = JSON.stringify((await req.json()).messages)
+    const chunks = [{ role: "assistant", content: nativeReply }, {}].map(
+      (delta, i) =>
+        "data: " +
+        JSON.stringify({
+          id: "c1",
+          model: "mock",
+          object: "chat.completion.chunk",
+          created: 12345,
+          choices: [{ index: 0, delta, finish_reason: i ? "stop" : null }],
+        }) +
+        "\n\n",
+    )
+    return new Response(`${chunks.join("")}data: [DONE]\n\n`, {
+      headers: { "Content-Type": "text/event-stream" },
+    })
+  },
+})
+const configDir = `${homedir()}/.config/opencode`
+cpSync("/opt/open-bot/plugin-deps", configDir, { recursive: true })
+const config = mergeCliProviderConfig({ plugin: ["/tmp/tool-guards.ts"] })
+for (const id in config.provider) config.provider[id].options.apiKey = "fixture"
+config.provider.native = {
+  name: "Native",
+  npm: "@ai-sdk/openai-compatible",
+  options: { apiKey: "fixture", baseURL: `${native.url.origin}/v1` },
+  models: { mock: { name: "Mock", limit: { context: 125000, output: 10000 } } },
+}
+writeFileSync(`${configDir}/opencode.json`, JSON.stringify(config))
+let server = createBridge({ workspace, logPath: "/tmp/bridge.log" })
+const oc = Bun.spawn(["opencode", "serve", "--port", "4931"], {
+  env: {
+    ...process.env,
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+    OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
+  },
+  stderr: "inherit",
+})
+async function call(path: string, data?: unknown) {
+  const response = await fetch(`http://127.0.0.1:4931/${path}`, {
+    method: data ? "POST" : "GET",
+    body: JSON.stringify(data),
+    headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(30000),
+  })
+  if (!response.ok) throw new Error(await response.text())
+  return response.json()
+}
+function rows(path: string) {
+  return readFileSync(path, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+}
+
+try {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await call("global/health")
+      break
+    } catch (error) {
+      if (attempt >= 80) throw error
+      await Bun.sleep(200)
+    }
+  }
+  const { id } = await call("session", { title: "Handoff test" })
+  const system = `This thread's screen id (also your session id, for ob-thread --from) is ${id}. <open-bot-persona-revision value="aaaaaaaa"/> <open-bot-persona-scope skills="" mcp=""/>`
+  const models = [
+    ["native", "mock"],
+    ["codex", "gpt-6.2-sol"],
+    ["claude-code", "haiku"],
+    ["muse-code", "default"],
+    ["antigravity", "gemini-4-hydrogen-high"],
+  ] as const
+  // Each ordered pair once, in a single thread.
+  const route = [
+    0, 1, 0, 2, 0, 3, 0, 4, 1, 2, 1, 3, 1, 4, 2, 3, 2, 4, 3, 4, 0,
+  ] as const
+  const history: string[] = []
+  const held = new Map<string, number>()
+  for (const [i, index] of route.entries()) {
+    const [providerID, modelID] = models[index]
+    const tag = `question-${i}-${providerID}`
+    const msg = await call(`session/${id}/message`, {
+      model: { providerID, modelID },
+      system,
+      parts: [{ type: "text", text: tag }],
+    })
+    assert.ifError(msg.info.error)
+    const answer = msg.parts.find(
+      (p: { type: string }) => p.type === "text",
+    )?.text
+    assert.ok(answer)
+    let prompt = nativePrompt
+    const start = held.get(providerID) ?? 0
+    if (index) {
+      const log = index === 4 ? "/tmp/agy.log" : "/tmp/cli.log"
+      prompt = rows(log)
+        .filter((r) => r.prompt)
+        .at(-1).prompt
+      assert.equal(
+        rows("/tmp/bridge.log").at(-1).acp,
+        start ? "handoff" : "new",
+      )
+      assert.ok(
+        msg.parts.some(
+          (p: { type: string; text?: string }) =>
+            p.type === "reasoning" && p.text?.includes("[ob-step]"),
+        ),
+      )
+      held.set(providerID, history.length + 2)
+    }
+    assert.doesNotMatch(prompt, /\[ob-step\]|\[tool\]/)
+    const expected = [...history.slice(start), tag]
+    for (const word of new Set([...history, tag])) {
+      assert.equal(
+        prompt.split(word).length - 1,
+        expected.filter((v) => v === word).length,
+        `${providerID} turn ${i} incorrect count for ${word}`,
+      )
+    }
+    history.push(tag, answer)
+  }
+  const stored = await call(`session/${id}/message`)
+  assert.equal(JSON.stringify(stored).split("[ob-step]").length - 1, 32)
+  // Losing every live session must still recover from OpenCode history.
+  const recover = async (text: string) => {
+    const result = await call(`session/${id}/message`, {
+      model: { providerID: "codex", modelID: "gpt-6.2-sol" },
+      system,
+      parts: [{ type: "text", text }],
+    })
+    assert.ifError(result.info.error)
+    assert.equal(rows("/tmp/bridge.log").at(-1).acp, "new")
+    const prompt = rows("/tmp/cli.log")
+      .filter((r) => r.prompt)
+      .at(-1).prompt
+    assert.ok(prompt.includes(text))
+    assert.doesNotMatch(prompt, /\[ob-step\]|\[tool\]/)
+    return prompt
+  }
+  await server.stop(true)
+  server = createBridge({ workspace, logPath: "/tmp/bridge.log" })
+  const restored = await recover("after restart")
+  for (const word of history) assert.ok(restored.includes(word))
+  nativePrompt = ""
+  nativeReply = "summary-of-previous-work"
+  await call(`session/${id}/summarize`, {
+    providerID: "native",
+    modelID: "mock",
+    auto: false,
+  })
+  assert.match(nativePrompt, /question-0-native/)
+  assert.doesNotMatch(nativePrompt, /\[ob-step\]|\[tool\]/)
+  const compacted = await recover("after compaction")
+  assert.match(compacted, /summary-of-previous-work/)
+  console.log(
+    "Passed all 20 switches, persisted activity, restart and compaction",
+  )
+} finally {
+  oc.kill()
+  native.stop(true)
+  server.stop(true)
+}
+// The bridge intentionally keeps live CLI processes for later requests.
+// End this disposable container once the assertions have run.
+process.exit(0)

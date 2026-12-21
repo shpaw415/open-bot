@@ -883,3 +883,35 @@ test("shell.env injects OPEN_BOT_SESSION_ID from the executing session", async (
   await plugin["shell.env"]({ cwd: "/tmp" }, { env: empty })
   expect(empty.OPEN_BOT_SESSION_ID).toBeUndefined()
 })
+
+test("model history drops CLI activity while keeping stored parts, literal text and native reasoning", async () => {
+  const hooks = await ToolGuards()
+  const text = { type: "text", text: "Document [ob-step] and [tool] here" }
+  const reasoning = {
+    type: "reasoning",
+    text: "[tool] legacy details\n[ob-step] {}",
+  }
+  const tool = { type: "tool", tool: "bash" }
+  const original = [
+    "codex",
+    "claude-code",
+    "muse-code",
+    "antigravity",
+    "native",
+  ].map((providerID) => ({
+    info: { role: "assistant", providerID },
+    parts: [reasoning, text, tool],
+  }))
+  original.push({
+    info: { role: "user", providerID: "codex" },
+    parts: [text, reasoning],
+  })
+  const output = { messages: [...original] }
+  for (let i = 0; i < 2; i++)
+    await hooks["experimental.chat.messages.transform"]({}, output)
+  for (let i = 0; i < 4; i++) {
+    expect(output.messages[i]?.parts).toEqual([text, tool])
+    expect(original[i]?.parts).toEqual([reasoning, text, tool])
+  }
+  expect(output.messages.slice(4)).toEqual(original.slice(4))
+})

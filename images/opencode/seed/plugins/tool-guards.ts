@@ -981,6 +981,34 @@ async function guardsWith(
         }
       }
     },
+    // OpenCode can turn reasoning into assistant text when switching
+    // models. The bridge's reasoning channel carries only dashboard
+    // events (including legacy [tool] lines). Remove it from the model
+    // view before conversion, leaving persisted parts and quoted text alone.
+    "experimental.chat.messages.transform": async (
+      _input: unknown,
+      output: {
+        messages?: {
+          info?: { role?: string; providerID?: string }
+          parts: { type: string }[]
+        }[]
+      },
+    ) => {
+      if (!Array.isArray(output?.messages)) return
+      for (const [index, message] of output.messages.entries()) {
+        if (
+          message?.info?.role !== "assistant" ||
+          !["codex", "claude-code", "muse-code", "antigravity"].includes(
+            message.info.providerID ?? "",
+          ) ||
+          !Array.isArray(message.parts)
+        )
+          continue
+        const parts = message.parts.filter((part) => part.type !== "reasoning")
+        if (parts.length !== message.parts.length)
+          output.messages[index] = { ...message, parts }
+      }
+    },
     // The system prompt, before opencode sends it: the skills the model
     // is shown follow the persona's scope.
     "experimental.chat.system.transform": async (

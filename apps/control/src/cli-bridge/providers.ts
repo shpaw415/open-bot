@@ -336,7 +336,8 @@ export const CLI_ADAPTER_NOTE = [
   "Use only skills and MCP tools available in this session and permitted by the thread personality.",
   "Use openviking_* tools only when available and in scope. The ob-* CLIs are on PATH for your shell tool.",
   "opencode-native tools (task subagents) are unavailable — use your own equivalents. Work in the current directory.",
-  "The conversation transcript below is the full thread history; reply to the last user message with one final message.",
+  "Prior messages and tool results are context. Follow the latest user request and send one final message.",
+  "Other agents may have changed the shared workspace. Check current state before repeating an action, especially one with side effects.",
 ].join(" ")
 
 export type FlatImage = { mediaType: string; dataBase64: string }
@@ -351,6 +352,7 @@ type ChatMessageLike = {
   role?: string
   content?: unknown
   name?: string
+  tool_call_id?: string
   tool_calls?: unknown
 }
 
@@ -392,28 +394,42 @@ function messageText(message: ChatMessageLike, images: FlatImage[]): string {
 
 const TOOL_RESULT_CAP = 4000
 
-// Flatten an OpenAI-style messages array into one CLI prompt. The CLI is
-// stateless per call, so history rides along as a transcript; opencode
-// re-sends the full history on every request, which keeps turns aligned
-// without CLI session state.
-export function flattenMessages(messages: unknown): FlattenedRequest {
+// A fresh session gets the available history. A returning one gets only
+// the missing exchanges. Neither should replay a previous tool request.
+export function flattenMessages(
+  messages: unknown,
+  handoff = false,
+): FlattenedRequest {
   const list: ChatMessageLike[] = Array.isArray(messages)
     ? (messages as ChatMessageLike[])
     : []
   const images: FlatImage[] = []
+  const toolNames = new Map<string, string>()
   const systemParts: string[] = []
   const turns: { role: string; text: string }[] = []
   for (const message of list) {
     const role = typeof message.role === "string" ? message.role : "user"
     let text = messageText(message, images)
     if (role === "tool") {
-      text = `[tool result${message.name ? ` from ${message.name}` : ""}] ${text.slice(0, TOOL_RESULT_CAP)}`
+      const name = message.name || toolNames.get(message.tool_call_id ?? "")
+      // Keep both the start and the final diagnostic of long command output.
+      if (text.length > TOOL_RESULT_CAP) {
+        const gap = "\n[… tool output truncated …]\n"
+        const tail = 1000
+        text =
+          text.slice(0, TOOL_RESULT_CAP - tail - gap.length) +
+          gap +
+          text.slice(-tail)
+      }
+      text = `[tool result${name ? ` from ${name}` : ""}] ${text}`
     }
     if (role === "assistant" && Array.isArray(message.tool_calls)) {
       const names = message.tool_calls
         .map((call) => {
-          const fn = (call as { function?: { name?: unknown } })?.function
-          return typeof fn?.name === "string" ? fn.name : ""
+          const name = call?.function?.name
+          if (typeof name !== "string") return ""
+          if (typeof call.id === "string") toolNames.set(call.id, name)
+          return name
         })
         .filter(Boolean)
       if (names.length)
@@ -431,12 +447,16 @@ export function flattenMessages(messages: unknown): FlattenedRequest {
   }
   const label = (role: string) =>
     role === "assistant" ? "Assistant" : role === "tool" ? "Tool" : "User"
+  const heading = handoff
+    ? "Conversation since your last reply"
+    : "Conversation so far"
+  const latest = turns.at(-1)?.role === "user" ? turns.pop() : undefined
   const transcript = turns
     .map((turn) => `${label(turn.role)}: ${turn.text}`)
     .join("\n\n")
   return {
     system,
-    prompt: `Conversation so far:\n\n${transcript}\n\nReply to the last user message above. Continue as the assistant; send one final message only.`,
+    prompt: `${heading}:\n\n${transcript}\n\n${latest ? `Current user request:\nUser: ${latest.text}` : "Continue as the assistant."}`,
     images,
   }
 }

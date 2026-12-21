@@ -1,6 +1,6 @@
 // Which agent session a chat request belongs to.
 //
-// opencode sends the whole thread with every request and no thread id, so
+// OpenCode sends the available thread with each request. Within a thread,
 // a session is recognised by the turns it already holds: they must be
 // the beginning of the incoming thread, and what follows them is new.
 // A thread that no session knows (first turn, a compaction, a fork, a
@@ -156,4 +156,32 @@ export function continuationOf(
   if (last.turn.role !== "user") return null
   if (thread.length !== conversation.turns.length + 1) return null
   return { conversation: index, message: last.message }
+}
+
+// A dashboard thread returning after other providers answered. The caller
+// has already checked the thread ID and launch settings. Only resume at
+// a completed exchange, never a busy, interrupted or diverging branch.
+// The raw message boundary keeps intervening tool calls and results, which
+// do not have user/assistant fingerprints of their own.
+export function handoffOf(
+  conversations: readonly (HeldTurns & { busy: boolean; live: boolean })[],
+  thread: readonly { turn: Turn; message: unknown }[],
+) {
+  if (thread.at(-1)?.turn.role !== "user") return null
+  const index = findConversation(
+    conversations,
+    thread.map(({ turn }) => turn),
+  )
+  const conversation = conversations[index]
+  if (!conversation?.live || conversation.busy) return null
+  const count = conversation.turns.length
+  const held = thread[count - 1]
+  if (
+    held?.turn.role !== "assistant" ||
+    thread[count]?.turn.role !== "user" ||
+    thread.length < count + 3 ||
+    thread.at(-2)?.turn.role !== "assistant"
+  )
+    return null
+  return { conversation: index, after: held.message }
 }

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   continuationOf,
   findConversation,
+  handoffOf,
   replyFingerprint,
   resentOf,
   type Turn,
@@ -160,4 +161,39 @@ test("a thread a live session already holds is a resent turn", () => {
   ).toBeNull()
   // An empty thread is nothing to send.
   expect(resentOf([{ turns, busy: false, live: true }], [])).toBeNull()
+})
+
+test("handoffs require an idle completed prefix and a reply from the intervening exchange", () => {
+  const thread = threadMessages([
+    user("a"),
+    assistant("done"),
+    user("b"),
+    assistant("other"),
+    user("c"),
+  ])
+  const prefix = ready(thread.slice(0, 2).map((item) => item.turn.fp))
+  expect(handoffOf([prefix], thread)).toEqual({
+    conversation: 0,
+    after: assistant("done"),
+  })
+  expect(handoffOf([{ ...prefix, busy: true }], thread)).toBeNull()
+  expect(handoffOf([{ ...prefix, live: false }], thread)).toBeNull()
+  expect(handoffOf([ready(prefix.turns.slice(0, 1))], thread)).toBeNull()
+  expect(
+    handoffOf([ready([fp("user", "x"), fp("assistant", "done")])], thread),
+  ).toBeNull()
+  expect(handoffOf([prefix], thread.slice(0, 3))).toBeNull()
+  expect(handoffOf([prefix], thread.slice(0, 4))).toBeNull()
+  expect(
+    handoffOf(
+      [prefix],
+      threadMessages([
+        user("a"),
+        assistant("done"),
+        user("b"),
+        user("c"),
+        user("d"),
+      ]),
+    ),
+  ).toBeNull()
 })

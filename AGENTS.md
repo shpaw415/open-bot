@@ -2,7 +2,7 @@
 
 ## CLI harness parity (2026-12-21)
 
-[Dashboard activity, scope rules and rollout](docs/cli-harness-parity.md) supersedes the earlier bridge limitations below. Codex, Claude Code, Muse and Antigravity report display-only steps through the bridge. Preserve per-user event routing, bounded history projection and a single work row across live updates and reloads. Recheck persona instructions, allowed catalogs, MCP settings and effort on continuation. Explicit blocks include the runtime OpenViking server. Scope controls curate the tools and skills shown to a desktop agent. They leave shell access unchanged. Run the listed suites separately and ship dashboard, control and desktop image with `bun run update`. No migration.
+[Dashboard activity, scope rules and rollout](docs/cli-harness-parity.md) supersedes the earlier bridge limitations below. Codex, Claude Code, Muse and Antigravity report display-only steps through the bridge. Preserve per-user event routing, bounded history projection and a single work row across live updates and reloads. Keep CLI activity out of the model view with the seeded tool guard. Resume only matching live threads and test provider switches with `bun scripts/verify-harness-transfer.ts`. Recheck persona instructions, allowed catalogs, MCP settings and effort on continuation. Explicit blocks include the runtime OpenViking server. Scope controls curate the tools and skills shown to a desktop agent. They leave shell access unchanged. Run the listed suites separately and ship dashboard, control and desktop image with `bun run update`. No migration.
 
 ## Team projects in the dashboard (2026-12-21)
 
