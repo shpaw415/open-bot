@@ -104,6 +104,7 @@ import {
   DESK_PATH,
   isDesk,
   CONFIG_GROUPS,
+  visibleConfigTab,
   CONFIG_TAB_LABELS,
   type ConfigTab,
   chatDraftPath,
@@ -135,7 +136,7 @@ import {
 import Stack from "./stack"
 import { Tip } from "./Tip"
 import { Tours } from "./Tours"
-import { resetTeamModeCache } from "./team"
+import { resetTeamModeCache, useTeamMode } from "./team"
 import { NAV } from "./texts"
 import { useThemeMode } from "./theme"
 import {
@@ -333,12 +334,16 @@ function NavLink({
 
 /** Section-scoped categories rendered in the sidebar while in Settings. */
 function ConfigCategories({
+  admin,
   active,
   onGo,
 }: {
+  admin: boolean
   active: ConfigTab | ""
   onGo: (path: string) => void
 }) {
+  const team = useTeamMode()
+  const teamMode = team.mode === "team" && !team.unavailable
   return (
     <Box
       className="ob-side-context"
@@ -363,6 +368,7 @@ function ConfigCategories({
             {group.label}
           </Typography>
           {group.tabs.map((tab) => {
+            if (!visibleConfigTab(tab, teamMode, admin)) return null
             const href = tab === "cron" ? "/automations" : configPath(tab)
             const isActive = active === tab
             return (
@@ -1662,6 +1668,7 @@ function Shell({
         )
       ) : focusedParsed.route.view === "config" ? (
         <ConfigCategories
+          admin={me.role === "admin"}
           active={
             focusedParsed.route.view === "config" ? focusedParsed.route.tab : ""
           }

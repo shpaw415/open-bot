@@ -1,3 +1,9 @@
+import {
+  PROJECT_SLUG_PATTERN,
+  PROJECT_NAME_MAX,
+  PROJECT_DESCRIPTION_MAX,
+  RESERVED_PROJECT_SLUGS,
+} from "../../../packages/team-projects"
 import type {
   Db,
   User,
@@ -22,29 +28,12 @@ export function parseLocalProjectRef(raw: string): string | null {
   return id || null
 }
 
-export const PROJECT_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/
-export const PROJECT_NAME_MAX = 80
-export const PROJECT_DESCRIPTION_MAX = 500
-export const RESERVED_PROJECT_SLUGS = new Set([
-  "company",
-  "shared",
-  "global",
-  "system",
-  "admin",
-  "user",
-  "users",
-  "agent",
-  "temp",
-  "upload",
-  "projects",
-  "project",
-  "default",
-  "desktop",
-  "root",
-  "personal",
-  "none",
-  "_system",
-])
+export {
+  PROJECT_SLUG_PATTERN,
+  PROJECT_NAME_MAX,
+  PROJECT_DESCRIPTION_MAX,
+  RESERVED_PROJECT_SLUGS,
+}
 
 export type EffectiveProjectAccess = {
   project: VikingProjectRow

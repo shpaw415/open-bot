@@ -17,6 +17,7 @@ export type ConfigTab =
   | "language"
   | "personas"
   | "packs"
+  | "team-projects"
   | "skills"
   | "backup"
   | "plugins"
@@ -89,6 +90,7 @@ export const CONFIG_TABS: ConfigTab[] = [
   "language",
   "personas",
   "packs",
+  "team-projects",
   "skills",
   "plugins",
   "mcp",
@@ -114,6 +116,7 @@ export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
   language: "Langue des extensions",
   personas: "Assistants personnalisés",
   packs: "Packs d’équipe",
+  "team-projects": "Projets d’équipe",
   skills: "Compétences",
   plugins: "Extensions",
   mcp: "Connexions avancées (MCP)",
@@ -145,7 +148,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     key: "assistant",
     label: "Assistant",
-    tabs: ["chat", "personas", "memory", "skills", "packs"],
+    tabs: ["chat", "personas", "memory", "skills", "packs", "team-projects"],
   },
   {
     key: "connexions",
@@ -168,6 +171,12 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
     tabs: ["sandbox", "backup", "hardware", "processes", "reports", "security"],
   },
 ]
+
+export function visibleConfigTab(tab: AnyConfigTab, team: boolean, admin: boolean) {
+  if (tab === "packs") return team
+  if (tab === "team-projects") return team && admin
+  return true
+}
 
 export function isConfigTab(value: string): value is AnyConfigTab {
   return (CONFIG_TABS as string[]).includes(value) || value === "cron"

@@ -355,11 +355,12 @@ export function Admin({ meId }: { meId: string }) {
           spacing={1.5}
           sx={tab === "team" ? undefined : { display: "none" }}
         >
-          {tab==='team'&&<TeamPacks/>}
           <TeamTab
             adminBusy={busy || !!operation}
             onFactoryReset={factoryReset}
-          />
+          >
+            {tab === "team" && <TeamPacks />}
+          </TeamTab>
         </Stack>
       ) : null}
     </>

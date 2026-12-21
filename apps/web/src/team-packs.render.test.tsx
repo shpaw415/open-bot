@@ -156,6 +156,8 @@ test("409 preserves edits and test group through review and explicit draft-only 
     globalThis.fetch = original
     env.IS_REACT_ACT_ENVIRONMENT = prior
     resetTeamModeCache()
+    // Flush the queued team notification before Happy DOM cancels its microtasks.
+    await Promise.resolve()
     if (own) await GlobalRegistrator.unregister()
   }
 })
@@ -297,6 +299,8 @@ function editor(admin: boolean, net: { failReleases?: boolean } = {}) {
       globalThis.confirm = originalConfirm
       env.IS_REACT_ACT_ENVIRONMENT = prior
       resetTeamModeCache()
+      // Flush the queued team notification before Happy DOM cancels its microtasks.
+      await Promise.resolve()
       if (own) await GlobalRegistrator.unregister()
     },
   }

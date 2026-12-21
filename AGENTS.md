@@ -1,5 +1,9 @@
 # open-bot
 
+## Team projects in the dashboard (2026-12-21)
+
+In Team mode, instance admins reach **Projets d’équipe** beside **Packs d’équipe** in Settings, from global search or from Projects. The protected route `/config/team-projects` reuses `apps/web/src/admin/TeamProjects.tsx`. Admin → Team keeps the compact manager above packs so admins can prepare projects before switching modes. Shared folders sync in Team mode. Shared OpenViking is optional. Keep settings links admin-only, use the server’s `canCreateShared` on Projects and in global search, and preserve restricted access by default. The French Settings page and English Admin panel share the same forms, confirmation dialogs and project list. Keep folder ID validation aligned with control through `packages/team-projects`. Run the settings, team-admin, IDE projects, search, routes, nav-dom and shared-projects tests. No migration.
+
 ## Inline chat renderers (2026-12-21)
 
 See [chat renderers](docs/chat-renderers.md) for plugin API 1.2.0, per-conversation sharing, the isolated renderer SDK, tests and rollout. Keep grants bound to account, conversation, language and installed revision. Only assistant code blocks go to the private port. Migration 0047 stores install-time renderer files separately. Ship control and web together, refresh desktop seed files and deploy marketplace review changes. The [example](examples/chat-renderers/README.md) builds Mermaid and OpenUI locally.

@@ -76,6 +76,7 @@ type SearchProject = { id: string; name: string }
 type SearchDataState = {
   sessions: SearchSession[]
   projects: SearchProject[]
+  canCreateShared: boolean
   sessionsStatus:
     | "idle"
     | "loading"
@@ -92,6 +93,7 @@ type SearchDataState = {
 const emptySearchData: SearchDataState = {
   sessions: [],
   projects: [],
+  canCreateShared: false,
   sessionsStatus: "idle",
   projectsStatus: "idle",
   sessionsError: "",
@@ -102,6 +104,7 @@ let searchDataCache: {
   identity: string
   sessions: SearchSession[]
   projects: SearchProject[]
+  canCreateShared: boolean
 } | null = null
 
 function cacheFor(identity: string): SearchDataState {
@@ -110,6 +113,7 @@ function cacheFor(identity: string): SearchDataState {
         ...emptySearchData,
         sessions: searchDataCache.sessions,
         projects: searchDataCache.projects,
+        canCreateShared: searchDataCache.canCreateShared,
         sessionsStatus: "ready",
         projectsStatus: "ready",
       }
@@ -181,9 +185,10 @@ function useSearchData(identity: string) {
             updatedAt: item.updatedAt,
           })),
       )
-    const projectsPromise = api<{ projects?: SearchProject[] }>(
-      "/api/projects",
-    ).then((body) => body.projects ?? [])
+    const projectsPromise = api<{
+      projects?: SearchProject[]
+      canCreateShared?: boolean
+    }>("/api/projects")
     void Promise.allSettled([sessionsPromise, projectsPromise]).then(
       ([sessions, projects]) => {
         if (seq !== seqRef.current) return
@@ -199,8 +204,10 @@ function useSearchData(identity: string) {
                 : current.sessions,
             projects:
               projects.status === "fulfilled"
-                ? projects.value
+                ? projects.value.projects ?? []
                 : current.projects,
+            canCreateShared:
+              projects.status === "fulfilled" && !!projects.value.canCreateShared,
             sessionsStatus:
               sessions.status === "fulfilled"
                 ? "ready"
@@ -238,6 +245,7 @@ function useSearchData(identity: string) {
               identity,
               sessions: next.sessions,
               projects: next.projects,
+              canCreateShared: next.canCreateShared,
             }
           return next
         })
@@ -856,12 +864,12 @@ function useSearchEntries(
   commands?: SearchEntry[],
 ): SearchEntry[] {
   return useMemo(() => {
-    const nav = searchNavEntries(me.role)
+    const nav = searchNavEntries(me.role, data.canCreateShared)
     const apps = searchAppEntries(appTabs)
     const threads = searchThreadEntries(data.sessions)
     const projects = searchProjectEntries(data.projects)
     return [...nav, ...(commands ?? []), ...apps, ...threads, ...projects]
-  }, [me.role, commands, appTabs, data.sessions, data.projects])
+  }, [me.role, commands, appTabs, data.sessions, data.projects, data.canCreateShared])
 }
 
 /**
