@@ -3,9 +3,29 @@
 export const MEDIA_SHIM = `
 var media = new Map();
 var mediaPrefix = "m" + Math.random().toString(36).slice(2) + "-";
+function stopPlayout(p) {
+  if (!p.playout) return;
+  p.playout.pause();
+  p.playout.srcObject = null;
+  p.playout = null;
+}
+// Chrome can receive RTP but feed Web Audio silence until a media element
+// plays the remote track. Keep it muted and independent of any video preview.
+async function startPlayout(p, track) {
+  try {
+    var audio = p.playout = new Audio();
+    audio.muted = true;
+    audio.srcObject = new MediaStream([track]);
+    await audio.play();
+  } catch(e) {
+    // Browsers that can consume the track directly still get the stream.
+    if (p.playout === audio) stopPlayout(p);
+  }
+}
 function finishMedia(p, reason, release) {
   if (!media.delete(p.id)) return;
   if (p.timer) clearTimeout(p.timer);
+  stopPlayout(p);
   if (release) say({type:"media-release",id:p.id});
   if (p.pc) p.pc.close();
   var remaining = Array.from(p.tracks.values());
@@ -57,6 +77,7 @@ function stopMediaTrack(p,kind,remote) {
   var t = p.tracks.get(kind);
   if (!t) return;
   p.tracks.delete(kind);
+  if (kind === "audio") stopPlayout(p);
   if (remote) { t.stop(); t.dispatchEvent(new Event("ended")); }
   if (!p.tracks.size) finishMedia(p,"capture ended",true);
   else if (!remote) say({type:"media-release",id:p.id,kind:kind});
@@ -68,6 +89,7 @@ async function acceptMedia(p, d) {
       if (!media.has(p.id) || p.delivered || !p.stream || pc.connectionState !== "connected") return;
       if (p.timer) clearTimeout(p.timer);
       p.delivered = true;
+      if (p.tracks.has("audio")) startPlayout(p,p.tracks.get("audio"));
       p.resolve(p.stream);
     }
     pc.onconnectionstatechange = function() {
