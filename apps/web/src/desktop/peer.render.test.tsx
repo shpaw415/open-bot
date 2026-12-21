@@ -12,7 +12,7 @@ import type { PluginTab } from "../plugin-tabs"
 import { PluginsProvider } from "../plugin-ui"
 import { WindowContext } from "../plugin-window"
 import { trustedClick } from "../test-trusted"
-import { bindDesktopFrame } from "./frame-transport"
+import { bindDesktopFrame, listenFrame } from "./frame-transport"
 import type { DesktopPeer } from "./peer"
 
 const ownDom = !GlobalRegistrator.isRegistered
@@ -510,4 +510,36 @@ test("the private port of the selected instance receives the reviewed file once,
     type: "ob-input",
     input: { kind: "resource", resource: { name: "note.txt" } },
   })
+})
+
+test("device releases survive a busy Desktop port and still require a live grant", () => {
+  setSystemTime(new Date(2026, 11, 1))
+  const source = {} as Window
+  const frame = { current: { contentWindow: source } as HTMLIFrameElement }
+  const port = { close() {}, postMessage() {} } as unknown as MessagePort
+  let valid = true
+  cleanup.push(bindDesktopFrame(frame, "proof", () => valid))
+  const received: string[] = []
+  cleanup.push(listenFrame(frame, (event) => received.push(event.data.type)))
+  const event = new MessageEvent("message", {
+    source,
+    origin: "null",
+    data: { type: "ob-desk-connect", proof: "proof" },
+  })
+  Object.defineProperty(event, "ports", { value: [port] })
+  window.dispatchEvent(event)
+  function send(type: string, kind?: string) {
+    port.onmessage?.(
+      new MessageEvent("message", {
+        data: { source: "open-bot-frame", id: "track", type, kind },
+      }),
+    )
+  }
+  for (let i = 0; i < 256; i++) send("input-ready")
+  send("media-request")
+  send("media-release", "video")
+  send("media-release")
+  valid = false
+  send("media-release")
+  expect(received.slice(256)).toEqual(["media-release", "media-release"])
 })

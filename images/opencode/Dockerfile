@@ -3,7 +3,7 @@ WORKDIR /build
 COPY packages/plugin-kit/ packages/plugin-kit/
 COPY packages/plugin-server/ packages/plugin-server/
 COPY packages/nav-dom/ packages/nav-dom/
-COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
+COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-media-shim.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
 COPY apps/control/src/plugin-artifact.ts apps/control/src/env.ts apps/control/src/http-error.ts apps/control/src/
 COPY apps/web/src/plugin-storage.ts apps/web/src/
 COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/

@@ -1,0 +1,276 @@
+// From the repository root with Playwright on NODE_PATH. Chrome supplies fake
+// hardware. The sandbox, getUserMedia, user clicks and WebRTC are real.
+const { chromium } = require("playwright")
+const { execFileSync } = require("node:child_process")
+const assert = require("node:assert/strict")
+const fs = require("node:fs")
+const path = require("node:path")
+const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ob-media-"))
+process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }))
+const web = path.resolve("apps/web")
+const entry = path.join(tmp, "shell.js")
+fs.writeFileSync(
+  entry,
+  `
+import { createElement } from "${web}/node_modules/react/index.js"
+import { createRoot } from "${web}/node_modules/react-dom/client.js"
+import "${web}/src/app.css"
+import { PluginTabView } from "${web}/src/plugin-tabs.tsx"
+const tab = {key:"test:app", pluginId:"test", pluginName:"Test", tabId:"app", title:"Test", kind:"app"}
+createRoot(document.querySelector("main")).render(createElement(PluginTabView, {tab}))
+`,
+)
+execFileSync("bun", [
+  "build",
+  entry,
+  "--outdir",
+  path.join(tmp, "dist"),
+  "--target",
+  "browser",
+  "--production",
+])
+const shim = execFileSync(
+  "bun",
+  [
+    "-e",
+    `import { FRAME_STORAGE_SHIM } from "./apps/control/src/plugin-frame-proxy.ts"; console.log(FRAME_STORAGE_SHIM)`,
+  ],
+  { encoding: "utf8" },
+)
+
+async function verify() {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+  })
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(18000)
+    const errors = []
+    page.on("pageerror", (err) => errors.push(err))
+    await page.route("**/*", (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname === "/")
+        return route.fulfill({
+          contentType: "text/html",
+          body: '<link rel="stylesheet" href="/shell.css"><main style="height:100vh"></main><script type="module" src="/shell.js"></script>',
+        })
+      if (url.pathname === "/shell.css")
+        return route.fulfill({ path: path.join(tmp, "dist/shell.css") })
+      if (url.pathname === "/shell.js")
+        return route.fulfill({ path: path.join(tmp, "dist/shell.js") })
+      if (url.pathname === "/api/pages/frame")
+        return route.fulfill({ json: { frameUrl: "/frame/", isolated: false } })
+      if (url.pathname === "/frame/")
+        return route.fulfill({ contentType: "text/html", body: shim })
+      return route.fulfill({ json: {} })
+    })
+    await page.goto("https://dashboard.invalid/")
+    const frame = await page
+      .locator("iframe")
+      .elementHandle()
+      .then((element) => element.contentFrame())
+    await frame.waitForURL("**/frame/**")
+    assert.equal(await frame.evaluate(() => origin), "null")
+    await page.evaluate(() => {
+      window.sources = []
+      const capture = navigator.mediaDevices.getUserMedia.bind(
+        navigator.mediaDevices,
+      )
+      let blocked = true
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        if (blocked) {
+          blocked = false
+          throw new DOMException("denied", "NotAllowedError")
+        }
+        window.requested = constraints
+        const stream = await capture(constraints)
+        window.sources.push(...stream.getTracks())
+        return stream
+      }
+    })
+    await page.locator("iframe").focus()
+    await frame.evaluate(() => {
+      navigator.mediaDevices
+        .getUserMedia({ audio: true, video: { width: { ideal: 320 } } })
+        .then(
+          (stream) => {
+            window.received = stream
+          },
+          (error) => {
+            window.failure = error.message
+          },
+        )
+    })
+    const allow = () =>
+      page.getByRole("button", { name: "Allow", exact: true }).click()
+    const prompt = page.getByRole("dialog", {
+      name: "Test Allow access to your camera and microphone?",
+    })
+    await prompt.waitFor()
+    assert.ok(await prompt.evaluate((el) => document.activeElement === el))
+    for (const [width, height] of [
+      [280, 215],
+      [320, 480],
+      [960, 600],
+    ]) {
+      await page.setViewportSize({ width, height })
+      const fits = await prompt.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight &&
+          Array.from(el.querySelectorAll("button")).every(
+            (button) => button.offsetHeight >= 44,
+          ),
+      )
+      assert.ok(fits, `Device permission should fit ${width}×${height}`)
+    }
+    await page.keyboard.press("Tab")
+    assert.equal(
+      await page.evaluate(() => document.activeElement.textContent),
+      "Deny",
+    )
+    await page.keyboard.press("Tab")
+    assert.equal(
+      await page.evaluate(() => document.activeElement.textContent),
+      "Allow",
+    )
+    await page.keyboard.press("Enter")
+    await page.getByRole("button", { name: "Retry" }).click()
+    await allow()
+    await frame.waitForFunction(() => window.received || window.failure)
+    assert.equal(await frame.evaluate(() => window.failure), undefined)
+    assert.equal(await page.evaluate(() => requested.video.width.ideal), 320)
+    assert.equal(await frame.evaluate(() => received.getTracks().length), 2)
+    await frame.evaluate(() => received.getVideoTracks()[0].stop())
+    await page.waitForFunction(
+      () => sources.find((t) => t.kind === "video").readyState === "ended",
+    )
+    assert.equal(
+      await page.evaluate(
+        () => sources.find((t) => t.kind === "audio").readyState,
+      ),
+      "live",
+    )
+    await frame.evaluate(() => received.getAudioTracks()[0].stop())
+    await page.waitForFunction(() =>
+      sources.every((t) => t.readyState === "ended"),
+    )
+    console.log(
+      "PASS opaque frame, permission retry, constraints, WebRTC and independent track release",
+    )
+
+    // Advance just the shim's consent timer. Expiry must dismiss the host
+    // prompt as well as reject the request, without opening the source.
+    await frame.evaluate(() => {
+      const timer = window.setTimeout
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms === 120000) window.expire = fn
+        return timer(fn, ms, ...args)
+      }
+      navigator.mediaDevices.getUserMedia({ audio: true }).catch((e) => {
+        window.expired = e.name
+      })
+    })
+    await page.getByRole("button", { name: "Allow", exact: true }).waitFor()
+    await frame.waitForFunction(() => !!window.expire)
+    await frame.evaluate(() => expire())
+    await page
+      .getByRole("button", { name: "Allow", exact: true })
+      .waitFor({ state: "hidden" })
+    assert.equal(await frame.evaluate(() => window.expired), "NotAllowedError")
+    assert.equal(await page.evaluate(() => sources.length), 2)
+    console.log("PASS timeout cancels the outstanding prompt")
+
+    // Reject the offer in the actual recipient before an answer can exist.
+    await frame.evaluate(() => {
+      const original = RTCPeerConnection.prototype.setRemoteDescription
+      RTCPeerConnection.prototype.setRemoteDescription = async () => {
+        RTCPeerConnection.prototype.setRemoteDescription = original
+        throw new Error("test offer rejection")
+      }
+      navigator.mediaDevices.getUserMedia({ video: true }).catch((e) => {
+        window.rejected = e.message
+      })
+    })
+    await allow()
+    await frame.waitForFunction(() => window.rejected)
+    assert.match(
+      await frame.evaluate(() => window.rejected),
+      /test offer rejection/,
+    )
+    await page.waitForFunction(
+      () =>
+        sources.length === 3 && sources.every((t) => t.readyState === "ended"),
+    )
+    console.log("PASS rejected offer stops the host camera")
+
+    // Use a fake display source to avoid any system picker or screen contents.
+    await page.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia = async (options) => {
+        window.display = {
+          options,
+          activated: navigator.userActivation.isActive,
+        }
+        return navigator.mediaDevices.getUserMedia({ video: true })
+      }
+    })
+    await frame.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia({ video: true }).then((s) => {
+        window.shared = s
+      })
+    })
+    await page.getByRole("button", { name: "Choose source…" }).click()
+    await frame.waitForFunction(() => window.shared)
+    assert.equal(
+      await page.evaluate(() => display.activated && display.options.video),
+      true,
+    )
+    await frame.evaluate(() => shared.getTracks()[0].stop())
+    await page.waitForFunction(
+      () =>
+        sources.length === 4 && sources.every((t) => t.readyState === "ended"),
+    )
+    console.log("PASS screen capture uses MediaDevices with user activation")
+
+    // A silent receiver cannot be relied on to cancel its own request.
+    await page.evaluate(() => {
+      const timer = window.setTimeout
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms === 15000) window.abortRelay = fn
+        return timer(fn, ms, ...args)
+      }
+    })
+    await frame.evaluate(() => {
+      RTCPeerConnection.prototype.setRemoteDescription = () => {
+        window.offered = true
+        return new Promise(() => {})
+      }
+      navigator.mediaDevices.getUserMedia({ video: true }).catch((e) => {
+        window.aborted = e.name
+      })
+    })
+    await frame.waitForFunction(() => window.offered)
+    await page.evaluate(() => abortRelay())
+    await frame.waitForFunction(() => window.aborted)
+    assert.equal(
+      await page.evaluate(
+        () =>
+          sources.length === 5 &&
+          sources.every((t) => t.readyState === "ended"),
+      ),
+      true,
+    )
+    assert.deepEqual(errors, [])
+    console.log("PASS host watchdog stops an unanswered offer")
+  } finally {
+    await browser.close()
+  }
+}
+verify().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

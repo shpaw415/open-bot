@@ -19,6 +19,8 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
+import { DevicePermission, captureIssue, type DeviceIssue, type DeviceRequest } from "./DevicePermission"
+import { MediaRelay } from "./plugin-media"
 import { AppPages } from "./app-pages"
 import {
   type AppRecent,
@@ -379,14 +381,14 @@ export function appTabFrameProps(isolated: boolean) {
 // without being a secure context. Location fixes and clipboard writes cross
 // the same bridge as plain messages. The shell owns every permission (its
 // own trusted origin); the user confirms per app tab and kind.
-type MediaAsk = {
-  id: string
-  kind: "media" | "geo" | "midi"
-  display?: boolean
-  audio?: boolean
-  video?: boolean
-  watch?: boolean
-  sysex?: boolean
+function mediaConstraints(value: unknown): boolean | MediaTrackConstraints {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as MediaTrackConstraints
+  return value === true
+}
+
+type MediaAsk = DeviceRequest & {
+  relay?: number
+  deadline?: ReturnType<typeof setTimeout>
   geoOpts?: PositionOptions
 }
 type FrameInbound = StorageMessage & {
@@ -394,8 +396,9 @@ type FrameInbound = StorageMessage & {
   source?: string
   type?: string
   id?: string
-  audio?: boolean
-  video?: boolean
+  audio?: boolean | MediaTrackConstraints
+  video?: boolean | MediaTrackConstraints
+  relay?: number
   display?: boolean
   sysex?: boolean
   kind?: string
@@ -448,25 +451,6 @@ function midiPortInfo(port: MIDIPort) {
     type: port.type,
     version: port.version,
   }
-}
-
-// Non-trickle ICE: hold the SDP until candidates are in (bounded — a fake or
-// broken PC must not hang the bridge; 3 s because a truncated candidate set
-// is how the loopback goes one-way and the app hears silence).
-function iceComplete(pc: RTCPeerConnection): Promise<void> {
-  if (pc.iceGatheringState === "complete") return Promise.resolve()
-  return new Promise((resolve) => {
-    const done = () => {
-      pc.removeEventListener("icegatheringstatechange", onChange)
-      clearTimeout(timer)
-      resolve()
-    }
-    const onChange = () => {
-      if (pc.iceGatheringState === "complete") done()
-    }
-    const timer = setTimeout(done, 3000)
-    pc.addEventListener("icegatheringstatechange", onChange)
-  })
 }
 
 // Frame tokens live 10 minutes, sliding only on requests, and die with every
@@ -1086,7 +1070,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const [error, setError] = useState("")
   const [reconnecting, setReconnecting] = useState(false)
   const [nonce, setNonce] = useState(0)
-  const [mediaBlocked, setMediaBlocked] = useState<string | null>(null)
+  const [mediaBlocked, setMediaBlocked] = useState(false)
   const [reloading, setReloading] = useState(false)
   // Whether the frame's document arrived for the `src` on screen. It says
   // the document did — never that the app works: readiness is the mint's,
@@ -1100,7 +1084,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   }, [src])
   const [mediaDenied, setMediaDenied] = useState<{
     req: MediaAsk
-    text: string
+    issue: DeviceIssue
     retry: boolean
   } | null>(null)
   const frameRef = useRef<HTMLIFrameElement | null>(null)
@@ -1147,16 +1131,14 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const askQueue = useRef<MediaAsk[]>([])
   // Session memory per mounted tab: one consent covers repeat requests.
   const decisions = useRef<Map<string, boolean>>(new Map())
-  const bridges = useRef<
-    Map<
-      string,
-      {
-        pc: RTCPeerConnection
-        stream: MediaStream
-        cleanup?: () => void
-      }
-    >
-  >(new Map())
+  const bridges = useRef(new Map<string, MediaRelay>())
+  const retryRef = useRef<MediaAsk | null>(null)
+  const captureIds = useRef(new Map<string, MediaAsk>())
+  const forgetCapture = (req: MediaAsk) => {
+    clearTimeout(req.deadline)
+    if (captureIds.current.get(req.id) === req) captureIds.current.delete(req.id)
+    if (retryRef.current === req) retryRef.current = null
+  }
   const geoWatches = useRef<Map<string, number>>(new Map())
   const midiBridges = useRef<Map<string, MIDIAccess>>(new Map())
   const postToFrame = useCallback((msg: Record<string, unknown>) => {
@@ -1165,7 +1147,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   }, [])
   const appWindow = usePluginWindow(tab,identity,launch,Boolean(onPaneWidth),postToFrame)
   const denyPost = (req: MediaAsk, error: string) => {
-    captureIds.current.delete(req.id)
+    forgetCapture(req)
     if (req.kind === "geo") {
       postToFrame({
         source: "open-bot-shell",
@@ -1192,46 +1174,29 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     })
   }
   const releaseBridge = (id: string) => {
+    const req = captureIds.current.get(id)
+    if (req?.kind === "media") forgetCapture(req)
     const bridge = bridges.current.get(id)
-    if (!bridge) return
-    captureIds.current.delete(id)
     bridges.current.delete(id)
-    bridge.cleanup?.()
-    try {
-      bridge.pc.close()
-    } catch {}
-    for (const track of bridge.stream.getTracks()) track.stop()
+    bridge?.close()
   }
-  // Map a shell-side capture failure to a sentence the user can act on in the
-  // same tab — the plugin only ever sees a bare rejection, so without this the
-  // dashboard stays silent while the app shows its generic permission banner.
-  function deniedCaptureText(error: unknown): { text: string; retry: boolean } {
-    const name = error instanceof DOMException ? error.name : ""
-    const message = error instanceof Error ? error.message : String(error)
-    if (message.includes("secure context")) {
-      return {
-        text: "needs a secure context — open the dashboard over https (the tunnel URL) or localhost",
-        retry: false,
-      }
+  const cancelMedia = (req: MediaAsk, reason?: string) => {
+    if (captureIds.current.get(req.id) !== req) return
+    if (askRef.current === req) {
+      askRef.current = askQueue.current.shift() ?? null
+      setMediaAsk(askRef.current)
+    } else {
+      askQueue.current = askQueue.current.filter(item => item !== req)
     }
-    if (name === "NotFoundError" || name === "OverconstrainedError") {
-      return {
-        text: "no microphone or camera was found on this device",
-        retry: false,
-      }
-    }
-    if (name === "NotAllowedError" || /permission/i.test(message)) {
-      return {
-        text: "the browser blocked the device for this site — click the mic/camera icon in the address bar, set it to Allow, then retry",
-        retry: true,
-      }
-    }
-    return { text: message || "device capture failed", retry: false }
+    if (retryRef.current === req) setMediaDenied(null)
+    releaseBridge(req.id)
+    if (reason) denyPost(req, reason)
   }
-
+  const dismissFailure = () => {
+    if (retryRef.current) cancelMedia(retryRef.current, "permission denied")
+    setMediaDenied(null)
+  }
   const captureEpoch = useRef(0)
-  // Include requests awaiting browser permission, not only established streams.
-  const captureIds = useRef(new Map<string, MediaAsk>())
   const captureAllowed = (epoch: number) => epoch === captureEpoch.current &&
     (!desktopRef.current || !!(desktopRef.current.interactive && capturePeer.current?.active()))
   // Device consent is an inline bar. A portaled host dialog always owns the
@@ -1240,100 +1205,49 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     (!desktopRef.current || !document.querySelector('[role="dialog"][aria-modal="true"],dialog[open]'))
   const startBridge = async (req: MediaAsk) => {
     const epoch = captureEpoch.current
-    if (!captureAllowed(epoch)) return
+    const current = () => captureAllowed(epoch) && captureIds.current.get(req.id) === req
+    if (!current()) return
+    let stream: MediaStream | undefined
     try {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error(
-          "device capture needs a secure context — open the dashboard over https or localhost",
-        )
-      }
-      const stream = req.display
-        ? await (
-            navigator as Navigator & {
-              getDisplayMedia?: (
-                constraints?: DisplayMediaStreamOptions,
-              ) => Promise<MediaStream>
-            }
-          ).getDisplayMedia?.({
-            video: true,
-            audio: req.audio || undefined,
-          })
-        : await navigator.mediaDevices.getUserMedia({
-            audio: req.audio,
-            video: req.video,
-          })
-      if (!stream) throw new Error("screen capture is unavailable")
-      if (!captureAllowed(epoch)) {
+      const devices = navigator.mediaDevices
+      if (!devices) throw new Error("device capture needs a secure context — open the dashboard over https or localhost")
+      if (req.display && !devices.getDisplayMedia) throw new Error("screen capture is unavailable")
+      stream = req.display
+        ? await devices.getDisplayMedia({ video: req.video || true, audio: req.audio })
+        : await devices.getUserMedia({ audio: req.audio, video: req.video })
+      if (!current()) {
         for (const track of stream.getTracks()) track.stop()
         return
       }
-      let pc: RTCPeerConnection
-      try { pc = new RTCPeerConnection() } catch (error) {
-        for (const track of stream.getTracks()) track.stop()
-        throw error
+      clearTimeout(req.deadline)
+      const send = (message: Record<string, unknown>) => {
+        if (current()) postToFrame({ source: "open-bot-shell", id: req.id, ...message })
       }
-      // The relayed track the frame receives can report muted=true forever on
-      // some browsers while audio flows fine, so mirror the source track's
-      // muted state over the bridge; the frame shim shadows track.muted with
-      // it. Cleaned up with the bridge.
-      const postTrackState = () => {
-        if (!captureAllowed(epoch) || bridges.current.get(req.id)?.pc !== pc) return
-        postToFrame({
-          source: "open-bot-shell",
-          type: "media-track-state",
-          id: req.id,
-          tracks: stream
-            .getTracks()
-            .map((track) => ({ muted: track.muted, enabled: track.enabled })),
-        })
-      }
-      const onTrackState = () => postTrackState()
-      for (const track of stream.getTracks()) {
-        track.addEventListener("mute", onTrackState)
-        track.addEventListener("unmute", onTrackState)
-      }
-      bridges.current.set(req.id, {
-        pc,
-        stream,
-        cleanup: () => {
-          for (const track of stream.getTracks()) {
-            track.removeEventListener("mute", onTrackState)
-            track.removeEventListener("unmute", onTrackState)
-          }
-        },
+      const bridge = new MediaRelay(stream, send, () => {
+        if (captureIds.current.get(req.id) !== req) return
+        send({ type: "media-ended" })
+        releaseBridge(req.id)
       })
-      pc.onconnectionstatechange = () => {
-        if (bridges.current.get(req.id)?.pc !== pc) return
-        if (
-          pc.connectionState === "failed" ||
-          pc.connectionState === "disconnected" ||
-          pc.connectionState === "closed"
-        ) {
-          releaseBridge(req.id)
-        }
-      }
-      for (const track of stream.getTracks()) pc.addTrack(track, stream)
-      await pc.setLocalDescription(await pc.createOffer())
-      await iceComplete(pc)
-      if (!captureAllowed(epoch) || bridges.current.get(req.id)?.pc !== pc) return
-      const offer = pc.localDescription
-      if (!offer) throw new Error("no local description")
-      postToFrame({
-        source: "open-bot-shell",
-        type: "media-offer",
-        id: req.id,
-        sdp: offer.sdp,
-      })
-      postTrackState()
+      bridges.current.set(req.id, bridge)
+      await bridge.offer()
     } catch (caught) {
-      if (!captureAllowed(epoch)) return
-      releaseBridge(req.id)
-      const reason = deniedCaptureText(caught)
-      if (!req.display) setMediaDenied({ req, ...reason })
-      denyPost(
-        req,
-        caught instanceof Error ? caught.message : "device capture failed",
-      )
+      if (captureIds.current.get(req.id) !== req) return
+      if (stream && !bridges.current.has(req.id)) {
+        for (const track of stream.getTracks()) track.stop()
+      }
+      const issue = captureIssue(caught, !!req.display)
+      dismissFailure()
+      // Keep a retryable promise pending only for frames with cancellation.
+      // Older frames forget the request as soon as they hear media-denied.
+      const retry = !stream && !req.display && req.relay === 2 && issue === "permission"
+      if (retry) {
+        retryRef.current = req
+        decisions.current.delete(askKey(req))
+      } else {
+        releaseBridge(req.id)
+        denyPost(req, caught instanceof Error ? caught.message : "device capture failed")
+      }
+      setMediaDenied({ req, issue, retry })
     }
   }
   const startGeo = (req: MediaAsk) => {
@@ -1382,12 +1296,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   }
   const askKey = (req: MediaAsk) =>
     req.kind === "geo"
-      ? "geo"
+      ? `geo:${!!req.watch}`
       : req.kind === "midi"
         ? `midi:${req.sysex ? 1 : 0}`
         : req.display
-          ? "screen"
-          : `m:${req.audio}:${req.video}`
+          ? `screen:${!!req.audio}`
+          : `m:${!!req.audio}:${!!req.video}`
   const startMidi = async (req: MediaAsk) => {
     const epoch = captureEpoch.current
     if (!captureAllowed(epoch)) return
@@ -1433,14 +1347,19 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     for (const [, input] of access.inputs) input.onmidimessage = null
   }
   const decide = (req: MediaAsk) => {
-    if (desktopRef.current) {
-      if (captureIds.current.has(req.id)) return
-      if (!mayApproveDevice()) return denyPost(req, "unavailable")
-      if (captureIds.current.size >= 8 || req.id.length > 128) return denyPost(req, "busy")
-      captureIds.current.set(req.id, req)
+    if (captureIds.current.has(req.id)) return
+    if (!mayApproveDevice()) return denyPost(req, "unavailable")
+    if (captureIds.current.size >= 8 || req.id.length > 128) return denyPost(req, "busy")
+    setMediaBlocked(false)
+    captureIds.current.set(req.id, req)
+    if (req.kind === "media") {
+      const timeout = req.relay === 2 ? 120_000 : 12_000
+      req.deadline = setTimeout(() => cancelMedia(req, "device request expired"), timeout)
+      if (req.relay === 2) postToFrame({ source: "open-bot-shell", type: "media-pending", id: req.id })
     }
+    // The browser's screen picker needs a new user activation every time.
     const prior = decisions.current.get(askKey(req))
-    if (prior === true) {
+    if (prior === true && !req.display) {
       if (req.kind === "geo") startGeo(req)
       else if (req.kind === "midi") void startMidi(req)
       else void startBridge(req)
@@ -1472,8 +1391,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     else if (req.kind === "midi") void startMidi(req)
     else void startBridge(req)
   }
-  useLayoutEffect(() => {
-    if (!desk || (shown && desk.active && desk.interactive)) return
+  const resetDevices = () => {
     captureEpoch.current++
     // Settle outstanding browser prompts immediately. Their callbacks may
     // arrive after the window becomes interactive again.
@@ -1487,7 +1405,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     askQueue.current = []
     setMediaAsk(null)
     setMediaDenied(null)
-  }, [shown, desk?.active, desk?.interactive])
+  }
+  const suspended = !!desk && !(shown && desk.active && desk.interactive)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: resetDevices reads refs only
+  useLayoutEffect(() => {
+    if (suspended) resetDevices()
+  }, [suspended])
   // biome-ignore lint/correctness/useExhaustiveDependencies: nonce is the retry trigger for a failed frame mint
   useEffect(() => {
     let alive = true
@@ -1561,10 +1484,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         setPhase("ready")
         setError("")
         setReconnecting(false)
-        setMediaBlocked(null)
-        setMediaDenied(null)
-        for (const id of [...bridges.current.keys()]) releaseBridge(id)
-        for (const id of [...midiBridges.current.keys()]) releaseMidi(id)
+        setMediaBlocked(false)
+        resetDevices()
       })
     }
     // First mint (or an explicit retry) blocks the pane on a skeleton. A
@@ -1585,6 +1506,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           setReconnecting(true)
           return
         }
+        resetDevices()
         setPhase("error")
         setError(message)
         desktopRef.current?.onError?.()
@@ -1616,7 +1538,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
                 isUiControlBusy() ||
                 askRef.current !== null ||
                 askQueue.current.length > 0 ||
-                bridges.current.size > 0 ||
+                captureIds.current.size > 0 ||
                 midiBridges.current.size > 0 ||
                 geoWatches.current.size > 0
               if (!busy) {
@@ -1750,7 +1672,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (!passive) capabilities.push("ai")
     capabilities.push("packDb")
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
-  }, [postToFrame, mobile])
+  }, [postToFrame, mobile, passive])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: republish when permissions read through bridgeHost.current change
   useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
@@ -2201,23 +2124,21 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         return
       }
       if (data.type === "media-blocked") {
-        setMediaBlocked(
-          typeof data.error === "string" && data.error
-            ? data.error
-            : "the app frame could not reach the device bridge",
-        )
+        setMediaBlocked(true)
         return
       }
       if (!data.id) return
       const id = String(data.id)
       if (data.type === "media-request") {
-        setMediaDenied(null)
+        if (captureIds.current.has(id)) return
+        dismissFailure()
         decide({
           id,
           kind: "media",
+          relay: data.relay,
           display: Boolean(data.display),
-          audio: Boolean(data.audio),
-          video: Boolean(data.video),
+          audio: mediaConstraints(data.audio),
+          video: mediaConstraints(data.video),
         })
       } else if (data.type === "geo-request") {
         const raw = (data.opts ?? {}) as Record<string, unknown>
@@ -2300,22 +2221,19 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         if (data.op === "open") void port.open()
         else void port.close()
       } else if (data.type === "media-answer") {
-        const bridge = bridges.current.get(id)
-        if (bridge && typeof data.sdp === "string") {
-          bridge.pc
-            .setRemoteDescription({ type: "answer", sdp: data.sdp })
-            .catch(() => {
-              if (bridges.current.get(id) === bridge) releaseBridge(id)
-            })
-        }
+        if (typeof data.sdp === "string") void bridges.current.get(id)?.answer(data.sdp)
       } else if (data.type === "media-release") {
-        releaseBridge(id)
+        const req = captureIds.current.get(id)
+        if (req?.kind !== "media") return
+        if (data.kind === "audio" || data.kind === "video") bridges.current.get(id)?.release(data.kind)
+        else cancelMedia(req)
       }
     }
     const stopListening = listenFrame(frameRef, onMessage)
     return () => {
       captureEpoch.current++
       stopListening()
+      for (const req of captureIds.current.values()) forgetCapture(req)
       for (const id of [...bridges.current.keys()]) releaseBridge(id)
       for (const wid of geoWatches.current.values()) {
         navigator.geolocation.clearWatch(wid)
@@ -2354,146 +2272,33 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       {intentReview}
       {appChooser}
       {vaultDialog}
-      {mediaAsk ? (
-        <Stack
-          direction="row"
-          spacing={1}
-          alignItems="center"
-          data-ob-ui-protected="true"
-          sx={{
-            position: "absolute",
-            top: 4,
-            left: 8,
-            right: 8,
-            zIndex: 4,
-            bgcolor: "rgba(var(--bg-surface, 24, 27, 34), 0.95)",
-            px: 1.5,
-            py: 0.5,
-            borderRadius: 1,
+      {!blocked && (mediaAsk || mediaDenied || mediaBlocked) && (
+        <DevicePermission
+          key={mediaAsk ? `ask:${mediaAsk.id}` : mediaDenied ? `error:${mediaDenied.req.id}` : "blocked"}
+          app={tab.pluginName || tab.title || tab.pluginId}
+          fr={fr}
+          desktop={!!desk}
+          frame={frameRef}
+          request={mediaAsk ?? mediaDenied?.req}
+          issue={mediaAsk ? undefined : mediaDenied?.issue ?? "bridge"}
+          onDecline={() => {
+            if (mediaAsk) {
+              if (askRef.current === mediaAsk) resolveAsk(false)
+            } else if (mediaDenied) dismissFailure()
+            else setMediaBlocked(false)
           }}
-        >
-          <Typography variant="caption" sx={{ flexGrow: 1 }}>
-            {mediaAsk.kind === "geo"
-              ? "This app wants access to your location."
-              : mediaAsk.kind === "midi"
-                ? `This app wants access to your MIDI devices${
-                    mediaAsk.sysex ? " (SysEx)" : ""
-                  }.`
-                : `This app wants access to ${
-                    mediaAsk.display
-                      ? "your screen"
-                      : mediaAsk.video
-                        ? mediaAsk.audio
-                          ? "your microphone and camera"
-                          : "your camera"
-                        : "your microphone"
-                  }.`}
-          </Typography>
-          <Button
-            size="small"
-            variant="contained"
-            aria-label="Allow device"
-            onClick={(e) => {
-              if (!e.isTrusted || !mayApproveDevice() || askRef.current !== mediaAsk) return
-              resolveAsk(true)
-            }}
-          >
-            Allow
-          </Button>
-          <Button
-            size="small"
-            aria-label="Deny device"
-            onClick={() => resolveAsk(false)}
-          >
-            Deny
-          </Button>
-        </Stack>
-      ) : null}
-      {mediaBlocked ? (
-        <Stack
-          direction="row"
-          spacing={1}
-          alignItems="center"
-          sx={{
-            position: "absolute",
-            top: 4,
-            left: 8,
-            right: 8,
-            zIndex: 3,
-            bgcolor: "rgba(var(--bg-surface, 24, 27, 34), 0.92)",
-            px: 1.5,
-            py: 0.5,
-            borderRadius: 1,
-          }}
-        >
-          <Typography
-            variant="caption"
-            color="textSecondary"
-            sx={{ flexGrow: 1 }}
-          >
-            {`This app could not reach your devices in this frame. ${mediaBlocked ?? ""}`}
-          </Typography>
-          <IconButton
-            size="small"
-            aria-label="Dismiss"
-            onClick={() => setMediaBlocked(null)}
-          >
-            <CloseIcon />
-          </IconButton>
-        </Stack>
-      ) : null}
-      {mediaDenied ? (
-        <Stack
-          direction="row"
-          spacing={1}
-          alignItems="center"
-          sx={{
-            position: "absolute",
-            top: 4,
-            left: 8,
-            right: 8,
-            zIndex: 3,
-            bgcolor: "rgba(var(--bg-surface, 24, 27, 34), 0.95)",
-            px: 1.5,
-            py: 0.5,
-            borderRadius: 1,
-          }}
-        >
-          <Typography variant="caption" sx={{ flexGrow: 1 }}>
-            {mediaDenied.req.display
-              ? "Screen capture failed — "
-              : mediaDenied.req.video
-                ? mediaDenied.req.audio
-                  ? "Microphone and camera — "
-                  : "Camera — "
-                : "Microphone — "}
-            {mediaDenied.text}.
-          </Typography>
-          {mediaDenied.retry ? (
-            <Button
-              size="small"
-              variant="outlined"
-              aria-label="Retry device"
-              onClick={() => {
-                const denied = mediaDenied
-                setMediaDenied(null)
-                if (!denied) return
-                decisions.current.delete(askKey(denied.req))
-                decide(denied.req)
-              }}
-            >
-              Retry
-            </Button>
-          ) : null}
-          <IconButton
-            size="small"
-            aria-label="Dismiss device error"
-            onClick={() => setMediaDenied(null)}
-          >
-            <CloseIcon />
-          </IconButton>
-        </Stack>
-      ) : null}
+          onConfirm={mediaAsk ? () => {
+            if (mayApproveDevice() && askRef.current === mediaAsk) resolveAsk(true)
+          } : mediaDenied?.retry ? () => {
+            const { req } = mediaDenied
+            if (!mayApproveDevice() || retryRef.current !== req) return
+            forgetCapture(req)
+            setMediaDenied(null)
+            decisions.current.delete(askKey(req))
+            decide(req)
+          } : undefined}
+        />
+      )}
       {!surface && reloading ? (
         <Typography
           variant="caption"

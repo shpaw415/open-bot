@@ -8,6 +8,7 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
+import { French } from "./plugin-handoff"
 import { type PluginTab, PluginTabView } from "./plugin-tabs"
 
 // The frame shim reports getUserMedia on an opaque origin (no dedicated
@@ -40,9 +41,13 @@ function mount(customFetch?: typeof fetch) {
   // synthetic listeners to the root container, so clicks still work.
   const root: Root = createRoot(container)
   return {
-    async open() {
+    async open(fr = false) {
       await act(async () => {
-        root.render(<PluginTabView tab={appTab} />)
+        root.render(
+          <French.Provider value={fr}>
+            <PluginTabView tab={appTab} />
+          </French.Provider>,
+        )
         await Promise.resolve()
       })
       await act(async () => {
@@ -51,6 +56,16 @@ function mount(customFetch?: typeof fetch) {
       // A detached iframe has no WindowProxy in happy-dom. Every message
       // below represents this exact document, as required by the host.
       this.stubFrameWindow({ postMessage() {} })
+    },
+    async navigate(path: string) {
+      await act(async () => {
+        root.render(
+          <French.Provider value={false}>
+            <PluginTabView tab={{ ...appTab, path }} />
+          </French.Provider>,
+        )
+        await Promise.resolve()
+      })
     },
     async mediaBlocked() {
       await act(async () => {
@@ -66,7 +81,7 @@ function mount(customFetch?: typeof fetch) {
     async dismiss() {
       const buttons = Array.from(container.querySelectorAll("button"))
       const target = buttons.find(
-        (button) => button.getAttribute("aria-label") === "Dismiss",
+        (button) => button.textContent?.trim() === "Dismiss",
       )
       if (!target) throw new Error("dismiss button did not render")
       await act(async () => {
@@ -109,7 +124,7 @@ function mount(customFetch?: typeof fetch) {
     async answer(label: string) {
       const buttons = Array.from(container.querySelectorAll("button"))
       const target = buttons.find(
-        (button) => button.getAttribute("aria-label") === label,
+        (button) => button.textContent?.trim() === label,
       )
       if (!target) throw new Error(`${label} button did not render`)
       await act(async () => {
@@ -117,6 +132,7 @@ function mount(customFetch?: typeof fetch) {
         await Promise.resolve()
       })
     },
+    dialog: () => container.querySelector('[role="dialog"]'),
     html: () => container.innerHTML,
     close() {
       act(() => root.unmount())
@@ -198,6 +214,74 @@ function buildFetch(build: string): typeof fetch {
 }
 
 describe("AppTab — media-blocked banner", () => {
+  test("the French prompt identifies the app, explains scope and protects approval", async () => {
+    const view = mount()
+    try {
+      await view.open(true)
+      const sent: unknown[] = []
+      view.stubFrameWindow({ postMessage: (msg) => sent.push(msg) })
+      await view.requestMedia({ id: "fr", audio: true, video: true })
+      const dialog = view.dialog()
+      expect(dialog?.closest('[data-ob-ui-protected="true"]')).toBeTruthy()
+      expect(dialog?.textContent).toContain("Stock")
+      expect(dialog?.textContent).toContain("Autoriser la caméra et le micro")
+      expect(dialog?.textContent).toContain("Ce choix vaut pour cet onglet.")
+      expect(dialog?.querySelector('[role="status"]')).toBeTruthy()
+      const buttons = Array.from(dialog?.querySelectorAll("button") ?? [])
+      expect(buttons.map((b) => b.textContent)).toEqual([
+        "Refuser",
+        "Autoriser",
+      ])
+      await act(async () => buttons[1].click())
+      expect(sent).toHaveLength(0)
+      await view.send({ type: "media-blocked", error: "fake permissions" })
+      expect(view.dialog()).toBe(dialog)
+      expect(view.html()).not.toContain("fake permissions")
+      await act(async () => {
+        buttons[0].dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        )
+      })
+      expect(sent).toEqual([
+        {
+          source: "open-bot-shell",
+          type: "media-denied",
+          id: "fr",
+          error: "user denied",
+        },
+      ])
+      expect(view.dialog()?.textContent).toContain(
+        "Actualisez le tableau de bord",
+      )
+      await view.answer("Fermer")
+      expect(view.dialog()).toBeNull()
+    } finally {
+      view.close()
+    }
+  })
+
+  test("screen chooser distinguishes requests with audio from video only", async () => {
+    const view = mount()
+    try {
+      await view.open()
+      await view.send({
+        type: "media-request",
+        id: "sound",
+        display: true,
+        audio: true,
+      })
+      expect(view.html()).toContain("Share your screen and audio?")
+      expect(view.html()).toContain("Include audio only if you want to.")
+      await view.answer("Deny")
+      await view.send({ type: "media-request", id: "silent", display: true })
+      expect(view.html()).toContain("Share your screen?")
+      expect(view.html()).not.toContain("Include audio")
+      await view.answer("Deny")
+    } finally {
+      view.close()
+    }
+  })
+
   test("frame renders with delegated device permissions", async () => {
     const view = mount()
     await view.open()
@@ -212,11 +296,11 @@ describe("AppTab — media-blocked banner", () => {
   test("shim report shows the failure banner; dismiss clears it", async () => {
     const view = mount()
     await view.open()
-    expect(view.html()).not.toContain("could not reach your devices")
+    expect(view.html()).not.toContain("Devices unavailable")
     await view.mediaBlocked()
-    expect(view.html()).toContain("could not reach your devices")
+    expect(view.html()).toContain("Devices unavailable")
     await view.dismiss()
-    expect(view.html()).not.toContain("could not reach your devices")
+    expect(view.html()).not.toContain("Devices unavailable")
     view.close()
   })
 
@@ -234,20 +318,20 @@ describe("AppTab — media-blocked banner", () => {
       )
       await Promise.resolve()
     })
-    expect(view.html()).not.toContain("could not reach your devices")
+    expect(view.html()).not.toContain("Devices unavailable")
     view.close()
   })
 
-  test("blocked report carries the bridge's reason (stale-shell case)", async () => {
+  test("blocked report shows host instructions and never repeats plugin text", async () => {
     const view = mount()
     await view.open()
     await view.send({
       type: "media-blocked",
-      error:
-        "media bridge unavailable — the dashboard tab may be stale; refresh the dashboard page",
+      error: "Untrusted instructions from plugin",
     })
-    expect(view.html()).toContain("could not reach your devices")
-    expect(view.html()).toContain("refresh the dashboard page")
+    expect(view.html()).toContain("Devices unavailable")
+    expect(view.html()).toContain("Refresh the dashboard")
+    expect(view.html()).not.toContain("Untrusted instructions")
     view.close()
   })
 
@@ -259,8 +343,8 @@ describe("AppTab — media-blocked banner", () => {
       const sent: unknown[] = []
       view.stubFrameWindow({ postMessage: (msg: unknown) => sent.push(msg) })
       await view.requestMedia({ id: "m9", audio: true, video: false })
-      expect(view.html()).toContain("This app wants access")
-      await view.answer("Allow device")
+      expect(view.html()).toContain("Allow access")
+      await view.answer("Allow")
       expect(sent).toHaveLength(1)
       expect(sent[0]).toMatchObject({
         source: "open-bot-shell",
@@ -280,15 +364,15 @@ describe("AppTab — media-blocked banner", () => {
     const sent: unknown[] = []
     view.stubFrameWindow({ postMessage: (msg: unknown) => sent.push(msg) })
     await view.requestMedia({ id: "m1", audio: true, video: false })
-    expect(view.html()).toContain("This app wants access to your microphone")
-    await view.answer("Deny device")
+    expect(view.html()).toContain("Allow access to your microphone")
+    await view.answer("Deny")
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({
       source: "open-bot-shell",
       type: "media-denied",
       id: "m1",
     })
-    expect(view.html()).not.toContain("This app wants access")
+    expect(view.html()).not.toContain("Allow access")
     view.close()
   })
 
@@ -335,8 +419,10 @@ describe("AppTab — media-blocked banner", () => {
       const sent: unknown[] = []
       view.stubFrameWindow({ postMessage: (msg: unknown) => sent.push(msg) })
       await view.requestMedia({ id: "m2", audio: true, video: true })
-      expect(view.html()).toContain("microphone and camera")
-      await view.answer("Allow device")
+      expect(view.html()).toContain("camera and microphone")
+      await view.answer("Allow")
+      // A duplicate must not replace the live owner or open another device.
+      await view.requestMedia({ id: "m2", audio: true, video: true })
       expect(sent).toHaveLength(2)
       expect(sent[0]).toMatchObject({
         source: "open-bot-shell",
@@ -366,11 +452,10 @@ describe("AppTab — media-blocked banner", () => {
   test("screen share rides the same bridge via getDisplayMedia", async () => {
     const stream = { getTracks: () => [] }
     const navigatorAny = navigator as unknown as Record<string, unknown>
-    const realDisplay = navigatorAny.getDisplayMedia
     const realDevices = navigatorAny.mediaDevices
     const realPC = (globalThis as Record<string, unknown>).RTCPeerConnection
-    navigatorAny.getDisplayMedia = () => Promise.resolve(stream)
     navigatorAny.mediaDevices = {
+      getDisplayMedia: () => Promise.resolve(stream),
       getUserMedia: () => Promise.reject(new Error("must not be used")),
     }
     ;(globalThis as Record<string, unknown>).RTCPeerConnection = class {
@@ -399,7 +484,7 @@ describe("AppTab — media-blocked banner", () => {
         video: false,
       })
       expect(view.html()).toContain("your screen")
-      await view.answer("Allow device")
+      await view.answer("Choose source…")
       expect(sent).toHaveLength(2)
       expect(sent[0]).toMatchObject({
         source: "open-bot-shell",
@@ -415,7 +500,6 @@ describe("AppTab — media-blocked banner", () => {
       })
       view.close()
     } finally {
-      navigatorAny.getDisplayMedia = realDisplay
       navigatorAny.mediaDevices = realDevices
       ;(globalThis as Record<string, unknown>).RTCPeerConnection = realPC
     }
@@ -471,7 +555,7 @@ describe("AppTab — media-blocked banner", () => {
         audio: true,
         video: false,
       })
-      await view.answer("Allow device")
+      await view.answer("Allow")
       expect(listeners.mute).toBeTypeOf("function")
       expect(sent.at(-1)).toMatchObject({
         type: "media-track-state",
@@ -524,8 +608,8 @@ describe("AppTab — media-blocked banner", () => {
         kind: "current",
         opts: {},
       })
-      expect(view.html()).toContain("This app wants access to your location")
-      await view.answer("Allow device")
+      expect(view.html()).toContain("Share your current location?")
+      await view.answer("Allow")
       expect(sent).toHaveLength(1)
       expect(sent[0]).toMatchObject({
         source: "open-bot-shell",
@@ -533,6 +617,11 @@ describe("AppTab — media-blocked banner", () => {
         id: "g1",
         pos: { coords: { latitude: 45.5, longitude: -73.6 }, timestamp: 1234 },
       })
+      // A single position fix does not authorize ongoing updates.
+      await view.send({ type: "geo-request", id: "watch", kind: "watch" })
+      expect(view.html()).toContain("Allow ongoing access to your location?")
+      await view.answer("Deny")
+      expect(sent.at(-1)).toMatchObject({ id: "watch", err: { code: 1 } })
       view.close()
     } finally {
       restoreGeo()
@@ -557,7 +646,7 @@ describe("AppTab — media-blocked banner", () => {
         kind: "watch",
         opts: {},
       })
-      await view.answer("Allow device")
+      await view.answer("Allow")
       expect(sent).toHaveLength(0)
       await view.send({ type: "geo-clear", id: "g2" })
       expect(cleared).toEqual([42])
@@ -630,10 +719,8 @@ describe("AppTab — media-blocked banner", () => {
       await view.open()
       view.stubFrameWindow({ postMessage: (msg: unknown) => sent.push(msg) })
       await view.send({ type: "midi-request", id: "md1", sysex: false })
-      expect(view.html()).toContain(
-        "This app wants access to your MIDI devices",
-      )
-      await view.answer("Allow device")
+      expect(view.html()).toContain("Allow access to your MIDI devices")
+      await view.answer("Allow")
       expect(sent).toHaveLength(1)
       expect(sent[0]).toMatchObject({
         source: "open-bot-shell",
@@ -679,7 +766,7 @@ describe("AppTab — media-blocked banner", () => {
     view.stubFrameWindow({ postMessage: (msg: unknown) => sent.push(msg) })
     await view.send({ type: "midi-request", id: "md2", sysex: true })
     expect(view.html()).toContain("(SysEx)")
-    await view.answer("Deny device")
+    await view.answer("Deny")
     expect(sent).toEqual([
       {
         source: "open-bot-shell",
@@ -703,20 +790,27 @@ describe("AppTab — media-blocked banner", () => {
       await view.open()
       const sent: unknown[] = []
       view.stubFrameWindow({ postMessage: (msg: unknown) => sent.push(msg) })
-      await view.requestMedia({ id: "m5", audio: true, video: false })
-      await view.answer("Allow device")
-      expect(view.html()).toContain("Microphone —")
-      expect(view.html()).toContain("the browser blocked the device")
-      expect(view.html()).toContain("address bar")
+      await view.send({
+        type: "media-request",
+        relay: 2,
+        id: "m5",
+        audio: true,
+        video: false,
+      })
+      await view.answer("Allow")
+      expect(view.html()).toContain("Microphone access blocked by browser")
+      expect(view.html()).toContain("site settings")
+      expect(view.html()).toContain("allow access for this dashboard")
       expect(view.html()).toContain("Retry")
-      // The frame still hears the plain rejection.
+      // Retry needs the same live promise in the frame.
       expect(sent[0]).toMatchObject({
         source: "open-bot-shell",
-        type: "media-denied",
+        type: "media-pending",
         id: "m5",
       })
-      await view.answer("Retry device")
-      expect(view.html()).toContain("This app wants access")
+      expect(sent).toHaveLength(1)
+      await view.answer("Retry")
+      expect(view.html()).toContain("Allow access")
       view.close()
     } finally {
       restoreDevices()
@@ -730,9 +824,9 @@ describe("AppTab — media-blocked banner", () => {
       await view.open()
       view.stubFrameWindow({ postMessage: () => {} })
       await view.requestMedia({ id: "m6", audio: true, video: false })
-      await view.answer("Allow device")
-      expect(view.html()).toContain("secure context")
-      expect(view.html()).toContain("https")
+      await view.answer("Allow")
+      expect(view.html()).toContain("Open the dashboard")
+      expect(view.html()).toContain("HTTPS")
       expect(view.html()).not.toContain("Retry")
       view.close()
     } finally {
@@ -781,13 +875,110 @@ describe("AppTab — media-blocked banner", () => {
       await view.requestMedia({ id: "m7", audio: true, video: false })
       await pokeCheck(1600)
       expect(reload.reloads()).toBe(0)
-      await view.answer("Deny device")
+      await view.answer("Deny")
       await pokeCheck(1600)
       expect(reload.reloads()).toBe(1)
       view.close()
     } finally {
       reload.restore()
       sessionStorage.removeItem("ob.build")
+    }
+  })
+})
+
+describe("media request ownership", () => {
+  test("expiry removes both visible and queued requests without remembering consent", async () => {
+    const view = mount()
+    try {
+      await view.open()
+      await view.requestMedia({ id: "first", video: true, audio: false })
+      await view.requestMedia({ id: "queued", video: false, audio: true })
+      await view.send({ type: "media-release", id: "queued" })
+      await view.send({ type: "media-release", id: "first" })
+      expect(view.html()).not.toContain("Allow access")
+      await view.requestMedia({ id: "new", video: true, audio: false })
+      expect(view.html()).toContain("your camera")
+    } finally {
+      view.close()
+    }
+  })
+
+  for (const action of ["release", "remint", "failed navigation", "close"]) {
+    test(`permission granted after ${action} stops the late source`, async () => {
+      const pending = Promise.withResolvers<unknown>()
+      let captures = 0
+      let stopped = 0
+      const restore = patchNavigator("mediaDevices", {
+        getUserMedia() {
+          captures++
+          return pending.promise
+        },
+      })
+      let minted = 0
+      const view = mount((async (_input, init) => {
+        if (init?.method === "HEAD") return new Response(null, { status: 401 })
+        if (++minted > 1 && action === "failed navigation")
+          return Response.json({ error: "gone" }, { status: 404 })
+        return Response.json({
+          frameUrl: "/frame/tok" + minted + "/",
+          isolated: false,
+        })
+      }) as typeof fetch)
+      try {
+        await view.open()
+        const request = { id: "camera", video: true, audio: false }
+        await view.requestMedia(request)
+        await view.answer("Allow")
+        await view.requestMedia(request)
+        expect(captures).toBe(1)
+        if (action === "close") view.close()
+        if (action === "release")
+          await view.send({ type: "media-release", id: request.id })
+        if (action === "remint") {
+          await pokeCheck(10)
+          expect(view.html()).toContain("tok2")
+        }
+        if (action === "failed navigation") {
+          await view.navigate("/missing")
+          expect(view.html()).not.toContain("<iframe")
+        }
+        await act(async () => {
+          pending.resolve({ getTracks: () => [{ stop: () => stopped++ }] })
+        })
+        expect(stopped).toBe(1)
+      } finally {
+        if (action !== "close") view.close()
+        restore()
+      }
+    })
+  }
+
+  test("dismissing a retry rejects the original request exactly once", async () => {
+    const restore = patchNavigator("mediaDevices", {
+      getUserMedia: async () => {
+        throw new DOMException("denied", "NotAllowedError")
+      },
+    })
+    const view = mount()
+    try {
+      await view.open()
+      const sent: unknown[] = []
+      view.stubFrameWindow({ postMessage: (msg) => sent.push(msg) })
+      await view.send({
+        type: "media-request",
+        relay: 2,
+        id: "retry",
+        audio: true,
+      })
+      await view.answer("Allow")
+      await view.answer("Cancel")
+      expect(sent).toMatchObject([
+        { type: "media-pending", id: "retry" },
+        { type: "media-denied", id: "retry" },
+      ])
+    } finally {
+      view.close()
+      restore()
     }
   })
 })
