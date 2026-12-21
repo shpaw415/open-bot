@@ -250,7 +250,7 @@ test("dashboard reviews authored text before sending or editing the queue", asyn
     const path = "/api/opencode/session/ses_chat/message"
     expect((await call(path, direct)).status).toBe(409)
     expect(prompts).toHaveLength(0)
-    expect(intercept.mock.calls[0]?.slice(3)).toEqual(["hello", ["message.beforeSend", "message.beforeDispatch"], undefined])
+    expect(intercept.mock.calls[0]?.slice(3)).toEqual(["hello", ["message.beforeSend", "message.beforeDispatch"], undefined, { trustedInternal: false }])
     const approved = await call(path, { ...direct, approval: "accept" })
     expect(approved.status, await approved.text()).toBe(200)
     expect(prompts[0]?.parts).toEqual([file, synthetic, { type: "text", text: "approved hello" }])
@@ -275,7 +275,7 @@ test("dashboard reviews authored text before sending or editing the queue", asyn
     expect((await call(item, edit)).status).toBe(409)
     expect(db.threadQueue(user.id, "ses_queue")[0]).toEqual(row)
     expect((await call(item, { ...edit, approval: "accept" })).status).toBe(200)
-    expect(intercept.mock.calls.at(-1)?.slice(3)).toEqual(["edit", ["message.beforeSend", "message.beforeQueue", "message.beforeDispatch"], "accept"])
+    expect(intercept.mock.calls.at(-1)?.slice(3)).toEqual(["edit", ["message.beforeSend", "message.beforeQueue", "message.beforeDispatch"], "accept", { trustedInternal: false }])
     expect(observe).toHaveBeenCalledTimes(2)
     stuckSessions = []
     const sent = await call(`${item}/send-now`, { cookie, method: "POST" })
