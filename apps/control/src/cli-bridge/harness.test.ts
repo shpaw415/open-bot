@@ -456,6 +456,7 @@ function expectActivity(
   value: string | undefined,
   tool: string,
   title: string,
+  preview?: string,
 ) {
   const events = value
     ?.trim()
@@ -470,6 +471,7 @@ function expectActivity(
       tool,
       title,
       status,
+      ...(preview ? { preview } : {}),
     })),
   )
 }
@@ -489,6 +491,7 @@ test("the bridge reports safe activity separately from replies on every transpor
       ofDelta(out.body, "reasoning_content"),
       activity,
       "Run command",
+      "ls -la",
     )
     expect(ofDelta(out.body, "content")).toBe(reply)
   }
@@ -502,6 +505,7 @@ test("a non-streaming answer carries the same activity", async () => {
       .choices[0].message.reasoning_content,
     "bash",
     "Run command",
+    "ls -la",
   )
 })
 
@@ -566,7 +570,12 @@ test("Antigravity's tool calls are reported once, however it updates them", asyn
     { OPEN_BOT_AGY_BIN: agy, STUB_TOOLS: "1" },
   )
   expect(out.status).toBe(200)
-  expectActivity(ofDelta(out.body, "reasoning_content"), "bash", "Run command")
+  expectActivity(
+    ofDelta(out.body, "reasoning_content"),
+    "bash",
+    "Run command",
+    "ls -la",
+  )
   expect(ofDelta(out.body, "content")).toContain("hello")
 })
 

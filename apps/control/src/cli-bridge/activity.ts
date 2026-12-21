@@ -1,3 +1,5 @@
+import { stepPreview } from "./step-preview"
+
 // These are display events. They must never enter the model's tool_calls
 // array, which would ask OpenCode to execute the same action a second time.
 export const stepTitles = {
@@ -14,11 +16,15 @@ export const stepTitles = {
 
 type Tool = keyof typeof stepTitles
 type Status = "running" | "completed" | "error"
-export type Activity = { id: unknown; tool?: Tool; status: Status }
+export type Activity = {
+  id: unknown
+  tool?: Tool
+  status: Status
+  input?: unknown
+}
 type Emit = (event: Activity) => void
 
-// Titles, arguments and opaque tool IDs can contain file contents, private
-// URLs and credentials. Only the fixed vocabulary and a local ordinal leave.
+// Never use untrusted tool names as labels.
 export function toolKind(name: unknown): Tool {
   if (typeof name !== "string") return "tool"
   const key = name.toLowerCase()
@@ -80,13 +86,32 @@ export function toolFailed(item: Record<string, unknown>) {
   )
 }
 
+// Only project a known field, never serialize a tool input or output.
+function previewOf(tool: Tool, input: unknown) {
+  if (!input || typeof input !== "object") return
+  const fields = input as Record<string, unknown>
+  return stepPreview(
+    tool,
+    tool === "bash"
+      ? (fields.command ?? fields.cmd ?? fields.CommandLine)
+      : (fields.file_path ??
+          fields.filePath ??
+          fields.path ??
+          fields.AbsolutePath ??
+          fields.TargetFile),
+  )
+}
+
 export function activityWriter(write?: (line: string) => void) {
-  const steps = new Map<unknown, { id: string; tool: Tool; status: Status }>()
+  const steps = new Map<
+    unknown,
+    { id: string; tool: Tool; status: Status; preview?: string }
+  >()
   return {
     get size() {
       return steps.size
     },
-    emit({ id, tool, status }: Activity) {
+    emit({ id, tool, status, input }: Activity) {
       const key =
         typeof id === "number" ||
         (typeof id === "string" && id.length > 0 && id.length <= 512)
@@ -94,11 +119,20 @@ export function activityWriter(write?: (line: string) => void) {
           : Symbol()
       let step = steps.get(key)
       if (step) {
-        if (step.status !== "running" || status === "running") return
+        if (step.status !== "running") return
+        // Some providers first announce a call and supply its input later.
+        const preview = step.preview ?? previewOf(step.tool, input)
+        if (status === "running" && preview === step.preview) return
+        step.preview = preview
         step.status = status
       } else {
         if (!tool || steps.size >= 1000) return
-        step = { id: String(steps.size + 1), tool, status }
+        step = {
+          id: String(steps.size + 1),
+          tool,
+          status,
+          preview: previewOf(tool, input),
+        }
         steps.set(key, step)
       }
       write?.(
@@ -113,7 +147,12 @@ export function claudeActivity(raw: Record<string, unknown>, emit: Emit) {
   if (!Array.isArray(content)) return
   for (const block of content) {
     if (raw.type === "assistant" && block?.type === "tool_use")
-      emit({ id: block.id, tool: toolKind(block.name), status: "running" })
+      emit({
+        id: block.id,
+        tool: toolKind(block.name),
+        input: block.input,
+        status: "running",
+      })
     if (raw.type === "user" && block?.type === "tool_result")
       emit({
         id: block.tool_use_id,
@@ -141,6 +180,12 @@ export function codexActivity(
     case "dynamicToolCall":
       emit({
         id: item.id,
+        input:
+          item.type === "commandExecution"
+            ? item
+            : item.type === "fileChange" && Array.isArray(item.changes)
+              ? item.changes[0]
+              : (item.arguments ?? item.input),
         tool: toolKind(
           item.type === "dynamicToolCall" || item.type === "tool"
             ? (item.tool ?? item.name)
@@ -172,6 +217,7 @@ export function museActivity(
     return
   emit({
     id: item.itemId ?? item.id ?? row.itemId,
+    input: item.input ?? item.arguments ?? item,
     tool: toolKind(item.tool ?? item.toolName ?? item.name ?? item.kind),
     status:
       method === "item/started"
@@ -188,7 +234,12 @@ export function acpActivity(update: Record<string, unknown>, emit: Emit) {
     : update.status === "completed"
       ? "completed"
       : "running"
-  emit({ id: update.toolCallId, tool: toolKind(update.kind), status })
+  emit({
+    id: update.toolCallId,
+    tool: toolKind(update.kind),
+    input: update.rawInput,
+    status,
+  })
 }
 
 // The optional one-shot transports have no session notifications.
@@ -212,6 +263,7 @@ export function headlessActivity(provider: string, line: string, emit: Emit) {
     ) {
       emit({
         id: payload.tool_call_id ?? payload.id,
+        input: payload.input ?? payload.arguments ?? payload,
         tool: toolKind(payload.name ?? payload.tool_name),
         status: raw.payload_type.endsWith(".started")
           ? "running"
@@ -229,6 +281,7 @@ export function headlessActivity(provider: string, line: string, emit: Emit) {
     )
       emit({
         id: step.step_id ?? step.step_index ?? raw.step_index,
+        input: step.rawInput ?? step.input ?? step,
         tool: toolKind(step.tool_name ?? step.step_type),
         status: toolFailed(step)
           ? "error"

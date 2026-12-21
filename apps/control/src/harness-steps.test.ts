@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { activityWriter } from "./cli-bridge/activity"
+import { activityWriter, codexActivity } from "./cli-bridge/activity"
 import { EventHub, type HubEvent } from "./events"
 import { HarnessSteps } from "./harness-steps"
 import { syncMessages } from "./messages-sync"
@@ -211,4 +211,93 @@ test("a malformed or oversized stream stays bounded", () => {
   expect(live.delta(delta("\n" + "[tool] private\n".repeat(5000)))).toBeTruthy()
   expect(live.snapshot(part)?.steps).toHaveLength(1000)
   expect(live.delta(delta(fixture()[0]))).toBeNull()
+})
+
+test("a Codex command preview survives fragmented live deltas, sync and reload", async () => {
+  const lines: string[] = []
+  const { emit } = activityWriter((line) => lines.push(`${line}\n`))
+  const call = { id: "private-id", type: "commandExecution" }
+  const command = "cd /home/agent/workspace && git status --short"
+  codexActivity(
+    "item/started",
+    { ...call, command: `/bin/bash -lc '${command}'` },
+    emit,
+  )
+  codexActivity(
+    "item/completed",
+    { ...call, aggregatedOutput: "private" },
+    emit,
+  )
+  const live = new HarnessSteps()
+  live.observe(start)
+  live.observe(open)
+  expect(live.delta(delta(lines[0].slice(0, 73)))).toBeNull()
+  const update = live.delta(delta(lines[0].slice(73)))
+  const expected = { id: "1", tool: "bash", title: command, status: "running" }
+  expect(update?.properties).toMatchObject({ part: { steps: [expected] } })
+  const sync = await syncMessages(
+    [{ info, parts: [part] }],
+    { known: [] },
+    null,
+    live,
+  )
+  expect(sync.updates?.[0]?.message).toMatchObject({
+    parts: [{ steps: [expected] }],
+  })
+  live.delta(delta(lines[1]))
+  const saved = { info, parts: [{ ...part, text: lines.join("") }] }
+  expect(trimDashboardMessages([saved])).toEqual([
+    { info, parts: [live.snapshot(part)] },
+  ])
+  expect(saved.parts[0]).toMatchObject({
+    steps: [{ ...expected, status: "completed" }],
+  })
+  expect(JSON.stringify(saved)).not.toContain("private")
+})
+
+test("untrusted previews in history never replace the validated fallback", () => {
+  for (const preview of [
+    "curl -H 'Authorization: Bearer private'",
+    "ls\nprivate",
+    "cat .env",
+    "ls --token private",
+    `ls ${"a/".repeat(80)}`,
+    { command: "ls" },
+  ]) {
+    const text =
+      "[ob-step] " +
+      JSON.stringify({
+        id: "1",
+        tool: "bash",
+        status: "running",
+        title: "Run command",
+        preview,
+      })
+    const saved = { info, parts: [{ ...part, text }] }
+    trimDashboardMessages([saved])
+    expect(saved.parts[0]).toMatchObject({ steps: [{ title: "Run command" }] })
+  }
+})
+
+test("one thousand commands can gain a preview and finish without losing the final step", () => {
+  const lines: string[] = []
+  const { emit } = activityWriter((line) => lines.push(line))
+  const command = `cd /home/agent/workspace && ls ${"src/".repeat(18)} index.ts another-long-file-name.ts`
+  for (let id = 1; id <= 1000; id++) {
+    emit({ id, tool: "bash", status: "running" })
+    emit({ id, input: { command }, status: "running" })
+    emit({ id, status: "completed" })
+  }
+  const live = new HarnessSteps()
+  live.observe(start)
+  live.observe(open)
+  live.delta(delta(`${lines.join("\n")}\n`))
+  const steps = live.snapshot(part)?.steps ?? []
+  expect(steps).toHaveLength(1000)
+  expect(steps.at(-1)).toMatchObject({
+    id: "1000",
+    status: "completed",
+    title: expect.stringMatching(/^cd .* …$/),
+  })
+  expect(steps[0].title.length).toBeLessThanOrEqual(120)
 })

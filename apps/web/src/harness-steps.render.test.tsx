@@ -11,7 +11,7 @@ import { timelineRows } from "./timeline"
 const command = {
   id: "1",
   tool: "bash",
-  title: "Run command",
+  title: "cd /home/agent/workspace && ls -la",
   status: "running",
 }
 const web = { id: "2", tool: "web", title: "Search web", status: "running" }
@@ -39,7 +39,7 @@ test("harness activity paints a live dot before any answer, then merges snapshot
   const first = work(messages, true)
   const html = renderToStaticMarkup(<WorkLine work={first} lang="en" />)
   expect(html).toContain("ob-work-dot")
-  expect(html).toContain("Run command")
+  expect(html).toContain("cd /home/agent/workspace &amp;&amp; ls -la")
   expect(html).toContain("Working · 1 step")
   expect(transcriptBubbles(messages, [])).toEqual([])
   update("p", [web])
@@ -51,6 +51,7 @@ test("harness activity paints a live dot before any answer, then merges snapshot
   ])
   const done = work(messages, false)
   expect(done.steps.map((step) => step.status)).toEqual(["completed", "error"])
+  expect(done.steps[0].title).toBe(command.title)
   expect(first.steps).toHaveLength(1)
   expect(first.steps[0].status).toBe("running")
   expect(

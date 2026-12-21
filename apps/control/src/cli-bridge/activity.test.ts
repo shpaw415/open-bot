@@ -127,3 +127,107 @@ test("Muse reports terminal failures and non-toolCall work with its protocol nam
     ["task", "error"],
   ])
 })
+
+test("only a short command prefix enters activity, never tool output, scripts or credentials", () => {
+  for (const command of [
+    "curl -H 'Authorization: Bearer hidden' https://example.org",
+    "cd /home/agent && git clone https://name:hidden@example.org/repo",
+    "echo hidden",
+    "printf hidden",
+    "API_KEY=hidden npm test",
+    "python3 -c 'print(\"hidden\")'",
+    "cat <<EOF\nhidden\nEOF",
+    "node run.js --password hidden",
+    "git config user.name hidden",
+    "rg sk-hidden",
+    "ls -la\ncat hidden",
+    "pwd && ob-secret get hidden",
+    "bash -lc 'curl --user bob:hidden'",
+    "git status --short\u001b[31mhidden",
+    "docker login -u hidden",
+    "cat .env.hidden",
+    "ls /tmp/\u202ehidden",
+  ]) {
+    const { emit, lines } = capture()
+    codexActivity(
+      "item/started",
+      {
+        type: "commandExecution",
+        id: "hidden",
+        command,
+        aggregatedOutput: "hidden",
+      },
+      emit,
+    )
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).not.toContain("hidden")
+  }
+})
+
+test("file activity projects paths, never contents or arbitrary MCP inputs", () => {
+  const { emit, lines } = capture()
+  codexActivity(
+    "item/completed",
+    {
+      type: "fileChange",
+      id: 1,
+      changes: [{ path: "src/demo.ts", diff: "hidden" }],
+    },
+    emit,
+  )
+  claudeActivity(
+    {
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: 2,
+            name: "Read",
+            input: { file_path: "/home/agent/notes.md", text: "hidden" },
+          },
+        ],
+      },
+    },
+    emit,
+  )
+  museActivity(
+    "item/started",
+    { item: { kind: "userShell", id: 3, command: "pwd && ls -la" } },
+    emit,
+  )
+  codexActivity(
+    "item/started",
+    {
+      type: "mcpToolCall",
+      id: 4,
+      arguments: { command: "ls hidden", path: "hidden.txt" },
+    },
+    emit,
+  )
+  expect(lines.map((line) => JSON.parse(line.slice(10)).preview)).toEqual([
+    "src/demo.ts",
+    "/home/agent/notes.md",
+    "pwd && ls -la",
+    undefined,
+  ])
+  expect(lines.join("")).not.toContain("hidden")
+})
+
+test("ACP may provide command input after a start, without duplicating the work step", () => {
+  const { emit, lines } = capture()
+  acpActivity({ toolCallId: 1, kind: "execute", title: "hidden" }, emit)
+  acpActivity({ toolCallId: 1, rawInput: { CommandLine: "git status" } }, emit)
+  acpActivity({ toolCallId: 1, rawInput: { CommandLine: "pwd" } }, emit)
+  acpActivity({ toolCallId: 1, status: "completed" }, emit)
+  expect(
+    lines.map((line) => {
+      const { id, status, preview } = JSON.parse(line.slice(10))
+      return [id, status, preview]
+    }),
+  ).toEqual([
+    ["1", "running", undefined],
+    ["1", "running", "git status"],
+    ["1", "completed", "git status"],
+  ])
+})

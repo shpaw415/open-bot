@@ -203,6 +203,7 @@ for await (const chunk of process.stdin) {
                 toolCallId: "tool-1",
                 title: "list files",
                 kind: "execute",
+                rawInput: { CommandLine: "ls -la" },
                 status,
               },
             })
