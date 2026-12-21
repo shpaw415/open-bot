@@ -1233,3 +1233,55 @@ export const siteFiles = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.build, t.path] })],
 )
+
+// A reservation is independent of any particular build. The random claim
+// identity changes when a hostname is detached and later reclaimed.
+export const siteDomains = sqliteTable(
+  "site_domains",
+  {
+    id: text("id").primaryKey(),
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    host: text("host").notNull().unique(),
+    proof: text("proof").notNull(),
+    status: text("status", {
+      enum: ["pending", "active", "renewal-failed", "suspended"],
+    }).notNull(),
+    createdAt: integer("created_at").notNull(),
+    checkedAt: integer("checked_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    releaseAt: integer("release_at").notNull(),
+    epoch: text("epoch").notNull(),
+  },
+  (t) => [index("site_domains_site").on(t.site)],
+)
+
+export const siteViewers = sqliteTable(
+  "site_viewers",
+  {
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    viewer: text("viewer")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.site, t.viewer] }),
+    index("site_viewers_user").on(t.viewer),
+  ],
+)
+
+export const siteAudit = sqliteTable(
+  "site_audit",
+  {
+    site: text("site")
+      .notNull()
+      .references(() => hostedSites.id, { onDelete: "cascade" }),
+    at: integer("at").notNull(),
+    event: text("event").notNull(),
+    host: text("host"),
+  },
+  (t) => [index("site_audit_site").on(t.site)],
+)

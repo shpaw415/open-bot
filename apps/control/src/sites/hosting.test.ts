@@ -12,11 +12,15 @@ import { openDatabase } from "@open-bot/db"
 import { type Site, sitesPath } from "../../../../packages/hosting"
 import * as wake from "../desktop-wake"
 import * as docker from "../docker"
-import { sha256 } from "../passwords"
+import { hashPassword, sha256 } from "../passwords"
+import * as hooks from "../plugin-hooks"
 import * as pages from "../plugin-pages"
 import { createServer } from "../server"
+import { generateRecoveryCodes, normalizeRecoveryCode } from "../totp"
 import * as runner from "../workers/runner"
-import { startSites } from "./index"
+import { siteBudget } from "./access"
+import { verifyDomain } from "./domains"
+import { type SiteConfig, startSites } from "./index"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -26,7 +30,7 @@ const dashboard = "https://control.example.test"
 const owner = { cookie: "ob_session=alice", origin: dashboard }
 const tar = { "content-type": "application/x-tar" }
 
-function harness(domain = "hosted.test") {
+function harness(domain = "hosted.test", options: Partial<SiteConfig> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hosting-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, "control.sqlite")
@@ -47,7 +51,7 @@ function harness(domain = "hosted.test") {
     "-subj",
     "/CN=*.hosted.test",
     "-addext",
-    "subjectAltName=DNS:*.hosted.test,DNS:localhost",
+    "subjectAltName=DNS:*.hosted.test,DNS:localhost,DNS:notes.custom.test",
     "-keyout",
     key,
     "-out",
@@ -83,12 +87,15 @@ function harness(domain = "hosted.test") {
       throw Error("unexpected runner")
     }),
     spyOn(db, "touchDesktop"),
+    spyOn(hooks, "dispatchPluginLifecycle").mockResolvedValue(undefined),
+    spyOn(db, "ensureDesktop"),
   ]
   const config = {
     port: 0,
     domain,
     dashboard,
     certificate: readFileSync(cert, "utf8"),
+    ...options,
   }
   const sites = startSites(db, config)
   const hub = new Proxy({}, { get: () => () => {} })
@@ -101,7 +108,7 @@ function harness(domain = "hosted.test") {
     if (stopped) return
     stopped = true
     control.stop(true)
-    sites.server.stop(true)
+    sites.close()
     for (const spy of spies) spy.mockRestore()
     db.close()
   }
@@ -254,6 +261,7 @@ test("only the owner opens a preview, with a one-use code bound to a host, sessi
   expect((await h.upload(id, h.build(), bob)).status).toBe(404)
   expect(await (await h.api(sitesPath, { headers: bob })).json()).toEqual({
     sites: [],
+    shared: [],
   })
   const { build } = await (await h.upload(id, h.build())).json()
   const site = await h.view()
@@ -581,3 +589,207 @@ test("CLI upload and HTTPS after cold restart without checkout, desktop or runne
   child.send("close")
   expect(await child.exited).toBe(0)
 }, 15000)
+
+test("domain ownership, TLS renewal, suspension, reattachment and private viewer access", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "leaves-"))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  let txt = "",
+    cname = ""
+  const h = harness("hosted.test", {
+    certDir: dir,
+    verify: (input, certs) =>
+      verifyDomain(input, certs, {
+        resolveTxt: async () => [[txt]],
+        resolveCname: async () => [cname],
+      }),
+  })
+  const id = await h.create()
+  const { build } = await (await h.upload(id, h.build())).json()
+  await h.activate(id, build, 1, false)
+  const host = "notes.custom.test"
+  const bob = { cookie: "ob_session=bob" }
+  const edit = async (op: string, fields: object = { host }) =>
+    h.run({
+      op,
+      id,
+      confirmed: true,
+      generation: (await h.view()).generation,
+      ...fields,
+    })
+  const open = { op: "open", id, build, preview: false, host }
+  expect((await h.post({ ...open, host: "control.example.test" })).status).toBe(
+    404,
+  )
+  expect(
+    (
+      await h.post({
+        op: "claim",
+        id,
+        generation: 2,
+        host: "admin.example.test",
+        confirmed: true,
+      })
+    ).status,
+  ).toBe(400)
+  await edit("claim", { host: "Notes.Custom.Test." })
+  expect((await h.api("/api/health", { headers: { host } })).status).toBe(404)
+  expect((await h.visit(host)).status).toBe(404)
+  const d = (await h.view()).domains?.[0]
+  if (!d) throw Error("missing DNS instructions")
+  expect(d).toMatchObject({
+    host,
+    status: "pending",
+    target: (await h.view()).domain,
+  })
+  txt = d.proof
+  cname = d.target
+  await edit("verify")
+  expect((await h.view()).domains?.[0].status).toBe("renewal-failed")
+  const leaf = join(dir, `${host}.pem`)
+  writeFileSync(leaf, h.config.certificate)
+  await h.sites.refresh()
+  expect((await h.view()).domains?.[0].status).toBe("active")
+  expect((await h.post(open, bob)).status).toBe(404)
+  await edit("invite", { email: "bob@invalid" })
+  const shared = await (await h.api(sitesPath, { headers: bob })).json()
+  expect(shared.sites).toEqual([])
+  expect(shared.shared.map((site: Site) => site.url)).toEqual([
+    `https://${cname}`,
+    `https://${host}`,
+  ])
+  expect(JSON.stringify(shared)).not.toContain(txt)
+  expect(
+    (await h.post({ op: "open", id, build, preview: true }, bob)).status,
+  ).toBe(404)
+  const { code } = await (await h.post(open, bob)).json()
+  expect((await h.exchange(cname, code)).status).toBe(404)
+  const grant = await h.exchange(host, code)
+  const cookie = grant.headers.get("set-cookie")?.split(";")[0] ?? ""
+  const get = () => h.visit(host, "/", { headers: { cookie } })
+  expect(await (await get()).text()).toBe("first")
+  expect((await h.visit(cname, "/", { headers: { cookie } })).status).toBe(404)
+  expect(
+    (await h.visit(host, "/", { headers: { cookie, "x-site-sni": cname } }))
+      .status,
+  ).toBe(404)
+  txt = "incorrect"
+  await h.sites.refresh()
+  expect((await h.view()).domains?.[0].status).toBe("suspended")
+  expect((await get()).status).toBe(404)
+  txt = d.proof
+  await h.sites.refresh()
+  expect((await get()).status).toBe(404)
+  const pending = await (await h.post(open, bob)).json()
+  await edit("uninvite", { userId: "bob" })
+  expect((await h.exchange(host, pending.code)).status).toBe(404)
+  await h.activate(id, build, (await h.view()).generation)
+  expect(await (await h.visit(host)).text()).toBe("first")
+  rmSync(leaf)
+  await h.sites.refresh()
+  expect((await h.visit(host)).status).toBe(404)
+  expect((await h.visit(cname)).status).toBe(200)
+  await edit("detach")
+  await edit("claim")
+  await h.sites.refresh()
+  const site = await h.view()
+  expect(site.domains?.[0].proof).not.toBe(txt)
+  expect((await h.visit(host)).status).toBe(404)
+  expect(site.audit?.map((e) => e.event)).toContain("domain-suspended")
+  expect(JSON.stringify(site.audit)).not.toContain(txt)
+})
+
+test("visitor login enforces second factor and site logout without dashboard sessions or desktop hooks", async () => {
+  const h = harness()
+  const id = await h.create()
+  const { build } = await (await h.upload(id, h.build())).json()
+  await h.activate(id, build, 1, false)
+  const host = (await h.view()).domain
+  const email = "bob@invalid.test",
+    password = "test-password"
+  h.db.setCredentials("bob", email, hashPassword(password))
+  await h.run({ op: "invite", email, id, generation: 2, confirmed: true })
+  h.db.setTotpPending("bob", "TEST")
+  h.db.confirmTotp("bob", 1)
+  const [recovery] = generateRecoveryCodes()
+  h.db.replaceRecoveryCodes("bob", [sha256(normalizeRecoveryCode(recovery))])
+  const path = "/api/hosting/visit"
+  const sign = (code: string, origin = dashboard) =>
+    h.api(path, {
+      method: "POST",
+      body: new URLSearchParams({ email, password, host, code }),
+      headers: { origin },
+    })
+  const create = spyOn(h.db, "createSession")
+  cleanups.push(() => create.mockRestore())
+  expect(await (await h.api(path)).text()).toContain("Open a private site")
+  expect((await sign(recovery, `https://${host}`)).status).toBe(403)
+  expect((await sign("")).status).toBe(401)
+  const login = await sign(recovery)
+  expect(login.headers.get("set-cookie")).toBeNull()
+  expect(login.headers.get("content-security-policy")).toContain(
+    `form-action https://${host}`,
+  )
+  const html = await login.text()
+  expect(html).not.toContain(password)
+  expect(html).not.toContain(recovery)
+  const code = html.match(/name="code" value="([a-f0-9]{64})"/)?.[1] ?? ""
+  expect(code).toHaveLength(64)
+  expect((await sign(recovery)).status).toBe(401)
+  expect(create).not.toHaveBeenCalled()
+  const cookie =
+    (await h.exchange(host, code)).headers.get("set-cookie")?.split(";")[0] ??
+    ""
+  const get = () =>
+    h.visit(host, "/", { headers: { cookie, "if-none-match": "*" } })
+  expect((await get()).status).toBe(304)
+  const logout = (origin: string) =>
+    h.visit(host, "/_ob/logout", {
+      method: "POST",
+      headers: { cookie, origin },
+    })
+  expect((await logout(dashboard)).status).toBe(404)
+  expect((await get()).status).toBe(304)
+  expect((await logout(`https://${host}`)).status).toBe(200)
+  expect((await get()).status).toBe(404)
+})
+
+test("the Compose proxy sockets keep control separate and reject an unsafe directory", async () => {
+  const h = harness()
+  const dir = mkdtempSync(join(tmpdir(), "edge-"))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  const socketDir = join(dir, "sockets")
+  mkdirSync(socketDir, { mode: 0o755 })
+  expect(() => startSites(h.db, { ...h.config, socketDir })).toThrow(
+    "socket directory",
+  )
+  const v = startSites(h.db, { ...h.config, socketDir: dir })
+  cleanups.push(() => v.close())
+  const id = await h.create()
+  const { build } = await (await h.upload(id, h.build())).json()
+  await h.activate(id, build)
+  const host = (await h.view()).domain
+  const read = (socket: string, name: string, path: string) =>
+    fetch(`http://${name}${path}`, {
+      unix: join(dir, `${socket}.sock`),
+      headers: { ...h.proxy(name, path), ...owner },
+    })
+  expect(
+    (await read("management", "control.example.test", sitesPath)).status,
+  ).toBe(200)
+  expect((await read("sites", "control.example.test", sitesPath)).status).toBe(
+    404,
+  )
+  expect((await read("management", host, "/")).status).toBe(404)
+  expect(await (await read("sites", host, "/")).text()).toBe("first")
+})
+
+test("request and body budgets are independent across sites", () => {
+  const spend = siteBudget(2, 10)
+  expect(spend("a")).toBeTrue()
+  expect(spend("a", 10)).toBeTrue()
+  expect(spend("a", 1)).toBeFalse()
+  expect(spend("a")).toBeTrue()
+  expect(spend("a")).toBeFalse()
+  expect(spend("b")).toBeTrue()
+  expect(spend("b", 10)).toBeTrue()
+})

@@ -73,10 +73,12 @@ import {
   workspaceMedia,
 } from "./schema"
 
+import { hostingStore } from "./hosting"
 import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
+export type { DomainClaim, DomainStatus } from "./hosting"
 export type { SiteBuild, SiteRecord } from "./sites"
 export { siteDigest, siteLimits } from "./sites"
 export type {
@@ -1314,6 +1316,7 @@ export function openDatabase(path: string) {
   return {
     workers,
     sites: siteStore(sqlite),
+    hosting: hostingStore(sqlite),
     objects: objectStore(sqlite, path),
     createUser(user: User) {
       orm.insert(users).values(user).run()

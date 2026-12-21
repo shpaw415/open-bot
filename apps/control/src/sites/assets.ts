@@ -1,5 +1,5 @@
 import { readBoundedBytes } from "../body-limit"
-import { type Hosting, siteCookie, siteHost, uuid } from "./access"
+import { type Hosting, siteCookie } from "./access"
 import { isSitePath, reservedSitePath } from "./archive"
 
 const headers = {
@@ -42,24 +42,20 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
   const h = req.headers
   const host = h.get("host") ?? ""
   const url = new URL(req.url)
-  const preview = host.startsWith("p-")
-  const id = host.slice(2, 38)
   if (
-    peer !== "127.0.0.1" ||
-    !uuid.test(id) ||
-    siteHost(ctx.domain, id, preview) !== host ||
+    peer !== ctx.peer ||
+    !host ||
     h.get("x-site-sni") !== host ||
     h.get("x-forwarded-proto") !== "https" ||
     h.get("x-original-uri") !== url.pathname + url.search ||
     h.has("authorization") ||
     h.has("upgrade") ||
     h.has("service-worker") ||
-    h.get("sec-fetch-dest") === "serviceworker" ||
-    !ctx.ready()
+    h.get("sec-fetch-dest") === "serviceworker"
   )
     return deniedSite()
 
-  const route = ctx.db.sites.route(id, preview)
+  const route = ctx.registry.resolve(host)
   if (!route) return deniedSite()
   const { traffic } = ctx.metrics(route.id)
   traffic.requests++
@@ -67,6 +63,7 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
     traffic.denied++
     return deniedSite(status)
   }
+  if (!ctx.budget(route.id)) return deny(429)
   if (req.method === "POST" && url.pathname === "/_ob/open" && !url.search) {
     if (
       h.get("origin") !== ctx.dashboard ||
@@ -83,8 +80,8 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
         AbortSignal.any([req.signal, AbortSignal.timeout(10000)]),
       ),
     )
-    const live = ctx.db.sites.route(id, preview)
-    if (!live || !ctx.ready() || !/^code=[a-f0-9]{64}$/.test(raw)) return deny()
+    const live = ctx.registry.resolve(host)
+    if (!live || !/^code=[a-f0-9]{64}$/.test(raw)) return deny()
     const token = ctx.access.exchange(raw.slice(5), host, live)
     if (!token) return deny()
     return new Response(null, {
@@ -93,6 +90,28 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
         ...headers,
         location: "/",
         "set-cookie": `${siteCookie}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=1800`,
+      },
+    })
+  }
+  if (url.pathname === "/_ob/logout" && !url.search) {
+    if (req.method === "GET")
+      return new Response(
+        '<!doctype html><title>Site access</title><form method="post"><button>Sign out of this site</button></form>',
+        {
+          headers: {
+            ...headers,
+            "content-type": "text/html; charset=utf-8",
+            "referrer-policy": "origin",
+          },
+        },
+      )
+    if (req.method !== "POST" || h.get("origin") !== `https://${host}`)
+      return deny()
+    ctx.access.logout(req, host)
+    return new Response("Signed out", {
+      headers: {
+        ...headers,
+        "set-cookie": `${siteCookie}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`,
       },
     })
   }
@@ -140,6 +159,7 @@ export async function serveSite(ctx: Hosting, req: Request, peer?: string) {
   if (matches(tag, h.get("if-none-match")))
     return new Response(null, { status: 304, headers: meta })
   const head = req.method === "HEAD"
+  if (!head && !ctx.budget(route.id, bytes.byteLength)) return deny(429)
   if (!head) traffic.bytes += bytes.byteLength
   return new Response(head ? null : new Uint8Array(bytes), {
     headers: {

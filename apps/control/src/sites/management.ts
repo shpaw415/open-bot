@@ -5,6 +5,7 @@ import { HttpError } from "../http-error"
 import { randomToken, sha256 } from "../passwords"
 import { cookieHash, type Hosting, ownerFor, siteHost, uuid } from "./access"
 import { MAX_ARCHIVE_BYTES, parseSiteArchive } from "./archive"
+import { visitorPath, visitors } from "./visitor"
 
 function reply(data: unknown, status = 200) {
   return Response.json(data, {
@@ -45,9 +46,16 @@ function action(text: string): SiteAction {
     return raw as SiteAction
   if (typeof raw.id !== "string" || !uuid.test(raw.id)) return malformed()
   const build = typeof raw.build === "string" && uuid.test(raw.build)
+  const host =
+    typeof raw.host === "string" &&
+    raw.host.length > 0 &&
+    raw.host.length <= 254
   if (
     raw.op === "open" &&
-    exact("id", "build", "preview") &&
+    (exact("id", "build", "preview") ||
+      (host &&
+        raw.preview === false &&
+        exact("id", "build", "preview", "host"))) &&
     build &&
     typeof raw.preview === "boolean"
   )
@@ -61,6 +69,29 @@ function action(text: string): SiteAction {
     raw.generation < 1
   )
     return malformed()
+  const scoped = (field: string) =>
+    exact("id", "confirmed", "generation", field)
+  if (
+    (raw.op === "claim" || raw.op === "detach" || raw.op === "verify") &&
+    host &&
+    scoped("host")
+  )
+    return raw as SiteAction
+  if (
+    raw.op === "invite" &&
+    scoped("email") &&
+    typeof raw.email === "string" &&
+    raw.email.length <= 254 &&
+    raw.email.includes("@")
+  )
+    return raw as SiteAction
+  if (
+    raw.op === "uninvite" &&
+    scoped("userId") &&
+    typeof raw.userId === "string" &&
+    raw.userId.length <= 128
+  )
+    return raw as SiteAction
   if (raw.op === "remove" && exact("id", "confirmed", "generation"))
     return raw as SiteAction
   if (
@@ -75,7 +106,25 @@ function action(text: string): SiteAction {
 
 function overview(ctx: Hosting, owner: string): SitesOverview {
   const certificate = ctx.ready() ? "ready" : "unavailable"
+  const { hosting, sites } = ctx.db
   return {
+    shared: hosting.shared(owner).flatMap((id) => {
+      const route = sites.route(id, false)
+      if (!route || route.public) return []
+      const name = sites.summary(id)?.name
+      if (!name) return []
+      return [
+        siteHost(ctx.domain, id, false),
+        ...hosting.domains(id).map((d) => d.host),
+      ]
+        .filter((host) => ctx.registry.resolve(host)?.id === id)
+        .map((host) => ({
+          id,
+          name,
+          build: route.build,
+          url: `https://${host}`,
+        }))
+    }),
     sites: ctx.db.sites.list(owner).map(({ owner: _, builds, ...site }) => {
       const domain = siteHost(ctx.domain, site.id, false)
       return {
@@ -83,6 +132,13 @@ function overview(ctx: Hosting, owner: string): SitesOverview {
         domain,
         url: `https://${domain}`,
         certificate,
+        domains: hosting.domains(site.id).map(ctx.registry.describe),
+        audit: hosting
+          .audit(site.id)
+          .map(({ event, at, host }) => ({ event, at, detail: host ?? "" })),
+        viewers: hosting
+          .viewers(site.id)
+          .map((id) => ({ id, email: ctx.db.userById(id)?.email ?? "" })),
         ...ctx.metrics(site.id),
         builds: builds.map((build) => ({
           ...build,
@@ -94,10 +150,31 @@ function overview(ctx: Hosting, owner: string): SitesOverview {
 }
 
 function execute(ctx: Hosting, owner: string, hash: string, cmd: SiteAction) {
-  const { sites } = ctx.db
+  const { sites, hosting } = ctx.db
   if (cmd.op === "create") return { id: sites.create(owner, cmd.name) }
   const { id } = cmd
   switch (cmd.op) {
+    case "invite":
+    case "uninvite": {
+      const user =
+        cmd.op === "invite"
+          ? ctx.db.userByEmail(cmd.email.trim().toLowerCase())?.id
+          : cmd.userId
+      if (!user) throw Error("Unavailable")
+      hosting.viewer(owner, id, cmd.generation, user, cmd.op === "invite")
+      break
+    }
+    case "claim":
+    case "detach": {
+      let host: string
+      try {
+        host = cmd.op === "detach" ? cmd.host : ctx.registry.normalize(cmd.host)
+      } catch {
+        throw new HttpError(400, "Invalid or reserved hostname", "site_host")
+      }
+      hosting[cmd.op](owner, id, cmd.generation, host)
+      break
+    }
     case "rotate": {
       const token = randomToken()
       sites.token(owner, id, sha256(token))
@@ -116,19 +193,20 @@ function execute(ctx: Hosting, owner: string, hash: string, cmd: SiteAction) {
       break
     case "open": {
       const key = cmd.preview ? cmd.build : id
-      const route = sites.route(key, cmd.preview)
+      const host = cmd.host ?? siteHost(ctx.domain, key, cmd.preview)
+      const route = ctx.registry.resolve(host)
       if (
-        !ctx.ready() ||
         !route ||
+        route.preview !== cmd.preview ||
         route.id !== id ||
-        route.owner !== owner ||
+        (route.owner !== owner &&
+          (cmd.preview || route.public || !hosting.allowed(id, owner))) ||
         route.build !== cmd.build
       )
-        throw Error("Unavailable")
-      const host = siteHost(ctx.domain, key, cmd.preview)
+        throw new HttpError(404, "Site unavailable", "site_unavailable")
       return {
         url: `https://${host}/_ob/open`,
-        code: ctx.access.code(hash, host, route),
+        code: ctx.access.code({ session: hash }, host, route),
       }
     }
   }
@@ -138,6 +216,7 @@ function execute(ctx: Hosting, owner: string, hash: string, cmd: SiteAction) {
 export function siteManagement(ctx: Hosting) {
   const { db, dashboard } = ctx
   const origin = new URL(dashboard)
+  const visit = visitors(ctx)
   const calls = new Map<string, number>()
   const uploading = new Set<string>()
   let start = performance.now()
@@ -149,14 +228,16 @@ export function siteManagement(ctx: Hosting) {
       path,
     )?.[1]
     if (
-      peer !== "127.0.0.1" ||
+      peer !== ctx.peer ||
       h.get("host") !== origin.host ||
       h.get("x-forwarded-proto") !== "https" ||
       h.get("x-original-uri") !== path ||
       url.search ||
       h.has("upgrade") ||
       h.has("content-encoding") ||
-      (path !== sitesPath && (!upload || !uuid.test(upload))) ||
+      (path !== sitesPath &&
+        path !== visitorPath &&
+        (!upload || !uuid.test(upload))) ||
       (req.method !== "POST" && (upload || req.method !== "GET")) ||
       Array.from(h.keys()).some((k) => k.startsWith("x-open-bot-"))
     )
@@ -168,6 +249,7 @@ export function siteManagement(ctx: Hosting) {
       (!deploy || !upload || h.has("cookie") || h.has("origin"))
     )
       return siteMissing()
+    if (path === visitorPath) return visit(req)
     const session = cookieHash(req, "ob_session")
     const token = deploy ? sha256(deploy) : undefined
     if (
@@ -252,9 +334,30 @@ export function siteManagement(ctx: Hosting) {
         ),
       )
       signal.throwIfAborted()
+      if (cmd.op === "verify") {
+        if (caller() !== owner || db.sites.ownerOf(cmd.id) !== owner)
+          return siteMissing()
+        const binding = db.hosting.domain(cmd.host)
+        if (
+          binding?.site !== cmd.id ||
+          db.sites.summary(cmd.id)?.generation !== cmd.generation
+        )
+          return siteMissing()
+        if (binding.checkedAt > Date.now() - 5000)
+          return reply(
+            { error: "Wait five seconds before checking again." },
+            429,
+          )
+        // Never keep a SQLite transaction across the network operation.
+        await ctx.registry.verify(binding)
+        return caller() === owner &&
+          db.hosting.domain(cmd.host)?.id === binding.id
+          ? reply({ ok: true })
+          : siteMissing()
+      }
       return db.atomic(() => {
         if (caller() !== owner) return siteMissing()
-        if ("id" in cmd) {
+        if ("id" in cmd && cmd.op !== "open") {
           if (db.sites.ownerOf(cmd.id) !== owner) return siteMissing()
           site = cmd.id
         }

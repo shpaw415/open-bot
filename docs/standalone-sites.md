@@ -1,6 +1,6 @@
 # Standalone static websites
 
-Stage 10 is an opt-in pilot for one trusted instance. Open Bot control serves ordinary HTML, CSS, JavaScript and other prebuilt files from its SQLite database. You can remove the project checkout, shut down the desktop and leave Supabase stopped. The control process, TLS proxy and DNS still need to be available. Public visitors need no account.
+Standalone hosting is an opt-in pilot for one trusted instance. Open Bot control serves ordinary HTML, CSS, JavaScript and other prebuilt files from its SQLite database. You can remove the project checkout, shut down the desktop and leave Supabase stopped. The control process, TLS proxy and DNS still need to be available. Public visitors need no account.
 
 ## Publish the example
 
@@ -12,7 +12,7 @@ Ask the operator to configure the [dedicated listener](#operator-setup) first. F
 
 1. In **Config → Public access & webhooks → Hosting → Sites**, create a site. The display name and the project name can differ. The site gets a stable ID and an HTTPS URL.
 2. Upload `build.tar`. Compare the file list, sizes and SHA-256 hashes with your intended output. Open **Private preview**. Only the owner can open it from the dashboard. A copied URL grants no access.
-3. Select **Owner only** or **Public**, choose **Promote** and confirm the revision and audience. Open the live URL in a signed-out browser to check the result. Changing a public site to private cannot retract copies that people already saved.
+3. Select a private audience or **Public**, choose **Promote** and confirm the revision and audience. Open the live URL in a signed-out browser to check the result. Changing a public site to private cannot retract copies that people already saved.
 4. Change the sample text, rebuild and upload again. The live URL still serves the previous revision until you promote the new one. To undo a promotion, select a retained previous version, verify the audience and choose **Roll back**.
 
 A draft preview expires after 24 hours. Identical uploads during that time reuse the same revision and expiry. Previously promoted builds remain eligible for rollback while retained. A stale confirmation or failed upload leaves the active site unchanged. Deleting a site removes all its revisions.
@@ -48,37 +48,83 @@ Use a lowercase project slug of up to 63 characters with letters, digits and hyp
 - An owner can have eight sites. Each site retains up to five builds and protects its three most recent promotions from draft churn. The instance allows 128 sites, 16,384 stored files and 256 MiB of asset data. Reserve extra disk space for SQLite metadata, journals and backups.
 - Control allows one concurrent upload per site, two per instance, 12 upload attempts per site per minute and 240 dashboard management requests per owner per minute. The panel shows process-local traffic counts, body bytes and recent failure messages. Restarting control clears these counters.
 
+## Custom domains
+
+1. Under **Custom domains**, enter a hostname such as `notes.customer.test`. Use a DNS name that supports a regular CNAME. Internationalized names need their ASCII spelling. Control normalizes case and a final dot. It rejects wildcards, IP addresses, protected registrable domains and overlapping parent or child reservations.
+2. Publish the displayed TXT value at `_open-bot.notes.customer.test` and point the CNAME at the exact platform hostname shown. Keep both records available to the control resolver. Each claim has a fresh challenge. A flattened record or a proxy that hides the CNAME will fail verification.
+3. Have the operator configure the hostname on the TLS proxy and export the current public certificate as `notes.customer.test.pem` in the [certificate directory](#operator-setup). Use a regular file and replace it atomically after each renewal. Control reads a maximum of 32 KiB per custom certificate. It never fetches tenant URLs.
+4. Select **Verify domain**. An active domain serves the same published revision and audience as the platform URL. Promotion remains a separate action. Each site permits four claims. Verification can be retried after five seconds.
+
+| State | What to check |
+|---|---|
+| Pending | Publish the exact proof and CNAME within 24 hours. |
+| Active | DNS and the leaf certificate passed. The site still needs a live revision. |
+| Renewal failed | DNS passed. Check the exported certificate, hostname and validity dates. |
+| Suspended | Check for lost proof, a changed CNAME, failed resolution or a stale check. After a restart, allow time for fresh verification. |
+
+Control checks again at startup and every two minutes. A failed recheck closes the custom route. Checks older than ten minutes and expired certificates cannot authorize requests. A previously active binding has a 24-hour recovery window. Repeated failures do not extend a reservation. Detach a hostname before transferring it and remove the old proxy entry. The next owner needs a fresh TXT value. A detached or suspended domain loses its existing access sessions.
+
+## Private viewers
+
+Add up to 32 existing Open Bot accounts by email under **Private viewers**. The grant covers the live site, including future revisions and verified aliases. Previews remain owner-only. The owner can remove a viewer at any time. Public sites remain accessible to everyone while public. Review existing viewer grants before switching back to private.
+
+No email is sent. A signed-in viewer can use **Hosting → Sites → Shared with me**. To leave desktops asleep, share the hostname and the dashboard's `/api/hosting/visit` link. The viewer enters the hostname, account email, password and, if enabled, an authenticator or recovery code. Passkey-only users can use a recovery code or open the site from an existing dashboard session. The visitor form creates no dashboard session and runs no desktop login hooks. It accepts five attempts per email and 60 total per minute.
+
+The viewer confirms the destination and posts a one-time code to the exact site origin within 60 seconds. The host-only Secure, HttpOnly cookie lasts up to 30 minutes. Visiting `/_ob/logout` on that origin and confirming ends that session. Dashboard-based access also ends on dashboard logout. Direct visitor sessions are independent of a dashboard login and check the account and credential on each request. Revocation, a revision change or a control restart invalidates previous access. Private files always require authorization, including conditional reads, and use `private, no-store`.
+
 ## Operator setup
 
-Use one control process and a trusted TLS terminator in the same network namespace. Reserve a separate registrable domain for hosting, including previews. Keep the dashboard, login, plugin pages and unrelated services off this domain. Only enable the pilot for trusted accounts. Every active dashboard user can create sites when it is enabled.
+Use a single control process and a trusted local TLS proxy. Ship control, web, DB and the setup files together with migrations 0050 and 0051 on the Worker stack. Every active dashboard account can create sites when hosting is enabled. Start with trusted accounts. Reserve a registrable hosting domain separate from the dashboard, sign-in adapters and plugin pages. Keep unrelated services off the platform domain. The examples use local test names. Substitute domains you control.
 
-Ship control, web and DB together with migration 0050. The normal setup wizard and Compose wiring follow in Stage 11. For a manually managed pilot, configure the control process directly. These are example values.
+### Linux Compose
+
+1. Configure wildcard DNS and TLS at the proxy. Use your proxy's issuance and renewal facilities. The operator owns the private keys, chain validation, DNS, renewal and SNI handling. Copy only the current public wildcard PEM leaf to `deploy/hosting/certificates/platform.pem`. Place custom public leaves in the same directory by exact canonical hostname. Control re-reads certificates during verification. Keep the directory readable by control and writable only by the operator.
+2. Create `deploy/hosting/sockets` as a private directory. For a proxy under a different user, assign this directory to a group dedicated to the proxy and use mode `2750` so new sockets inherit its group. Give the proxy traversal access to parent directories. An existing mode `0755` directory must be restricted first. The listeners create sockets with mode `0660`. Keep untrusted processes out of the directory. The proxy is trusted to supply the verified request metadata.
+3. Run `bun run setup --custom`, choose an HTTPS dashboard origin and secure cookies, then enable **standalone website hosting** in advanced options. Enter the bare platform domain without a wildcard. Quick start defaults hosting to off. For an existing deployment the corresponding entries in `deploy/.env` are below. Keep the other settings intact and apply changes with `bun run update`.
 
 ```dotenv
 OPEN_BOT_PUBLIC_URL=https://control.example.test
 COOKIE_SECURE=1
-OPEN_BOT_TRUST_PROXY=1
 OPEN_BOT_HOSTING=1
-OPEN_BOT_HOSTING_PORT=8143
 OPEN_BOT_HOSTING_DOMAIN=hosted.test
-OPEN_BOT_HOSTING_CERT_FILE=/etc/open-bot/hosting-leaf.pem
 ```
 
-1. Point wildcard DNS at the proxy. Install the matching wildcard certificate and private key on the proxy. Give control read access to the public PEM leaf only. It checks the wildcard SAN and validity interval. The TLS status in the panel reflects that file. Verify external DNS, SNI, chain, renewal and reachability at the edge. Restart control after replacing the PEM.
-2. Route dashboard management to the normal control listener. Route `s-<site UUID>.hosted.test` and `p-<build UUID>.hosted.test` exclusively to the separate listener on `127.0.0.1:8143`. Both paths require an IPv4 loopback peer. Restrict access to trusted processes. Reject ambiguous authorities, mismatched SNI, non-HTTPS requests and unknown hosts at the edge.
-3. Preserve the exact validated Host, Origin, cookies and request path. Strip client forwarding headers, set `X-Forwarded-Proto: https` and set `X-Original-URI` to the raw path including any query string. For sites also set `X-Site-SNI` from the verified TLS server name. Preserve authorization for CLI uploads to the dashboard. Never log codes, tokens, cookies or request bodies. Bound request rates and bandwidth at the edge. Disable proxy caching and HTML rewriting.
-4. Check the sample as owner and as a signed-out visitor. Public GET and HEAD responses use per-site, per-revision ETags and require revalidation, including fingerprinted files. Private responses use `private, no-store`. An owner opens a private origin with a single-use form code valid for 60 seconds. The host-only Secure, HttpOnly cookie lasts up to 30 minutes and depends on the original login and current generation. A restart clears codes and private sessions. Open the site again from the dashboard.
+Compose mounts the certificates read-only and exposes two local Unix sockets. Configure these upstreams on the host. The ordinary dashboard listener keeps its existing configuration.
 
-To disable hosting, close the edge routes, unset `OPEN_BOT_HOSTING` and restart control. Keep migration 0050 and its triggers on downgrade. The saved public selection survives a normal restart, so review DNS, certificates and access before reopening ingress. Full backups verify file integrity. A restored database starts with sites paused, previews expired and deployment tokens cleared. After checking the origin, promote a retained release again or upload a new build and issue fresh tokens.
+| Accepted HTTPS request | Upstream |
+|---|---|
+| Dashboard origin, `/api/hosting/*` including the sign-in page | `deploy/hosting/sockets/management.sock` |
+| Platform sites `s-<site UUID>.hosted.test`, previews `p-<build UUID>.hosted.test` and configured custom hosts, all paths | `deploy/hosting/sockets/sites.sock` |
+| All other dashboard paths | Existing dashboard upstream |
 
-Custom domains, automated certificates, additional viewers, dynamic handlers and live sockets are later [implementation stages](open-bot-workers-plan.md#11--domains-https-and-visitor-access).
+### Direct control process
+
+For a local proxy outside Compose, leave `OPEN_BOT_HOSTING_SOCKET_DIR` unset. Add the following settings to the control environment. Send the management paths to the existing dashboard listener on IPv4 loopback and the site origins to `127.0.0.1:8143`. Both listeners require a trusted loopback peer for hosting. Keep other processes off these trusted interfaces.
+
+```dotenv
+OPEN_BOT_HOSTING_PORT=8143
+OPEN_BOT_HOSTING_CERT_FILE=/etc/open-bot/certificates/platform.pem
+OPEN_BOT_HOSTING_CERT_DIR=/etc/open-bot/certificates
+```
+
+### Proxy contract and verification
+
+- Reject unknown, ambiguous and non-HTTPS authorities. Verify the TLS server name matches the request authority. Preserve the validated Host without the default port, Origin, cookies and raw request path. Strip untrusted forwarding metadata, set `X-Forwarded-Proto` to `https` and set `X-Original-URI` to the original path with any query string. For sites, set `X-Site-SNI` from the verified TLS server name. Preserve Authorization for CLI uploads on the dashboard.
+- Disable caching and HTML rewriting at the proxy. Never log tokens, cookies, codes or request bodies. Preserve the service-worker and upgrade indicators or refuse those requests at the proxy. Site responses grant no cross-origin read access. Public responses revalidate using site and revision ETags.
+- Apply connection and traffic limits at the edge. Control limits a site and its aliases together to 1,200 requests and 128 MiB of response bodies per minute. The last 50 domain, viewer, token and promotion events per site survive restarts. These records exclude credentials and visitor identities.
+- Test the sample both signed in and signed out. Verify an unrecognized host fails, a private page stays private after logout and a custom site closes after loss of its proof. The panel reflects the exported certificate and DNS checks. Check the externally served TLS chain and reachability separately.
+
+To disable hosting, close the proxy routes, unset `OPEN_BOT_HOSTING` and restart control. Keep both migrations and their triggers on downgrade. The saved public selection survives a normal restart, so review DNS, certificates and access before reopening ingress. Full backups verify file integrity. Restored sites are paused, previews expire and deployment tokens, custom claims and viewer grants are cleared. Recheck the origin, promote a retained build or upload a new one, then reauthorize each domain and viewer.
+
+Dynamic handlers and live connections follow in [Stage 12](open-bot-workers-plan.md#12--dynamic-websites-and-live-connections).
 
 ## Verification
 
 Run from the repository root with Bun, OpenSSL, GNU tar and curl. The tests use temporary certificates and loopback sockets. They require no Docker image or external DNS.
 
 ```sh
-bun --no-env-file test --timeout 60000 apps/control/src/sites packages/db/src/sites.test.ts apps/web/src/sites-panel.render.test.tsx
+bun --no-env-file test --timeout 60000 apps/control/src/sites packages/db/src/sites.test.ts apps/web/src/sites-panel.render.test.tsx scripts/setup-config.test.ts scripts/dockerignore.test.ts
+docker compose -f deploy/compose.yml config --quiet
 bun run typecheck
 ```
 

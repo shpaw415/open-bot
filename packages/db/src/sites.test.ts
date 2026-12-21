@@ -241,3 +241,228 @@ test("the instance file ceiling is shared across owners and retiring a build rel
     expect(sites.upload("bob", last, bundle("extra"))).toBeDefined()
   })
 }, 15000)
+
+test("canonical domain reservations serialize overlapping names and reject stale checks on reassignment", () => {
+  const { db, sites, id, open } = setup()
+  const h = db.hosting
+  const peer = open().hosting
+  const other = sites.create("bob", "Other")
+  const host = "www.notes.test"
+  for (const invalid of [
+    "*.test",
+    "127.0.0.1",
+    "EXAMPLE.ORG",
+    "other.test.",
+    "host:443",
+    "host/path",
+    "user@test.org",
+  ]) {
+    expect(() => h.claim("alice", id, 1, invalid)).toThrow()
+  }
+  expect(() => h.claim("bob", id, 1, host)).toThrow()
+  const claim = h.claim("alice", id, 1, host)
+  expect(sites.summary(id)).toEqual({ name: "Field notes", generation: 2 })
+  expect(claim.proof).toMatch(/^[0-9a-f]{64}$/)
+  expect(h.route(host)).toBeUndefined()
+  for (const overlap of [host, "notes.test", `a.${host}`]) {
+    expect(() => peer.claim("bob", other, 1, overlap)).toThrow()
+  }
+  expect(() => h.claim("alice", id, 1, "other.test")).toThrow()
+  expect(() => h.detach("bob", id, 2, host)).toThrow()
+  expect(() => h.detach("alice", id, 1, host)).toThrow()
+  h.detach("alice", id, 2, host)
+  const next = peer.claim("bob", other, 1, host)
+  expect(next.id).not.toEqual(claim.id)
+  expect(next.proof).not.toEqual(claim.proof)
+  expect(h.checked(claim.id, 0, "active", Date.now() + 600000)).toBeFalse()
+  expect(peer.domain(host)).toEqual(next)
+  expect(h.domains(id)).toEqual([])
+  expect(h.domains()).toEqual([next])
+  expect(sites.get(other)?.generation).toBe(2)
+  expect(h.audit(id).map((a) => a.event)).toEqual([
+    "domain-detach",
+    "domain-claim",
+  ])
+})
+
+test("each listener rechecks on restart and the proof and TLS deadlines independently close routes", () => {
+  const { db, sites, id, open } = setup()
+  const h = db.hosting
+  const host = "www.shop.test"
+  const now = Date.now()
+  setSystemTime(now)
+  const claim = h.claim("alice", id, 1, host)
+  const cert = now + 3600000
+  expect(h.checked(claim.id, 0, "active", cert)).toBeTrue()
+  expect(h.checked(claim.id, 0, "renewal-failed", 0)).toBeFalse()
+  const rotated = h.claim("alice", id, 2, "www.rotation.test")
+  expect(h.checked(rotated.id, 0, "active", cert)).toBeTrue()
+  expect(h.checked(rotated.id, now, "active", now)).toBeTrue()
+  expect(h.domain(rotated.host)?.status).toBe("renewal-failed")
+  expect(h.route(rotated.host)).toBeUndefined()
+  const fresh = open().hosting
+  expect(fresh.route(host)).toBeUndefined()
+  expect(h.route(host)?.site).toBe(id)
+  setSystemTime(now + 600000)
+  expect(h.route(host)).toBeUndefined()
+  expect(fresh.checked(claim.id, now, "active", now + 605000)).toBeTrue()
+  expect(fresh.route(host)?.site).toBe(id)
+  expect(sites.get(id)?.generation).toBe(5)
+  setSystemTime(now + 605000)
+  expect(fresh.route(host)).toBeUndefined()
+  expect(fresh.checked(claim.id, now + 600000, "renewal-failed", 0)).toBeTrue()
+  expect(sites.get(id)?.generation).toBe(6)
+  expect(fresh.checked(claim.id, now + 605000, "active", cert)).toBeTrue()
+  const live = fresh.route(host)
+  expect(live?.checkedAt).toBeGreaterThan(now + 605000)
+  expect(
+    fresh.checked(claim.id, live?.checkedAt ?? 0, "suspended", 0),
+  ).toBeTrue()
+  expect(fresh.route(host)).toBeUndefined()
+  expect(sites.get(id)?.generation).toBe(7)
+  expect(
+    fresh.checked(claim.id, live?.checkedAt ?? 0, "active", cert),
+  ).toBeFalse()
+})
+
+test("failed checks cannot extend a pending reservation or a suspended binding", () => {
+  const { db, sites, id } = setup()
+  const h = db.hosting
+  const now = Date.now()
+  setSystemTime(now)
+  const start = Array.from({ length: 4 }, (_, i) =>
+    h.claim("alice", id, i + 1, `www.site-${i}.test`),
+  )
+  expect(() => h.claim("alice", id, 5, "other.test")).toThrow()
+  expect(h.checked(start[0].id, 0, "active", now + 86400000)).toBeTrue()
+  setSystemTime(now + 5000)
+  expect(h.checked(start[0].id, now, "suspended", 0)).toBeTrue()
+  setSystemTime(now + 7000)
+  expect(h.checked(start[0].id, now + 5000, "renewal-failed", 0)).toBeTrue()
+  expect(h.checked(start[1].id, 0, "pending", 0)).toBeTrue()
+  setSystemTime(now + 86400000)
+  expect(h.domains(id).map((d) => d.id)).toEqual([start[0].id])
+  expect(
+    h.checked(start[1].id, now + 7000, "active", Date.now() + 10000),
+  ).toBeFalse()
+  setSystemTime(now + 86405000)
+  expect(h.domains()).toEqual([])
+  const other = sites.create("bob", "Another")
+  expect(h.claim("bob", other, 1, start[0].host).proof).not.toBe(start[0].proof)
+  expect(h.audit(id).filter((a) => a.event === "domain-expire")).toHaveLength(4)
+})
+
+test("visitor grants check active accounts and invalidate the site generation on removal, disable, reset or deletion", () => {
+  const { db, sites, id } = setup()
+  const h = db.hosting
+  const grant = (generation: number, allow = true) =>
+    h.viewer("alice", id, generation, "bob", allow)
+  expect(() => h.viewer("bob", id, 1, "alice", true)).toThrow()
+  expect(() => h.viewer("alice", id, 1, "alice", true)).toThrow()
+  expect(() => h.viewer("alice", id, 1, "unknown", true)).toThrow()
+  grant(1)
+  expect(() => grant(1, false)).toThrow()
+  expect(h.viewers(id)).toEqual(["bob"])
+  expect(h.shared("bob")).toEqual([id])
+  expect(h.allowed(id, "bob")).toBeTrue()
+  grant(2, false)
+  expect(h.allowed(id, "bob")).toBeFalse()
+  grant(3)
+  db.setDisabled("bob", true)
+  expect(h.viewers(id)).toEqual([])
+  expect(() => grant(5)).toThrow()
+  db.setDisabled("bob", false)
+  expect(h.shared("bob")).toEqual([])
+  grant(5)
+  db.forcePasswordReset("bob")
+  expect(h.allowed(id, "bob")).toBeFalse()
+  expect(() => grant(7)).toThrow()
+  expect(sites.get(id)?.generation).toBe(7)
+  const other = sites.create("alice", "Other")
+  const account = db.userById("alice")
+  if (!account) throw Error("Missing owner")
+  db.createUser({
+    ...account,
+    id: "guest",
+    email: "guest@invalid",
+  })
+  h.viewer("alice", other, 1, "guest", true)
+  db.deleteUser("guest")
+  expect(h.shared("guest")).toEqual([])
+  expect(sites.get(other)?.generation).toBe(3)
+})
+
+test("site audit omits credentials and viewer identities and keeps only the last 50 changes", () => {
+  const { db, sites, id, raw } = setup()
+  const h = db.hosting
+  const build = sites.upload("alice", id, bundle("private content"))
+  sites.activate("alice", id, 1, build, true)
+  sites.activate("alice", id, 2, build, false)
+  h.viewer("alice", id, 3, "bob", true)
+  const claim = h.claim("alice", id, 4, "www.example.test")
+  const digest = "f".repeat(64)
+  sites.token("alice", id, digest)
+  sites.token("alice", id, null)
+  const events = h.audit(id)
+  expect(events.map((e) => e.event)).toEqual([
+    "token-revoke",
+    "token-rotate",
+    "domain-claim",
+    "viewer-add",
+    "promote-private",
+    "promote-public",
+  ])
+  for (const sensitive of [digest, claim.proof, "private content", "bob"])
+    expect(JSON.stringify(events)).not.toContain(sensitive)
+  for (let i = 0; i < 30; i++) {
+    sites.token("alice", id, digest)
+    sites.token("alice", id, null)
+  }
+  expect(h.audit(id)).toHaveLength(50)
+  expect(raw.query("SELECT COUNT(*) AS n FROM site_audit").get()).toEqual({
+    n: 50,
+  })
+  sites.remove("alice", id, 5)
+  for (const table of ["site_viewers", "site_domains", "site_audit"])
+    expect(raw.query(`SELECT 1 FROM ${table}`).get()).toBeNull()
+})
+
+test("restoring a backup or suspending the site owner requires new domain proof and viewer grants", () => {
+  const { db, sites, id, dir, raw, open } = setup()
+  const h = db.hosting
+  h.viewer("alice", id, 1, "bob", true)
+  const claim = h.claim("alice", id, 2, "www.notes.test")
+  h.checked(claim.id, 0, "active", Date.now() + 86400000)
+  const backup = join(dir, "snapshot.sqlite")
+  raw.run("VACUUM INTO ?", [backup])
+  pauseWorkerSnapshot(backup)
+  const snapshot = open(backup).hosting
+  expect(snapshot.domain(claim.host)).toBeUndefined()
+  expect(snapshot.allowed(id, "bob")).toBeFalse()
+  expect(h.route(claim.host)?.site).toBe(id)
+  expect(h.allowed(id, "bob")).toBeTrue()
+  db.setDisabled("alice", true)
+  db.setDisabled("alice", false)
+  expect(h.domain(claim.host)).toBeUndefined()
+  expect(h.allowed(id, "bob")).toBeFalse()
+  const generation = sites.get(id)?.generation ?? 0
+  expect(h.claim("alice", id, generation, claim.host).proof).not.toBe(
+    claim.proof,
+  )
+})
+
+test("viewer capacity is site-scoped and removal frees one grant", () => {
+  const { db, id } = setup()
+  const user = db.userById("bob")
+  if (!user) throw Error("Missing visitor")
+  for (let i = 0; i < 32; i++) {
+    const uid = `viewer-${i}`
+    db.createUser({ ...user, id: uid, email: `${uid}@invalid` })
+    db.hosting.viewer("alice", id, i + 1, uid, true)
+  }
+  expect(() => db.hosting.viewer("alice", id, 33, "bob", true)).toThrow()
+  db.hosting.viewer("alice", id, 33, "viewer-0", false)
+  db.hosting.viewer("alice", id, 34, "bob", true)
+  expect(db.hosting.viewers(id)).toHaveLength(32)
+  expect(db.hosting.allowed(id, "bob")).toBeTrue()
+})

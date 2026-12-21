@@ -298,7 +298,7 @@ void sweepPageServers(hub).catch(() => {})
 setFileWatchSink((userId, files) => {
   hub.emit(userId, { type: "project.files", properties: { files } })
 })
-const sites = configuredSites(db)
+const sites = await configuredSites(db)
 const servers = bindHosts.flatMap((host) => {
   try {
     const server = createServer(db, ai, host, hub, { sites })

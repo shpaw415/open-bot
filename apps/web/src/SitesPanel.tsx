@@ -12,6 +12,7 @@ import {
 } from "../../../packages/hosting"
 import { ApiHttpError, api } from "./api"
 import { useDirtyFlag } from "./dirty-form"
+import { SharedSites, SiteSharing } from "./SiteSharing"
 import Stack from "./stack"
 
 type Action =
@@ -93,9 +94,12 @@ function BuildReview({
   const id = site.id
   const open = (preview: boolean) =>
     run({ op: "open", id, build: build.id, preview })
+  const privateLabel = site.viewers?.length
+    ? t("Owner and invited accounts", "Propriétaire et comptes autorisés")
+    : t("Owner only", "Propriétaire seulement")
   const audience = isPublic
     ? t("Public · anyone with the URL", "Public · toute personne ayant le lien")
-    : t("Private · owner only", "Privé · propriétaire seulement")
+    : [t("Private", "Privé"), privateLabel].join(" · ")
   return (
     <Stack spacing={1}>
       <Typography variant="body2">
@@ -165,9 +169,7 @@ function BuildReview({
               value={isPublic ? "public" : "private"}
               onChange={(e) => setPublic(e.currentTarget.value === "public")}
             >
-              <option value="private">
-                {t("Owner only", "Propriétaire seulement")}
-              </option>
+              <option value="private">{privateLabel}</option>
               <option value="public">{t("Public", "Public")}</option>
             </select>
           </label>
@@ -192,6 +194,8 @@ function BuildReview({
                   build.id,
                   build.digest,
                   audience,
+                  ...(isPublic ? [] : (site.viewers ?? []).map((v) => v.email)),
+                  ...(site.domains ?? []).map((d) => d.host),
                 ].join("\n"),
               )
             }
@@ -367,6 +371,7 @@ function SiteCard({
             )}
           </>
         )}
+        <SiteSharing site={site} busy={busy} t={t} run={run} />
         <details>
           <summary>
             {t("Upload token and deletion", "Jeton de dépôt et suppression")}
@@ -426,7 +431,8 @@ function SiteCard({
 
 export function SitesPanel({ fr = false }: { fr?: boolean }) {
   const t: Translate = (en, frText) => (fr ? frText : en)
-  const [sites, setSites] = useState<Site[]>()
+  const [overview, setOverview] = useState<SitesOverview>()
+  const sites = overview?.sites
   const [expanded, expand] = useState(false)
   const [name, setName] = useState("")
   const [busy, setBusy] = useState(false)
@@ -437,7 +443,7 @@ export function SitesPanel({ fr = false }: { fr?: boolean }) {
   const refresh = useCallback(async (signal: AbortSignal) => {
     const overview = await api<SitesOverview>(sitesPath, { ...options, signal })
     if (!Array.isArray(overview.sites)) throw Error("No hosting overview")
-    if (!signal.aborted) setSites(overview.sites)
+    if (!signal.aborted) setOverview(overview)
   }, [])
   useEffect(() => {
     const controller = new AbortController()
@@ -479,7 +485,9 @@ export function SitesPanel({ fr = false }: { fr?: boolean }) {
           const site = sites?.find((row) => row.id === action.id)
           const dest = action.preview
             ? site?.builds.find((b) => b.id === action.build)?.preview
-            : site?.url
+            : action.host
+              ? `https://${action.host}`
+              : site?.url
           if (!dest) throw Error("No origin")
           return openSite(result, dest)
         }
@@ -498,16 +506,27 @@ export function SitesPanel({ fr = false }: { fr?: boolean }) {
       await refresh(signal)
     } catch (err) {
       if (signal.aborted) return
-      if (err instanceof ApiHttpError && [401, 403, 404].includes(err.status)) {
-        setSites(undefined)
+      if (err instanceof ApiHttpError && [401, 403].includes(err.status)) {
+        setOverview(undefined)
         setSecret(undefined)
         return
       }
-      if (err instanceof ApiHttpError && err.status === 400) {
+      if (
+        err instanceof ApiHttpError &&
+        err.status === 429 &&
+        action?.op === "verify"
+      ) {
+        setError(
+          t(
+            "Domain checks are limited. Wait a moment and refresh the site list.",
+            "Le nombre de vérifications est limité. Patientez puis actualisez les sites.",
+          ),
+        )
+      } else if (err instanceof ApiHttpError && err.status === 400) {
         setError(`${t("Request refused", "Demande refusée")} · ${err.message}`)
       } else {
         // No action retry against a stale generation or an ambiguous result.
-        setSites(undefined)
+        setOverview(undefined)
         setError(
           t(
             "Refresh the site list to check the result before retrying.",
@@ -581,6 +600,12 @@ export function SitesPanel({ fr = false }: { fr?: boolean }) {
             )}
             {sites && (
               <>
+                <SharedSites
+                  shared={overview?.shared}
+                  busy={busy || !!secret}
+                  t={t}
+                  run={run}
+                />
                 <form
                   onSubmit={(e) => {
                     e.preventDefault()

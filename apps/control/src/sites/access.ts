@@ -1,5 +1,6 @@
 import type { Db } from "@open-bot/db"
 import { randomToken, sha256 } from "../passwords"
+import type { registry } from "./registry"
 
 export const uuid =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
@@ -24,17 +25,21 @@ export function ownerFor(db: Db, hash: string | undefined) {
   if (owner && !owner.disabled && !owner.mustChangePassword) return owner.id
 }
 
+type Identity = { session: string } | { user: string; credential: string }
 type Grant = {
-  session: string
+  identity: Identity
+  site: string
   host: string
   generation: number
   build: string
   until: number
 }
-type Route = NonNullable<ReturnType<Db["sites"]["route"]>>
+type Route = NonNullable<ReturnType<Db["sites"]["route"]>> & {
+  preview: boolean
+}
 
-// The owner is the only allowed viewer in this pilot. A dashboard login
-// never leaves control. Both one-use codes and private cookies die on restart.
+// The visitor form has no dashboard session. Re-check its account on each
+// request, including credential rotation. Previews remain owner-only.
 export function siteAccess(db: Db) {
   const codes = new Map<string, Grant>()
   const sessions = new Map<string, Grant>()
@@ -48,19 +53,35 @@ export function siteAccess(db: Db) {
     return value
   }
   function valid(g: Grant | undefined, host: string, r: Route): g is Grant {
+    if (!g) return false
+    const identity = g.identity
+    let user: string | undefined
+    if ("session" in identity) user = ownerFor(db, identity.session)
+    else {
+      const account = db.userById(identity.user)
+      if (
+        account &&
+        !account.disabled &&
+        !account.mustChangePassword &&
+        sha256(account.passwordHash) === identity.credential
+      )
+        user = account.id
+    }
     return (
-      !!g &&
+      !!user &&
+      g.site === r.id &&
       g.until > Date.now() &&
       g.host === host &&
       g.build === r.build &&
       g.generation === r.generation &&
-      ownerFor(db, g.session) === r.owner
+      (user === r.owner || (!r.preview && db.hosting.allowed(r.id, user)))
     )
   }
   return {
-    code(session: string, host: string, r: Route) {
+    code(identity: Identity, host: string, r: Route) {
       return issue(codes, {
-        session,
+        identity,
+        site: r.id,
         host,
         build: r.build,
         generation: r.generation,
@@ -73,6 +94,10 @@ export function siteAccess(db: Db) {
       if (!valid(grant, host, r)) return
       codes.delete(hash)
       return issue(sessions, { ...grant, until: Date.now() + 1800000 })
+    },
+    logout(req: Request, host: string) {
+      const hash = cookieHash(req, siteCookie)
+      if (hash && sessions.get(hash)?.host === host) sessions.delete(hash)
     },
     allowed(req: Request, host: string, r: Route) {
       return (
@@ -108,10 +133,33 @@ export type Hosting = {
   dashboard: string
   domain: string
   ready: () => boolean
+  peer: string
   access: ReturnType<typeof siteAccess>
   metrics: ReturnType<typeof siteMetrics>
+  registry: ReturnType<typeof registry>
+  budget: ReturnType<typeof siteBudget>
 }
 
 export function siteHost(domain: string, id: string, preview: boolean) {
   return `${preview ? "p" : "s"}-${id}.${domain}`
+}
+
+// Platform and custom aliases share a fixed window. Limit lookup work
+// before reading blobs and charge only bodies actually sent to the client.
+export function siteBudget(requests = 1200, bytes = 128 * 1024 * 1024) {
+  const usage = new Map<string, { requests: number; bytes: number }>()
+  let start = performance.now()
+  return (id: string, size?: number) => {
+    if (performance.now() - start >= 60000) {
+      start = performance.now()
+      usage.clear()
+    }
+    const used = usage.get(id) ?? { requests: 0, bytes: 0 }
+    if (!usage.has(id) && usage.size >= 256) return false
+    usage.set(id, used)
+    if (size === undefined) return ++used.requests <= requests
+    if (used.bytes + size > bytes) return false
+    used.bytes += size
+    return true
+  }
 }

@@ -1706,7 +1706,7 @@ export function createServer(
       const url = new URL(rawReq.url)
       const sites = options.sites
       const authority = rawReq.headers.get("host")?.toLowerCase().split(":")[0].replace(/\.$/, "")
-      if (sites && (authority === sites.domain || authority?.endsWith("." + sites.domain))) return siteMissing()
+      if (authority && sites?.siteAuthority(authority)) return siteMissing()
       if (/^\/api\/hosting(?:[/%]|$)/.test(url.pathname)) {
         return sites ? sites.manage(rawReq, server.requestIP(rawReq)?.address) : siteMissing()
       }

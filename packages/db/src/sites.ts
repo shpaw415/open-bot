@@ -121,6 +121,15 @@ export function pauseSiteSnapshot(sql: Database) {
     .query<{ id: string }, []>("SELECT id FROM site_builds")
     .all())
     verify(sql, id)
+  // Pre-0051 backups contain no domain or visitor reservations.
+  if (
+    sql
+      .query(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='site_domains'",
+      )
+      .get()
+  )
+    sql.exec("DELETE FROM site_domains; DELETE FROM site_viewers;")
   sql.exec(`UPDATE hosted_sites SET active=NULL,public=0,generation=generation+1,token_digest=NULL;
     UPDATE site_builds SET expires_at=0;`)
 }
@@ -341,6 +350,16 @@ export function siteStore(sql: Database) {
         ).changes
       )
         throw unavailable()
+    },
+    // Viewer links and freshness checks do not need any build inventories.
+    summary(id: string) {
+      return (
+        sql
+          .query<Pick<SiteRecord, "name" | "generation">, [string]>(
+            `SELECT s.name,s.generation FROM hosted_sites s ${owner} WHERE s.id=?`,
+          )
+          .get(id) ?? undefined
+      )
     },
     ownerOf(id: string) {
       return sql

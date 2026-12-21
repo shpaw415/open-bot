@@ -23,6 +23,7 @@ import {
   resolvePromptValue,
   stubAiSource,
   stubMarker,
+  validateHosting,
   validateOriginUrl,
   validatePublicUrl,
   validatePublish,
@@ -45,6 +46,8 @@ const fullAnswers = {
   workers: true,
   durableObjects: true,
   webSockets: true,
+  hosting: true,
+  hostingDomain: "sites.example.org",
   cookieSecure: true,
 }
 
@@ -471,6 +474,7 @@ describe("setup config", () => {
     for (const slot of slots) expect(env).toMatch(new RegExp(`^${slot}=`, "m"))
     for (const slot of [
       "OPEN_BOT_WORKERS",
+      "OPEN_BOT_HOSTING",
       "OPEN_BOT_DURABLE_OBJECTS",
       "OPEN_BOT_WEBSOCKETS",
     ]) {
@@ -481,4 +485,36 @@ describe("setup config", () => {
     expect(defaultMarketplaceUrl).toBe("https://market.open-bot.app")
     expect(defaultGithubRepo).toBe("shpaw415/open-bot")
   })
+})
+
+test("hosting requires secure origins and dedicated proxy sockets", () => {
+  const saved = mergeQuickAnswers(
+    parseDeployEnv(renderDeployEnv(fullAnswers)).answers,
+  )
+  expect(saved.hosting).toBeTrue()
+  expect(quickStartAnswers().hosting).toBeFalse()
+  expect(validateHosting(saved, saved.publicUrl)).toEqual([])
+  for (const hostingDomain of [
+    "",
+    "*.example.org",
+    "https://example.org",
+    "example.com",
+    "a:123",
+    "x/y",
+  ])
+    expect(
+      validateHosting({ ...saved, hostingDomain }, saved.publicUrl),
+    ).not.toEqual([])
+  expect(
+    validateHosting({ ...saved, cookieSecure: false }, saved.publicUrl),
+  ).not.toEqual([])
+  expect(validateHosting(saved, "http://example.org")).not.toEqual([])
+  const compose = readFileSync(
+    join(import.meta.dir, "../deploy/compose.yml"),
+    "utf8",
+  )
+  expect(compose).toContain("./hosting/sockets:/run/hosting/sockets")
+  expect(compose).toContain(
+    "./hosting/certificates:/run/hosting/certificates:ro",
+  )
 })

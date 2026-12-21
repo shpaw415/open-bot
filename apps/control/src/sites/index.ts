@@ -1,11 +1,16 @@
 import { X509Certificate } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { chmodSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import type { Db } from "@open-bot/db"
-import { getDomain } from "tldts"
 import { cookieSecure, pagesOrigin, publicOrigin } from "../env"
-import { siteAccess, siteMetrics } from "./access"
+import { siteAccess, siteBudget, siteMetrics } from "./access"
+import { MAX_ARCHIVE_BYTES } from "./archive"
 import { deniedSite, serveSite } from "./assets"
-import { siteManagement } from "./management"
+import type { verifyDomain } from "./domains"
+import { siteManagement, siteMissing } from "./management"
+import { signInHosts, validatePlatform } from "./platform"
+import { registry } from "./registry"
+import { checkDirectory, prepareSockets } from "./sockets"
 
 export { siteMissing } from "./management"
 
@@ -14,13 +19,12 @@ export type SiteConfig = {
   domain: string
   dashboard: string
   pages?: string
+  signIns?: string[]
   certificate: string
-}
-
-function boundary(host: string) {
-  const domain = getDomain(host, { allowPrivateDomains: true })
-  if (!domain) throw Error("Expected a dedicated site domain")
-  return domain
+  certDir?: string
+  socketDir?: string
+  verify?: typeof verifyDomain
+  refreshCertificate?: () => string
 }
 
 // The pilot trusts a local TLS terminator. Check the public leaf certificate
@@ -28,52 +32,123 @@ function boundary(host: string) {
 export function startSites(db: Db, config: SiteConfig) {
   const { domain, dashboard, pages, port } = config
   const origin = new URL(dashboard)
-  if (
-    origin.origin !== dashboard ||
-    origin.protocol !== "https:" ||
-    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain) ||
-    domain.length > 214 ||
-    [origin.hostname, ...(pages ? [new URL(pages).hostname] : [])].some(
-      (host) => boundary(host) === boundary(domain),
-    )
-  )
-    throw Error(
-      "Use a dedicated hosting domain separate from dashboard and plugin origins",
-    )
-  const cert = new X509Certificate(config.certificate)
-  const validFrom = Date.parse(cert.validFrom),
-    validTo = Date.parse(cert.validTo)
-  const matches =
-    cert.checkHost(`s-probe.${domain}`, { subject: "never" }) === `*.${domain}`
+  validatePlatform(domain, dashboard, pages, config.signIns)
+  let until = 0,
+    from = 0
+  function load(pem: string) {
+    until = 0
+    const cert = new X509Certificate(pem)
+    if (
+      cert.checkHost(`s-probe.${domain}`, { subject: "never" }) ===
+      `*.${domain}`
+    ) {
+      from = Date.parse(cert.validFrom)
+      until = Date.parse(cert.validTo)
+    }
+  }
+  load(config.certificate)
+  const ready = () => from <= Date.now() && Date.now() < until
+  const names = registry(db, config, ready)
+  const dir = config.socketDir
+  if (dir) checkDirectory(dir)
   const ctx = {
     db,
     domain,
     dashboard,
     access: siteAccess(db),
     metrics: siteMetrics(),
-    ready: () => matches && validFrom <= Date.now() && Date.now() < validTo,
+    ready,
+    registry: names,
+    budget: siteBudget(),
+    peer: dir ? "unix" : "127.0.0.1",
   }
   const server = Bun.serve({
-    port,
-    hostname: "127.0.0.1",
+    ...(dir
+      ? { unix: join(dir, "sites.sock") }
+      : { port, hostname: "127.0.0.1", idleTimeout: 10 }),
     maxRequestBodySize: 1024,
-    idleTimeout: 10,
     async fetch(req, server) {
       try {
-        return await serveSite(ctx, req, server.requestIP(req)?.address)
+        return await serveSite(
+          ctx,
+          req,
+          dir ? "unix" : server.requestIP(req)?.address,
+        )
       } catch {
         return deniedSite()
       }
     },
     error: () => deniedSite(),
   })
-  return { server, manage: siteManagement(ctx), domain }
+  const manage = siteManagement(ctx)
+  function bindManagement(folder: string) {
+    const unix = join(folder, "management.sock")
+    const listener = Bun.serve({
+      unix,
+      maxRequestBodySize: MAX_ARCHIVE_BYTES,
+      fetch: (req) => manage(req, "unix"),
+      error: () => siteMissing(),
+    })
+    try {
+      // The restricted parent directory grants access to the proxy group.
+      for (const socket of [unix, join(folder, "sites.sock")])
+        chmodSync(socket, 0o660)
+      return listener
+    } catch (error) {
+      listener.stop(true)
+      throw error
+    }
+  }
+  const management = dir
+    ? (() => {
+        try {
+          return bindManagement(dir)
+        } catch (error) {
+          server.stop(true)
+          throw error
+        }
+      })()
+    : undefined
+  function refresh() {
+    if (config.refreshCertificate) {
+      try {
+        load(config.refreshCertificate())
+      } catch {
+        until = 0
+      }
+    }
+    return names.sweep()
+  }
+  const tick = () =>
+    void refresh().catch(() => console.warn("Site verification failed"))
+  tick()
+  const timer = setInterval(tick, 120000)
+  timer.unref()
+  function close() {
+    clearInterval(timer)
+    names.stop()
+    management?.stop(true)
+    server.stop(true)
+  }
+  const reserved = new Set([
+    origin.hostname,
+    ...(pages ? [new URL(pages).hostname] : []),
+  ])
+  function siteAuthority(host: string) {
+    return (
+      host === domain ||
+      host.endsWith(`.${domain}`) ||
+      (!reserved.has(host) && !!db.hosting.domain(host))
+    )
+  }
+  return { server, manage, domain, refresh, close, siteAuthority }
 }
 export type SiteService = ReturnType<typeof startSites>
 
-export function configuredSites(db: Db) {
+export async function configuredSites(db: Db) {
   if (process.env.OPEN_BOT_HOSTING !== "1") return
-  const port = Number(process.env.OPEN_BOT_HOSTING_PORT)
+  const socketDir = process.env.OPEN_BOT_HOSTING_SOCKET_DIR
+  const port = socketDir ? 0 : Number(process.env.OPEN_BOT_HOSTING_PORT)
   const domain = process.env.OPEN_BOT_HOSTING_DOMAIN
   const pem = process.env.OPEN_BOT_HOSTING_CERT_FILE
   if (
@@ -81,15 +156,20 @@ export function configuredSites(db: Db) {
     !pem ||
     !cookieSecure ||
     !Number.isInteger(port) ||
-    port < 1024 ||
+    (!socketDir && port < 1024) ||
     port > 65535 ||
     (process.env.OPEN_BOT_PAGES_ORIGIN && !pagesOrigin())
   )
     throw Error("Invalid hosting configuration")
+  if (socketDir) await prepareSockets(socketDir)
   return startSites(db, {
     port,
     domain,
     certificate: readFileSync(pem, "utf8"),
+    refreshCertificate: () => readFileSync(pem, "utf8"),
+    certDir: process.env.OPEN_BOT_HOSTING_CERT_DIR,
+    socketDir,
+    signIns: signInHosts(process.env.OPEN_BOT_SIGN_IN_SITES),
     dashboard: publicOrigin(),
     pages: pagesOrigin(),
   })

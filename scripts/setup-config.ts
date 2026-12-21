@@ -61,6 +61,8 @@ export function quickStartAnswers(port = defaultPublishPort): DeployAnswers {
     workers: false,
     durableObjects: false,
     webSockets: false,
+    hosting: false,
+    hostingDomain: "",
     cookieSecure: false,
   }
 }
@@ -88,6 +90,8 @@ export function mergeQuickAnswers(
     workers: saved.workers ?? base.workers,
     durableObjects: saved.durableObjects ?? base.durableObjects,
     webSockets: saved.webSockets ?? base.webSockets,
+    hosting: saved.hosting ?? false,
+    hostingDomain: saved.hostingDomain ?? "",
     cookieSecure: saved.cookieSecure ?? publicUrl.startsWith("https://"),
   }
 }
@@ -157,6 +161,8 @@ export type ServiceAnswers = {
   workers: boolean
   durableObjects: boolean
   webSockets: boolean
+  hosting: boolean
+  hostingDomain: string
   cookieSecure: boolean
 }
 
@@ -173,6 +179,7 @@ const ANSWER_ORDER: (keyof DeployAnswers)[] = [
   "pagesOrigin",
   "pluginRuntimes",
   "signInSites",
+  "hostingDomain",
 ]
 
 const ENV_KEYS: Record<keyof DeployAnswers, string> = {
@@ -190,6 +197,8 @@ const ENV_KEYS: Record<keyof DeployAnswers, string> = {
   workers: "OPEN_BOT_WORKERS",
   durableObjects: "OPEN_BOT_DURABLE_OBJECTS",
   webSockets: "OPEN_BOT_WEBSOCKETS",
+  hosting: "OPEN_BOT_HOSTING",
+  hostingDomain: "OPEN_BOT_HOSTING_DOMAIN",
   cookieSecure: "COOKIE_SECURE",
 }
 
@@ -198,6 +207,7 @@ const switchKeys = [
   "workers",
   "durableObjects",
   "webSockets",
+  "hosting",
   "cookieSecure",
 ] as const
 
@@ -243,6 +253,8 @@ export function parseDeployEnv(source: string): ParsedDeployEnv {
   if (pluginRuntimes !== undefined) answers.pluginRuntimes = pluginRuntimes
   const signInSites = seen.get("OPEN_BOT_SIGN_IN_SITES")
   if (signInSites !== undefined) answers.signInSites = signInSites
+  const hostingDomain = seen.get("OPEN_BOT_HOSTING_DOMAIN")
+  if (hostingDomain !== undefined) answers.hostingDomain = hostingDomain
   for (const key of switchKeys) {
     const value = seen.get(ENV_KEYS[key])
     if (value !== undefined) answers[key] = value === "1"
@@ -314,6 +326,38 @@ export function validatePublish(input: PublishAnswers) {
   }
   errors.push(...validatePublicUrl(input.publicUrl))
   return errors
+}
+
+export function validateHosting(
+  input: Pick<
+    ServiceAnswers,
+    "hosting" | "hostingDomain" | "cookieSecure" | "pagesOrigin"
+  >,
+  publicUrl: string,
+) {
+  if (!input.hosting) return []
+  const domain = input.hostingDomain
+  if (!input.cookieSecure || !publicUrl.startsWith("https://"))
+    return ["Hosting requires an HTTPS dashboard with secure cookies"]
+  if (
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain) ||
+    domain.length > 214
+  )
+    return ["Enter the hosting domain without a wildcard, scheme, path or port"]
+  for (const value of [publicUrl, input.pagesOrigin].filter(Boolean)) {
+    try {
+      const host = new URL(value).hostname
+      if (
+        host === domain ||
+        host.endsWith(`.${domain}`) ||
+        domain.endsWith(`.${host}`)
+      )
+        return ["Use a separate registrable domain for hosting"]
+    } catch {
+      return ["Check the dashboard and plugin origins"]
+    }
+  }
+  return []
 }
 
 export function validateServices(input: ServiceAnswers) {
