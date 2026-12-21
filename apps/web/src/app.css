@@ -4466,7 +4466,15 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   max-width: 100%;
 }
 
-.ob-thread-title {
+.ob-thread-subtitle {
+  display: flex;
+  gap: 0.25em;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ob-thread-title,
+.ob-thread-context {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
