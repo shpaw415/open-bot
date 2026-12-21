@@ -215,7 +215,7 @@ The [preflight](../../scripts/verify-worker-release.ts) runs type checks, the fu
 
 ### Concurrent startup check
 
-With the same local images and `TEST_WORKER_IMAGE`, run `bun --no-env-file scripts/verify-workers.ts --overlap` for diagnosis. Preflight runs this check automatically. It uses a disposable desktop and a separate Worker listener on the same host. Each case stops the desktop, verifies sleep and starts it through a page request. Docker must report the container running before the Worker burst starts. All measured requests must finish before the page responds. At least one 128 KiB sync must complete on the temporary database filesystem during a measured request. The Worker listener must make zero desktop calls.
+With the same local images and `TEST_WORKER_IMAGE`, run `bun --no-env-file scripts/verify-workers.ts --overlap` for diagnosis. Preflight runs this check automatically. It uses a disposable desktop and a separate Worker listener on the same host. Each case stops the desktop, verifies sleep and starts it through a page request. Docker must report the container running before the Worker burst starts. The measured host operations through notification must finish before the page responds. Room clients also verify delivery across the full run, which extends outside this interval. At least one 128 KiB sync must complete on the temporary database filesystem during a measured request. The Worker listener must make zero desktop calls.
 
 | Case | Required evidence |
 | --- | --- |

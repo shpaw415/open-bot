@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -848,7 +849,9 @@ test("the Compose proxy sockets keep control separate and reject an unsafe direc
   const dir = mkdtempSync(join(tmpdir(), "edge-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const socketDir = join(dir, "sockets")
-  mkdirSync(socketDir, { mode: 0o755 })
+  mkdirSync(socketDir, { mode: 0o700 })
+  // A restrictive operator umask must not turn this refusal case into 0700.
+  chmodSync(socketDir, 0o755)
   expect(() => startSites(h.db, { ...h.config, socketDir })).toThrow(
     "socket directory",
   )
