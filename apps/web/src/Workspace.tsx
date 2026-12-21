@@ -309,6 +309,7 @@ import {
 import { fitSidePanes, minPaneWidth, type SidePane } from "./side-panes"
 import Stack from "./stack"
 import { TeachDialog } from "./TeachDialog"
+import { TeachSuggestion } from "./TeachSuggestion"
 import TextField from "./TextField"
 import {
   compactHomePath,
@@ -5101,6 +5102,7 @@ export function Workspace({
       ? (demo: Demonstration) => setLesson({ ...demo, sessionId })
       : undefined,
   }
+  const latestMessage = shown.at(-1)?.message
   const suggestLesson = useMemo(
     () => canTeach && repeatedRequest(messages),
     [canTeach, messages],
@@ -9784,27 +9786,15 @@ export function Workspace({
                         </div>
                       </MediaScopeProvider>
                     )}
-                    {suggestLesson &&
-                      shown.at(-1)?.message.info?.role === "assistant" && (
-                        <Button
-                          size="small"
-                          style={{
-                            alignSelf: "center",
-                            flexShrink: 0,
-                            maxWidth: "100%",
-                            whiteSpace: "normal",
-                          }}
-                          onClick={() =>
-                            teachFromChat(
-                              shown.at(-1)?.message.lastMessageId ?? "",
-                            )
-                          }
-                        >
-                          {fr
-                            ? "Demande répétée · Automatiser ?"
-                            : "Repeated request · Automate this?"}
-                        </Button>
-                      )}
+                    {suggestLesson && latestMessage?.info?.role === "assistant" && (
+                      <TeachSuggestion
+                        account={me.id}
+                        sessionId={sessionId}
+                        replyId={latestMessage.lastMessageId}
+                        fr={fr}
+                        onTeach={teachFromChat}
+                      />
+                    )}
                     {!atBottom && shown.length > 0 ? (
                       <div className="ob-jump-wrap">
                         <button
