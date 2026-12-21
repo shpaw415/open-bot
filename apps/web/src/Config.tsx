@@ -706,7 +706,7 @@ function renderSection(
       return <LanguageSection me={me} onChanged={onChanged} />
     case "team-projects":
       return me.role === "admin" ? (
-        <TeamProjects busy={readOnly} />
+        <TeamProjects busy={readOnly} fr />
       ) : (
         <Alert severity="info">Seuls les administrateurs peuvent gérer les projets d’équipe.</Alert>
       )

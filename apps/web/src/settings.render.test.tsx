@@ -190,7 +190,7 @@ test("team admins open project management beside packs and members never load ad
     expect(host.textContent).toContain("Packs d’équipe")
     expect(host.textContent).not.toContain("Projets d’équipe")
     await render("user", "team-projects")
-    expect(host.textContent).not.toContain("New team project")
+    expect(host.textContent).not.toContain("Nouveau projet")
     await render("admin", "")
     expect(adminCalls).toEqual([])
     const tiles = [...host.querySelectorAll(".ob-settings-grid button")]
@@ -203,8 +203,8 @@ test("team admins open project management beside packs and members never load ad
     expect(chosen).toBe("team-projects")
     await render("admin", "team-projects")
     expect(adminCalls).toContain("/api/admin/team/viking/projects")
-    expect(host.textContent).toContain("New team project")
-    expect(host.textContent).toContain("No team projects yet.")
+    expect(host.textContent).toContain("Nouveau projet")
+    expect(host.textContent).toContain("Aucun projet d’équipe")
   } finally {
     await act(async () => root.unmount())
     host.remove()
