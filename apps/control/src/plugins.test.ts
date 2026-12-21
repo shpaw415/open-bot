@@ -142,6 +142,50 @@ describe("plugins router", () => {
     db.createUser(user())
   })
 
+  test("renderer snapshots follow install revisions and stay private", async () => {
+    const entry = {
+      id: manifest.id, version: manifest.version, status: "approved" as const, downloads: 0, readme: null,
+      manifest: {
+        ...manifest, compatibility: { minApiVersion: "1.2.0" },
+        files: [
+          { name: "view.html", source: "web/view.html", exec: false },
+          { name: "a.js", source: "web/a.js", exec: false },
+        ],
+        chat: { renderers: [{ id: "diagram", languages: ["mermaid"], entry: "web/view.html", scripts: ["web/a.js"] }] },
+      },
+    }
+    const files = [
+      { name: "view.html", content: "<b>Draw</b>", exec: false },
+      { name: "a.js", content: "// draw", exec: false },
+    ]
+    const get = (revision: string, agent = false, id = "a", renderer = "diagram") => {
+      const {req, url} = route(`/api/plugins/installed/weather-pro/chat-renderers/${renderer}?revision=${revision}`)
+      return handlePlugins(req, url, db, user({ id }), hub, undefined, agent)
+    }
+    await expect(applyPluginInstall(db, user(), entry, { files: [] })).rejects.toThrow(/renderer files/)
+    await expect(applyPluginInstall(db, user(), entry, {
+      files: [files[0]!, { ...files[1]!, content: "x".repeat(8 * 1024 * 1024) }],
+    })).rejects.toThrow(/8 MiB/)
+    const row = await applyPluginInstall(db, user(), entry, { files })
+    const rev = row.frameRevision!
+    const res = await get(rev)
+    expect(res?.headers.get("cache-control")).toContain("no-store")
+    expect(await res?.json()).toEqual({ html: "<b>Draw</b>", scripts: ["// draw"] })
+    expect((await get(rev, true))?.status).toBe(403)
+    expect((await get(rev, false, "other"))?.status).toBe(404)
+    expect((await get(rev, false, "a", "unknown"))?.status).toBe(404)
+    expect((await get(""))?.status).toBe(404)
+    files[0]!.content = "second"
+    const next = await applyPluginInstall(db, user(), entry, { files })
+    expect((await get(rev))?.status).toBe(404)
+    expect(await (await get(next.frameRevision!))?.json()).toMatchObject({ html: "second" })
+    db.setInstalledPluginEnabled("a", manifest.id, false)
+    const disabled = db.installedPlugin("a", manifest.id)!
+    expect((await get(disabled.frameRevision!))?.status).toBe(404)
+    db.deleteInstalledPlugin("a", manifest.id)
+    expect(db.chatRendererFile(row.id, "web/view.html")).toBeUndefined()
+  })
+
   test("validates manifests", async () => {
     const good = route("/api/plugins/validate", "POST", { manifest })
     const goodRes = await handlePlugins(good.req, good.url, db, user(), hub)
@@ -1823,13 +1867,13 @@ describe("plugin remove/reinstall orphans", () => {
   test("incompatible marketplace and local installs stop before the first apply phase", async () => {
     for (const source of ["marketplace", "local"] as const) {
       const entry = skillEntry()
-      entry.manifest.compatibility = { minApiVersion: "1.1.1" }
+      entry.manifest.compatibility = { minApiVersion: "1.2.1" }
       const phases: string[] = []
       await expect(applyPluginInstall(db, user(), entry, {
         source,
         localPath: "/home/agent/plugins-create/weather-pro",
         progress: (phase) => phases.push(phase),
-      })).rejects.toThrow(/1\.1\.1.*1\.1\.0/)
+      })).rejects.toThrow(/1\.2\.1.*1\.2\.0/)
       expect(phases).toEqual([])
       expect(db.installedPlugins("a")).toHaveLength(0)
     }

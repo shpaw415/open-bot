@@ -564,6 +564,7 @@ async function replacePluginPayload(
   const progress = options.progress
   const existing = db.installedPlugin(user.id, manifest.id)
   const previous = existing?.applied
+  const rendererFiles = new Map<string, string>()
   const reusedPersonaIds: string[] = []
   const source = options.source === "local" ? "local" : "marketplace"
   const localPath = source === "local" ? (options.localPath ?? null) : null
@@ -668,6 +669,20 @@ async function replacePluginPayload(
         throw new HttpError(400, "Expected a non-empty adapter source up to 1 MiB", "invalid_adapter")
       applied.inferenceAdapters ??= {}
       applied.inferenceAdapters[provider.entry] = source
+    }
+
+    // Freeze exactly the declared payload at install. Never serve executable
+    // renderer bytes from the mutable desktop or a plugin page server.
+    let rendererBytes = 0
+    for (const renderer of manifest.chat?.renderers ?? []) {
+      for (const source of [renderer.entry, ...(renderer.scripts ?? [])]) {
+        if (rendererFiles.has(source)) continue
+        const file = manifest.files?.find(f => f.source === source && f.exec === false)
+        const content = file && payloadFiles.find(f => f.name === file.name)?.content
+        if (!content?.trim() || (rendererBytes += Buffer.byteLength(content)) > 8 * 1024 * 1024)
+          throw new HttpError(400, "Chat renderer files must be nonempty and total at most 8 MiB", "invalid_chat_renderer")
+        rendererFiles.set(source, content)
+      }
     }
 
     if (manifest.dashboard?.tours?.length) {
@@ -1112,31 +1127,39 @@ async function replacePluginPayload(
   progress?.("recording_install")
   const now = Date.now()
   applied.personaIds.push(...reusedPersonaIds)
-  if (existing) {
-    db.updateInstalledPlugin(user.id, manifest.id, {
-      version: entry.version,
-      manifest: JSON.stringify(manifest),
-      readme: entry.readme ?? existing.readme,
-      source,
-      localPath,
-    })
-  } else {
-    db.createInstalledPlugin({
-      id: crypto.randomUUID(),
-      userId: user.id,
-      pluginId: manifest.id,
-      version: entry.version,
-      manifest: JSON.stringify(manifest),
-      readme: entry.readme,
-      enabled: true,
-      source,
-      localPath,
-      applied: "{}",
-      createdAt: now,
-      updatedAt: now,
-    })
-  }
-  db.setInstalledPluginApplied(user.id, manifest.id, applied)
+  db.atomic(() => {
+    if (existing) {
+      db.updateInstalledPlugin(user.id, manifest.id, {
+        version: entry.version,
+        manifest: JSON.stringify(manifest),
+        readme: entry.readme ?? existing.readme,
+        source,
+        localPath,
+      })
+    } else {
+      db.createInstalledPlugin({
+        id: crypto.randomUUID(),
+        userId: user.id,
+        pluginId: manifest.id,
+        version: entry.version,
+        manifest: JSON.stringify(manifest),
+        readme: entry.readme,
+        enabled: true,
+        source,
+        localPath,
+        applied: "{}",
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
+    db.setInstalledPluginApplied(user.id, manifest.id, applied)
+    if (rendererFiles.size) {
+      // The upsert can preserve the id of a concurrent install.
+      const saved = db.installedPlugin(user.id, manifest.id)
+      if (!saved) throw new Error("Missing renderer install")
+      db.saveChatRendererFiles(saved.id, rendererFiles)
+    }
+  })
   if (manifest.providers || existing?.manifest.providers)
     await syncInference(db, user.id, existing ?? undefined).catch(() => console.warn("Plugin provider sync deferred"))
   if (options[packSync]) saveManagedPlugin(db, user.id, manifest.id, options[packSync])

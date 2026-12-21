@@ -1,13 +1,15 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
+const registeredHere = !GlobalRegistrator.isRegistered
+if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
+afterAll(() => { if (registeredHere) GlobalRegistrator.unregister() })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ChatMarkdown } from "./chat-markdown"
+import { SETTLE_MS } from "./near-viewport"
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -37,7 +39,11 @@ describe("chat markdown media nesting", () => {
       "Avant\n\n![Démo](/api/workspace/snapshot/s1/demo.png)\n\nAprès",
     )
     try {
-      await flush()
+      // Happy DOM has no layout. Give lazy media a visible box and wait
+      // through the viewport settle period before asserting its real URL.
+      for (const el of [container, ...container.querySelectorAll("*")])
+        el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 120)
+      await flush(SETTLE_MS + 70)
       // The block-level wrapper (span.ob-media-wrap) must never sit inside a
       // <p> — React warns on <p> > <div> descendants and browsers repair the
       // markup out from under the download/fullscreen buttons.

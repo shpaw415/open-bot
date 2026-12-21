@@ -1,5 +1,9 @@
 # open-bot
 
+## Inline chat renderers (2026-12-21)
+
+See [chat renderers](docs/chat-renderers.md) for plugin API 1.2.0, per-conversation sharing, the isolated renderer SDK, tests and rollout. Keep grants bound to account, conversation, language and installed revision. Only assistant code blocks go to the private port. Migration 0047 stores install-time renderer files separately. Ship control and web together, refresh desktop seed files and deploy marketplace review changes. The [example](examples/chat-renderers/README.md) builds Mermaid and OpenUI locally.
+
 ## Provider sign-in from another device (2026-12-20)
 
 Config → Providers prefers device and headless methods in the catalog and CLI menus. Codex uses `login --device-auth`. For loopback OAuth, `desktopLoginLinks` in `apps/control/src/login-urls.ts` identifies the original sign-in link printed by the active login. Only a user click starts the temporary browser in `apps/control/src/login-browser.ts`. It shares the CLI’s network namespace, uses a fresh profile and display, and runs without desktop volumes or CDP. Its viewer closes with the login, with a ten-minute container timeout. Keep device approval and hosted paste-code flows on the user’s own device. Run `TEST_LOGIN_DOCKER=1 bun test apps/control/src/login-*.test.ts apps/control/src/cli-bridge/providers.test.ts apps/web/src/providers-cli.render.test.tsx`. Control and web ship together with `bun run update`. No migration.

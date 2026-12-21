@@ -123,6 +123,8 @@ const COUNCIL_LINE =
   /(^|\n)\s*open-bot:\/\/council\/([a-z0-9][a-z0-9-]*)\s*(?=\n|$)/gi
 
 export type VisibleMessage = ChatMessage & {
+  /** Synthetic or mixed-role output must never reach assistant renderers. */
+  rendererExcluded?: true
   text: string
   images: string[]
   handoff: boolean
@@ -1291,6 +1293,7 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
       const bubble: VisibleMessage = {
         ...message,
         info: { ...message.info, role: "assistant" },
+        rendererExcluded: true,
         text: result,
         images: [...message.images],
         preview: message.preview,
@@ -1322,6 +1325,7 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
       prev.preview = prev.preview || message.preview
       prev.council = prev.council || message.council
       prev.councils = [...new Set([...prev.councils, ...message.councils])]
+      if (role !== "assistant") prev.rendererExcluded = true
       prev.lastMessageId = message.lastMessageId
       if (message.previewPath) prev.previewPath = message.previewPath
       if (prev.sentAt == null && message.sentAt != null)

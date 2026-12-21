@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react"
 import Markdown, { type Components, defaultUrlTransform } from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { AssistantCodeBlock, AssistantStreaming } from "./chat-renderers"
 import { ChatLink } from "./chat-link"
 import { chatImageUrl, chatLinkUrl } from "./chat-view"
 import { MarkdownCodeBlock } from "./code-copy"
@@ -89,11 +90,15 @@ const markdownComponents: Components = {
   },
 }
 
+const assistantComponents = { ...markdownComponents, pre: AssistantCodeBlock }
+
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
+  assistantStreaming,
   basePath,
 }: {
   text: string
+  assistantStreaming?: boolean
   /** Folder relative links/images resolve against (file previewer). */
   basePath?: string
 }) {
@@ -110,12 +115,18 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     [basePath],
   )
   return (
-    <Markdown
-      remarkPlugins={plugins}
-      urlTransform={urlTransform}
-      components={markdownComponents}
-    >
-      {text}
-    </Markdown>
+    <AssistantStreaming.Provider value={!!assistantStreaming}>
+      <Markdown
+        remarkPlugins={plugins}
+        urlTransform={urlTransform}
+        components={
+          assistantStreaming === undefined
+            ? markdownComponents
+            : assistantComponents
+        }
+      >
+        {text}
+      </Markdown>
+    </AssistantStreaming.Provider>
   )
 })

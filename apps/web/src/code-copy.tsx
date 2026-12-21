@@ -8,12 +8,12 @@ type HastNode = {
   children?: HastNode[]
 }
 
-type MarkdownPreProps = {
+export type MarkdownPreProps = {
   node?: unknown
   children?: ReactNode
 }
 
-function nodeText(node: unknown): string {
+export function nodeText(node: unknown): string {
   if (typeof node !== "object" || node === null) return ""
   const { type, value, children } = node as HastNode
   if (type === "text") return typeof value === "string" ? value : ""

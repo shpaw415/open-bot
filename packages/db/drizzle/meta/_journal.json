@@ -330,6 +330,13 @@
       "when": 1797743650934,
       "tag": "0046_desktop_frame_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1797813892020,
+      "tag": "0047_chat_renderer_files",
+      "breakpoints": true
     }
   ]
 }

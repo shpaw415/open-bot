@@ -1,10 +1,11 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
+const registeredHere = !GlobalRegistrator.isRegistered
+if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
+afterAll(() => { if (registeredHere) GlobalRegistrator.unregister() })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import Markdown from "react-markdown"

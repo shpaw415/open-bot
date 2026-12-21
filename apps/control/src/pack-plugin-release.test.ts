@@ -250,6 +250,23 @@ test("the install of a removed pack can be removed before the sync that retires 
   expect(packHold(db, "member", pin.id)).toBeNull()
 })
 
+test("a released pack renderer stops serving before the retiring sync", async () => {
+  grant([pin])
+  const row = await applyPluginInstall(db, member, {
+    ...entry(),
+    manifest: {
+      ...manifest, compatibility: {minApiVersion:"1.2.0"},
+      files: [{name:"view.html", source:"view.html", exec:false}],
+      chat: {renderers:[{id:"diagram", languages:["mermaid"], entry:"view.html"}]},
+    },
+  }, {files: [{name:"view.html", content:"private", exec:false}]})
+  saveManagedPlugin(db, member.id, pin.id, {artifact:null})
+  const url = `${path}/chat-renderers/diagram?revision=${row.frameRevision}`
+  expect((await call("GET", url))?.status).toBe(200)
+  release()
+  expect((await call("GET", url))?.status).toBe(404)
+})
+
 test("a retired install is removed by its owner, and changed by nothing else", async () => {
   grant([pin])
   await sync()

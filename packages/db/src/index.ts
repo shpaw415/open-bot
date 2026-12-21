@@ -35,6 +35,7 @@ import {
   delegationWatches,
   desktops,
   improvements,
+  chatRendererFiles,
   installedPlugins,
   invites,
   mediaAlbums,
@@ -1281,6 +1282,7 @@ export function openDatabase(path: string) {
       threadScreens,
       improvements,
       projects,
+      chatRendererFiles,
       installedPlugins,
       pluginSettings,
       dashboardLayouts,
@@ -5143,6 +5145,15 @@ export function openDatabase(path: string) {
       `)
           .get(sessionHash, now, userId, pluginId, revision),
       )
+    },
+    saveChatRendererFiles(installId: string, files: Map<string, string>) {
+      for (const [source, content] of files)
+        orm.insert(chatRendererFiles).values({ installId, source, content }).run()
+    },
+    chatRendererFile(installId: string, source: string) {
+      return orm.select({ content: chatRendererFiles.content }).from(chatRendererFiles)
+        .where(and(eq(chatRendererFiles.installId, installId), eq(chatRendererFiles.source, source)))
+        .get()?.content
     },
     installedPlugins(userId: string) {
       return orm
