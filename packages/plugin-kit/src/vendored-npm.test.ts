@@ -967,7 +967,32 @@ test("a header is never trusted: what an entry claims is checked before a byte o
   }
 })
 
-test("a wanted entry is hashed as it streams, and never held", async () => {
+const streamCase = "a wanted entry is hashed as it streams, and never held"
+test(streamCase, async () => {
+  // RSS belongs to the process, even with bun test --isolate. Run the
+  // unchanged workload in a fresh process so unrelated heaps cannot grow
+  // or shrink during this measurement. Require the child to run the case.
+  if (process.env.OB_TAR_RSS_CHILD !== "1") {
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-env-file",
+        "test",
+        import.meta.path,
+        "-t",
+        streamCase,
+      ],
+      {
+        env: { PATH: process.env.PATH, OB_TAR_RSS_CHILD: "1" },
+        timeout: 10000,
+      },
+    )
+    expect(child.exitCode, child.stderr.toString()).toBe(0)
+    expect(child.stdout.toString().split("\n")).toContain(
+      "stream digest and RSS verified",
+    )
+    return
+  }
   // An entry of 128 MiB of zeros, produced one block at a time: nothing on
   // the source's side is large, so whatever the process holds is the reader's.
   const size = 128 * MiB
@@ -1003,6 +1028,7 @@ test("a wanted entry is hashed as it streams, and never held", async () => {
     duplicated: new Set(),
   })
   expect(process.memoryUsage.rss() - before).toBeLessThan(size / 3)
+  console.log("stream digest and RSS verified")
 })
 
 test("an entry listed twice is not guessed at", async () => {
