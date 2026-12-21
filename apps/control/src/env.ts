@@ -31,7 +31,7 @@ export const maxSandboxesPerUser = Number(
   process.env.MAX_SANDBOXES_PER_USER ?? 3,
 )
 export const maxSandboxesInstance = Number(process.env.MAX_SANDBOXES ?? 8)
-// Operator intent only. The pilot listener still requires explicit injection.
+// Readiness and pilot features only. Production ingress remains closed.
 export function workerFeatureRequests(
   env: Record<string, string | undefined> = process.env,
 ) {

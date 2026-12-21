@@ -544,7 +544,7 @@ function printReview(answers: DeployAnswers) {
     rows.push(["hosting", `${answers.hostingDomain} · local proxy sockets`])
   if (answers.desktopMode) rows.push(["Desktop Mode", "enabled at /desk"])
   if (answers.workers)
-    rows.push(["Worker pilot", "requested (production routes stay closed)"])
+    rows.push(["Worker supervisor", "requested (requires OPEN_BOT_WORKER_IMAGE, routes stay closed)"])
   if (answers.pagesOrigin) rows.push(["pages origin", answers.pagesOrigin])
   if (answers.pluginRuntimes)
     rows.push(["plugin runtimes", "set (desktop runtime registry)"])
@@ -786,9 +786,9 @@ async function collectServices(
       desktopMode,
     )
     console.log(
-      "  Worker settings record operator requests only. Production routes stay closed.",
+      "  Set OPEN_BOT_WORKER_IMAGE separately to check the runner on startup. Production routes stay closed.",
     )
-    workers = await confirm("  Request the Worker pilot?", workers)
+    workers = await confirm("  Check Worker readiness on startup?", workers)
     durableObjects =
       workers &&
       (await confirm(

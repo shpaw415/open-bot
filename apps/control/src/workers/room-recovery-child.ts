@@ -2,19 +2,25 @@
 // the temporary directory and the test instance's container cleanup.
 import { openDatabase } from "@open-bot/db"
 import { createServer } from "../server"
-import { deploymentService } from "./deployments"
+import { workerSupervisor } from "./supervisor"
 
 if (!import.meta.main || !process.send) throw Error("Expected test parent")
 export type CrashFixture = {
   image: string
-  instance: string
   origin: string
   owner: string
   eventId: string
 }
-process.once("message", (fixture) => {
-  const { image, instance, origin, owner, eventId } = fixture as CrashFixture
+process.once("message", async (fixture) => {
+  const { image, origin, owner, eventId } = fixture as CrashFixture
+  const workers = workerSupervisor(process.cwd(), {
+    OPEN_BOT_WORKERS: "1",
+    OPEN_BOT_WORKER_IMAGE: image,
+    OPEN_BOT_DURABLE_OBJECTS: "1",
+    OPEN_BOT_WEBSOCKETS: "1",
+  })
   const db = openDatabase("live.sqlite")
+  if ((await workers.start(db)) !== "ready") throw Error("Supervisor not ready")
   const atomic = db.atomic
   db.atomic = <T>(commit: () => T) => {
     const result = atomic(commit)
@@ -32,14 +38,7 @@ process.once("message", (fixture) => {
   const hub = new Proxy({}, { get: () => () => {} })
   const server = createServer(db, {} as never, host, hub as never, {
     port: 0,
-    workerPilot: {
-      objects: true,
-      sockets: true,
-      owner,
-      origin,
-      proxyIp: host,
-      service: deploymentService(db, image, instance),
-    },
+    workerPilot: workers.pilot({ owner, origin, proxyIp: host }),
   })
   process.send?.(server.port)
 })

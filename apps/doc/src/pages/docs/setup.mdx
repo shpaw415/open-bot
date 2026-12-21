@@ -58,7 +58,7 @@ It does **not** ask for an AI provider — chat models are connected later, per 
 | Pages origin (opt-in) | empty | `OPEN_BOT_PAGES_ORIGIN` |
 | Plugin runtimes & sign-in sites (opt-in) | empty (JSON) | `OPEN_BOT_PLUGIN_RUNTIMES`, `OPEN_BOT_SIGN_IN_SITES` |
 | [Standalone hosting](/docs/standalone-sites#operator-setup) and its separate domain | off | `OPEN_BOT_HOSTING`, `OPEN_BOT_HOSTING_DOMAIN` |
-| [Worker pilot requests](/docs/worker-runtime#release-verification) | off | `OPEN_BOT_WORKERS`, `OPEN_BOT_DURABLE_OBJECTS`, `OPEN_BOT_WEBSOCKETS` |
+| [Worker readiness](/docs/worker-runtime#supervisor-readiness) | off | `OPEN_BOT_WORKERS`, `OPEN_BOT_DURABLE_OBJECTS`, `OPEN_BOT_WEBSOCKETS` |
 | Secure-only session cookies | derived from Public URL (`1` for `https://`, `0` otherwise) | `COOKIE_SECURE` |
 
 `PUBLISH_HOST` must be an IPv4 address (`127.0.0.1` keeps it local to this computer; `0.0.0.0` or a LAN IP exposes it on the network — Docker Compose does not accept hostnames). The Compose file maps `${PUBLISH_HOST}:${PUBLISH_PORT}` to the control plane's internal port 8787. Re-running `bun run setup -- --custom` preserves saved values and hand-added `deploy/.env` lines; enter `-` to clear a saved value.
@@ -74,7 +74,7 @@ Set **Public URL** to your HTTPS origin (e.g. `https://bot.example.com`) so Secu
 
 ### Optional website hosting
 
-Before enabling hosting in advanced setup, configure a separate registrable domain, secure dashboard cookies and a trusted TLS proxy. Follow the [Compose instructions](/docs/standalone-sites#linux-compose) for the public certificate and local sockets. You can publish static sites with every Worker setting off. Requesting the [Worker pilot](/docs/workers#try-the-isolated-worker-pilot) keeps production execution disabled.
+Before enabling hosting in advanced setup, configure a separate registrable domain, secure dashboard cookies and a trusted TLS proxy. Follow the [Compose instructions](/docs/standalone-sites#linux-compose) for the public certificate and local sockets. You can publish static sites with every Worker setting off. Provision `OPEN_BOT_WORKER_IMAGE` separately to run the [startup probe](/docs/worker-runtime#supervisor-readiness). Production Worker traffic remains disabled.
 
 ## First login
 

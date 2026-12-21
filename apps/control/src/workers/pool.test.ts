@@ -32,6 +32,7 @@ function harness(options: Parameters<typeof workerPool>[2] = {}) {
   const stopped: string[] = []
   const blocked = new Map<number, Promise<void>>()
   const faults = new Set<string>()
+  const removals = new Map<string, Promise<void>>()
   const pool = workerPool("test", image, options, (_instance, _image, plan) => {
     started.push(plan.account)
     return {
@@ -46,10 +47,11 @@ function harness(options: Parameters<typeof workerPool>[2] = {}) {
       async retire() {
         stopped.push(plan.account)
         if (faults.has(plan.account)) throw Error("cleanup failed")
+        await removals.get(plan.account)
       },
     }
   })
-  return { pool, calls, started, stopped, blocked, faults }
+  return { pool, calls, started, stopped, blocked, faults, removals }
 }
 type Handle = ReturnType<ReturnType<typeof workerPool>["register"]>
 function run(group: Handle, id: number, abort = signal) {
@@ -410,4 +412,23 @@ test("a site that loses access in the queue cannot evict a peer, spend or start"
     gate.resolve()
     await pool.shutdown()
   }
+})
+
+test("shutdown waits for all retirements when one removal fails", async () => {
+  const { pool, faults, removals } = harness()
+  await Promise.all(
+    ["a", "b"].map((owner) => run(pool.register(fixture(owner)), 1)),
+  )
+  const removal = Promise.withResolvers<void>()
+  faults.add("a")
+  removals.set("b", removal.promise)
+  let settled = false
+  const stopped = pool.shutdown().catch(() => {
+    settled = true
+  })
+  await Bun.sleep(10)
+  expect(settled).toBeFalse()
+  removal.resolve()
+  await stopped
+  expect(settled).toBeTrue()
 })

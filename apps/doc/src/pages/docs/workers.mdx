@@ -8,7 +8,7 @@ import { DocsShell } from "../../components/DocsShell";
 A website can stay online while its author's Linux desktop sleeps. Build the site once and upload it to Open Bot. The control plane serves the stored files at a dedicated HTTPS address. The desktop can shut down, and the original checkout can go away.
 
 <Callout type="note">
-Standalone static hosting is available when your operator enables it. Worker APIs, Durable Objects and WebSockets run only in the isolated pilot. The setup switches record a request for those features. Production routes stay closed.
+Standalone static hosting is available when your operator enables it. Worker APIs, Durable Objects and WebSockets run only in the isolated pilot. Operators can [check a pinned runner at startup](/docs/worker-runtime#supervisor-readiness) without waking a desktop. Production routes stay closed.
 </Callout>
 
 ## Choose a starting point

@@ -10,6 +10,14 @@ import {
 } from "./placement"
 import { launch, type Runner } from "./runner"
 
+// A failed removal must not let the next controller take ownership while
+// siblings are still being created or removed.
+export async function drain(tasks: (Promise<void> | undefined)[]) {
+  const results = await Promise.allSettled(tasks)
+  if (results.some((result) => result.status === "rejected"))
+    throw unavailable()
+}
+
 const defaults = {
   processes: 4,
   perAccount: 2,
@@ -340,7 +348,7 @@ export function workerPool(
     },
     async shutdown() {
       closed = true
-      await Promise.all([...groups.values()].map(revoke))
+      await drain([...groups.values()].map(revoke))
     },
   }
 }

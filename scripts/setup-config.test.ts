@@ -468,6 +468,7 @@ describe("setup config", () => {
       "OPEN_BOT_CONNECTOR_OAUTH",
       "OPEN_BOT_LOCAL_CONNECTORS",
     ].map((name) => `${name}=[]`)
+    registries.push(`OPEN_BOT_WORKER_IMAGE=sha256:${"a".repeat(64)}`)
     const saved = parseDeployEnv(registries.join("\n"))
     const env = renderDeployEnv(quickStartAnswers(), saved.others)
     for (const entry of registries) expect(env.split("\n")).toContain(entry)

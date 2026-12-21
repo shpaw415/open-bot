@@ -1,6 +1,6 @@
 # Supabase adapter pilot
 
-Stage 2 runs the [order examples](../../examples/workers/README.md) in an isolated test harness on Linux amd64. Only the tests and benchmark start a runner. The Stage 5 tests use a temporary loopback listener. Normal control startup still refuses Worker installation, grants, production execution and desktop fallback.
+Stage 2 runs the [order examples](../../examples/workers/README.md) in an isolated test harness on Linux amd64. Stage 15 also lets control start a disposable readiness probe. The Stage 5 tests use a temporary loopback listener. Normal control startup still refuses Worker installation, grants, production execution and desktop fallback.
 
 ## Run the checks
 
@@ -56,9 +56,24 @@ Keep the pilot stopped between staging a control restore and restarting control.
 - Management at `/api/worker-pilot` requires the owner session and same-origin mutation checks. It consumes previously reviewed and operator-staged artifacts. Activation uses the install journal. If the response is lost, check the activation ID before starting another install. Refresh and restage a candidate if its parent changed. After a control restart, approve process placement again. After a revision change, reauthorize the affected binding.
 - **View receipts** reads up to 20 commit timestamps and receipt IDs for the current intake from the provider’s latest 100 inserts. A quiet intake can have an empty recent view while its business rows still exist. This bounded history is created with the next insert. Earlier orders remain deduplicated. No control database migration is needed.
 
+## Supervisor readiness
+
+Normal control can check the local Supabase adapter at startup. **Public Worker routes, installation, alarms and WebSockets remain closed.** The [release checklist](../../docs/open-bot-workers-plan.md#pilot-release-checklist) still applies. Static sites use a separate switch.
+
+1. Use a Linux amd64 host with local storage and a local Docker daemon at `/var/run/docker.sock`. The runner requires the systemd cgroup v2 driver, memory and swap limits, CPU quotas, PID limits and Docker's built-in seccomp profile. Control includes `/usr/bin/flock`. Install util-linux for a direct Linux launch.
+2. Build from a trusted checkout with `bun run images --worker`. Verify the exact image ID with the [isolated checks](#release-verification) first. Record the complete `sha256:` ID in `OPEN_BOT_WORKER_IMAGE` in `deploy/.env`. Setup preserves the pin. The normal updater does not build or pull the runner.
+3. Set `OPEN_BOT_WORKERS=1` and update control and Compose together with `bun run update`. A fresh installation defaults to off. A request without a valid pin cannot start a runner. `OPEN_BOT_DURABLE_OBJECTS=1` requests rooms in the isolated listener. `OPEN_BOT_WEBSOCKETS=1` also requires rooms. No combination opens the public listener.
+4. Look for `Worker supervisor ready` in the control log. Recovery checks deployment hashes, retires unused ledgers and removes only runners with this instance's label. Control verifies the local image ID, platform, user, entrypoint and absence of volumes. It sends a random value to a fixed test handler, verifies the returned proposal and removes the container. No user code, account grant, receipt write or desktop is involved. The probe leaves no idle process. Admitted pilot groups use the existing 15-minute idle timeout and ten-second invocation deadline.
+
+The readiness budget is 30 seconds. After a refusal, the log names the failed phase. Check the pin and architecture for `configuration`, storage and retired ledgers for `storage`, Docker access and owned containers for `cleanup`, host capabilities and local image for `image`, or the adapter and host load for `probe` or `timeout`. Correct the cause and restart control. A late result never enables admission. Container cleanup can continue under the lease. An unavailable runner leaves the rest of the dashboard usable.
+
+On Linux, control locks `DATA_DIR/.worker-instance.lock` before restoring or opening SQLite, even when Workers are disabled. A second controller must exit. Preserve this private file for in-place restarts and restores. Never replace or unlink it while control is running. Exclude it when cloning a volume for an independent instance. The file stores a random identity once configured. A subsequent disabled boot still reconciles owned containers after a crash. A fresh disabled instance does no Worker Docker work.
+
+To stop the check, set `OPEN_BOT_WORKERS=0` and restart. SIGTERM and SIGINT close listeners and cancel active work. Shutdown waits for every runner retirement before releasing ownership. Compose allows 140 seconds for the 135-second control shutdown deadline. Investigate any incomplete shutdown and verify reconciliation on the next boot. Follow [stop or downgrade](#stop-or-downgrade) before rolling back a pilot.
+
 ## Release verification
 
-**The pilot is isolated.** Setup and Compose default `OPEN_BOT_WORKERS`, `OPEN_BOT_DURABLE_OBJECTS` and `OPEN_BOT_WEBSOCKETS` to zero. A value of `1` records a request. Objects depend on Workers and WebSockets depend on both. Control warns when Workers are requested and keeps production routes closed. The normal updater still builds just control. The separate build above creates a local runner image without starting a daemon.
+Run the isolated verifier with the exact image you intend to provision. It exercises the same [supervisor](../../apps/control/src/workers/supervisor.ts) through a temporary listener, including a crash after committing a room command.
 
 Use a dedicated Linux amd64 host with a local systemd Docker daemon, cgroup v2 and enough free space for disposable desktop volumes. Use a trusted checkout. Cache `open-bot-opencode:local`, `open-bot-computer:local` and `ghcr.io/volcengine/openviking:latest` before starting. Resolve the Worker image ID as shown above. The verifier creates temporary accounts, volumes, databases, private networks and local model stubs. The desktop needs an available port 8787 on its temporary bridge gateway. It uses an external shared OpenViking container on that network. No live model account, production proxy or deployment is required.
 

@@ -5,6 +5,7 @@ import { createConnection, createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { image, required, user } from "./fixtures.test-support"
+import { workerLease } from "./lease"
 import { harness, origin } from "./listener.test-support"
 import {
   activate,
@@ -38,7 +39,9 @@ async function seed(dir: string) {
 }
 
 async function crash(dir: string) {
-  const instance = `crash-${crypto.randomUUID()}`
+  const lease = required(workerLease(dir, true))
+  const instance = required(lease.instance)
+  lease.release()
   const ready = Promise.withResolvers<number>()
   const child = Bun.spawn(
     [
@@ -59,7 +62,6 @@ async function crash(dir: string) {
   try {
     child.send({
       image,
-      instance,
       origin,
       owner: user,
       eventId: command.eventId,

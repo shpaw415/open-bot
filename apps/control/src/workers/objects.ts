@@ -1,4 +1,4 @@
-import { closeSync, constants, openSync, realpathSync, statSync } from "node:fs"
+import { realpathSync, statSync } from "node:fs"
 import type {
   Db,
   ObjectDelivery,
@@ -9,33 +9,9 @@ import type {
 import type { WorkerRef } from "../../../../packages/plugin-kit/src/worker-pilot"
 import { queued } from "./audit"
 import type { deploymentService } from "./deployments"
+import { lockSidecar } from "./lease"
 import { digest, objectProposal, unavailable } from "./placement"
 import { workerRegistry } from "./registry"
-
-// Linux flock is held by the open file description shared with the child.
-// Keep the sidecar in the private database directory and never unlink it.
-// Closing an extra descriptor on SQLite itself could drop SQLite's POSIX locks.
-function takeWriter(path: string) {
-  const file = realpathSync(path)
-  if (statSync(file).nlink !== 1) throw unavailable()
-  const fd = openSync(
-    `${file}.rooms.lock`,
-    constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW,
-    0o600,
-  )
-  try {
-    const lock = Bun.spawnSync(["/usr/bin/flock", "-n", "0"], {
-      stdin: fd,
-      stdout: "ignore",
-      stderr: "ignore",
-    })
-    if (lock.exitCode !== 0) throw unavailable()
-    return () => closeSync(fd)
-  } catch {
-    closeSync(fd)
-    throw unavailable()
-  }
-}
 
 function entityQueue() {
   const tails = new Map<string, { done: Promise<void>; size: number }>()
@@ -77,7 +53,9 @@ export function workerObjects(
 ) {
   const { stopped } = service
   stopped.throwIfAborted()
-  const release = takeWriter(db.objects.path)
+  const file = realpathSync(db.objects.path)
+  if (statSync(file).nlink !== 1) throw unavailable()
+  const { release } = lockSidecar(`${file}.rooms.lock`)
   const registry = workerRegistry(db, service.image)
   const submit = entityQueue()
   const pending = new Set<string>()

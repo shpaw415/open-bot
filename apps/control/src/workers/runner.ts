@@ -15,8 +15,11 @@ function owner(instance: string) {
   return `open-bot.worker=${instance}`
 }
 
+// Keep create, attach and removal on one local daemon throughout the lease,
+// even if a different Docker context is selected while control runs.
+const localHost = "--host=unix:///var/run/docker.sock"
 async function docker(...args: string[]) {
-  const child = Bun.spawn(["docker", ...args], {
+  const child = Bun.spawn(["docker", localHost, ...args], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "ignore",
@@ -31,6 +34,33 @@ async function docker(...args: string[]) {
   return output.trim()
 }
 
+export async function checkWorkerImage(image: string) {
+  if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw unavailable()
+  const capabilities = await docker(
+    "info",
+    "--format",
+    "{{.OSType}} {{.Architecture}} {{.CgroupVersion}} {{.CgroupDriver}} {{.MemoryLimit}} {{.SwapLimit}} {{.PidsLimit}} {{.CPUCfsQuota}} {{.CPUCfsPeriod}} {{.SecurityOptions}}",
+  )
+  if (
+    !capabilities.startsWith(
+      "linux x86_64 2 systemd true true true true true ",
+    ) ||
+    !capabilities.includes("name=seccomp,profile=builtin")
+  )
+    throw unavailable()
+  const [local] = JSON.parse(await docker("image", "inspect", image))
+  if (
+    local.Id !== image ||
+    local.Os !== "linux" ||
+    local.Architecture !== "amd64" ||
+    local.Config.User !== "65534:65534" ||
+    local.Config.Volumes ||
+    JSON.stringify(local.Config.Entrypoint) !==
+      '["/usr/local/bin/bun","--no-install","/opt/supervisor.js"]'
+  )
+    throw unavailable()
+}
+
 // Call once before accepting work, holding the exclusive instance lease.
 // No global name-prefix cleanup, including when two instances share a daemon.
 export async function reapOrphans(instance: string) {
@@ -42,10 +72,9 @@ export async function reapOrphans(instance: string) {
     `label=${owner(instance)}`,
   )
   if (!ids) return
-  for (const id of ids.split("\n")) {
-    if (!containerId.test(id)) throw unavailable()
-    await docker("rm", "-f", id)
-  }
+  const owned = ids.split("\n")
+  if (!owned.every((id) => containerId.test(id))) throw unavailable()
+  await docker("rm", "-f", ...owned)
 }
 
 export function launch(
@@ -104,7 +133,7 @@ export function launch(
     image,
   )
   function attach(id: string) {
-    return spawn("docker", ["start", "-ai", id], {
+    return spawn("docker", [localHost, "start", "-ai", id], {
       stdio: ["pipe", "pipe", "ignore"],
     })
   }
@@ -115,8 +144,23 @@ export function launch(
     pending.clear()
     // Remove via the daemon even if the attach process already died.
     stopping = (async () => {
-      const id = await created.catch(() => name)
-      await docker("rm", "-f", containerId.test(id) ? id : name)
+      const id = await created.catch(() => "")
+      if (containerId.test(id)) {
+        await docker("rm", "-f", id)
+        return
+      }
+      // Creation can time out after reaching Docker. Never delete by name.
+      const owned = await docker(
+        "ps",
+        "-aq",
+        "--no-trunc",
+        "--filter",
+        `label=${label}`,
+        "--filter",
+        `name=^/${name}$`,
+      )
+      if (!containerId.test(owned)) throw unavailable()
+      await docker("rm", "-f", owned)
     })()
     child?.stdin.destroy()
     child?.kill("SIGKILL")

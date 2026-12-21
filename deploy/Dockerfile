@@ -2,7 +2,7 @@ FROM docker:28.3.3-cli AS cli
 FROM oven/bun:1.4.5
 COPY --from=cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar gzip \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar gzip util-linux \
     && arch=$(dpkg --print-architecture) \
     && case "$arch" in \
          amd64) docker_arch=x86_64 ;; \

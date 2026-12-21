@@ -5,7 +5,7 @@ import { startInstall } from "../plugin-install-receipts"
 import { withPluginPageUpdate } from "../plugin-pages"
 import { pluginInstallPolicy } from "../plugins"
 import { digest, type Placement, prepare, unavailable } from "./placement"
-import { workerPool } from "./pool"
+import { drain, workerPool } from "./pool"
 import { reapOrphans } from "./runner"
 import { assertReviewed, member, stageWorker, verifyBundle } from "./stage"
 
@@ -299,11 +299,45 @@ export function deploymentService(
   async function shutdown() {
     lifetime.abort()
     // Finish orphan discovery before the instance lease can change hands.
-    await Promise.all([pool.shutdown(), startup])
+    await drain([pool.shutdown(), startup])
   }
 
   return {
     image,
+    ready,
+    // Exercise the actual adapter and its sandbox with fixed, inert input.
+    // This group has no installed identity, grants, broker or SQLite writer.
+    async probe() {
+      await ready()
+      const source =
+        "export default function check(input, env) { return env.receipt(input) }"
+      const handle = pool.register({
+        account: "probe",
+        generation: "startup",
+        members: [
+          {
+            account: "probe",
+            installation: "probe",
+            revision: "startup",
+            authority: "probe",
+            source,
+            digest: digest(source),
+            entry: "probe.js",
+            trust: "operator-approved-local",
+            input: { nonce: "string" },
+            target: { effect: "database.receipt" },
+          },
+        ],
+      })
+      try {
+        const nonce = crypto.randomUUID()
+        const result = await handle.invoke("probe", { nonce }, stopped)
+        if (!("row" in result) || result.row.nonce !== nonce)
+          throw unavailable()
+      } finally {
+        await handle.revoke()
+      }
+    },
     stopped,
     onChange(cancel: (user: string, plugin: string) => void) {
       changes.add(cancel)
