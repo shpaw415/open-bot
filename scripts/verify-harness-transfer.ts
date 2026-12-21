@@ -168,12 +168,12 @@ try {
       assert.ok(
         msg.parts.some(
           (p: { type: string; text?: string }) =>
-            p.type === "reasoning" && p.text?.includes("[ob-step]"),
+            p.type === "reasoning" && p.text?.includes('"preview":"ls -la"'),
         ),
       )
       held.set(providerID, history.length + 2)
     }
-    assert.doesNotMatch(prompt, /\[ob-step\]|\[tool\]/)
+    assert.doesNotMatch(prompt, /\[ob-step\]|\[tool\]|ls -la/)
     const expected = [...history.slice(start), tag]
     for (const word of new Set([...history, tag])) {
       assert.equal(
@@ -199,7 +199,7 @@ try {
       .filter((r) => r.prompt)
       .at(-1).prompt
     assert.ok(prompt.includes(text))
-    assert.doesNotMatch(prompt, /\[ob-step\]|\[tool\]/)
+    assert.doesNotMatch(prompt, /\[ob-step\]|\[tool\]|ls -la/)
     return prompt
   }
   await server.stop(true)
@@ -214,7 +214,7 @@ try {
     auto: false,
   })
   assert.match(nativePrompt, /question-0-native/)
-  assert.doesNotMatch(nativePrompt, /\[ob-step\]|\[tool\]/)
+  assert.doesNotMatch(nativePrompt, /\[ob-step\]|\[tool\]|ls -la/)
   const compacted = await recover("after compaction")
   assert.match(compacted, /summary-of-previous-work/)
   console.log(

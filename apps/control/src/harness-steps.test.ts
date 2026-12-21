@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test"
-import { activityWriter } from "./cli-bridge/activity"
+import {
+  acpActivity,
+  activityWriter,
+  claudeActivity,
+  codexActivity,
+  museActivity,
+} from "./cli-bridge/activity"
 import { EventHub, type HubEvent } from "./events"
 import { HarnessSteps } from "./harness-steps"
 import { syncMessages } from "./messages-sync"
@@ -211,4 +217,165 @@ test("a malformed or oversized stream stays bounded", () => {
   expect(live.delta(delta("\n" + "[tool] private\n".repeat(5000)))).toBeTruthy()
   expect(live.snapshot(part)?.steps).toHaveLength(1000)
   expect(live.delta(delta(fixture()[0]))).toBeNull()
+})
+
+for (const providerID of ["codex", "claude-code", "muse-code", "antigravity"]) {
+  test(`${providerID} command preview survives fragmented live deltas, sync and reload`, async () => {
+    const assistant = { ...info, providerID }
+    const lines: string[] = []
+    const { emit } = activityWriter((line) => lines.push(`${line}\n`))
+    const id = "private-id"
+    const command = "cd /home/agent/workspace && git status --short"
+    switch (providerID) {
+      case "codex": {
+        const call = { id, type: "commandExecution" }
+        codexActivity(
+          "item/started",
+          { ...call, command: `/bin/bash -lc '${command}'` },
+          emit,
+        )
+        codexActivity(
+          "item/completed",
+          { ...call, aggregatedOutput: "private" },
+          emit,
+        )
+        break
+      }
+      case "claude-code":
+        claudeActivity(
+          {
+            type: "assistant",
+            message: {
+              content: [
+                { type: "tool_use", id, name: "Bash", input: { command } },
+              ],
+            },
+          },
+          emit,
+        )
+        claudeActivity(
+          {
+            type: "user",
+            message: {
+              content: [
+                { type: "tool_result", tool_use_id: id, content: "private" },
+              ],
+            },
+          },
+          emit,
+        )
+        break
+      case "muse-code": {
+        const item = {
+          itemId: id,
+          kind: "toolCall",
+          tool: "bash",
+          args: JSON.stringify({ command, description: "private" }),
+        }
+        museActivity("item/started", { item }, emit)
+        museActivity(
+          "item/completed",
+          { item: { ...item, status: "completed", output: "private" } },
+          emit,
+        )
+        break
+      }
+      case "antigravity":
+        acpActivity(
+          {
+            toolCallId: id,
+            kind: "execute",
+            rawInput: { CommandLine: command },
+            title: "private",
+          },
+          emit,
+        )
+        acpActivity(
+          { toolCallId: id, status: "completed", rawOutput: "private" },
+          emit,
+        )
+        break
+    }
+    expect(lines).toHaveLength(2)
+    const live = new HarnessSteps()
+    live.observe({ ...start, properties: { info: assistant } })
+    live.observe(open)
+    expect(live.delta(delta(lines[0].slice(0, 73)))).toBeNull()
+    const update = live.delta(delta(lines[0].slice(73)))
+    const expected = {
+      id: "1",
+      tool: "bash",
+      title: command,
+      status: "running",
+    }
+    expect(update?.properties).toMatchObject({ part: { steps: [expected] } })
+    const sync = await syncMessages(
+      [{ info: assistant, parts: [part] }],
+      { known: [] },
+      null,
+      live,
+    )
+    expect(sync.updates?.[0]?.message).toMatchObject({
+      parts: [{ steps: [expected] }],
+    })
+    live.delta(delta(lines[1]))
+    const saved = {
+      info: assistant,
+      parts: [{ ...part, text: lines.join("") }],
+    }
+    expect(trimDashboardMessages([saved])).toEqual([
+      { info: assistant, parts: [live.snapshot(part)] },
+    ])
+    expect(saved.parts[0]).toMatchObject({
+      steps: [{ ...expected, status: "completed" }],
+    })
+    expect(JSON.stringify(saved)).not.toContain("private")
+  })
+}
+
+test("untrusted previews in history never replace the validated fallback", () => {
+  for (const preview of [
+    "curl -H 'Authorization: Bearer private'",
+    "ls\nprivate",
+    "cat .env",
+    "ls --token private",
+    `ls ${"a/".repeat(80)}`,
+    { command: "ls" },
+  ]) {
+    const text =
+      "[ob-step] " +
+      JSON.stringify({
+        id: "1",
+        tool: "bash",
+        status: "running",
+        title: "Run command",
+        preview,
+      })
+    const saved = { info, parts: [{ ...part, text }] }
+    trimDashboardMessages([saved])
+    expect(saved.parts[0]).toMatchObject({ steps: [{ title: "Run command" }] })
+  }
+})
+
+test("one thousand commands can gain a preview and finish without losing the final step", () => {
+  const lines: string[] = []
+  const { emit } = activityWriter((line) => lines.push(line))
+  const command = `cd /home/agent/workspace && ls ${"src/".repeat(18)} index.ts another-long-file-name.ts`
+  for (let id = 1; id <= 1000; id++) {
+    emit({ id, tool: "bash", status: "running" })
+    emit({ id, input: { command }, status: "running" })
+    emit({ id, status: "completed" })
+  }
+  const live = new HarnessSteps()
+  live.observe(start)
+  live.observe(open)
+  live.delta(delta(`${lines.join("\n")}\n`))
+  const steps = live.snapshot(part)?.steps ?? []
+  expect(steps).toHaveLength(1000)
+  expect(steps.at(-1)).toMatchObject({
+    id: "1000",
+    status: "completed",
+    title: expect.stringMatching(/^cd .* …$/),
+  })
+  expect(steps[0].title.length).toBeLessThanOrEqual(120)
 })

@@ -304,6 +304,7 @@ if (kind === "muse") {
             kind: "toolCall",
             itemId: "tool1",
             tool: "bash",
+            args: JSON.stringify({ command: "ls -la" }),
             title: "list files",
           },
           viewCursor: "v2b",

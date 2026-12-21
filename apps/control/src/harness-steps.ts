@@ -1,5 +1,6 @@
 import { stepTitles } from "./cli-bridge/activity"
 import { isCliProviderId } from "./cli-bridge/providers"
+import { stepPreview } from "./cli-bridge/step-preview"
 import type { HubEvent } from "./events"
 
 // OpenCode stores bridge activity as reasoning. Only the dashboard receives
@@ -51,7 +52,7 @@ function parseStep(line: string, ordinal: number): Step | null {
   }
   if (!line.startsWith("[ob-step] ")) return null
   try {
-    const { id, tool, title, status } = JSON.parse(
+    const { id, tool, title, status, preview } = JSON.parse(
       line.slice("[ob-step] ".length),
     )
     if (
@@ -63,7 +64,15 @@ function parseStep(line: string, ordinal: number): Step | null {
       (status !== "running" && status !== "completed" && status !== "error")
     )
       return null
-    return { id, tool: tool as Tool, title, status }
+    // Recheck persisted data as well as live deltas. Old bridges only
+    // supply the fixed title, which also covers rejected previews.
+    const safe = stepPreview(tool, preview)
+    return {
+      id,
+      tool: tool as Tool,
+      title: safe && safe === preview ? safe : title,
+      status,
+    }
   } catch {
     return null
   }
@@ -74,17 +83,18 @@ function parseStep(line: string, ordinal: number): Step | null {
 class StepStream {
   readonly steps = new Map<string, Step>()
   private pending = ""
-  private remaining = 256_000
+  // Each call can announce a start, one late preview and one result.
+  private remaining = 768_000
   private lines = 0
 
   push(text: string, final = false) {
     const updates: Step[] = []
     const chunk = text.slice(0, this.remaining)
     this.remaining -= chunk.length
-    const lines = (this.pending + chunk).split("\n", 2001)
+    const lines = (this.pending + chunk).split("\n", 3001)
     this.pending = final ? "" : (lines.pop() ?? "").slice(0, 513)
     for (const line of lines) {
-      if (++this.lines > 2000) break
+      if (++this.lines > 3000) break
       const step = parseStep(line, this.lines)
       if (!step || (this.steps.size >= 1000 && !this.steps.has(step.id)))
         continue
