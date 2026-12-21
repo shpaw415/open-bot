@@ -14,6 +14,7 @@ import {
 } from "../apps/control/src/workers/room.test-support"
 import { exerciseSdk } from "../apps/control/src/workers/sdk.test-support"
 import { desktopGuard, resetSoon } from "./worker-e2e/desktop"
+import { trace } from "./worker-overlap"
 
 const account = process.env.DESKTOP_BENCH_USER
 const phase = process.env.DESKTOP_BENCH_STATE
@@ -56,16 +57,7 @@ test.skipIf(!account)(
           console.error("Order burst failed", {
             phase,
             hooks,
-            calls: orders.map(
-              ({ status, depth, starts, startupMs, queueMs, commitMs }) => ({
-                status,
-                depth,
-                starts,
-                startupMs,
-                queueMs,
-                commitMs,
-              }),
-            ),
+            calls: orders.map(trace),
           })
         const results = await Promise.all(
           responses.map(async (response) => {

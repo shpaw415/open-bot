@@ -21,6 +21,7 @@ import {
 } from "../apps/control/src/workers/room.test-support"
 import * as runner from "../apps/control/src/workers/runner"
 import { docker, runners, summarize } from "./worker-metrics"
+import { requestWake, trace } from "./worker-overlap"
 
 const idleMs = 1000
 const sizes = [2, 8, 16]
@@ -31,10 +32,19 @@ type Setup = {
   instance: string
   sessions: string[]
   size: number
+  overlap: boolean
   paced: boolean
 }
 
-async function clients({ v2, port, instance, sessions, size, paced }: Setup) {
+async function clients({
+  v2,
+  port,
+  instance,
+  sessions,
+  size,
+  paced,
+  overlap,
+}: Setup) {
   const open = async () => {
     const peers = Array.from({ length: size }, (_, i) =>
       connect(
@@ -119,6 +129,8 @@ async function clients({ v2, port, instance, sessions, size, paced }: Setup) {
           throw Error("Room runner failed to evict")
         await Bun.sleep(100)
       }
+      // Include the cold start preceding warm commands 111 and 116.
+      if (overlap && i === (size === 2 ? 18 : 19)) await requestWake()
       await hit(cold)
       for (let j = 0; j < 5; j++) await hit(warm)
     }
@@ -154,6 +166,7 @@ test.skipIf(!target || target === "clients")(
       else await activate(h)
       launches.mockClear()
       const setup: Setup = {
+        overlap: process.env.WORKER_OVERLAP === target,
         v2,
         port: required(h.port),
         instance: h.instance,
@@ -184,6 +197,13 @@ test.skipIf(!target || target === "clients")(
           stderr: "inherit",
           timeout: 190000,
           ipc(message, proc) {
+            if (message === "wake" && setup.overlap) {
+              void requestWake().then(
+                () => proc.send("started"),
+                () => proc.send("failed"),
+              )
+              return
+            }
             if (message !== "sample") return
             Bun.gc(true)
             const stat = readFileSync("/proc/self/smaps_rollup", "utf8")
@@ -197,11 +217,17 @@ test.skipIf(!target || target === "clients")(
       if (status !== 0) {
         const attempts = h.audit.recent().filter((e) => e.trigger === "room")
         const last = attempts.at(-1)
+        if (setup.overlap)
+          console.log(
+            JSON.stringify({ overlap: attempts.slice(-6).map(trace) }),
+          )
         console.error("Room benchmark stopped", {
           size,
           paced,
           attempts: attempts.length,
           starts: launches.mock.calls.length,
+          stage: last?.stage,
+          elapsedMs: last?.elapsedMs,
           status: last?.status,
           queueMs: last?.queueMs,
           startupMs: last?.startupMs,
@@ -216,6 +242,14 @@ test.skipIf(!target || target === "clients")(
       expect(result.warmMs.n).toBe(paced ? 124 : 100)
       if (!paced) expect(result.coldMs.n).toBe(20)
       const entries = h.audit.recent().filter((e) => e.trigger === "room")
+      if (setup.overlap) {
+        const offset = size === 2 ? 108 : 114
+        console.log(
+          JSON.stringify({
+            overlap: entries.slice(offset, offset + 6).map(trace),
+          }),
+        )
+      }
       expect(entries).toHaveLength(paced ? 125 : 120)
       expect(entries.every((e) => e.status === 200)).toBeTrue()
       expect(kib).toHaveLength(paced ? 0 : 10)

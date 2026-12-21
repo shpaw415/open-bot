@@ -14,6 +14,7 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { asserted } from "./worker-e2e/evidence"
 import { desktopImages } from "./worker-gates"
+import { checkOverlap, failureTrace } from "./worker-overlap"
 import {
   type Candidate,
   claim,
@@ -100,6 +101,7 @@ const commands: Record<Gate, string[]> = {
   bindings: [verify, "--e2e"],
   sites: ["scripts/verify-sites.ts", "--with-workers"],
   isolation: [verify, "--isolation", "--pressure"],
+  overlap: [verify, "--overlap"],
   orders: [verify, "--benchmark"],
   ordersLoaded: [verify, "--benchmark", "--pressure"],
   rooms: [verify, "--rooms"],
@@ -131,7 +133,20 @@ async function run(
     stderr: "ignore",
   })
   const output = child.stdout ? await new Response(child.stdout).text() : ""
-  if ((await child.exited) !== 0) return false
+  if ((await child.exited) !== 0) {
+    if (gate === "overlap") {
+      const failure = failureTrace(output)
+      if (failure) {
+        mkdirSync(state, { recursive: true, mode: 0o700 })
+        writeFileSync(
+          join(state, `${runId}.overlap-failure.json`),
+          JSON.stringify(failure),
+          { flag: "wx", mode: 0o600 },
+        )
+      }
+    }
+    return false
+  }
   if (gate === "ci") {
     const xml = readFileSync(file, "utf8")
     const summary = xml.match(
@@ -166,6 +181,17 @@ async function run(
     )
     for (const test of gate === "legacy" ? legacy : marketplace)
       if (!xml.includes(`file="${test}"`)) return false
+  }
+  if (gate === "overlap") {
+    const report = checkOverlap(JSON.parse(output), candidate.image)
+    if (!isDeepStrictEqual(report.desktopImages, candidate.desktopImages))
+      return false
+    mkdirSync(state, { recursive: true, mode: 0o700 })
+    writeFileSync(
+      join(state, `${runId}.overlap.json`),
+      JSON.stringify(report),
+      { flag: "wx", mode: 0o600 },
+    )
   }
   if (gate === "bindings" || gate === "sites") {
     // Only retain the verifiers' redacted JSON, never the surrounding test logs.

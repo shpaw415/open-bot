@@ -730,3 +730,27 @@ test("a retired unhealthy group stays identifiable while an independent group se
     await h.pool.shutdown()
   }
 })
+
+test("a runner fault identifies the invoking job and retired peer without error text", async () => {
+  const { pool, blocked, calls } = harness()
+  const gate = Promise.withResolvers<void>()
+  blocked.set(1, gate.promise)
+  const audit = workerAudit()
+  try {
+    const group = pool.register(fixture())
+    const invoke = (id: number) => audit.room(String(id), () => run(group, id))
+    const both = Promise.allSettled([invoke(1), invoke(2)])
+    await Bun.sleep(1)
+    expect(calls).toEqual([1])
+    gate.reject(Error("private transport detail"))
+    expect((await both).every((r) => r.status === "rejected")).toBeTrue()
+    const entries = audit.recent()
+    expect(entries.map((e) => e.stage).sort()).toEqual(["invoke", "retired"])
+    expect(
+      entries.every((e) => e.status === 503 && (e.elapsedMs ?? -1) >= 0),
+    ).toBeTrue()
+    expect(JSON.stringify(entries)).not.toContain("private transport detail")
+  } finally {
+    await pool.shutdown()
+  }
+})

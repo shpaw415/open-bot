@@ -1051,12 +1051,18 @@ describe("built-in roster", () => {
   })
 
   test("removed built-ins no longer resolve", () => {
-    const db = open()
-    for (const id of ["designer", "political-expert", "software-designer"])
-      expect(resolvePersona(db, "u", id)).toBeNull()
-    expect(findPersona(db, "u", "open-bot plugin creator").persona?.id).toBe(
-      "plugin-creator",
-    )
+    // This checks roster resolution only. File migrations and sync latency
+    // are exercised separately in the database suite.
+    const db = openDatabase(":memory:")
+    try {
+      for (const id of ["designer", "political-expert", "software-designer"])
+        expect(resolvePersona(db, "u", id)).toBeNull()
+      expect(findPersona(db, "u", "open-bot plugin creator").persona?.id).toBe(
+        "plugin-creator",
+      )
+    } finally {
+      db.close()
+    }
   })
 })
 

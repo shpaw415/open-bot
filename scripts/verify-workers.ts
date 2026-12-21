@@ -18,15 +18,20 @@ import { diskPressure } from "./worker-pressure"
 const mode = process.argv[2]
 const pressure = process.argv[3] === "--pressure"
 if (
-  (mode === "--e2e" && pressure) ||
+  ((mode === "--e2e" || mode === "--overlap") && pressure) ||
   process.argv.length > (pressure ? 4 : 3) ||
   (mode !== undefined &&
-    !["--benchmark", "--rooms", "--rooms-v2", "--isolation", "--e2e"].includes(
-      mode,
-    ))
+    ![
+      "--overlap",
+      "--benchmark",
+      "--rooms",
+      "--rooms-v2",
+      "--isolation",
+      "--e2e",
+    ].includes(mode))
 )
   throw Error(
-    "Expected no options, --e2e, --benchmark, --rooms, --rooms-v2 or --isolation, with optional --pressure for timings",
+    "Expected no options, --overlap, --e2e, --benchmark, --rooms, --rooms-v2 or --isolation, with optional --pressure for timings",
   )
 const image = process.env.TEST_WORKER_IMAGE
 if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
@@ -84,6 +89,8 @@ try {
     throw Error("Reviewed Worker image unavailable")
   if (pressure) stopPressure = await diskPressure(dir)
   if (mode === "--e2e") await verifyE2E(dir, image, env)
+  else if (mode === "--overlap")
+    await run(["scripts/bench-worker-desktop.ts", "--overlap"])
   else if (mode === "--isolation") {
     const output = await checkTests(
       "proxy",

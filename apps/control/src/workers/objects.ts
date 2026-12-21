@@ -8,7 +8,7 @@ import type {
 } from "@open-bot/db"
 import { WorkerStorageCapacity } from "@open-bot/db"
 import type { WorkerRef } from "../../../../packages/plugin-kit/src/worker-pilot"
-import { auditCommit, auditFanout, queued } from "./audit"
+import { auditCommit, auditFanout, queued, stageObserver } from "./audit"
 import type { deploymentService } from "./deployments"
 import { lockSidecar } from "./lease"
 import { digest, objectProposal, unavailable } from "./placement"
@@ -160,6 +160,8 @@ export function workerObjects(
     )
     authorize()
     const change = objectProposal(result)
+    const stage = stageObserver()
+    stage("ledger")
     const began = performance.now()
     const receipt = db.atomic(() => {
       signal.throwIfAborted()

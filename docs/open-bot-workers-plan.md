@@ -541,6 +541,12 @@ The [load incident hold](#stage-16-load-checks) still applies. The target DNS, T
 
 Run the full CI matrix, the [Worker and binding end-to-end suite](#19a--worker-and-binding-end-to-end-tests), [Worker verification](../images/worker/README.md#release-verification), [room verification](../images/worker/README.md#room-release-verification) and [hosting checks](standalone-sites.md#hosting-operations-and-release-checks) with the release image and no skipped required tests. Exercise external DNS, TLS, proxy limits and rollback. Record image IDs, load, latency, memory, errors and wake counts throughout a 24-hour endurance run. Start with one trusted owner. Enable HTTP first, then objects, then sockets. Stop expansion on any missed gate, revoke affected traffic and record the decision before retrying.
 
+### 24 · Reproduce failures during desktop startup
+
+**Local verification implemented. Release remains on hold.** The [concurrent startup check](../images/worker/README.md#concurrent-startup-check) adds a required preflight gate for the [Stage 16 incidents](#stage-16-load-checks). It uses four separate desktop wakes with disk activity during the affected calls. The broker serializes concurrent copies of one event so the waiters read the committed receipt. Distinct orders still dispatch independently. Room tests replay the cold and warm sequence through the original failure positions. Host traces distinguish queueing, runner retirement, dispatch, commit and notification without storing input or guest errors. No limits, deadlines, retries or durability settings change.
+
+Keep the historical incident review open until the distinct-order and room errors are explained and the corrective changes verified. A successful local run alone cannot establish their cause. Integrate the newer plugin dependency and service contracts from main before choosing a deployment candidate. Reconcile the two brokers and API versions while keeping service grants separate and Worker marketplace admission closed. Run the complete matrix again on that integrated commit. External verification and the supervised day in Stage 23 require an approved target.
+
 ## Pilot release checklist
 
 | Gate | Evidence required before enabling |

@@ -13,6 +13,7 @@ export const gates = [
   "bindings",
   "sites",
   "isolation",
+  "overlap",
   "orders",
   "ordersLoaded",
   "rooms",

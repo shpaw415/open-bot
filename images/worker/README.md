@@ -208,10 +208,24 @@ bun --no-env-file scripts/verify-worker-release.ts preflight > "$reports/preflig
 
 Set `REVIEWED_WORKER_IMAGE` to the reviewed local image before running the commands. Record the resolved ID against the release record. The command never builds, pulls or deploys an image. Do not run other builds or benchmarks on the host during verification.
 
-The [preflight](../../scripts/verify-worker-release.ts) runs type checks, the full suite with each test file isolated, legacy and marketplace compatibility, Worker and physical desktop checks, the binding suite, static and dynamic hosting, and isolation under disk pressure. It runs the order and both room benchmarks on a quiet disk and with concurrent writes. The ordinary suite includes opt-in skips. The required release runs check executed cases or complete measured samples. The commit and Worker, desktop, computer and OpenViking image IDs must stay fixed.
+The [preflight](../../scripts/verify-worker-release.ts) runs type checks, the full suite with each test file isolated, legacy and marketplace compatibility, Worker and physical desktop checks, the binding suite, static and dynamic hosting, and isolation under disk pressure. It requires the [concurrent startup check](#concurrent-startup-check) and runs the order and both room benchmarks on a quiet disk and with concurrent writes. The ordinary suite includes opt-in skips. The required release runs check executed cases or complete measured samples. The commit and Worker, desktop, computer and OpenViking image IDs must stay fixed.
 
 - **hold** or a failed command means keep the pilot closed. Gate names go to standard error. Rerun the affected verifier privately for diagnostics. Record every failure, including intermittent failures, before trying a new candidate.
-- **awaiting-target** means the local matrix passed. It grants no access. The report expires after 24 hours. The original and an exclusive use marker live under `~/.local/state/open-bot/worker-releases/`. Attach `<run>.bindings.json` and `<run>.sites.json` from that directory to the release record. These retain the redacted assertions, six desktop observations and hosting measurements. Use one supervisor on this host. A stopped or interrupted run requires a fresh preflight.
+- **awaiting-target** means the local matrix passed. It grants no access. The report expires after 24 hours. The original and an exclusive use marker live under `~/.local/state/open-bot/worker-releases/`. Attach `<run>.bindings.json`, `<run>.overlap.json` and `<run>.sites.json` from that directory to the release record. These retain the redacted assertions, six desktop observations and hosting measurements. Use one supervisor on this host. A stopped or interrupted run requires a fresh preflight.
+
+### Concurrent startup check
+
+With the same local images and `TEST_WORKER_IMAGE`, run `bun --no-env-file scripts/verify-workers.ts --overlap` for diagnosis. Preflight runs this check automatically. It uses a disposable desktop and a separate Worker listener on the same host. Each case stops the desktop, verifies sleep and starts it through a page request. Docker must report the container running before the Worker burst starts. All measured requests must finish before the page responds. At least one 128 KiB sync must complete on the temporary database filesystem during a measured request. The Worker listener must make zero desktop calls.
+
+| Case | Required evidence |
+| --- | --- |
+| Shared HTTP | 16 copies of one order, one cold runner, one two-handler dispatch, one committed receipt and one notification |
+| Dedicated HTTP | Warm both runners, then send eight distinct orders together. Require eight different receipts and no additional starts. |
+| Two and eight room clients | Run 20 cold and 100 warm commands each. During startup include commands 109–114 and 115–120 respectively. Each group starts once, commits six commands and delivers all batches. |
+
+On success, inspect `<run>.overlap.json` for the wake intervals, flush timestamps and request timings. A failed burst can leave `<run>.overlap-failure.json` in the same private directory. It contains the scenario and bounded host observations when the listener returned traces. A crash before capture can leave no trace. Never attach unfiltered test output.
+
+The stage shows the last observed host step. For example, `invoke` points to a call in progress, `retired` to another job losing its runner and `ledger` to persistence. Check commit and fan-out timings before investigating delivery. A missing timing cannot prove a write was rolled back. Check the durable receipt before any operator-directed retry. Preserve the original failure record and resolve the cause before attesting `loadIncidentsResolved`.
 
 ### Exercise the target
 

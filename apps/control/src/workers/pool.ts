@@ -1,4 +1,4 @@
-import { queued, startupObserver } from "./audit"
+import { queued, stageObserver, startupObserver } from "./audit"
 import {
   type Placement,
   type Prepared,
@@ -62,6 +62,7 @@ type Job = {
   entered: number
   complete?: (ok: boolean) => void
   ticket: symbol
+  stage: ReturnType<typeof stageObserver>
   started: (ms: number) => void
   dequeued: () => void
   finish: (result?: Proposal) => void
@@ -84,7 +85,7 @@ export function workerPool(
   const turns = new Map<string, number>()
   let turn = 0
   let closed = false
-  function close(g: Group) {
+  function close(g: Group, cause?: Job) {
     clearTimeout(g.idle)
     if (g.closing) return g.closing
     const process = g.runner
@@ -104,13 +105,21 @@ export function workerPool(
       g.cleanupFailed = true
       pump()
     })
-    for (const job of active) if (job.group === g) job.finish()
+    for (const job of active)
+      if (job.group === g) {
+        if (job !== cause) job.stage("retired")
+        job.finish()
+      }
     return g.closing
   }
-  function fail(g: Group) {
+  function fail(g: Group, cause: Job) {
     g.blockedUntil = Date.now() + limits.backoffMs
-    for (const job of [...jobs]) if (job.group === g) job.finish()
-    void close(g)
+    for (const job of [...jobs])
+      if (job.group === g) {
+        if (job !== cause) job.stage("retired")
+        job.finish()
+      }
+    void close(g, cause)
   }
 
   async function run(job: Job) {
@@ -118,9 +127,11 @@ export function workerPool(
     const runner = g.runner
     if (!runner) return job.finish()
     try {
+      job.stage("startup")
       await runner.ready
       if (g.runner !== runner || performance.now() >= job.deadline)
         throw unavailable()
+      job.stage("authorize")
       // A single revoked service grant must not evict unrelated callers.
       try {
         job.authorize?.()
@@ -129,10 +140,12 @@ export function workerPool(
       }
       g.beforeDispatch?.()
       g.starting = false
+      job.stage("invoke")
       const result = await runner.invoke(slot, job.body)
       if (g.runner !== runner || !runner.alive || g.revoked) throw unavailable()
       // Invalid proposals (including a handler exception) fail this invocation
       // alone. Transport faults and deadline expiry retire the whole process.
+      job.stage("proposal")
       let action: Proposal
       try {
         action = proposal(g.plan.slots[slot], result)
@@ -142,7 +155,8 @@ export function workerPool(
       if (performance.now() >= job.deadline) throw unavailable()
       job.finish(action)
     } catch {
-      if (g.runner === runner) fail(g)
+      if (performance.now() >= job.deadline) job.stage("expired")
+      if (g.runner === runner) fail(g, job)
       job.finish()
     }
   }
@@ -165,6 +179,7 @@ export function workerPool(
       )
         continue
       if (performance.now() >= job.deadline) {
+        job.stage("expired")
         job.finish()
         continue
       }
@@ -173,6 +188,7 @@ export function workerPool(
       // Recheck the caller and every member before displacing another
       // pool's runner. Recheck again after asynchronous launch.
       try {
+        job.stage("authorize")
         job.authorize?.()
         g.beforeDispatch?.()
       } catch {
@@ -184,6 +200,7 @@ export function workerPool(
         job.finish()
         continue
       }
+      job.stage("capacity")
       if (job.budget && !job.budget.allows(!g.runner)) {
         resources.refuse(account, "site")
         job.finish()
@@ -221,6 +238,7 @@ export function workerPool(
         job.dequeued()
         job.budget?.charge(true)
         try {
+          job.stage("startup")
           const began = performance.now()
           g.runner = start(instance, image, g.plan)
           const observe = job.started
@@ -234,7 +252,7 @@ export function workerPool(
             reservation.release()
             g.reservation = undefined
           }
-          fail(g)
+          fail(g, job)
           continue
         }
       } else {
@@ -264,6 +282,8 @@ export function workerPool(
     budget?: DispatchBudget,
   ) {
     return new Promise<Proposal>((resolve, reject) => {
+      const observe = stageObserver()
+      observe("queue")
       const same = jobs.filter((j) => j.group === group)
       if (
         closed ||
@@ -304,11 +324,13 @@ export function workerPool(
         },
         authorize,
         ticket: ticket.key,
+        stage: observe,
         started: startupObserver(),
         deadline: entered + limits.deadlineMs,
       }
       function cancel() {
-        if (active.has(job)) fail(group)
+        job.stage(signal.aborted ? "aborted" : "expired")
+        if (active.has(job)) fail(group, job)
         else finish()
       }
       function finish(result?: Proposal) {

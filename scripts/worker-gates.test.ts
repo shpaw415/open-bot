@@ -6,6 +6,7 @@ import {
   workerGates,
 } from "./worker-gates"
 import { summarize } from "./worker-metrics"
+import { checkOverlap, checkWindow, failureTrace } from "./worker-overlap"
 
 const sample = (n: number, value: number) => summarize(Array(n).fill(value))
 const desktop = {
@@ -176,4 +177,102 @@ test("release timings keep the single baseline and pin all desktop images", () =
   }
   expect(desktopImages({ ...images, unrelated: "private" })).toEqual(images)
   expect(() => desktopImages({ ...images, VIKING_IMAGE: "latest" })).toThrow()
+})
+
+function evidence() {
+  const image = `sha256:${"a".repeat(64)}`
+  const windows = (["duplicates", "distinct", "2", "8"] as const).map(
+    (scenario, i) => {
+      const room = i > 1
+      const began = (i + 1) * 1000
+      const entries = Array.from(
+        { length: room ? 6 : i === 0 ? 16 : 8 },
+        (_, j) => {
+          const write = i !== 0 || j === 0
+          const starts = Number(i !== 1 && j === 0)
+          return {
+            at: began + 50,
+            elapsedMs: 100,
+            queueMs: 0,
+            starts,
+            startupMs: starts * 10,
+            status: 200,
+            depth: room || !write ? 0 : 2,
+            stage: write ? ("notified" as const) : ("lookup" as const),
+            commitMs: write ? 1 : undefined,
+            fanoutMs: write ? 0 : undefined,
+            secret: "private",
+          }
+        },
+      )
+      return {
+        scenario,
+        began,
+        running: began + 20,
+        ended: began + 500,
+        flushes: [began + 70],
+        entries,
+      }
+    },
+  )
+  return {
+    image,
+    desktopImages: {
+      OPENCODE_IMAGE: image,
+      COMPUTER_IMAGE: image,
+      VIKING_IMAGE: image,
+    },
+    windows,
+    pressure: {
+      elapsedMs: 5000,
+      flushMs: { n: 50, p50: 1, p95: 2, max: 3, secret: "private" },
+    },
+  }
+}
+test("overlap requires four distinct desktop starts with disk flushes during the requests", () => {
+  const report = evidence()
+  expect(JSON.stringify(checkOverlap(report, report.image))).not.toContain(
+    "private",
+  )
+  expect(() => checkOverlap(report, "other")).toThrow()
+  const [duplicates, distinct, two, eight] = report.windows
+  for (const window of [
+    { ...two, running: two.began + 60 },
+    { ...duplicates, ended: duplicates.began + 80 },
+    { ...distinct, flushes: [] },
+    { ...eight, flushes: [eight.began + 160] },
+    { ...two, flushes: [two.began + 35] },
+    { ...two, entries: two.entries.slice(1) },
+  ])
+    expect(() => checkWindow(window)).toThrow()
+  report.windows[3] = two
+  expect(() => checkOverlap(report, report.image)).toThrow()
+})
+test("overlap requires exact runner starts, transaction counts and fan-out", () => {
+  for (const [i, change] of [
+    [0, { starts: 0, startupMs: 0 }],
+    [1, { starts: 1, startupMs: 2 }],
+    [2, { depth: 2 }],
+    [3, { status: 503 }],
+    [0, { commitMs: undefined }],
+    [1, { fanoutMs: undefined }],
+    [2, { startupMs: 0 }],
+    [3, { elapsedMs: NaN }],
+  ] as const) {
+    const window = evidence().windows[i]
+    Object.assign(window.entries[0], change)
+    expect(() => checkWindow(window)).toThrow()
+  }
+})
+test("failed overlap diagnostics discard test logs, credentials and unknown stages", () => {
+  const line = JSON.stringify({
+    failedOverlap: "distinct",
+    entries: [{ stage: "invoke", status: 503, secret: "private" }],
+  })
+  expect(JSON.stringify(failureTrace(`private\n${line}`))).toBe(
+    '{"failedOverlap":"distinct","entries":[{"stage":"invoke","status":503}]}',
+  )
+  expect(() => failureTrace(line.replace("invoke", "private"))).toThrow()
+  expect(() => failureTrace(line.replace("503", '"private"'))).toThrow()
+  expect(failureTrace(`${line}\n${line}`)).toBeUndefined()
 })

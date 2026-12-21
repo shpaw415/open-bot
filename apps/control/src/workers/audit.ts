@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { RoomEventConflict } from "@open-bot/db"
 import { digest } from "./placement"
+import type { WorkerStage } from "./stages"
 
 // Fixed host fields only. Never retain request headers, bodies, event IDs,
 // guest messages, credentials or the raw grant handle.
@@ -12,6 +13,8 @@ type Entry = {
   deployment?: string
   provider?: string
   grant?: string
+  stage?: WorkerStage
+  elapsedMs?: number
   depth: number
   queueMs: number
   starts: number
@@ -68,6 +71,13 @@ export function auditBinding(source: string, provider: string, grant: string) {
   }
 }
 
+export function stageObserver() {
+  const entry = context.getStore()
+  return (stage: WorkerStage) => {
+    if (entry) entry.stage = stage
+  }
+}
+
 export function auditDispatch(depth: number) {
   const entry = context.getStore()
   if (entry) entry.depth = depth
@@ -95,12 +105,18 @@ export function startupObserver() {
 
 export function auditCommit(ms: number) {
   const entry = context.getStore()
-  if (entry && Number.isFinite(ms) && ms >= 0) entry.commitMs = ms
+  if (entry && Number.isFinite(ms) && ms >= 0) {
+    entry.commitMs = ms
+    entry.stage = "committed"
+  }
 }
 
 export function auditFanout(ms: number) {
   const entry = context.getStore()
-  if (entry) entry.fanoutMs = ms
+  if (entry) {
+    entry.fanoutMs = ms
+    entry.stage = "notified"
+  }
 }
 
 export function workerAudit() {
@@ -120,6 +136,7 @@ export function workerAudit() {
       startupMs: 0,
       status: 500,
     }
+    const began = performance.now()
     try {
       const value = await context.run(entry, run)
       entry.status = status(value)
@@ -129,6 +146,7 @@ export function workerAudit() {
         entry.status = error instanceof RoomEventConflict ? 409 : 503
       throw error
     } finally {
+      entry.elapsedMs = performance.now() - began
       if (history.length === 256) history.shift()
       history.push({ ...entry })
     }

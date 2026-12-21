@@ -154,12 +154,13 @@ async function verifyBindings(
 }
 
 async function main(dir: string) {
+  const overlap = process.argv[2] === "--overlap"
   const e2e = process.argv[2] === "--e2e"
   const verify = e2e || process.argv[2] === "--verify"
-  if (process.argv.length !== (verify ? 3 : 2))
-    throw Error("Expected no arguments, --verify or --e2e")
+  if (process.argv.length !== (verify || overlap ? 3 : 2))
+    throw Error("Expected no arguments, --verify, --overlap or --e2e")
   if (
-    verify &&
+    (verify || overlap) &&
     !/^sha256:[0-9a-f]{64}$/.test(process.env.TEST_WORKER_IMAGE ?? "")
   )
     throw Error("Set TEST_WORKER_IMAGE to the built image ID")
@@ -433,6 +434,24 @@ async function main(dir: string) {
       `echo 'Bun.serve({port:Number(process.env.OPEN_BOT_PAGE_PORT),fetch(){return Response.json({pong:true})}})' > /usr/local/bin/ob-plugin-bench-ping-server.ts`,
     )
     await hit()
+    async function sleepDesktop() {
+      if (interrupted) throw Error("Interrupted")
+      await dk.stopDesktop(userId)
+      pages.clearPluginPageState()
+      if ((await dk.desktopPhase(userId)) !== "sleeping")
+        throw Error("Desktop did not sleep")
+      if (!(await healthy())) throw Error("OpenViking health check failed")
+    }
+    if (overlap) {
+      const { exerciseOverlap } = await import("./worker-overlap")
+      return await exerciseOverlap(
+        dir,
+        images,
+        sleepDesktop,
+        hit,
+        async () => (await dk.desktopDeathInfo(userId))?.running === true,
+      )
+    }
     const { summarize, workingMiB } = await import("./worker-metrics")
     const wake: number[] = [],
       warm: number[] = [],
@@ -440,12 +459,7 @@ async function main(dir: string) {
       working: number[] = []
     let failures = 0
     for (let trial = 0; wake.length < 20 && trial < 25; trial++) {
-      if (interrupted) throw Error("Interrupted")
-      await dk.stopDesktop(userId)
-      pages.clearPluginPageState()
-      if ((await dk.desktopPhase(userId)) !== "sleeping")
-        throw Error("Desktop did not sleep")
-      if (!(await healthy())) throw Error("OpenViking health check failed")
+      await sleepDesktop()
       try {
         wake.push(await hit())
       } catch {

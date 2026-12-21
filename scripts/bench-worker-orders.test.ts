@@ -15,6 +15,7 @@ import {
   ref,
 } from "../apps/control/src/workers/listener.test-support"
 import { docker, runnerMemory, runners, summarize } from "./worker-metrics"
+import { requestWake, trace } from "./worker-overlap"
 
 const enabled = process.env.BENCH_WORKER_ORDERS === "1"
 const trials = process.env.WORKER_SMOKE === "1" ? 1 : 20
@@ -92,7 +93,16 @@ async function measure(placement: Placement) {
       const elapsed = performance.now() - start
       if (response.status !== 200) {
         failures++
-        console.error("order failed", placement, id, response.status)
+        console.error(
+          "order failed",
+          placement,
+          id,
+          response.status,
+          h.audit
+            .recent()
+            .filter((e) => e.trigger === "order" && e.status !== 200)
+            .map(trace),
+        )
         return
       }
       expect(body.receipt).toMatch(/^[0-9a-f]{64}$/)
@@ -225,6 +235,68 @@ for (const placement of ["shared", "dedicated", "single"] as const)
     },
     480000,
   )
+
+const scenario = process.env.WORKER_OVERLAP
+test.skipIf(scenario !== "distinct" && scenario !== "duplicates")(
+  "overlap order burst",
+  async () => {
+    const h = harness(true, { idleMs })
+    const distinct = scenario === "distinct"
+    const count = distinct ? 8 : 16
+    try {
+      const first = await h.activate()
+      const { secret } = await h.run({ op: "rotate", target: ref(first) })
+      const current = await h.intake()
+      await h.run({
+        op: "bind",
+        target: ref(current),
+        provider: required(current.route?.providers[0]),
+      })
+      await connect(h, distinct ? "dedicated" : "shared")
+      await requestWake()
+      if (distinct) {
+        const prewarm = await h.send(secret)
+        if (prewarm.status !== 200)
+          console.log(
+            JSON.stringify({
+              overlap: h.audit
+                .recent()
+                .filter((e) => e.trigger === "order")
+                .map(trace),
+            }),
+          )
+        expect(prewarm.status).toBe(200)
+      }
+      const responses = await Promise.all(
+        Array.from({ length: count }, (_, i) => {
+          const id = `batch-${i}`
+          return distinct
+            ? h.send(secret, { id, amount: 2 }, path, {
+                "x-open-bot-event-id": id,
+              })
+            : h.send(secret)
+        }),
+      )
+      const entries = h.audit.recent().filter((e) => e.trigger === "order")
+      const overlap = entries.slice(-count).map(trace)
+      console.log(JSON.stringify({ overlap }))
+      expect(entries).toHaveLength(count + Number(distinct))
+      if (responses.some((r) => r.status !== 200))
+        console.error("Overlap order failed", overlap)
+      const receipts = new Set<string>()
+      for (const response of responses) {
+        expect(response.status).toBe(200)
+        const { receipt } = await response.json()
+        expect(receipt).toMatch(/^[0-9a-f]{64}$/)
+        receipts.add(receipt)
+      }
+      expect(receipts.size).toBe(distinct ? 8 : 1)
+    } finally {
+      await h.cleanup()
+    }
+  },
+  30000,
+)
 
 // Boot a new Bun process from an offline copy. The parent sends the synthetic
 // credential through a private pipe. Include module loading and reapproval.

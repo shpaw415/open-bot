@@ -4,7 +4,7 @@ import type { EventHub } from "../events"
 import { HttpError, RetryableError } from "../http-error"
 import { workerLedger } from "../plugin-db"
 import { type ReceiptResult, validReceiptRow } from "../plugin-db-engine"
-import { auditBinding, auditDispatch, queued } from "./audit"
+import { auditBinding, auditDispatch, queued, stageObserver } from "./audit"
 import type { deploymentService } from "./deployments"
 import { digest, unavailable } from "./placement"
 import { type Endpoint, type Selection, workerRegistry } from "./registry"
@@ -155,7 +155,9 @@ export function workerBroker(
     const writer = lookup || prior ? undefined : Promise.withResolvers<void>()
     if (writer) writing.set(key, writer.promise)
     async function run() {
+      const stage = stageObserver()
       if (prior) {
+        stage("queue")
         const leave = queued()
         await prior
         leave()
@@ -176,6 +178,7 @@ export function workerBroker(
       )
       // A lost acknowledgement can be recovered without dispatching either
       // handler again. The write transaction repeats this comparison for races.
+      stage("lookup")
       const found = await ledger.store(
         source.installation,
         receipt,
@@ -224,6 +227,7 @@ export function workerBroker(
         !validReceiptRow(fields, effect.row)
       )
         throw unavailable()
+      stage("ledger")
       const outcome = await ledger.store(
         source.installation,
         receipt,

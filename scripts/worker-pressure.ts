@@ -6,7 +6,7 @@ import { summarize } from "./worker-metrics"
 // Run only in the verifier parent. Its temporary directory is on the same
 // filesystem as the disposable databases. Never flush a live database or
 // allocate a file proportional to the duration of the benchmark.
-export async function diskPressure(dir: string) {
+export async function diskPressure(dir: string, flushed?: () => void) {
   const path = join(dir, "pressure.bin")
   const file = await open(path, "wx", 0o600)
   const samples: number[] = []
@@ -32,6 +32,7 @@ export async function diskPressure(dir: string) {
         await file.datasync()
         const elapsed = performance.now() - before
         samples.push(elapsed)
+        flushed?.()
         await Bun.sleep(Math.max(1, 100 - elapsed))
       }
     } finally {
