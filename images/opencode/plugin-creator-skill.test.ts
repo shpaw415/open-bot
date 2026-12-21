@@ -19,6 +19,7 @@ const CARDS = [
   "payloads.md",
   "testing.md",
   "review.md",
+  "cleanup.md",
   "publish.md",
 ]
 
@@ -36,6 +37,26 @@ describe("plugin-creator seed skill", () => {
       expect(index).toContain(card)
       expect(existsSync(join(skillDir, card))).toBe(true)
     }
+  })
+
+  test("Cleanup follows review and testing before local handoff or release", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const steps = Array.from(index.matchAll(/^\d+\. \*\*([^*]+)\*\*/gm), match => match[1])
+    expect(steps.slice(-4)).toEqual([
+      "Review before execution",
+      "Test & stress-test",
+      "Cleanup",
+      "Publish",
+    ])
+    for (const file of ["testing.md", "../stress-test/SKILL.md", "publish.md"]) {
+      expect(read(file)).toContain("cleanup.md")
+    }
+    const cleanup = read("cleanup.md")
+    expect(cleanup).toContain("mock data")
+    expect(cleanup).toContain("isolated test fixtures")
+    expect(cleanup).toContain("Never reset storage")
+    expect(cleanup).toContain("fresh approval")
+    expect(cleanup).toContain("ob-plugin council check DIR")
   })
 
   test("agents find media capture from the app and testing guides", () => {

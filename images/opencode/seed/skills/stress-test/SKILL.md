@@ -46,7 +46,15 @@ Anything broken — an error, a wrong result, confusing output, a step you had t
 
 ## 4. Iterate until satisfactory
 
-For each round, stop previews, fix the checkout and set the intended version first. **Before any test, reinstall or dev publish**, get a fresh council for the changed files (`plugin-creator/review.md`): `ob-plugin council start DIR --from SESSION`, inspect every verdict on wake, `ob-plugin council finish DIR`, then `ob-thread council close NAME`. Repeat the isolated test ladder on that exact revision. Only stage a dev tag when publishing is intended:
+For each round, stop previews, fix the checkout and set the intended version first. **Before any test, reinstall or dev publish**, get a fresh council for the changed files (`plugin-creator/review.md`): `ob-plugin council start DIR --from SESSION`, inspect every verdict on wake, `ob-plugin council finish DIR`, then `ob-thread council close NAME`. Repeat the isolated test ladder on that exact revision. Reinstall with `ob-plugin install --path ~/plugins-create/NAME` and verify the installed snapshot.
+
+Then re-run the case that failed **and** the whole plan again (regression). Cap at 3 rounds. If cases still fail, report them. A version bump also needs fresh approval. Verify the revision again before hand-over and summarize each role's verdict, fixes and remaining unverified checks.
+
+## 5. Cleanup
+
+Remove any stress cron jobs you created, even if tests failed. Leave the `plugin:<slug>:guard` cron alone. After all reviews and cases pass, follow [Cleanup](../plugin-creator/cleanup.md) before local handoff or release.
+
+When publishing is intended, stage a dev tag only after Cleanup. Repeat the cases and Cleanup on the pinned install before handoff. A stable version needs its own review, tests and Cleanup.
 
 ```sh
 cd ~/plugins-create/NAME
@@ -55,10 +63,6 @@ ob-plugin validate ~/plugins-create/NAME
 ob-plugin publish ~/plugins-create/NAME --dev
 ```
 
-A local-only plugin (never published) re-reads the checkout instead: `ob-plugin install --path ~/plugins-create/NAME`. The stable release — semver, its own `v<version>` tag, a plain `ob-plugin publish` — is the last step once every case passes.
+## 6. Report
 
-Then re-run the case that failed **and** the whole plan again (regression). Cap at 3 rounds. If cases still fail, report them. A version bump also needs fresh approval. Verify the revision again before hand-over and summarize each role's verdict, fixes and remaining unverified checks.
-
-## 5. Report
-
-One final message — written in plain, non-technical language by default (unless memory confirms the user is technical): what works and what was verified, what only the user could exercise (such as clicking a chat action button) and the one click it needs, and any remaining issues or next steps. Remove any stress cron jobs you created. Leave the `plugin:<slug>:guard` cron alone.
+One final message — written in plain, non-technical language by default (unless memory confirms the user is technical): what works and what was verified, what only the user could exercise (such as clicking a chat action button) and the one click it needs, and any remaining issues or next steps.

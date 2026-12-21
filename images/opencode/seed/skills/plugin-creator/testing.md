@@ -8,6 +8,8 @@ For a Worker checkout, follow [Worker checks](../worker/checks.md) and stop befo
 
 ## The ladder
 
+Keep test writes isolated. For any installed checks that create temporary data, track the exact IDs or paths outside the checkout for [Cleanup](cleanup.md).
+
 1. **Source review first** (`review.md`): Security, Good practices, UI/UX for dashboards, textbox buttons/renderers or `chat.renderers`, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.
 2. **Typecheck & test in isolation.** From the approved plugin root, follow the `sandbox` skill: `ob-sandbox check`, then:
    - `ob-sandbox run --copy -- tsc --noEmit -p tsconfig.json` (when `tsconfig.json` is present — must pass with zero strict-TS errors).
@@ -63,6 +65,8 @@ For a Worker checkout, follow [Worker checks](../worker/checks.md) and stop befo
    - For `@open-bot/plugin-server` plugins, run `ob-plugin compat-test <slug>` to verify the installed payload (frozen or reviewed snapshot) passes `verifyPluginServer` + `selfTest(t)` inside `ob-sandbox`.
    - Keep Rung 6 mandatory even after Rung 4 passes: `ob-plugin dev` runs on loopback, so the installed server check is what proves container-network binding (catching accidental `hostname: "127.0.0.1"` binds). This desktop's browser cannot open the signed-in dashboard: use `ob-plugin dev` (Rung 4) for full framed UI/auth/bridge/DB testing and the installed server checks above (or load `ui-control` / `ob-ui` only when the user already has an active dashboard tab open), then leave any unverified signed-in dashboard/pane click to the user and state clearly (in plain non-technical language by default) what they should click to confirm. A reviewed install uses a snapshot; edits require new approval and reinstall.
 7. **Stress-test** with the `stress-test` skill before any publish (and after any behavior change): 3–5 cases from the user's seat — happy path end-to-end, missing/default config, hostile input (empty / very long / unicode / nonsense), dependency-down failure path, and a repeat run that must not corrupt state. File defects with `ob-report`, iterate, cap at 3 rounds. Personas and cron jobs are exercised via one-shot `ob-cron` runs (`--persona`, `ob-cron run`) since the current thread cannot switch. If fixes change security, UI, or behavior, run a follow-up `review.md` pass before handing over for use or publishing.
+
+8. **[Cleanup](cleanup.md)** — after all reviews and tests pass, remove test leftovers and verify the installed result, even for local-only plugins.
 
 ## Media capture checks
 

@@ -1,6 +1,6 @@
 # Publish: dev tag while iterating, semver when green
 
-Set the intended version **before** review. Any edit (including a version bump) requires a fresh council and test ladder. Only publish after `testing.md` passes on the installed snapshot. Verify `ob-plugin council check DIR` before any push, release or hand-over, including dev. The marketplace reviews the GitHub tag separately; it must match the reviewed files.
+Set the intended version **before** review. Any edit (including a version bump) requires a fresh council and test ladder. Only publish after `testing.md` and [Cleanup](cleanup.md) pass on the installed snapshot. Verify `ob-plugin council check DIR` before any push, release or hand-over, including dev. The marketplace reviews the GitHub tag separately; it must match the reviewed files.
 
 ## While iterating: the dev channel
 
@@ -52,7 +52,7 @@ Use [review status](../plugin/review-status.md) to resolve a pending verdict, th
 
 ## Every change after that
 
-Bump `version` → fresh review council (`review.md`) → test ladder + `ob-plugin validate` → commit → `gh release create v<version>` → `ob-plugin doctor` → `ob-plugin publish` (pass `--yes` only for non-interactive confirmation after council check) → `ob-plugin install NAME [--version X] [--yes]` (`ob-plugin install-status OP` polls async installs). Never retag a stable version; never publish another creator's plugin under your name; never publish a manifest you did not validate.
+Bump `version` → fresh review council (`review.md`) → test ladder + `ob-plugin validate` → [Cleanup](cleanup.md) → commit → `gh release create v<version>` → `ob-plugin doctor` → `ob-plugin publish` (pass `--yes` only for non-interactive confirmation after council check) → `ob-plugin install NAME [--version X] [--yes]` (`ob-plugin install-status OP` polls async installs). Never retag a stable version; never publish another creator's plugin under your name; never publish a manifest you did not validate.
 
 ## Premium (only when the user asks for a paid listing)
 
