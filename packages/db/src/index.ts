@@ -936,7 +936,7 @@ export type PluginCompatTestReceipt = {
 }
 
 export type PluginAppliedLog = {
-  review?: { snapshot: string; revision: string }
+  review?: { snapshot: string; revision: string; ownerSelected?: boolean }
   artifact?: {
     sha256: string
     source: "github_release" | "marketplace_r2"
@@ -957,6 +957,7 @@ export type PluginAppliedLog = {
   compatTest?: PluginCompatTestReceipt
   /** Frozen installation payload; never reload an authorized adapter from the desktop. */
   inferenceAdapters?: Record<string, string>
+  serviceWorkers?: Record<string, string>
   init?: { ranAt: number; ok: boolean; output: string }
   // Legacy snapshots only; effective names now live in per-account settings.
   mentionClashes?: { section: string; owner: string }[]
@@ -5755,7 +5756,7 @@ export function openDatabase(path: string) {
       orm.transaction((tx) => {
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()
@@ -5822,7 +5823,7 @@ export function openDatabase(path: string) {
       orm.transaction((tx) => {
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()

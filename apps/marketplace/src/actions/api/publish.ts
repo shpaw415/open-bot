@@ -64,6 +64,14 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
       { status: 400 },
     )
   }
+  if (result.manifest.services?.exports)
+    return Response.json(
+      {
+        error: "Service workers are limited to operator-approved local installations",
+        code: "service_local_only",
+      },
+      { status: 403 },
+    )
   const existing = await getPluginRow(DB, result.manifest.id)
   if (
     !publishOwnerAllowed(

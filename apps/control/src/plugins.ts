@@ -63,6 +63,7 @@ import {
   recoveryPoint,
 } from "./plugin-dependencies"
 import { deployPlugin } from "./plugin-deployment"
+import { editServiceGrant, serviceCatalog } from "./workers/broker"
 import { managedPlugin } from "./pack-plugin-state"
 import { type PackHold, packHold, packRefusal } from "./pack-state"
 import {
@@ -304,6 +305,7 @@ async function refreshPluginUpdates(
           autoUpdate(db) === "stable" &&
           automaticUpdateAllowed(db, user.id, row.pluginId) &&
           !detail.manifest.dependencies &&
+          !detail.manifest.services &&
           detail.plugin.status === "approved" &&
           latestSecurity === "pass" &&
           STABLE_VERSION_RE.test(detail.plugin.version) &&
@@ -722,6 +724,8 @@ function publicInstalled(
     author: typeof manifest.author === "string" ? manifest.author : "",
     repo: typeof manifest.repo === "string" ? manifest.repo : "",
     enabled: row.enabled,
+    serviceConsumer: Boolean(manifest.services?.imports?.length),
+    serviceInterfaces: manifest.services?.exports?.map((service) => service.interface),
     // A pack provides this install now, or a removed pack left it here.
     managed: hold === "held",
     packReleased: hold === "released",
@@ -1537,12 +1541,13 @@ async function installLocalPlugin(
   }
   progress?.("reading_local_files")
   const reviewed =
-    agent || previous?.applied.review
+    agent || (previous?.applied.review && !previous.applied.review.ownerSelected)
       ? await approvedSource(db, user.id, loaded.path, true)
       : null
   const source =
     reviewed ??
     (reinstall?.digest !== undefined ||
+    loaded.manifest.services?.imports ||
     loaded.manifest.dependencies ||
     body.preview ||
     body.dependencyDigest
@@ -1590,7 +1595,9 @@ async function installLocalPlugin(
         review:
           reviewed && snapshot
             ? { snapshot, revision: reviewed.revision }
-            : undefined,
+            : loaded.manifest.services?.imports && snapshot && source
+              ? { snapshot, revision: source.revision, ownerSelected: true }
+              : undefined,
         files,
         progress,
       },
@@ -1705,6 +1712,24 @@ export function handlePlugins(
   // runs seconds to minutes). holdOpen disables it for this request.
   const keepAlive = () => _holdOpen?.()
 
+  if (path === "/api/plugins/services") {
+    if (req.method === "GET")
+      return Response.json(serviceCatalog(db, user.id), {
+        headers: { "cache-control": "private, no-store" },
+      })
+    if (req.method !== "PUT") return json({ error: "Method not allowed" }, 405)
+    if (
+      agent || req.headers.has("authorization") || !req.headers.has("cookie") ||
+      user.disabled || user.mustChangePassword
+    )
+      return json({ error: "Only the account owner can bind services", code: "human_only" }, 403)
+    const csrf = csrfErrorForCookieMutation(req, url, expectedDashboardOrigin(req, url, db))
+    if (csrf) return json({ error: csrf, code: "csrf_rejected" }, 403)
+    return editServiceGrant(req, db, user.id).then((catalog) => {
+      hub.emit(user.id, { type: "plugins.changed" })
+      return json(catalog)
+    })
+  }
   if (path === "/api/plugins/council" && req.method === "POST") {
     if (!agent) return json({ error: "agent token required" }, 403)
     keepAlive()

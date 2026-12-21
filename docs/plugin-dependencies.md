@@ -1,6 +1,6 @@
 # Plugin dependencies and recovery
 
-One account runs one version of each plugin. A dependency asks Open Bot to keep a compatible plugin enabled. Access to APIs, files, secrets and databases still requires its own authorization.
+One account runs one version of each plugin. A dependency asks Open Bot to keep a compatible plugin enabled. Access to APIs, files, secrets and databases still requires its own authorization. See [versioned plugin services](plugin-services.md) to support several interface generations in one release.
 
 ## Declare dependencies
 

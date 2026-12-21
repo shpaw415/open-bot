@@ -60,6 +60,8 @@ import {
   packSync,
   saveManagedPlugin,
 } from "./pack-plugin-state"
+import { revokePluginServices } from "./workers/grants"
+import { freezeWorkers } from "./workers/policy"
 import { personalMutation } from "./pack-state"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
@@ -571,7 +573,7 @@ function inlineToolFiles(manifest: PluginManifest): PluginToolFile[] {
 export function assertPluginCompatible(manifest: PluginManifest) {
   const issue = pluginCompatibilityIssue(manifest.compatibility)
   if (issue) throw new HttpError(400, issue.message, "plugin_api_incompatible")
-  if (manifest.dependencies !== undefined || manifest.optionalDependencies !== undefined) {
+  if (manifest.services !== undefined || manifest.dependencies !== undefined || manifest.optionalDependencies !== undefined) {
     const parsed = validatePluginManifest(manifest)
     if (!parsed.ok) throw new HttpError(400, parsed.issues[0]?.message ?? "Invalid plugin manifest", "manifest_invalid")
   }
@@ -584,6 +586,8 @@ export async function applyPluginInstall(
   options: PluginInstallOptions = {},
 ): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
   assertPluginCompatible(entry.manifest)
+  if (entry.manifest.services?.exports && (options.source !== "local" || options[packSync]))
+    throw new HttpError(403, "Service workers require a trusted local installation", "service_local_only")
   const id = entry.manifest.id
   const run = async () => {
     const previous = db.installedPlugin(user.id, id)
@@ -592,7 +596,8 @@ export async function applyPluginInstall(
       options.automaticFrom &&
       (previous?.version !== options.automaticFrom ||
         !automaticUpdateAllowed(db, user.id, id) ||
-        entry.manifest.dependencies)
+        entry.manifest.dependencies ||
+        entry.manifest.services)
     )
       throw new HttpError(
         409,
@@ -704,6 +709,10 @@ async function replacePluginPayload(
       }
     }
 
+    if (manifest.services?.exports) {
+      applied.serviceWorkers = freezeWorkers(db, manifest, payloadFiles)
+      payloadFiles = []
+    }
     const minApi = manifest.compatibility?.minApiVersion
     const declaredSourceByName = new Map(
       (manifest.files ?? []).map((f) => [f.name, f.source]),
@@ -1231,6 +1240,7 @@ async function replacePluginPayload(
         updatedAt: now,
       })
     }
+    revokePluginServices(db, user.id, manifest.id)
     db.setInstalledPluginApplied(user.id, manifest.id, applied)
     if (rendererFiles.size) {
       // The upsert can preserve the id of a concurrent install.
@@ -1456,6 +1466,7 @@ async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promis
   await syncPluginConfigGuide(user.id, row.pluginId, null).catch(() => {})
   // The plugin's database goes with it: what it stored was its own.
   deletePluginDatabase(user.id, row.pluginId)
+  revokePluginServices(db, user.id, row.pluginId)
   db.deleteInstalledPlugin(user.id, row.pluginId)
   // An install a removed pack left behind goes with its record: nothing may
   // remember the plugin as the pack's once its row is gone, or the personal
@@ -1673,6 +1684,7 @@ async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: bo
   if (wasEnabled && !enable)
     await dispatchPluginLifecycle(db, user.id, "plugin.disable", pluginId)
   const updated = db.setInstalledPluginEnabled(user.id, row.pluginId, enable)
+  if (!enable) revokePluginServices(db, user.id, row.pluginId)
   if (row.manifest.providers)
     await syncInference(db, user.id).catch(() => console.warn("Plugin provider sync deferred"))
   reconcilePluginNames(db, user.id)
@@ -2052,7 +2064,7 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
       })
     }
     let bootConfigGuide: string | null | undefined
-    if ((manifest.files?.length ?? 0) > 0) {
+    if (!manifest.services?.exports && (manifest.files?.length ?? 0) > 0) {
       try {
         const ref = managedPlugin(db, userId, row.pluginId)?.snapshot
         let files: PluginToolFile[]
@@ -2094,7 +2106,7 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
     try {
       await prunePluginTools(userId, row.pluginId, [
         ...inlineToolFiles(manifest).map((file) => file.name),
-        ...(manifest.files ?? []).map((file) => file.name),
+        ...(manifest.services?.exports ? [] : (manifest.files ?? []).map((file) => file.name)),
         // The built dashboard UI is synced above for marketplace installs;
         // local checkouts import the HTML live and sync no ui.html (keeping
         // the name would be harmless, but pruning it is cleaner on flip).

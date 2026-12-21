@@ -52,6 +52,7 @@ import {
   type PluginManifest,
   parseDbStatement,
   parsePluginManifest,
+  SERVICE_SOURCE_MAX,
   publicRouteAllowed,
 } from "../packages/plugin-kit/src/index"
 import { parseTour } from "../packages/plugin-kit/src/tours"
@@ -3123,6 +3124,39 @@ async function main() {
   const current = buildPlugin(initial, { noServer })
   if (command === "test") {
     if (current.kind === "ui") current.db?.close()
+    const manifest = current.manifest
+    if (manifest.services?.exports) {
+      const workers = manifest.services.exports.map((service) => {
+        const file = manifest.files?.find((f) => f.name === service.entry)
+        const source = file && initial.files.get(file.source)
+        if (
+          !source?.length ||
+          !source.toString().trim() ||
+          source.length > SERVICE_SOURCE_MAX
+        )
+          throw new Error(`Missing or oversized service source: ${service.entry}`)
+        const transpiler = new Bun.Transpiler({ loader: "ts" })
+        const scan = transpiler.scan(source.toString())
+        if (scan.imports.length || !scan.exports.includes("default"))
+          throw new Error(
+            `Expected one standalone module with a default export: ${service.entry}`,
+          )
+        transpiler.transformSync(source.toString())
+        const digest = createHash("sha256").update(source).digest("hex")
+        return {
+          interface: service.interface,
+          methods: service.methods.map((m) => m.name),
+          pin: `${manifest.id}@${manifest.version}/${service.entry}=${digest}`,
+        }
+      })
+      return {
+        ok: true,
+        mode: "service",
+        pluginId: manifest.id,
+        revision: initial.revision,
+        workers,
+      }
+    }
     const tours = checkTours(current.manifest, initial.files)
     return tours.length ? { ...current.report, tours } : current.report
   }

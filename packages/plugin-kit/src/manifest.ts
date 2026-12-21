@@ -19,6 +19,7 @@ import {
 import { type PluginTourTarget, validTourTargets } from "./plugin-tour-targets"
 export { type PluginTourTarget, validTourTargets } from "./plugin-tour-targets"
 import {tourRefs,type TourRef} from './tours'
+import { serviceIssue, type PluginServices } from "./plugin-services"
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
 import { isMessageEventName, type MessageEventName } from "./sdk"
 export type { MessageEventName } from "./sdk"
@@ -40,7 +41,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.3.0"
+export const PLUGIN_API_VERSION = "1.4.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -919,6 +920,7 @@ export type ChatRenderer = {
 }
 
 export type PluginManifest = {
+  services?: PluginServices
   chat?: { renderers: ChatRenderer[] }
   providers?: PluginProvider[]
   id: string
@@ -1065,6 +1067,10 @@ function strArray(value: unknown, max: number): string[] | null {
 
 export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   const summary: string[] = []
+  for (const service of manifest.services?.imports ?? [])
+    summary.push(`Requests ${service.interface} (${service.methods.map((m) => m.name).join(", ")}). Select and authorize a provider separately in Plugins.`)
+  for (const service of manifest.services?.exports ?? [])
+    summary.push(`Provides ${service.interface} (${service.methods.map((m) => m.name).join(", ")}) in an isolated service worker.`)
   if (manifest.permissions?.ai?.length)
     summary.push("AI connector access requested (" + manifest.permissions.ai.join(", ") + "). Each model needs a separate grant in Config → Providers. Desktop agents may read or change your files.")
   for (const p of manifest.providers ?? []) {
@@ -1639,6 +1645,16 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
           message: "Use X.Y.Z, ^X.Y.Z or >=X.Y.Z <X.Y.Z with ascending bounds",
         })
     }
+  }
+  if (input.services !== undefined) {
+    const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
+    if (typeof min !== "string" || compareApiVersion(min, "1.4.0") < 0)
+      issues.push({
+        path: "compatibility.minApiVersion",
+        message: "Services require plugin API 1.4.0 or later",
+      })
+    const message = serviceIssue(input)
+    if (message) issues.push({ path: "services", message })
   }
   const compatibilityIssue = pluginCompatibilityIssue(input.compatibility)
   if (compatibilityIssue) issues.push(compatibilityIssue)
@@ -2882,6 +2898,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     return { ok: false, issues }
   }
   const manifest: PluginManifest = {
+    ...(input.services ? { services: input.services as PluginServices } : {}),
     ...(input.chat !== undefined && { chat: input.chat as PluginManifest["chat"] }),
     ...(input.providers ? { providers: input.providers as PluginProvider[] } : {}),
     id,

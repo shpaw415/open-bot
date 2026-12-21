@@ -61,6 +61,25 @@ async function run(
   return { code, stdout, stderr }
 }
 
+test("services lists bindings without an approval or mutation command", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-services-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({ imports: [{ binding: "LEGACY" }] }),
+    )
+    const result = await run(home, ["services"], bin)
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).imports[0].binding).toBe("LEGACY")
+    expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
+      "/api/plugins/services",
+    )
+    expect((await run(home, ["services", "approve"], bin)).code).toBe(2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("dependency checks and explicit approval are scoped to the requested operation", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-dependency-"))
   try {

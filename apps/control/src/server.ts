@@ -206,6 +206,7 @@ import {
   isPluginFileHandlersPath,
 } from "./plugin-file-handlers"
 import { dispatchPluginLifecycle } from "./plugin-hooks"
+import { invokeService } from "./workers/broker"
 import { handlePluginInteractions } from "./plugin-interactions"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
@@ -2501,6 +2502,10 @@ async function api(
       userFromLlmToken(req, db)?.id,
     )
   }
+  if (url.pathname === "/api/plugins/services/call") {
+    holdOpen?.()
+    return invokeService(req, db, undefined, uid => allowPushRate("service-call:" + uid, 60, 60_000))
+  }
   if (isPluginDbPagePath(url.pathname)) {
     if (url.pathname.endsWith("/events")) holdOpen?.()
     return handlePluginDbPage(req, url, db, hub)
@@ -3075,6 +3080,9 @@ async function api(
     return json({ error: "not found" }, 404)
   }
   if (isPluginPath) {
+    if (url.pathname === "/api/plugins/services" && req.method === "PUT" &&
+        !allowPushRate("service-grants:" + user.id, 60, 60_000))
+      return json({ error: "too many requests" }, 429)
     const handled = handlePlugins(
       req, url, db, user, hub, holdOpen, false, undefined,
       desktopSessionHash(req),
