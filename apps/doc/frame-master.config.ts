@@ -4,7 +4,9 @@ import mdxLoader from "frame-master-plugin-mdx-to-js-loader"
 import ReactToHtml from "frame-master-plugin-react-to-html"
 import TailwindPlugin from "frame-master-plugin-tailwind"
 import rehypePrettyCode from "rehype-pretty-code"
+import rehypeSlug from "rehype-slug"
 import remarkGfm from "remark-gfm"
+import { repositoryGuides } from "./src/build/repository-guides"
 
 export default {
   HTTPServer: {
@@ -24,8 +26,9 @@ export default {
     }),
     mdxLoader({
       mdxOptions: {
-        remarkPlugins: [remarkGfm],
+        remarkPlugins: [remarkGfm, repositoryGuides],
         rehypePlugins: [
+          rehypeSlug,
           [
             rehypePrettyCode,
             {

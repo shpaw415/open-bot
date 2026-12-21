@@ -50,6 +50,14 @@ All under `/api` (full index in the [configuration reference](/docs/configuratio
 - **admin** — settings, users (disable/reset), usage, improvements, invites.
 - **opencode/\*** — authenticated proxy to the desktop's OpenCode server.
 
+## Hosting and Worker routes
+
+With [standalone hosting](/docs/standalone-sites#operator-setup) enabled, the dashboard origin handles `/api/hosting/sites` and visitor sign-in at `/api/hosting/visit`. The owner manages sites with a dashboard session. A scoped token can only upload to `POST /api/hosting/sites/{id}/upload`.
+
+The site listener checks the verified host and audience before serving files. It exchanges a one-time code at `/_ob/open` for a host-only site cookie. Use `/_ob/logout` to end the session. Site requests have no fallback to dashboard or desktop routes.
+
+The [dynamic site pilot](/docs/standalone-sites#dynamic-site-pilot) reserves `/api/` for declared site handlers and `/live` for member connections. Plugin [orders](/docs/worker-runtime#authenticated-order-pilot) and [live rooms](/docs/worker-runtime#live-room-pilot) use separate isolated routes and grants.
+
 ## EventHub
 
 `WS /api/events` pushes JSON events to the dashboard: `session.created`, `session.idle`, `media.changed`, `media.snapshot`, `projects.changed`, `reports.changed`, `plugin.notice`, cron notices, and more. Tabs and thread lists subscribe instead of polling.

@@ -62,6 +62,21 @@
    GitHub-style markdown prose customization
    ======================================== */
 
+/* Keep deep links visible below the sticky header and wide reference
+   tables inside the article on narrow screens. */
+.prose :where(h1, h2, h3, h4)[id] {
+  scroll-margin-top: 6rem;
+}
+
+.prose :where(p, li, td) {
+  overflow-wrap: anywhere;
+}
+
+.prose :where(table) {
+  display: block;
+  overflow-x: auto;
+}
+
 /* Light theme prose */
 .light .prose {
   --tw-prose-body: #24292f;

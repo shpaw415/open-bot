@@ -1,0 +1,44 @@
+import { Callout } from "../../components/Callout";
+import { DocsShell } from "../../components/DocsShell";
+
+<DocsShell>
+
+# Hosting and Workers
+
+A website can stay online while its author's Linux desktop sleeps. Build the site once and upload it to Open Bot. The control plane serves the stored files at a dedicated HTTPS address. The desktop can shut down, and the original checkout can go away.
+
+<Callout type="note">
+Standalone static hosting is available when your operator enables it. Worker APIs, Durable Objects and WebSockets run only in the isolated pilot. The setup switches record a request for those features. Production routes stay closed.
+</Callout>
+
+## Choose a starting point
+
+| What you want to do | Where to start | What needs to run |
+| --- | --- | --- |
+| Share a website or single-page app | [Publish a static site](/docs/standalone-sites#publish-the-example) | Control, DNS and the TLS proxy |
+| Show work in progress inside a conversation | [Thread preview](/docs/thread-preview) | The desktop and its development server |
+| Add an app tab to the dashboard | [Plugin pages](/docs/plugins#dashboard-pages) | A page server can wake the desktop |
+| Try an API with optional static assets | [Dynamic website pilot](/docs/standalone-sites#dynamic-site-pilot) | The gateway starts the approved Worker on demand |
+| Process orders or run a shared counter | [Worker examples](/docs/worker-examples) | Control holds the grants and SQLite state. Supabase runs the handler |
+
+## Publish your first site
+
+1. Ask the operator to [configure the hosting domain and HTTPS proxy](/docs/standalone-sites#operator-setup). Keep dashboard and site origins separate.
+2. Put `open-bot.app.json` beside your built assets. Start with the [field notes example](/docs/standalone-sites#publish-the-example) or follow the [project format](/docs/standalone-sites#project-format-and-limits). You can use any framework that produces static files.
+3. Open **Config → Public access & webhooks → Hosting → Sites**. Upload the archive, check the inventory and open the private preview. Choose an audience and confirm **Promote**.
+4. Invite [private viewers](/docs/standalone-sites#private-viewers) or [connect a custom domain](/docs/standalone-sites#custom-domains). For repeat deployments, a [CLI upload token](/docs/standalone-sites#upload-from-a-cli-or-ci-job) lets CI stage a revision. The owner still decides when to publish.
+
+## Try the isolated Worker pilot
+
+A Worker is a small JavaScript or TypeScript handler. The self-hosted Supabase Edge Runtime runs the code. Open Bot checks the active revision and grants, holds secrets, and validates proposed changes before applying them. Dedicated processes are the default. An operator can explicitly group trusted workloads under one owner. Site and plugin groups stay separate.
+
+- **Plugin authors** can [check a Worker manifest](/docs/ob-plugin#worker-authoring-preview), then follow an [order from intake to SQLite receipt](/docs/worker-examples#order-walkthrough).
+- **Website authors** can declare exact JSON routes and a member-only `/live` socket in the site manifest. See the [site handler and data limits](/docs/standalone-sites#handler-and-data-limits).
+- **Room developers** can try a [durable counter](/docs/worker-examples#room-counter) or [two browser sessions](/docs/worker-examples#live-room-with-two-sessions). Control keeps the connection, cursor and replay history while the Worker is idle. A new increment can restart it.
+- **Operators** can [build the pinned adapter](/docs/worker-runtime#run-the-checks), [verify site recovery](/docs/standalone-sites#hosting-operations-and-release-checks) and [review shutdown and rollback](/docs/worker-runtime#stop-or-downgrade).
+
+## What the benchmarks mean
+
+The [measurements](/docs/open-bot-workers-plan#how-to-measure-the-gain) separate desktop boot, Worker startup and warm requests. Use the [HTTP results](/docs/open-bot-workers-plan#integrated-http-pilot) and [room results](/docs/open-bot-workers-plan#live-room-measurements) to understand the remaining release holds. The [13-stage plan](/docs/open-bot-workers-plan#delivery-plan) also describes future integrations. The current pilot grants only the operations shown in its examples.
+
+</DocsShell>

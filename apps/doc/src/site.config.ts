@@ -131,6 +131,16 @@ export const docsNav: {
     ],
   },
   {
+    group: "Hosting and Workers",
+    items: [
+      { label: "Hosting overview", href: "/docs/workers" },
+      { label: "Standalone websites", href: "/docs/standalone-sites" },
+      { label: "Worker examples", href: "/docs/worker-examples" },
+      { label: "Supabase runtime", href: "/docs/worker-runtime" },
+      { label: "Benchmarks and plan", href: "/docs/open-bot-workers-plan" },
+    ],
+  },
+  {
     group: "Desktop agent",
     items: [
       { label: "Overview", href: "/docs/agent" },
