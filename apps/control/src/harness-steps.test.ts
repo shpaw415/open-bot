@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test"
-import { activityWriter, codexActivity } from "./cli-bridge/activity"
+import {
+  acpActivity,
+  activityWriter,
+  claudeActivity,
+  codexActivity,
+  museActivity,
+} from "./cli-bridge/activity"
 import { EventHub, type HubEvent } from "./events"
 import { HarnessSteps } from "./harness-steps"
 import { syncMessages } from "./messages-sync"
@@ -213,47 +219,119 @@ test("a malformed or oversized stream stays bounded", () => {
   expect(live.delta(delta(fixture()[0]))).toBeNull()
 })
 
-test("a Codex command preview survives fragmented live deltas, sync and reload", async () => {
-  const lines: string[] = []
-  const { emit } = activityWriter((line) => lines.push(`${line}\n`))
-  const call = { id: "private-id", type: "commandExecution" }
-  const command = "cd /home/agent/workspace && git status --short"
-  codexActivity(
-    "item/started",
-    { ...call, command: `/bin/bash -lc '${command}'` },
-    emit,
-  )
-  codexActivity(
-    "item/completed",
-    { ...call, aggregatedOutput: "private" },
-    emit,
-  )
-  const live = new HarnessSteps()
-  live.observe(start)
-  live.observe(open)
-  expect(live.delta(delta(lines[0].slice(0, 73)))).toBeNull()
-  const update = live.delta(delta(lines[0].slice(73)))
-  const expected = { id: "1", tool: "bash", title: command, status: "running" }
-  expect(update?.properties).toMatchObject({ part: { steps: [expected] } })
-  const sync = await syncMessages(
-    [{ info, parts: [part] }],
-    { known: [] },
-    null,
-    live,
-  )
-  expect(sync.updates?.[0]?.message).toMatchObject({
-    parts: [{ steps: [expected] }],
+for (const providerID of ["codex", "claude-code", "muse-code", "antigravity"]) {
+  test(`${providerID} command preview survives fragmented live deltas, sync and reload`, async () => {
+    const assistant = { ...info, providerID }
+    const lines: string[] = []
+    const { emit } = activityWriter((line) => lines.push(`${line}\n`))
+    const id = "private-id"
+    const command = "cd /home/agent/workspace && git status --short"
+    switch (providerID) {
+      case "codex": {
+        const call = { id, type: "commandExecution" }
+        codexActivity(
+          "item/started",
+          { ...call, command: `/bin/bash -lc '${command}'` },
+          emit,
+        )
+        codexActivity(
+          "item/completed",
+          { ...call, aggregatedOutput: "private" },
+          emit,
+        )
+        break
+      }
+      case "claude-code":
+        claudeActivity(
+          {
+            type: "assistant",
+            message: {
+              content: [
+                { type: "tool_use", id, name: "Bash", input: { command } },
+              ],
+            },
+          },
+          emit,
+        )
+        claudeActivity(
+          {
+            type: "user",
+            message: {
+              content: [
+                { type: "tool_result", tool_use_id: id, content: "private" },
+              ],
+            },
+          },
+          emit,
+        )
+        break
+      case "muse-code": {
+        const item = {
+          itemId: id,
+          kind: "toolCall",
+          tool: "bash",
+          args: JSON.stringify({ command, description: "private" }),
+        }
+        museActivity("item/started", { item }, emit)
+        museActivity(
+          "item/completed",
+          { item: { ...item, status: "completed", output: "private" } },
+          emit,
+        )
+        break
+      }
+      case "antigravity":
+        acpActivity(
+          {
+            toolCallId: id,
+            kind: "execute",
+            rawInput: { CommandLine: command },
+            title: "private",
+          },
+          emit,
+        )
+        acpActivity(
+          { toolCallId: id, status: "completed", rawOutput: "private" },
+          emit,
+        )
+        break
+    }
+    expect(lines).toHaveLength(2)
+    const live = new HarnessSteps()
+    live.observe({ ...start, properties: { info: assistant } })
+    live.observe(open)
+    expect(live.delta(delta(lines[0].slice(0, 73)))).toBeNull()
+    const update = live.delta(delta(lines[0].slice(73)))
+    const expected = {
+      id: "1",
+      tool: "bash",
+      title: command,
+      status: "running",
+    }
+    expect(update?.properties).toMatchObject({ part: { steps: [expected] } })
+    const sync = await syncMessages(
+      [{ info: assistant, parts: [part] }],
+      { known: [] },
+      null,
+      live,
+    )
+    expect(sync.updates?.[0]?.message).toMatchObject({
+      parts: [{ steps: [expected] }],
+    })
+    live.delta(delta(lines[1]))
+    const saved = {
+      info: assistant,
+      parts: [{ ...part, text: lines.join("") }],
+    }
+    expect(trimDashboardMessages([saved])).toEqual([
+      { info: assistant, parts: [live.snapshot(part)] },
+    ])
+    expect(saved.parts[0]).toMatchObject({
+      steps: [{ ...expected, status: "completed" }],
+    })
+    expect(JSON.stringify(saved)).not.toContain("private")
   })
-  live.delta(delta(lines[1]))
-  const saved = { info, parts: [{ ...part, text: lines.join("") }] }
-  expect(trimDashboardMessages([saved])).toEqual([
-    { info, parts: [live.snapshot(part)] },
-  ])
-  expect(saved.parts[0]).toMatchObject({
-    steps: [{ ...expected, status: "completed" }],
-  })
-  expect(JSON.stringify(saved)).not.toContain("private")
-})
+}
 
 test("untrusted previews in history never replace the validated fallback", () => {
   for (const preview of [

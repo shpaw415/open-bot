@@ -412,7 +412,9 @@ async function openMuseSession(
         const id = row.item.itemId ?? row.item.id
         if (typeof id === "string") slot.messages.add(id)
       } else if (
-        (method === "item/started" || method === "item/completed") &&
+        (method === "item/started" ||
+          method === "item/updated" ||
+          method === "item/completed") &&
         session.onActivity
       ) {
         museActivity(method, row, session.onActivity)

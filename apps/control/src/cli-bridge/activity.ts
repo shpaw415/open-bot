@@ -67,6 +67,7 @@ export function toolKind(name: unknown): Tool {
     case "collabagenttoolcall":
       return "task"
     case "skill":
+    case "read_skill":
     case "load_skill":
       return "skill"
     default:
@@ -81,7 +82,7 @@ export function toolFailed(item: Record<string, unknown>) {
     !!item.error ||
     (typeof item.exitCode === "number" && item.exitCode !== 0) ||
     /^(failed|error|rejected|timedOut|declined|cancelled|canceled|denied|aborted|interrupted)$/i.test(
-      String(item.status ?? item.terminal),
+      String(item.status ?? item.terminal ?? item.state),
     )
   )
 }
@@ -93,10 +94,14 @@ function previewOf(tool: Tool, input: unknown) {
   return stepPreview(
     tool,
     tool === "bash"
-      ? (fields.command ?? fields.cmd ?? fields.CommandLine)
+      ? (fields.command ??
+          fields.cmd ??
+          fields.CommandLine ??
+          fields.command_line)
       : (fields.file_path ??
           fields.filePath ??
           fields.path ??
+          fields.Path ??
           fields.AbsolutePath ??
           fields.TargetFile),
   )
@@ -121,6 +126,7 @@ export function activityWriter(write?: (line: string) => void) {
       if (step) {
         if (step.status !== "running") return
         // Some providers first announce a call and supply its input later.
+        if (step.tool === "tool" && tool) step.tool = tool
         const preview = step.preview ?? previewOf(step.tool, input)
         if (status === "running" && preview === step.preview) return
         step.preview = preview
@@ -201,13 +207,37 @@ export function codexActivity(
   }
 }
 
+// MSP tool calls carry verbatim JSON in args, which may be incomplete or
+// malformed. Only project named fields from a bounded, parsed object.
+function museInput(item: Record<string, unknown>) {
+  if (item.kind === "userShell")
+    return { command: item.commandText ?? item.command }
+  const args = item.args ?? item.input ?? item.arguments ?? item
+  return typeof args === "string" ? parseObject(args) : args
+}
+
+function parseObject(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "string" || value.length > 16_384) return
+  try {
+    const parsed = JSON.parse(value)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      return parsed
+  } catch {
+    // Keep the fallback title.
+  }
+  return
+}
+
 export function museActivity(
   method: string,
   row: Record<string, unknown>,
   emit: Emit,
 ) {
   const item = row.item as Record<string, unknown> | undefined
-  if (!item || (method !== "item/started" && method !== "item/completed"))
+  if (
+    !item ||
+    !["item/started", "item/updated", "item/completed"].includes(method)
+  )
     return
   if (
     !["toolCall", "webSearch", "userShell", "subagent"].includes(
@@ -217,10 +247,10 @@ export function museActivity(
     return
   emit({
     id: item.itemId ?? item.id ?? row.itemId,
-    input: item.input ?? item.arguments ?? item,
+    input: museInput(item),
     tool: toolKind(item.tool ?? item.toolName ?? item.name ?? item.kind),
     status:
-      method === "item/started"
+      method !== "item/completed"
         ? "running"
         : toolFailed(item) || toolFailed(row)
           ? "error"
@@ -234,12 +264,55 @@ export function acpActivity(update: Record<string, unknown>, emit: Emit) {
     : update.status === "completed"
       ? "completed"
       : "running"
+  const tool = toolKind(update.kind ?? update.name)
+  const location = Array.isArray(update.locations)
+    ? update.locations[0]
+    : undefined
   emit({
     id: update.toolCallId,
-    tool: toolKind(update.kind),
-    input: update.rawInput,
+    tool,
+    input:
+      typeof update.rawInput === "string"
+        ? parseObject(update.rawInput)
+        : (update.rawInput ?? location),
     status,
   })
+}
+
+// Muse exec 1.5 reports tasks for both tools and internal model work.
+// Only a tool proposal can open a row. Subsequent task events without
+// a matching proposal are ignored by the writer.
+function museTask(event: Record<string, unknown>, emit: Emit) {
+  const id = event.task_id
+  if (typeof id !== "string" || !id) return
+  if (
+    event.kind === "proposed" &&
+    typeof event.task_kind === "string" &&
+    event.task_kind.startsWith("tool.")
+  ) {
+    emit({ id, tool: toolKind(event.task_kind.slice(5)), status: "running" })
+  } else if (event.kind === "output" && event.final_result === true) {
+    // The final Bash envelope echoes the command beside stdout. Never
+    // look inside stdout, ordinary chunks or the duplicate tool.result.
+    const result = parseObject(event.chunk)
+    if (
+      typeof result?.chunk_id === "string" &&
+      typeof result.command === "string" &&
+      typeof result.terminal_status === "string"
+    )
+      emit({
+        id,
+        input: { command: result.command },
+        status: toolFailed({
+          status: result.terminal_status,
+          exitCode: result.exit_code,
+        })
+          ? "error"
+          : "running",
+      })
+  } else if (event.kind === "completed" || toolFailed({ status: event.kind })) {
+    emit({ id, status: event.kind === "completed" ? "completed" : "error" })
+  }
 }
 
 // The optional one-shot transports have no session notifications.
@@ -257,14 +330,20 @@ export function headlessActivity(provider: string, line: string, emit: Emit) {
       museActivity(raw.method, raw.params as Record<string, unknown>, emit)
     const payload = raw.payload as Record<string, unknown> | undefined
     if (
+      payload?.kind === "task_lifecycle" &&
+      payload.event &&
+      typeof payload.event === "object"
+    )
+      museTask(payload.event as Record<string, unknown>, emit)
+    if (
       payload &&
       typeof raw.payload_type === "string" &&
       /^run\.tool(?:_call)?\.(started|completed|failed)$/.test(raw.payload_type)
     ) {
       emit({
         id: payload.tool_call_id ?? payload.id,
-        input: payload.input ?? payload.arguments ?? payload,
-        tool: toolKind(payload.name ?? payload.tool_name),
+        input: museInput(payload),
+        tool: toolKind(payload.tool ?? payload.name ?? payload.tool_name),
         status: raw.payload_type.endsWith(".started")
           ? "running"
           : raw.payload_type.endsWith(".failed") || toolFailed(payload)
@@ -277,15 +356,17 @@ export function headlessActivity(provider: string, line: string, emit: Emit) {
     const step = raw.step_update as Record<string, unknown> | undefined
     if (
       step &&
-      (step.step_type === "tool_call" || toolKind(step.step_type) !== "tool")
+      (step.step_type === "tool_call" ||
+        step.step_type === "tool" ||
+        toolKind(step.step_type) !== "tool")
     )
       emit({
         id: step.step_id ?? step.step_index ?? raw.step_index,
-        input: step.rawInput ?? step.input ?? step,
+        input: step.rawInput ?? step.raw_input ?? step.input ?? step,
         tool: toolKind(step.tool_name ?? step.step_type),
         status: toolFailed(step)
           ? "error"
-          : step.status === "completed"
+          : step.status === "completed" || step.state === "DONE"
             ? "completed"
             : "running",
       })
