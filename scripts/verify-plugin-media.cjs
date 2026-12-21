@@ -14,6 +14,7 @@ fs.writeFileSync(
   `
 import { createElement } from "${web}/node_modules/react/index.js"
 import { createRoot } from "${web}/node_modules/react-dom/client.js"
+import "${web}/src/app.css"
 import { PluginTabView } from "${web}/src/plugin-tabs.tsx"
 const tab = {key:"test:app", pluginId:"test", pluginName:"Test", tabId:"app", title:"Test", kind:"app"}
 createRoot(document.querySelector("main")).render(createElement(PluginTabView, {tab}))
@@ -55,8 +56,10 @@ async function verify() {
       if (url.pathname === "/")
         return route.fulfill({
           contentType: "text/html",
-          body: '<main></main><script type="module" src="/shell.js"></script>',
+          body: '<link rel="stylesheet" href="/shell.css"><main style="height:100vh"></main><script type="module" src="/shell.js"></script>',
         })
+      if (url.pathname === "/shell.css")
+        return route.fulfill({ path: path.join(tmp, "dist/shell.css") })
       if (url.pathname === "/shell.js")
         return route.fulfill({ path: path.join(tmp, "dist/shell.js") })
       if (url.pathname === "/api/pages/frame")
@@ -89,6 +92,7 @@ async function verify() {
         return stream
       }
     })
+    await page.locator("iframe").focus()
     await frame.evaluate(() => {
       navigator.mediaDevices
         .getUserMedia({ audio: true, video: { width: { ideal: 320 } } })
@@ -101,9 +105,41 @@ async function verify() {
           },
         )
     })
-    const allow = () => page.getByLabel("Allow device").click()
-    await allow()
-    await page.getByLabel("Retry device").click()
+    const allow = () =>
+      page.getByRole("button", { name: "Allow", exact: true }).click()
+    const prompt = page.getByRole("dialog", {
+      name: "Test Allow access to your camera and microphone?",
+    })
+    await prompt.waitFor()
+    assert.ok(await prompt.evaluate((el) => document.activeElement === el))
+    for (const [width, height] of [
+      [280, 215],
+      [320, 480],
+      [960, 600],
+    ]) {
+      await page.setViewportSize({ width, height })
+      const fits = await prompt.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight &&
+          Array.from(el.querySelectorAll("button")).every(
+            (button) => button.offsetHeight >= 44,
+          ),
+      )
+      assert.ok(fits, `Device permission should fit ${width}×${height}`)
+    }
+    await page.keyboard.press("Tab")
+    assert.equal(
+      await page.evaluate(() => document.activeElement.textContent),
+      "Deny",
+    )
+    await page.keyboard.press("Tab")
+    assert.equal(
+      await page.evaluate(() => document.activeElement.textContent),
+      "Allow",
+    )
+    await page.keyboard.press("Enter")
+    await page.getByRole("button", { name: "Retry" }).click()
     await allow()
     await frame.waitForFunction(() => window.received || window.failure)
     assert.equal(await frame.evaluate(() => window.failure), undefined)
@@ -139,10 +175,12 @@ async function verify() {
         window.expired = e.name
       })
     })
-    await page.getByLabel("Allow device").waitFor()
+    await page.getByRole("button", { name: "Allow", exact: true }).waitFor()
     await frame.waitForFunction(() => !!window.expire)
     await frame.evaluate(() => expire())
-    await page.getByLabel("Allow device").waitFor({ state: "hidden" })
+    await page
+      .getByRole("button", { name: "Allow", exact: true })
+      .waitFor({ state: "hidden" })
     assert.equal(await frame.evaluate(() => window.expired), "NotAllowedError")
     assert.equal(await page.evaluate(() => sources.length), 2)
     console.log("PASS timeout cancels the outstanding prompt")
@@ -185,7 +223,7 @@ async function verify() {
         window.shared = s
       })
     })
-    await allow()
+    await page.getByRole("button", { name: "Choose source…" }).click()
     await frame.waitForFunction(() => window.shared)
     assert.equal(
       await page.evaluate(() => display.activated && display.options.video),

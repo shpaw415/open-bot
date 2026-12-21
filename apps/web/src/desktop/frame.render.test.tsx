@@ -217,7 +217,7 @@ test("one attested document owns the window and a hidden frame cannot open a dia
     dialog.setAttribute("aria-modal", "true")
     const allow = () =>
       act(() =>
-        trustedClick(container.querySelector('[aria-label="Allow device"]')!),
+        trustedClick(container.querySelector('.ob-device-confirm')!),
       )
     try {
       await send({ id: "mic", type: "media-request", audio: true })
@@ -241,10 +241,11 @@ test("one attested document owns the window and a hidden frame cannot open a dia
       expect(stopped).toBe(1)
       expect(messages.some((m) => m.type === "media-offer")).toBe(false)
       await send({ id: "mic2", type: "media-request", audio: true })
-      expect(container.textContent).toContain("wants access")
+      expect(container.textContent).toContain("Allow access")
+      expect(container.textContent).toContain("while this window stays active")
       host.desktop = { ...host.desktop!, interactive: false }
       await render()
-      expect(container.textContent).not.toContain("wants access")
+      expect(container.textContent).not.toContain("Allow access")
       expect(messages.find((m) => m.id === "mic2")).toMatchObject({
         type: "media-denied",
         error: "cancelled",
@@ -317,7 +318,7 @@ test("one attested document owns the window and a hidden frame cannot open a dia
     ).toMatchObject({ visible: false, minimized: true })
     await send({ id: "e", type: "pane-focus" })
     await send({ id: "f", type: "media-request", audio: true })
-    expect(container.textContent).not.toContain("wants access")
+    expect(container.textContent).not.toContain("Allow access")
     expect(actions).toEqual(["ready", true, "Stock"])
     window.dispatchEvent(
       Object.assign(new Event("pagehide"), { persisted: true }),
