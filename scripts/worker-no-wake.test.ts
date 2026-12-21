@@ -127,6 +127,10 @@ test.skipIf(!account)(
             return (await response.json()).receipt
           }),
         )
+        const orders = h.audit.recent().filter((e) => e.trigger === "order")
+        expect(orders).toHaveLength(16)
+        expect(orders.filter((e) => e.depth > 0)).toHaveLength(1)
+        expect(orders.filter((e) => e.commitMs !== undefined)).toHaveLength(1)
         expect(new Set(results).size).toBe(1)
         expect(results[0]).toMatch(/^[0-9a-f]{64}$/)
         await restart()

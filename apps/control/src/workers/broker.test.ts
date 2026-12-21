@@ -163,6 +163,7 @@ test("sixteen concurrent deliveries commit one business row, change and notifica
       actor: "worker",
       tables: ["orders"],
     })
+    expect(p.calls).toEqual(["order-intake", "order-ledger"])
     const dispatched = p.calls.length
     stopPluginDatabases()
     expect(
@@ -177,6 +178,96 @@ test("sixteen concurrent deliveries commit one business row, change and notifica
     expect(p.calls.length).toBe(dispatched)
     expect(p.events).toHaveLength(1)
   } finally {
+    await p.close()
+  }
+})
+
+test("duplicate orders recheck authorization and the saved fingerprint after the writer settles", async () => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const p = await pilot(async (plugin, value) => {
+    started.resolve()
+    await release.promise
+    return ok(plugin, value)
+  })
+  try {
+    const { choice, request, path } = await p.install(user)
+    p.broker.bind(choice)
+    const first = p.broker.deliver(request, signal)
+    await started.promise
+    let authorized = true
+    const lost = p.broker.deliver(
+      {
+        ...request,
+        ingressCheck() {
+          if (!authorized) throw Error("expired")
+        },
+      },
+      signal,
+    )
+    const wrong = p.broker.deliver(
+      { ...request, input: { ...input, amount: 3 } },
+      signal,
+    )
+    const other = p.broker.deliver(request, signal)
+    const outcomes = Promise.allSettled([first, lost, wrong, other])
+    // One waiter's deadline cannot cancel the writer or the other callers.
+    await expect(p.broker.deliver(request, signal, 10)).rejects.toMatchObject({
+      status: 503,
+    })
+    expect(await p.broker.lookup(request, signal)).toEqual({ cursor: 0 })
+    authorized = false
+    release.resolve()
+    const results = await outcomes
+    expect(results[0].status).toBe("fulfilled")
+    expect(results[1]).toMatchObject({
+      status: "rejected",
+      reason: { status: 503 },
+    })
+    expect(results[2]).toMatchObject({
+      status: "rejected",
+      reason: { status: 409 },
+    })
+    expect(results[3]).toEqual(results[0])
+    expect(p.calls).toEqual(["order-intake", "order-ledger"])
+    expect(counts(path)).toEqual({ rows: 1, log: 1 })
+  } finally {
+    release.resolve()
+    await p.close()
+  }
+})
+
+test("a failed writer releases duplicate callers without dispatching an automatic retry", async () => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let fail = true
+  const p = await pilot(async (plugin, value) => {
+    if (fail) {
+      started.resolve()
+      await release.promise
+      throw Error("unavailable")
+    }
+    return ok(plugin, value)
+  })
+  try {
+    const { choice, request, path } = await p.install(user)
+    p.broker.bind(choice)
+    const first = p.broker.deliver(request, signal)
+    await started.promise
+    const both = Promise.allSettled([first, p.broker.deliver(request, signal)])
+    release.resolve()
+    for (const result of await both)
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { status: 503 },
+      })
+    expect(p.calls).toEqual(["order-intake"])
+    expect(counts(path)).toEqual({ rows: 0, log: 0 })
+    fail = false
+    expect((await p.broker.deliver(request, signal)).receipt).toHaveLength(64)
+    expect(counts(path)).toEqual({ rows: 1, log: 1 })
+  } finally {
+    release.resolve()
     await p.close()
   }
 })
@@ -274,9 +365,14 @@ test("revoking and regranting the same pair fences pending calls including late 
     const id = p.broker.bind(choice)
     const task = p.broker.deliver(request, signal)
     await started.promise
+    const both = Promise.allSettled([task, p.broker.deliver(request, signal)])
     expect(p.broker.revoke(user, id)).toBe(true)
     expect(p.broker.bind(choice)).not.toBe(id)
-    await expect(task).rejects.toMatchObject({ status: 503 })
+    for (const outcome of await both)
+      expect(outcome).toMatchObject({
+        status: "rejected",
+        reason: { status: 503 },
+      })
     waiting.resolve()
     await Bun.sleep(5)
     expect(p.calls).toEqual(["order-intake"])
@@ -365,7 +461,12 @@ test("cancelled work is charged until it drains and cannot advance to the ledger
     p.broker.bind(choice)
     const abort = new AbortController()
     const tasks = Promise.allSettled(
-      Array.from({ length: 16 }, () => p.broker.deliver(request, abort.signal)),
+      Array.from({ length: 16 }, (_, i) =>
+        p.broker.deliver(
+          { ...request, eventId: `distinct-${i}` },
+          abort.signal,
+        ),
+      ),
     )
     await started.promise
     abort.abort()

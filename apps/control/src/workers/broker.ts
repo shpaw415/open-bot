@@ -4,7 +4,7 @@ import type { EventHub } from "../events"
 import { HttpError, RetryableError } from "../http-error"
 import { workerLedger } from "../plugin-db"
 import { orderId, type ReceiptResult } from "../plugin-db-engine"
-import { auditBinding, auditDispatch } from "./audit"
+import { auditBinding, auditDispatch, queued } from "./audit"
 import type { deploymentService } from "./deployments"
 import { digest, unavailable } from "./placement"
 import { type Endpoint, type Selection, workerRegistry } from "./registry"
@@ -41,6 +41,9 @@ export function workerBroker(
   hub: Pick<EventHub, "emit">,
 ) {
   const registry = workerRegistry(db, runtime.image)
+  // At most one entry per admitted writer. Only share a completion signal,
+  // never another request's authority, response or input.
+  const writing = new Map<string, Promise<void>>()
   const pending = new Set<{
     user: string
     grant: string
@@ -118,7 +121,17 @@ export function workerBroker(
       request.ingressCheck?.()
       check()
     }
+    const key = JSON.stringify([grantId, receipt])
+    const prior = lookup ? undefined : writing.get(key)
+    const writer = lookup || prior ? undefined : Promise.withResolvers<void>()
+    if (writer) writing.set(key, writer.promise)
     async function run() {
+      if (prior) {
+        const leave = queued()
+        await prior
+        leave()
+        authorize()
+      }
       const ledger = workerLedger(
         db,
         hub,
@@ -145,6 +158,9 @@ export function workerBroker(
           : { ...answer(found), cursor: found.seq }
       if (found.status !== "missing")
         return { ...answer(found), cursor: found.seq }
+      // A failed or cancelled writer may have left no durable answer.
+      // Never turn a waiting duplicate into an implicit retry.
+      if (prior) throw busy()
       // One private hop and one terminal effect. The first slot is released
       // before acquiring the second. Neither action can delegate recursively.
       const dispatch = async (endpoint: Endpoint, value: unknown) => {
@@ -194,6 +210,10 @@ export function workerBroker(
       // The caller can leave before a queued DB operation settles. Keep
       // charging capacity until that operation has really left the queue.
       const work = run().finally(() => {
+        if (writer) {
+          writing.delete(key)
+          writer.resolve()
+        }
         unsubscribe()
         pending.delete(job)
       })
