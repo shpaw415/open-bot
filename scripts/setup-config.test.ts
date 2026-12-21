@@ -463,12 +463,20 @@ describe("setup config", () => {
     const slots = new Set<string>()
     for (const match of compose.matchAll(/\$\{([A-Z_]+):-/g))
       slots.add(match[1] ?? "")
-    // The two operator-managed AI registries stay outside the wizard.
+    // The wizard preserves operator-managed AI registries, image and service pins.
+    const fresh = renderDeployEnv(quickStartAnswers())
+    expect(fresh).not.toMatch(/^OPEN_BOT_SERVICE_WORKERS=/m)
+    expect(compose).toContain(
+      "OPEN_BOT_SERVICE_WORKERS: ${OPEN_BOT_SERVICE_WORKERS:-}",
+    )
     const registries = [
       "OPEN_BOT_CONNECTOR_OAUTH",
       "OPEN_BOT_LOCAL_CONNECTORS",
     ].map((name) => `${name}=[]`)
-    registries.push(`OPEN_BOT_WORKER_IMAGE=sha256:${"a".repeat(64)}`)
+    registries.push(
+      `OPEN_BOT_WORKER_IMAGE=sha256:${"a".repeat(64)}`,
+      `OPEN_BOT_SERVICE_WORKERS=accounting@3.0.0/quote.ts=${"b".repeat(64)},accounting@3.0.0/tax.ts=${"c".repeat(64)}`,
+    )
     const saved = parseDeployEnv(registries.join("\n"))
     const env = renderDeployEnv(quickStartAnswers(), saved.others)
     for (const entry of registries) expect(env.split("\n")).toContain(entry)
