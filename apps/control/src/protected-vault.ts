@@ -84,7 +84,16 @@ export function applicationTarget(value: unknown) {
     provider: "application" as const,
   }
 }
-function filename(slot: Pick<Slot, "provider" | "target">) {
+type StorageSlot =
+  | Pick<Slot, "provider" | "target">
+  | { provider: "website"; target: string }
+
+function websiteSlot(origin: string) {
+  return { provider: "website" as const, target: "website/" + origin }
+}
+function filename(slot: StorageSlot) {
+  if (slot.provider === "website")
+    return "web." + Buffer.from(slot.target.slice(8)).toString("base64url")
   return slot.provider === "application"
     ? `app.${Buffer.from(storageId(slot.target)).toString("base64url")}`
     : slot.provider
@@ -115,10 +124,7 @@ export class ProtectedVault {
     }
     return readFileSync(path)
   }
-  private read(
-    owner: string,
-    slot: Pick<Slot, "provider" | "target">,
-  ): Entry | null {
+  private read(owner: string, slot: StorageSlot): Entry | null {
     const file = join(this.dir(owner), filename(slot))
     if (!existsSync(file)) return null
     const bytes = readFileSync(file)
@@ -135,6 +141,49 @@ export class ProtectedVault {
         cipher.final(),
       ]).toString(),
     )
+  }
+  // Isolated namespace: website passwords cannot be claimed as API keys,
+  // linked to automation or enumerated via the desktop bearer.
+  website(
+    owner: string,
+    origin: string,
+  ): { username: string; password: string; revision: string } | null {
+    const entry = this.read(owner, websiteSlot(origin))
+    if (!entry) return null
+    const { username, password } = JSON.parse(entry.token)
+    return { username, password, revision: entry.revision }
+  }
+  websites(owner: string) {
+    const dir = this.dir(owner)
+    if (!existsSync(dir)) return []
+    return readdirSync(dir)
+      .filter((f) => /^web\.[\w-]+$/.test(f))
+      .map((f) => {
+        const origin = Buffer.from(f.slice(4), "base64url").toString()
+        return {
+          origin,
+          revision: this.read(owner, websiteSlot(origin))?.revision,
+        }
+      })
+  }
+  updateWebsite(
+    owner: string,
+    origin: string,
+    expected: string | null,
+    credentials: { username: string; password: string } | null,
+  ) {
+    const slot = websiteSlot(origin)
+    if ((this.read(owner, slot)?.revision ?? null) !== expected) return false
+    if (!credentials) {
+      rmSync(join(this.dir(owner), filename(slot)), { force: true })
+      return true
+    }
+    this.write(owner, slot, {
+      token: JSON.stringify(credentials),
+      linked: false,
+      revision: crypto.randomUUID(),
+    })
+    return true
   }
   application(owner: string, target: unknown) {
     const app = applicationTarget(target)
@@ -246,7 +295,7 @@ export class ProtectedVault {
     })
     return true
   }
-  private write(owner: string, slot: Slot, entry: Entry) {
+  private write(owner: string, slot: StorageSlot, entry: Entry) {
     const dir = this.dir(owner),
       file = join(dir, filename(slot))
     const iv = randomBytes(12),

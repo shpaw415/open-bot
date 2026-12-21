@@ -298,6 +298,7 @@ import {
   setScreenHold,
 } from "./screens"
 import { secretRequests } from "./secret-requests"
+import { websiteOwner } from "./website-login"
 import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
 import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import { sh } from "./shell"
@@ -3135,6 +3136,23 @@ async function api(
       req.headers.get("sec-fetch-site") === "cross-site"
     )
       return json({ error: "forbidden" }, 403)
+    const website =
+      /^\/api\/questions\/(?:([a-f0-9-]+)\/website|websites)$/.exec(
+        url.pathname,
+      )
+    if (website) {
+      holdOpen?.()
+      return websiteOwner(
+        req,
+        db,
+        hub,
+        website[1] ?? "",
+        user.id,
+        sha256(readCookie(req)),
+        rpInfoFor(req, url, db).origin,
+        (q) => void resumeThread(db, hub, q).catch(() => {}),
+      )
+    }
     const signIn = /^\/api\/questions\/([a-f0-9-]+)\/sign-in$/.exec(
       url.pathname,
     )

@@ -775,7 +775,12 @@ export type QuestionSpec = {
    * check): the answer says whether they did it. */
   screen?: boolean
   /** Server-issued, public description only. No form answers or cookies. */
-  signIn?: { origin: string; report: string; recovery?: string }
+  signIn?: {
+    chrome?: boolean
+    origin: string
+    report: string
+    recovery?: string
+  }
   /** Server-constructed Plugin Guard triage proposal & action contract. */
   guard?: GuardQuestionSpec
 }

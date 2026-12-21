@@ -28,9 +28,15 @@ The screen state machine lives in `screens.ts` (control plane) and `screen-up.sh
 - A user **hold** (`POST /api/desktop/screen/hold`) pauses agent takeover so you can look yourself.
 - Screenshots go through `POST /api/desktop/screen`; the Hardware view reads docker stats instead.
 
+## Signing in with the website vault
+
+For a new website login the agent opens a private approval card. Check the exact HTTPS site, open its login page, and either approve a saved login once or enter credentials in the card. Complete MFA privately. Verify the signed-in account in the new tab before you give the agent access. Saving a login is optional. Keep passwords and codes out of chat.
+
+The agent can read and change data in that account until the session closes. Private Chrome runs separately from your thread screen. The 15-minute timer starts when the agent requests access. You can end access or remove a saved login in **Settings → API Keys → Comptes de sites web**. Each future login needs approval. Cross-site SSO, passkeys and unsupported forms may need manual takeover.
+
 ## Identity and persistence
 
-- Browser profiles and logins persist in volumes across `bun run update`.
+- Regular desktop browser profiles and logins persist in volumes across `bun run update`.
 - Extra `sudo apt-get install` packages are recorded (`record-apt.sh`) and restored on image rebuild (`restore-apt.sh`).
 - `/home/agent` is the desktop home: workspace projects, `~/.open-bot` state (reports, previews, app pids), `~/.config/open-bot` (plugin configs, system1 config).
 

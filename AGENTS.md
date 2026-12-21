@@ -4,6 +4,10 @@
 
 The [device bridge](apps/doc/src/pages/docs/plugins.mdx#device-and-media-access-in-app-tabs) uses the same media shim for Classic and Desktop. Keep consent, browser callbacks, negotiation and cancellation bound to one live request. Retry keeps the frame promise pending. Keep the English and French prompts in `DevicePermission.tsx` tied to the host app name and permission scope. Ask separately for single and ongoing location access. Never display plugin-provided instructions in a permission prompt. End each source independently and always accept authenticated stop messages during Desktop message bursts. Run the plugin-tabs media, Desktop frame and peer, plugin-pages and plugin-dev suites separately. Run `node scripts/verify-plugin-media.cjs` with Playwright on `NODE_PATH` and Chrome available for a real WebRTC loopback with simulated hardware. Ship control and dashboard together and rebuild the desktop image for the plugin simulator and guide. No migration.
 
+## Website login through the protected vault (2026-12-21)
+
+See [Chrome sign-in](docs/secure-sign-in-spec.md) for the default interactive login, owner approval and MFA, disposable Chrome, vault scope, tests and rollout. Keep the separate configured report command read-only. Website passwords never go to the desktop, the agent or ordinary chat. Ship control, web and the desktop image together. No migration.
+
 ## Versioned plugin services (2026-12-21)
 
 See [plugin services](docs/plugin-services.md) for API 1.4.0, source pins, deployment and the two-interface example. Keep service access independent of dependency overrides and bind each grant to the account, both installed revisions and the exact methods. Providers are local, operator-pinned and off by default. Run `TEST_SERVICE_DOCKER=1 bun test apps/control/src/workers` with the pinned image, plus plugin-kit, plugin-server, CLI and dashboard tests. No migration.

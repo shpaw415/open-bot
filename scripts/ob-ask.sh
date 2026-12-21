@@ -50,7 +50,7 @@ need() {
 kind="$1"
 shift
 case "$kind" in
-  sign-in) mapped=sign-in ;;
+  sign-in|website) mapped=$kind ;;
   help-mode) mapped=help-mode ;;
   question) mapped=information ;;
   choice) mapped=decision ;;
@@ -168,9 +168,9 @@ if [ "$kind" = help-mode ]; then
   esac
   body=$(jq -cn --arg session "$session" --arg title "$title" --arg lang "$lang" \
     '{kind:"help-mode",session:$session,title:$title,lang:$lang}')
-elif [ "$kind" = sign-in ]; then
+elif [ "$kind" = sign-in ] || [ "$kind" = website ]; then
   [ -n "$session" ] && [ -n "$origin" ] || { usage; exit 2; }
-  body=$(jq -cn --arg session "$session" --arg origin "$origin" '{kind:"sign-in",session:$session,origin:$origin}')
+  body=$(jq -cn --arg session "$session" --arg origin "$origin" --arg kind "$kind" '{kind:$kind,session:$session,origin:$origin}')
 else
 [ -n "$session" ] && [ -n "$title" ] && [ -n "$message" ] || {
   echo "ob-ask: --session, --title and --message are required" >&2

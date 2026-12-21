@@ -1028,3 +1028,84 @@ test("QuestionsDialog shows in-flight progress text, blocks close while submitti
     globalThis.fetch = realFetch
   }
 })
+
+test("a vault request uses the protected owner surface and requires review before sharing a saved login", async () => {
+  const realFetch = globalThis.fetch
+  const secure = Object.getOwnPropertyDescriptor(window, "isSecureContext")
+  Object.defineProperty(window, "isSecureContext", {
+    value: true,
+    configurable: true,
+  })
+  const calls: Record<string, unknown>[] = []
+  const { WebsiteLogin } = await import("./WebsiteLogin")
+  const states: Record<string, string> = {
+    status: "ready",
+    open: "private",
+    login: "private",
+    review: "review",
+    share: "shared",
+  }
+  globalThis.fetch = (async (url, init) => {
+    expect(String(url)).toBe("/api/questions/q1/website")
+    expect(new Headers(init?.headers).get("x-open-bot-sign-in")).toBe("1")
+    const body = JSON.parse(String(init?.body))
+    calls.push(body)
+    return Response.json({
+      state: states[body.action],
+      revision: String(calls.length),
+      saved: true,
+      submitted: calls.length >= 3,
+    })
+  }) as typeof fetch
+  let receipt = ""
+  const item = {
+    ...question(),
+    spec: {
+      ...spec,
+      kind: "information" as const,
+      signIn: {
+        chrome: true,
+        origin: "https://shop.example.org",
+        report: "Chrome",
+      },
+    },
+  }
+  const view = await mount(
+    <WebsiteLogin
+      item={item}
+      answered={(id) => {
+        receipt = id
+      }}
+    />,
+  )
+  try {
+    const { container } = view
+    const click = async (label: string) => {
+      const button = must(
+        Array.from(container.querySelectorAll("button")).find((b) =>
+          b.textContent?.includes(label),
+        ),
+      )
+      await act(async () => button.click())
+      await flush(5)
+    }
+    expect(
+      container.querySelector('[data-ob-ui-protected="true"]'),
+    ).toBeTruthy()
+    expect(container.textContent).toContain("https://shop.example.org")
+    await click("Ouvrir Chrome")
+    expect(container.querySelector('input[type="password"]')).toBeNull()
+    await click("Autoriser le coffre")
+    expect(calls[2]).toEqual({ action: "login", revision: "2", saved: true })
+    expect(container.textContent).not.toContain("Confirmer le compte")
+    await click("Vérifier le compte")
+    expect(receipt).toBe("")
+    await click("Confirmer le compte")
+    expect(receipt).toBe("q1")
+  } finally {
+    await view.close()
+    globalThis.fetch = realFetch
+    if (secure) Object.defineProperty(window, "isSecureContext", secure)
+    else Reflect.deleteProperty(window, "isSecureContext")
+  }
+})

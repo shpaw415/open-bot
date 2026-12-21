@@ -1,6 +1,23 @@
-# Chrome/VNC Secure Sign-In: wrong credential recovery
+# Chrome sign-in and the website vault
 
-## Phase 1 implementation: one-time website reports
+## Interactive website login
+
+The agent uses an existing authorized session when available. A new website login defaults to `ob-chrome --session SESSION login https://accounts.example.org`. The command accepts only a public HTTPS origin on port 443, without a path, query, credentials or fragment. No site catalog is required. The agent ends its turn immediately after requesting access.
+
+1. In the conversation or Request Center, check the exact site and thread. Open private Chrome and choose the login path, for example `/login`. Click the preview to navigate.
+2. Enter credentials in the private card or explicitly authorize a saved login once. For a two-step form, send the username first. Complete any verification code in the card or approve on your device and refresh. If the credentials are wrong, correction opens a fresh browser. There are no automated credential retries.
+3. Open the account page in a fresh tab and **check the signed-in identity yourself**. The service checks the origin and refuses visible password and one-time-code forms. Only you can confirm a general website has signed in to the intended account. Cancel if unsure.
+4. Optionally save or replace the encrypted login. Confirm to grant interactive access, including the ability to change account data. Only approve a site and agent you trust. The original conversation resumes and uses `ob-chrome --session SESSION vault REQUEST read`, `click X Y`, `type X Y TEXT`, `scroll DY`, `navigate /path` or `close`. The agent receives visible text and control coordinates. Its normal desktop Chrome stays separate.
+
+The entire request, including agent access, expires after 15 minutes. The owner can close a shared session or delete a saved login in **Settings → API Keys → Comptes de sites web**. Deletion also interrupts pending use. Closing a browser cannot undo actions already received by the site. Signing out of the approving dashboard session revokes access.
+
+Control runs a disposable headless Chrome in the desktop image with its own temporary profile, debugging pipe and display, no desktop mounts and no published ports. The proxy connects to public IPv4 addresses on port 443. The active tab enforces the exact document origin. Websites can load external resources and run scripts, including scripts that receive the site's own login form values. The agent has no debugging, cookie, raw network, screenshot or arbitrary script interface into this browser. As with other desktop commands, the bearer identifies the owner, and the request ID and thread select the approved session. Processes sharing that owner's desktop are part of the same trust boundary.
+
+The protected vault keeps one encrypted login per owner and exact origin. API and Git slots have a separate namespace. Sessions and pending authorizations are in memory. A restart requires a new request. The dashboard must be secure and same-origin (HTTPS, or loopback for local use). Configure the canonical public origin behind a reverse proxy. Cross-origin SSO, passkeys, multi-field OTPs, unusual forms, downloads and sites that block headless Chrome may require manual handoff. Never request passwords or codes in chat.
+
+Ship control, web and the rebuilt desktop together with `bun run update`. No database migration. Run `TEST_LOGIN_DOCKER=1 bun test apps/control/src/website-browser.test.ts` for a network-isolated TLS and MFA fixture. Run the thread-questions, secret-requests, screens, agent-questions dashboard, seed-agents and ob-chrome tests separately.
+
+## One-time website reports
 
 `ob-chrome --session SESSION sign-in https://factures.example.org` files a 15-minute request for an active conversation. End the turn. The owner can answer in the conversation or Request Center. The broker uses a fresh HTTP session outside the desktop, reads one configured report and discards the session. The verified report is stored in question history and sent to the original conversation. The browser on the desktop stays signed out. No saved credentials, general interactive browsing, downloads, passkeys, cross-origin SSO or JavaScript login flows in this implementation. Use screen handoff for unsupported sites.
 
@@ -20,9 +37,9 @@ For a service that lets the owner approve a pending login from an email link or 
 
 The status path must be a dedicated same-origin, side-effect-free, non-cacheable, session-bound GET. Return HTTP 200 JSON: `{"state":"pending"}`, `{"state":"denied"}` or `{"state":"approved","account":"<exact username>"}`. Control checks in the background every five seconds for at most five minutes, even if the dashboard closes. Only pending repeats. Approval requires a second identity match on the protected report. Refusal, unexpected responses, logout, cancellation, expiry or loss of authorization stop verification; no retry of credentials. Deploy control and dashboard together. This optional contract is not a generic integration for sites sending numeric email codes.
 
-## Proposed saved-account extension (later phase)
+## Further proposals for verified report accounts
 
-The remaining design covers first-time sign-in and saved Website Accounts, separate from the user's Open-bot login. Saved accounts, cross-task pooling and status-only grants below are not part of the one-time report implementation.
+The proposals below concern provider-verified account recovery, pooling and status-only grants. Interactive Chrome currently relies on the owner to verify the account. One-time reports stay separate.
 
 ## When a sign-in fails
 
