@@ -5,38 +5,41 @@ import { DocsShell } from "../../components/DocsShell";
 
 # Introduction
 
-**open-bot** is a self-hosted, multi-user conversational bot — not a coding agent. Each user gets a chat plus an isolated Linux desktop that the bot can *see and operate*: it browses, runs apps, writes and runs code, and manages files on your behalf. Long-term memory comes from [OpenViking](/docs/openviking), bound per desktop.
+**open-bot** is a self-hosted AI assistant with a Linux desktop for each user. Ask it to open a website or work with a file. You can watch the desktop beside the conversation, take over to sign in and return control without losing your place.
 
-OpenCode is only the runtime inside the desktop container. The control plane runs in Docker so it never reads the host OpenCode config.
+[Install open-bot](/docs/setup), connect a model in **Config → Providers**, then open a conversation. For a walkthrough inside the dashboard, choose **Help → Guided Tours**.
+
+## Try a first task
+
+Put two dated CSV price lists in a folder called `suppliers` on the assistant’s desktop. Include product codes, case prices and pack sizes.
+
+> Compare the two newest CSVs in the `suppliers` folder by product code. Calculate the price per unit and flag increases above 5%. List missing pack sizes separately so I can check them.
+
+Open the report beside the conversation. If the result looks right, select **Turn into automation** under the reply. [Teach Mode](/docs/dashboard#teach-mode) lets you edit the steps, test them with another example and schedule the job.
+
+## Choose a guide
+
+- **Work on screen.** Use the [dashboard](/docs/dashboard) to open project files, [launch a Linux app](/docs/native-apps) or view a [live web preview](/docs/thread-preview) alongside chat.
+- **Talk and create.** [Dictate a request or listen to the reply](/docs/voice). Find images, videos and 3D models from each conversation in the [media vault](/docs/media-vault).
+- **Reuse what works.** Configure [OpenViking memory](/docs/openviking) for preferences and skills. Follow up on [scheduled results](/docs/agent-threads) in the job’s own conversation.
+- **Delegate a review.** Give [council members](/docs/councils) different roles and models and watch their transcripts as they work.
+- **Limit access.** Start a [sandbox thread](/docs/sandbox) for unfamiliar content. Learn how the [watchdog](/docs/watchdog) monitors model exchanges.
+- **Extend the workspace.** Browse the [marketplace](/docs/marketplace) or build a [local plugin](/docs/plugins) with an app, tools and inline previews. [AI connectors](/docs/plugins#ai-connectors) let you grant a specific model to an external client.
+- **Set up a team.** [Team projects and packs](/docs/team#team-sharing) let you share selected folders, skills and apps across separate desktops.
+- **Track feedback.** Review findings in the [product](/docs/product-reports) and [plugin](/docs/plugin-reports) report queues.
 
 ## Core concepts
 
 | Concept | What it is |
 | --- | --- |
-| **Control plane** | The Bun server in Docker: sqlite database, dashboard API, docker orchestration of desktops. |
+| **Control plane** | The server that manages desktops, the dashboard API and the SQLite database. |
 | **Desktop** | A per-user container running OpenCode, a thread screen (Xvfb), and the agent CLIs. |
-| **Thread** | One conversation. Threads map 1:1 to OpenCode sessions on the user's desktop. |
+| **Thread** | A conversation with its own history and model choice. [Sandbox threads](/docs/sandbox) run separately from the desktop. |
 | **Thread screen** | A virtual display the agent can see and drive — native apps, browser, terminal. |
-| **OpenViking** | The long-term memory/context database bound to each desktop. |
-| **Web dashboard** | The browser UI: chat, workspace views, config pages. |
+| **OpenViking** | The memory service that stores preferences, references and skills across conversations. |
+| **Web dashboard** | The browser interface for chat, apps and settings. |
 | **Persona** | A named personality (name + behavior instructions) applied to threads. |
-| **Plugin** | A marketplace-published extension: skills, tools, cron, dashboard surfaces. |
-
-## Feature tour
-
-- **Chat** — streaming replies, personas, `@projects` / `@reports` / plugin `@` mentions, per-thread model picker, stop button, work-summary rows, a persisted waiting list, file links with a split previewer, and message branching.
-- **Workspace views** — Reports, Media vault, Hardware, and Projects beside the thread; **Apps** (plugin dashboards) lives in the main navigation.
-- **Councils** — delegated agent teams with a live viewer: member dots, transcripts, per-member models ([Councils](/docs/councils)).
-- **Voice** — hold-to-speak input and read-aloud replies with per-user STT/TTS providers ([Voice](/docs/voice)).
-- **Thread preview** — the agent serves a dev server and embeds it in the thread ([Thread preview](/docs/thread-preview)).
-- **Native apps** — the agent installs and launches real GUI apps on the thread screen ([Native apps](/docs/native-apps)).
-- **Screen handoff** — when only you can do it, a guided card hands you the controls in place ([Web dashboard](/docs/dashboard)).
-- **Reports** — the agent files product and plugin findings into reviewable queues ([Product reports](/docs/product-reports), [Plugin reports](/docs/plugin-reports)).
-- **Plugins + marketplace** — manifest-driven extensions with security review, dashboards, public endpoints, and paid listings ([Plugin system](/docs/plugins), [Marketplace](/docs/marketplace)).
-- **Cron** — scheduled prompts that run as hidden sessions and post results back ([Agent threads](/docs/agent-threads)).
-- **Sandboxes** — disposable agent containers for untrusted prompts ([Sandbox threads](/docs/sandbox)) and an offline box for untrusted code ([Other CLIs](/docs/ob-misc)).
-- **Watchdog** — a security monitor over every model exchange ([Watchdog](/docs/watchdog)).
-- **Team mode** — shared keys, quotas, and per-user desktop limits ([Application modes](/docs/team)).
+| **Plugin** | A local or marketplace extension that can add tools for the assistant and apps for you. |
 
 ## Where to go next
 

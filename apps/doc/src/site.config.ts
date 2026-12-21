@@ -1,6 +1,5 @@
 /**
  * Site Configuration
- * Documentation for open-bot, the self-hosted conversational bot with an operated desktop.
  */
 export const siteConfig = {
   /** The name of your project/site */
@@ -8,7 +7,7 @@ export const siteConfig = {
 
   /** Short description of your project */
   description:
-    "Documentation for open-bot, the self-hosted conversational bot with an operated desktop.",
+    "Self-host open-bot, an AI assistant with its own Linux desktop. Learn how to take control, teach repeatable tasks and share tools with your team.",
 
   /** The base URL of your site (used for SEO and social sharing) */
   url: "https://docs.open-bot.app",

@@ -5,9 +5,17 @@ import { DocsShell } from "../../components/DocsShell";
 
 # Plugin system
 
-Plugins extend the desktop agent. One manifest — `open-bot.plugin.json` — describes everything; GitHub repos hold the code and releases; the [marketplace](/docs/marketplace) is the searchable index.
+A plugin can give the assistant new tools and give you an app for the same task. In the [Stock Dashboard example](https://github.com/shpaw415/open-bot/tree/main/examples/stock-dashboard), you can edit inventory in **Apps** and mention an item in chat. Install a private plugin locally or browse the [marketplace](/docs/marketplace).
+
+## Inline chat previews
+
+With a compatible plugin installed, choose it on an assistant code block to preview a diagram or interactive component. You can still inspect and copy the source. The plugin receives matching assistant blocks for that language in the open conversation, including earlier replies as they come into view. Choose **Stop sharing** or leave the conversation to end sharing.
+
+Only share with plugins you trust. See the [Chat Previews example](https://github.com/shpaw415/open-bot/tree/main/examples/chat-renderers) for Mermaid and OpenUI, and the [renderer guide](https://github.com/shpaw415/open-bot/blob/main/docs/chat-renderers.md) for the `chat.renderers` manifest field.
 
 ## Manifest
+
+Each plugin declares its tools, permissions and dashboard features in `open-bot.plugin.json`.
 
 Schema: `packages/plugin-kit/schema/open-bot.plugin.schema.json` (seeded into desktops and referenced by `ob-plugin new` scaffolds; kept in sync with `validatePluginManifest`).
 
@@ -28,7 +36,7 @@ Key fields:
 
 Unknown fields are rejected wherever the schema closes an object: a misspelled section (`tool`, `cron[].everySecond`) fails `ob-plugin validate`, publish, and local install instead of validating cleanly and shipping without that feature, with the exact entry (`cron[0].everySecond`) and the nearest known name when one is close enough (`did you mean "tools"?`). Only the maps an author names stay free (`opencode.mcp`, `opencode.agents`, `opencode.agentTools`). `ob-plugin publish` validates the manifest before it commits or moves a tag. A polled page tab (`kind: "page"` with a `dataUrl`) must declare `dashboard.pages.entry` — the dashboard polls that page server. `files[].exec` omitted means executable; set `false` for a plain data file.
 
-## AI connectors and OpenAI clients
+<h2 id="ai-connectors" className="scroll-mt-24">AI connectors and OpenAI clients</h2>
 
 **Config → Providers → Manage access** grants a single model to a plugin or an external tool. The tool receives a one-time display of a scoped key, the base URL ending in `/api/ai/v1`, and the exact model ID. Keep the key in its secret store. Use GET `/models`, POST `/chat/completions`, stateless text `/responses`, or `/embeddings` with the corresponding grant. Revoke access here and refresh to check usage.
 
