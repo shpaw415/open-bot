@@ -308,9 +308,8 @@ export async function websiteOwner(
       typeof username !== "string" ||
       !username.trim() ||
       username.length > 254 ||
-      typeof password !== "string" ||
-      !password ||
-      password.length > 1024
+      (action === "login" &&
+        (typeof password !== "string" || !password || password.length > 1024))
     )
       return status("invalid")
     if (limited(owner + row.origin + action)) return status("limited")

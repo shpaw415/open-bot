@@ -117,11 +117,10 @@ export function WebsiteLogin({
     void send(action, revision, data)
   function login(action: string) {
     if (useSaved) return run(action, { saved: true })
-    if (
-      !username.current?.reportValidity() ||
-      !password.current?.reportValidity()
-    )
-      return
+    if (!username.current?.reportValidity()) return
+    if (action === "username")
+      return run(action, { username: username.current.value.trim() })
+    if (!password.current?.reportValidity()) return
     const value = password.current.value
     password.current.value = ""
     run(action, { username: username.current.value.trim(), password: value })
@@ -142,7 +141,7 @@ export function WebsiteLogin({
       </div>
       <h3 dir="ltr">{item.spec.signIn?.origin}</h3>
       <div className="ob-private-scope">
-        Vérifiez l’adresse avant de continuer. Seul vous voyez cette fenêtre.
+        Vérifiez l’adresse avant de continuer. Cette fenêtre vous est réservée.
         Après votre accord, l’agent pourra lire et modifier le compte depuis ce
         navigateur jusqu’à expiration, pour « {item.label} ».
       </div>
