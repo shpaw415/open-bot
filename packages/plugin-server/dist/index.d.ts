@@ -2,6 +2,11 @@
 // Must contain zero relative ("./") and zero "@open-bot/plugin-kit" imports.
 import type { ServerWebSocket } from "bun"
 
+export type ServiceRecord = Record<string, string | number | boolean>
+export interface PluginServices {
+  call(binding: string, method: string, input: ServiceRecord): Promise<ServiceRecord>
+}
+
 export type AiModelInfo = {
   id: string
   execution: "inference" | "sandbox" | "desktop"
@@ -506,6 +511,7 @@ export type PluginWsHub = {
 export type PluginRuntime = {
   readonly pluginId: string | null
   readonly db: PluginDbClient
+  readonly services: PluginServices
   readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly openbot: OpenBotInteractionsClient
@@ -610,6 +616,7 @@ export type PluginHandler = {
   close(): Promise<void>
   readonly openbot: OpenBotInteractionsClient
   readonly db: PluginDbClient
+  readonly services: PluginServices
   readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly config: PluginConfigStore

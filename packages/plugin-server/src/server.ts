@@ -94,10 +94,12 @@ export type PluginWsHub = {
   size(topic?: string): number
 }
 
+import { type PluginServices, serviceClient } from "./services"
 import { aiClient, type PluginAi } from "./ai"
 export type PluginRuntime = {
   readonly pluginId: string | null
   readonly db: PluginDbClient
+  readonly services: PluginServices
   readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly openbot: OpenBotInteractionsClient
@@ -222,6 +224,7 @@ export type PluginHandler = {
   close(): Promise<void>
   readonly openbot: OpenBotInteractionsClient
   readonly db: PluginDbClient
+  readonly services: PluginServices
   readonly ai: PluginAi
   readonly packDb: PackDbClient
   readonly config: PluginConfigStore
@@ -515,11 +518,18 @@ export async function createPluginHandler(
   })
   const hub = createWsHub()
 
+  const services = serviceClient(
+    env.OPEN_BOT_CONTROL_URL,
+    tokens.pageToken,
+    ac.signal,
+    runtimeEnv.fetchImpl,
+  )
   const ai=aiClient(env.OPEN_BOT_CONTROL_URL,tokens.pageToken,ac.signal,runtimeEnv.fetchImpl)
   const runtime: PluginRuntime = {
     pluginId,
     db,
     ai,
+    services,
     packDb,
     openbot,
     config,
@@ -621,6 +631,12 @@ export async function createPluginHandler(
     const thread = parseThreadHeaders(req.headers)
     return {
       ...runtime,
+      services: serviceClient(
+        env.OPEN_BOT_CONTROL_URL,
+        isOwner ? tokens.pageToken : "",
+        reqSignal,
+        runtimeEnv.fetchImpl,
+      ),
       ai:aiClient(env.OPEN_BOT_CONTROL_URL,isOwner?tokens.pageToken:"",reqSignal,runtimeEnv.fetchImpl),
       req,
       url,
@@ -987,6 +1003,7 @@ export async function createPluginHandler(
     openbot,
     db,
     ai,
+    services,
     packDb,
     config,
     hub,

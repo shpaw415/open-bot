@@ -1,0 +1,60 @@
+{
+  "$schema": "../../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "accounting",
+  "name": "Accounting",
+  "version": "3.0.0",
+  "description": "Serve two generations of the quote contract.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": {
+    "minApiVersion": "1.4.0"
+  },
+  "files": [
+    {
+      "name": "v1.ts",
+      "source": "v1.ts",
+      "exec": false
+    },
+    {
+      "name": "v2.ts",
+      "source": "v2.ts",
+      "exec": false
+    }
+  ],
+  "services": {
+    "exports": [
+      {
+        "interface": "accounting.v1",
+        "methods": [
+          {
+            "name": "quote",
+            "input": {
+              "cents": "number"
+            },
+            "output": {
+              "total": "number"
+            }
+          }
+        ],
+        "entry": "v1.ts"
+      },
+      {
+        "interface": "accounting.v2",
+        "methods": [
+          {
+            "name": "quote",
+            "input": {
+              "cents": "number",
+              "taxBasisPoints": "number"
+            },
+            "output": {
+              "total": "number"
+            }
+          }
+        ],
+        "entry": "v2.ts"
+      }
+    ]
+  }
+}

@@ -73,6 +73,7 @@ Usage:
   ob-plugin overrides history                    recent undoable changes
   ob-plugin outdated                 installed plugins with a newer marketplace version
   ob-plugin update ID [VERSION | --version X]   update an installed plugin
+  ob-plugin services                 list declared service bindings and compatible providers
   ob-plugin dependencies ID | dependents ID | check | doctor --dependencies
   ob-plugin history ID | rollback ID [POINT]    review an earlier release
   install/update/rollback: --preview, --approve-plan DIGEST [--override]
@@ -2822,6 +2823,12 @@ EOF
     out=$(request GET "/api/plugins/market/$(urlencode "$1")")
     fail_on_error "$out"
     printf '%s' "$out" | jq '{id: .plugin.id, name: .plugin.name, version: .plugin.version, status: .plugin.status, description: .plugin.description, author: .plugin.author, repo: .plugin.repo, category: .plugin.category, tags: .plugin.tags, downloads: .plugin.downloads, priceCents: .plugin.priceCents, trust: (.trust // null), versions: [.versions[].version | . + (if test("^[0-9]+\\.[0-9]+\\.[0-9]+$") then "" else " (dev)" end)], review: {latest: (.security.status // null), versions: [.versions[] | {version, status: (.securityStatus // null)}]}}'
+    ;;
+  services)
+    [ $# -eq 0 ] || { usage; exit 2; }
+    out=$(request GET /api/plugins/services)
+    fail_on_error "$out"
+    printf '%s' "$out" | jq .
     ;;
   dependencies|dependents|history|check)
     if [ "$cmd" = check ]; then

@@ -93,6 +93,8 @@ export function cardBlocks(spec: PluginCardSpec[]): CardBlock[] {
 }
 
 export type InstalledPluginInfo = {
+  serviceConsumer?: boolean
+  serviceInterfaces?: string[]
   dependencyLocks?: {
     consumer: string
     provider: string

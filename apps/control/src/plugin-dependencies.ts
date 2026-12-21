@@ -8,6 +8,7 @@ import {
 import { HttpError } from "./http-error"
 import { managedPlugin } from "./pack-plugin-state"
 import { sha256 } from "./passwords"
+import { grants as serviceGrants } from "./workers/grants"
 
 export type Node = {
   manifest: PluginManifest
@@ -248,6 +249,7 @@ export function automaticUpdateAllowed(db: Db, user: string, id: string) {
   const current = state(db, user)
   return (
     !current.pinned.includes(id) &&
+    !serviceGrants(db, user).some(g => g.consumer === id || g.provider === id) &&
     !current.locks.some(
       (e) => !e.optional && (e.provider === id || e.consumer === id),
     )

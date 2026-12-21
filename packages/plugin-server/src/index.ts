@@ -1,3 +1,4 @@
+export type {PluginServices,ServiceRecord} from "./services"
 export type { PluginAi,AiSelection,AiRequest,AiModelInfo } from "./ai"
 export {
   type AuthTier,

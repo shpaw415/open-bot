@@ -35,6 +35,8 @@ services:
       OPEN_BOT_SIGN_IN_SITES: ${OPEN_BOT_SIGN_IN_SITES:-}
       # Optional distinct origin for plugin app iframes (same control plane).
       OPEN_BOT_PAGES_ORIGIN: ${OPEN_BOT_PAGES_ORIGIN:-}
+      # Exact local provider pins. Empty keeps isolated service workers off.
+      OPEN_BOT_SERVICE_WORKERS: ${OPEN_BOT_SERVICE_WORKERS:-}
       OPEN_BOT_DESKTOP_MODE: ${OPEN_BOT_DESKTOP_MODE:-0}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

@@ -302,6 +302,7 @@ export function basePluginPagePort(pluginId: string) {
 }
 
 type PageState = {
+  revision?: string
   port: number
   token: string
   // Owner proof: injected ONLY by the dashboard surfaces (/api/pages,
@@ -322,6 +323,7 @@ type PageState = {
 // server whose cold start outlived one request's patience could never come
 // up: every retry set it back to zero.
 type PageAttempt = {
+  revision?: string
   port: number
   token: string
   ownerToken: string
@@ -1059,6 +1061,7 @@ function promotePageAttempt(
   attempt.done = true
   if (attempts.get(key) === attempt) attempts.delete(key)
   const state: PageState = {
+    revision: attempt.revision,
     port: attempt.port,
     token: attempt.token,
     ownerToken: attempt.ownerToken,
@@ -1266,7 +1269,7 @@ async function launchPageServerLocked(
       "plugin_page",
     )
   }
-  const reusable = !opts.freshTokens
+  const reusable = !opts.freshTokens && !manifest.services?.imports
   const token =
     reusable && /^[0-9a-f]{64}$/.test(priorToken) ? priorToken : randomToken()
   // The owner token must differ from the page token or it proves nothing.
@@ -1308,6 +1311,7 @@ async function launchPageServerLocked(
     if (verdict !== "down") {
       const now = Date.now()
       const adopted: PageAttempt = {
+        revision: row.frameRevision,
         port: priorPort,
         token,
         ownerToken,
@@ -1451,6 +1455,7 @@ async function launchPageServerLocked(
     )
   }
   const attempt: PageAttempt = {
+    revision: row.frameRevision,
     port,
     token,
     ownerToken,
@@ -2185,8 +2190,10 @@ export function registerPageTokenForTests(
   userId: string,
   pluginId: string,
   token: string,
+  revision?: string,
 ) {
   states.set(stateKey(userId, pluginId), {
+    revision,
     port: 4741,
     token,
     ownerToken: randomToken(),

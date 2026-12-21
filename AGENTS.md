@@ -1,5 +1,9 @@
 # open-bot
 
+## Versioned plugin services (2026-12-21)
+
+See [plugin services](docs/plugin-services.md) for API 1.4.0, source pins, deployment and the two-interface example. Keep service access independent of dependency overrides and bind each grant to the account, both installed revisions and the exact methods. Providers are local, operator-pinned and off by default. Run `TEST_SERVICE_DOCKER=1 bun test apps/control/src/workers` with the pinned image, plus plugin-kit, plugin-server, CLI and dashboard tests. No migration.
+
 ## Plugin dependencies and recovery (2026-12-21)
 
 See [plugin dependencies](docs/plugin-dependencies.md) for plugin API 1.3.0, declaration syntax, CLI approval and rollback limits. Keep one version per account, verify each review and license, and check the graph again inside the account queue. Personal overrides cannot change Team Pack pins. Only administrators may publish exceptions between exact managed marketplace releases. Keep recovery points free of secrets and never uninstall as automatic compensation. Run the resolver, marketplace install-version (with `OPEN_BOT_MARKETPLACE_URL=http://market.test`), stack, pack, dashboard, CLI and plugin-kit suites separately. Ship control, dashboard, marketplace and desktop seed together. No migration.

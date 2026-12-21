@@ -54,6 +54,7 @@ import {
   PluginTabs,
   parsePluginSection,
 } from "./plugin-catalog"
+import { PluginServices } from "./plugin-services"
 import { PluginDependencies } from "./plugin-dependencies"
 import { usePluginInstall } from "./plugin-install"
 import {
@@ -859,6 +860,7 @@ function InstalledTable({
                           {plugin.description || "—"}
                         </Typography>
                       </Tip>
+                      <PluginServices plugin={plugin} fr={fr} />
                       <PluginDependencies
                         plugin={plugin}
                         fr={fr}

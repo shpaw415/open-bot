@@ -92,6 +92,34 @@ function makeStockCopy(poisonServer = false) {
   return { dir, app, ranFile }
 }
 
+test("service tests return reproducible source pins without executing worker code", () => {
+  const dir = join(cwd, "accounting")
+  cpSync(join(import.meta.dir, "../examples/plugin-services/accounting"), dir, {
+    recursive: true,
+  })
+  const file = join(dir, "v1.ts")
+  const code =
+    'throw Error("must not execute"); export default { quote: () => ({total: 1}) }'
+  writeFileSync(file, code)
+  const run = () => Bun.spawnSync([process.execPath, cli, "test", dir], { cwd })
+  const output = run()
+  expect(output.exitCode).toBe(0)
+  const report = JSON.parse(output.stdout.toString())
+  expect(report.mode).toBe("service")
+  expect(report.workers[0].pin).toBe(
+    "accounting@3.0.0/v1.ts=" +
+      new Bun.CryptoHasher("sha256").update(code).digest("hex"),
+  )
+  for (const bad of [
+    'import "./other.ts"; export default {}',
+    "export const x = 1",
+    "export default {",
+  ]) {
+    writeFileSync(file, bad)
+    expect(run().exitCode).toBe(1)
+  }
+})
+
 describe("static test & UI-only (--no-server) mode", () => {
   test("test reports static build and schema failures as JSON without executing server.ts", () => {
     const { dir, app, ranFile } = makeStockCopy(true)

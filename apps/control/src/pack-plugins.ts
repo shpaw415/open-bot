@@ -199,6 +199,8 @@ function checkManifest(
       `Invalid manifest for ${p.id}@${p.version}`,
       "pack_manifest",
     )
+  if (parsed.manifest.services?.exports)
+    throw new HttpError(403, "Service workers require a trusted personal installation", "service_local_only")
   if (
     parsed.manifest.pricing &&
     !(marketplace && parsed.manifest.pricing.organization)

@@ -1,0 +1,60 @@
+{
+  "$schema": "../../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "invoicing",
+  "name": "Invoicing",
+  "version": "1.0.0",
+  "description": "Compare two approved accounting interfaces from a private page.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": {
+    "minApiVersion": "1.4.0"
+  },
+  "files": [
+    {
+      "name": "server.ts",
+      "source": "server.ts",
+      "exec": true
+    }
+  ],
+  "dashboard": {
+    "pages": {
+      "entry": "server.ts"
+    }
+  },
+  "services": {
+    "imports": [
+      {
+        "interface": "accounting.v1",
+        "methods": [
+          {
+            "name": "quote",
+            "input": {
+              "cents": "number"
+            },
+            "output": {
+              "total": "number"
+            }
+          }
+        ],
+        "binding": "LEGACY"
+      },
+      {
+        "interface": "accounting.v2",
+        "methods": [
+          {
+            "name": "quote",
+            "input": {
+              "cents": "number",
+              "taxBasisPoints": "number"
+            },
+            "output": {
+              "total": "number"
+            }
+          }
+        ],
+        "binding": "CURRENT"
+      }
+    ]
+  }
+}
