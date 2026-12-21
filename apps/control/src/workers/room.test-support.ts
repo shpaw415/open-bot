@@ -52,16 +52,21 @@ export function connect(
   session = cookie,
   route = path,
   extra: Record<string, string> = {},
+  tls?: { ca: string; serverName: string },
 ) {
   const Socket = WebSocket as typeof WebSocket & {
-    new (url: string, options: { headers: Record<string, string> }): WebSocket
+    new (
+      url: string,
+      options: { headers: Record<string, string>; tls?: typeof tls },
+    ): WebSocket
   }
-  const ws = new Socket(`ws://127.0.0.1:${h.port}${route}`, {
+  const ws = new Socket(`${tls ? "wss" : "ws"}://127.0.0.1:${h.port}${route}`, {
+    tls,
     headers: {
-      ...headers,
+      ...(tls ? { host: tls.serverName } : headers),
       cookie: session,
       origin,
-      "x-original-uri": route,
+      ...(tls ? {} : { "x-original-uri": route }),
       "sec-websocket-protocol": ROOM_PROTOCOL,
       ...extra,
     },

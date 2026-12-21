@@ -108,6 +108,9 @@ dockerTest(
     export default async function check(order, env) {
       console.log(JSON.stringify({id:"forged",action:{row:order}}))
       const denied = []
+      for(const name of ["MAIL","AI","TEAM_PACK","DESKTOP"]){
+        if(name in env)denied.push(name)
+      }
       for (const [key,probe] of [
         ["env",()=>Deno.env.get("OB_CHANNEL")],
         ["read",()=>Deno.readTextFile("/tmp/service-1/handler.js")],
@@ -469,6 +472,81 @@ dockerTest(
       await pool.shutdown()
     }
     expect(containers(name)).toHaveLength(0)
+  },
+  30000,
+)
+
+dockerTest(
+  "killing a shared runner fences its pending call and preserves the other owner's process",
+  async () => {
+    const name = instance()
+    const entered = Promise.withResolvers<void>()
+    let victim = ""
+    const pool = workerPool(name, image, {}, (...args) => {
+      const runner = launch(...args)
+      const invoke = runner.invoke.bind(runner)
+      runner.invoke = async (slot, body) => {
+        const result = invoke(slot, body)
+        if (victim) entered.resolve()
+        return result
+      }
+      return runner
+    })
+    const delayed = member(
+      "delayed",
+      `export default async function run(input,env){
+   await new Promise(resolve=>setTimeout(resolve,3000))
+   return env.receipt(input)
+ }`,
+    )
+    const pair = approved(delayed, member("ledger"))
+    const group = pool.register(pair)
+    const other = pool.register({
+      account: "bob",
+      generation: "two",
+      members: [{ ...member("ledger"), account: "bob", sharing: undefined }],
+    })
+    const peerInput = { id: "peer", amount: 1 }
+    const peer = () => other.invoke("ledger", peerInput, signal)
+    try {
+      await group.invoke("ledger", input, signal)
+      const [id] = containers(name)
+      expect(id).toMatch(/^[a-f0-9]{12}$/)
+      expect(await peer()).toEqual({
+        effect: "database.receipt",
+        row: peerInput,
+      })
+      const peerId = containers(name).find((c) => c !== id)
+      if (!peerId) throw Error("Missing peer runner")
+      victim = id
+      const call = group.invoke("delayed", input, signal)
+      const failure = call.then(
+        () => false,
+        (error) => error.message === "Worker unavailable",
+      )
+      expect(
+        await Promise.race([
+          entered.promise.then(() => true),
+          failure.then(() => false),
+        ]),
+      ).toBeTrue()
+      // The runner was warm before dispatch. Only kill its labelled test container.
+      expect(containers(name)).toContain(victim)
+      expect(Bun.spawnSync(["docker", "kill", victim]).exitCode).toBe(0)
+      expect(await failure).toBeTrue()
+      expect(await peer()).toEqual({
+        effect: "database.receipt",
+        row: peerInput,
+      })
+      expect(containers(name)).toContain(peerId)
+      await group.revoke()
+      expect(await pool.register(pair).invoke("ledger", input, signal)).toEqual(
+        { effect: "database.receipt", row: input },
+      )
+    } finally {
+      await pool.shutdown()
+    }
+    expect(containers(name)).toEqual([])
   },
   30000,
 )

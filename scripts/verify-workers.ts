@@ -3,6 +3,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { verifyE2E } from "./worker-e2e/verify"
 import {
   checkRoomReport,
   type DesktopReport,
@@ -14,12 +15,13 @@ import { diskPressure } from "./worker-pressure"
 const mode = process.argv[2]
 const pressure = process.argv[3] === "--pressure"
 if (
+  (mode === "--e2e" && pressure) ||
   process.argv.length > (pressure ? 4 : 3) ||
   (mode !== undefined &&
-    !["--benchmark", "--rooms", "--isolation"].includes(mode))
+    !["--benchmark", "--rooms", "--isolation", "--e2e"].includes(mode))
 )
   throw Error(
-    "Expected no options, --benchmark, --rooms or --isolation, with optional --pressure for timings",
+    "Expected no options, --e2e, --benchmark, --rooms or --isolation, with optional --pressure for timings",
   )
 const image = process.env.TEST_WORKER_IMAGE
 if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
@@ -54,7 +56,8 @@ try {
   if (local.exitCode !== 0 || local.stdout.toString().trim() !== image)
     throw Error("Reviewed Worker image unavailable")
   if (pressure) stopPressure = await diskPressure(dir)
-  if (mode === "--isolation") {
+  if (mode === "--e2e") await verifyE2E(dir, image, env)
+  else if (mode === "--isolation") {
     const output = await run(["test", "scripts/worker-isolation.test.ts"], {
       TEST_WORKER_ISOLATION: "1",
     })

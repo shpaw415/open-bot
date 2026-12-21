@@ -49,7 +49,7 @@ A Worker is a small JavaScript or TypeScript handler. The self-hosted Supabase E
 - **Room developers** can try a [durable counter](/docs/worker-examples#room-counter) or [two browser sessions](/docs/worker-examples#live-room-with-two-sessions). Control keeps the connection, cursor and replay history while the Worker is idle. A new increment can restart it.
 - **Operators** can [build the pinned adapter](/docs/worker-runtime#run-the-checks), [check isolation and shared limits](/docs/worker-runtime#isolation-and-resource-limits), [verify site recovery](/docs/standalone-sites#hosting-operations-and-release-checks) and [review shutdown and rollback](/docs/worker-runtime#stop-or-downgrade).
 
-The [planned end-to-end suite](/docs/open-bot-workers-plan#19a--worker-and-binding-end-to-end-tests) follows a delivery from owner approval to a SQLite receipt and checks each binding during failure and recovery.
+Operators can [run the end-to-end suite](/docs/worker-runtime#end-to-end-binding-checks) to follow a delivery from owner approval to a SQLite receipt. The [binding coverage](/docs/open-bot-workers-plan#binding-coverage) includes revocation, failure and recovery while the desktop sleeps.
 
 ## What the benchmarks mean
 

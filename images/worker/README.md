@@ -155,6 +155,22 @@ bun --no-env-file scripts/verify-workers.ts --benchmark
 - Run `node scripts/verify-worker-panel.cjs` with Playwright on `NODE_PATH` and an installed Chromium on `CHROMIUM_EXECUTABLE_PATH`. It builds the real panel, intercepts all requests and tests touch controls at 360 pixels and keyboard rotation and dismissal with synthetic data. The room check intercepts WebSockets and exercises join, increment and leave.
 - Each listener retains the latest 256 completed attempts in memory. The host can supply a [workerAudit](../../apps/control/src/workers/audit.ts) and inspect `recent()`. Entries contain a random invocation ID, time, trigger, allowlisted owner operation when applicable, hashed deployment and grant references when known, number of handler hops, cumulative duplicate, room, runner and ledger queue wait, runner startup count and time, successful SQLite write time through commit, synchronous fan-out time and status. Startup sums the launches initiated by this request. Fan-out measures enqueueing notifications. Only the client timer covers delivery. A duplicate receipt does not produce a new write sample. Each admitted socket increment records the outcome of the command (200 committed or retried successfully, 409 conflict, 503 unavailable), independently of receipt delivery. Order data, credentials, raw event IDs and guest messages stay outside the history. A successful activation submission has its own durable operation receipt.
 
+### End-to-end binding checks
+
+Use the [release verification prerequisites](#release-verification) and a trusted checkout. Install Nginx, OpenSSL, tar, Bun, Node.js and Playwright with Chromium. Put Nginx on `PATH`. Set `NODE_PATH` to the directory containing Playwright and `CHROMIUM_EXECUTABLE_PATH` to the Chromium binary if needed. Set `TEST_WORKER_IMAGE` to the reviewed local Supabase image ID. Run from the repository root.
+
+```sh
+bun --no-env-file scripts/verify-workers.ts --e2e
+```
+
+The [Stage 19a suite](../../docs/open-bot-workers-plan.md#19a--worker-and-binding-end-to-end-tests) uses a disposable desktop with login and online hooks. It runs the same three cases awake and asleep. Chromium opens the real Worker panel over local HTTPS. The test supplies a disposable owner session and closed council records for the exact sample files. It checks the CLI report, UI confirmation, both revisions and the physical SQLite change. A separate browser exercises the site’s member socket. Nginx terminates TLS on loopback with a temporary certificate.
+
+The sender drops its connection after a successful status and before reading the receipt. After restart, 16 concurrent retries must recover the same receipt without dispatch or another write. The legacy case recreates the pre-0056 ledger layout and checks the original order hashes and migration. Separate cases cover revoked grants, loss of one shared runner, paired snapshot recovery, replay gaps, disk limits and slow clients.
+
+A successful command prints JSON with the commit, checkout status, pinned image, required checks and six desktop measurements. Dispatch, start and commit counts cover webhook deliveries. Wake counts cover the complete desktop case. Keep a clean checkout for release evidence. A missing dependency, failed or skipped check, unexpected disclosure or incomplete report fails the command. Keep the original failure when rerunning. The check does not change rollout flags.
+
+The [CI workflow](../../.github/workflows/worker-e2e.yml) runs for relevant pushes to `main` and manual dispatch on `main`. Configure the repository variable `TEST_WORKER_IMAGE` and a single-use Linux x64 runner labelled `open-bot-worker-e2e` with the prerequisites above. Restrict its runner group to trusted workflow revisions and give each job a separate Docker daemon without production credentials or workloads. A label alone cannot enforce isolation. Update the reviewed image ID when changing the runtime. Only the redacted success report is uploaded. Run the separate load and pressure checks before release.
+
 ### Stop or downgrade
 
 Stop accepting HTTP and call `service.shutdown()` before releasing the exclusive instance lease. This cancels queued and active authorization and retains the approvals needed for recovery. A controller restart requires a fresh placement decision. To stop sharing, disconnect the group, then approve dedicated placements individually.

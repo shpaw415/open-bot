@@ -1,9 +1,6 @@
 // Called by the desktop verifier on its own disposable UUID. This client
 // never opens the desktop benchmark database or inherits its credentials.
-import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { names } from "../apps/control/src/env"
-import { pluginPresence } from "../apps/control/src/plugin-presence"
 import {
   fixture,
   required,
@@ -13,65 +10,24 @@ import {
   activate,
   connect,
   command as increment,
-  type Listener,
   secondSession,
 } from "../apps/control/src/workers/room.test-support"
 import { exerciseSdk } from "../apps/control/src/workers/sdk.test-support"
-import { docker } from "./worker-metrics"
+import { desktopGuard, resetSoon } from "./worker-e2e/desktop"
 
 const account = process.env.DESKTOP_BENCH_USER
 const phase = process.env.DESKTOP_BENCH_STATE
 
-// Bring the only persisted reset forward. The scheduler, isolate and
-// commit still run normally, including after a listener restart.
-function resetSoon(h: Listener) {
-  const sql = new Database(h.db.objects.path)
-  try {
-    expect(
-      sql.run("UPDATE worker_room_alarms_v1 SET due=0 WHERE status='scheduled'")
-        .changes,
-    ).toBe(1)
-  } finally {
-    sql.close()
-  }
-}
-
 test.skipIf(!account)(
   "Orders, live room sockets and alarms preserve the disposable desktop and last activity, including with wake-capable hooks",
   async () => {
-    if (
-      !account ||
-      !/^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.test(
-        account,
-      )
-    )
-      throw Error("Expected a disposable desktop UUID")
-    expect(["awake", "asleep"]).toContain(phase ?? "")
-    const n = names(account)
-    const state = () =>
-      docker(
-        "inspect",
-        "-f",
-        "{{.Id}} {{.State.Running}} {{.State.StartedAt}} {{.State.FinishedAt}}",
-        n.opencode,
-        n.computer,
-      )
-    const before = state()
-    expect(before.split("\n")).toHaveLength(2)
-    for (const line of before.split("\n"))
-      expect(line.split(" ")[1]).toBe(phase === "awake" ? "true" : "false")
+    if (!account) throw Error("Missing desktop")
+    const { checkState, observe } = desktopGuard(account, phase)
     for (const hooks of [false, true]) {
       let h = harness(true, { account })
       try {
-        const now = Date.now() - 3600000
-        const untouched = () => {
-          expect(pluginPresence(account)).toMatchObject({
-            online: false,
-            connections: 0,
-          })
-          expect(h.db.desktop(account)?.lastActiveAt).toBe(now)
-          expect(Object.values(h.wakeCounts()).every((n) => n === 0)).toBeTrue()
-        }
+        const check = observe(h, hooks)
+        const untouched = () => check(h)
         const restart = async () => {
           untouched()
           const reopen = h.dir
@@ -82,37 +38,6 @@ test.skipIf(!account)(
           )
           untouched()
         }
-        h.db.ensureDesktop({
-          userId: account,
-          llmToken: crypto.randomUUID(),
-          opencodePassword: crypto.randomUUID(),
-          vikingKey: crypto.randomUUID(),
-          selectedProvider: null,
-          selectedModel: null,
-          thinkingEffort: null,
-          lastActiveAt: now,
-        })
-        if (hooks)
-          h.db.createInstalledPlugin({
-            userId: account,
-            id: crypto.randomUUID(),
-            pluginId: "observer",
-            enabled: true,
-            readme: null,
-            version: "1.0.0",
-            createdAt: now,
-            updatedAt: now,
-            manifest: JSON.stringify({
-              id: "observer",
-              name: "Observer",
-              version: "1.0.0",
-              hooks: ["user.online", "user.login"].map((event) => ({
-                event,
-                run: "script",
-                script: "true",
-              })),
-            }),
-          })
         const first = await h.activate()
         const { secret } = await h.run({ op: "rotate", target: ref(first) })
         const current = await h.intake()
@@ -264,7 +189,7 @@ test.skipIf(!account)(
       } finally {
         await h.cleanup()
       }
-      expect(state()).toBe(before)
+      checkState()
     }
   },
   120000,

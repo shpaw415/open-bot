@@ -7,20 +7,12 @@ const path = require("node:path")
 const { chromium } = require("playwright")
 const dir = fs.mkdtempSync(path.resolve("apps/web/.worker-panel-"))
 process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }))
-const entry = path.join(dir, "panel.tsx")
-fs.writeFileSync(
-  entry,
-  `
-import {createRoot} from "react-dom/client"
-import {WorkerPanel} from "../src/WorkerPanel"
-import {ThemeModeProvider} from "../src/theme"
-import "../src/app.css"
-createRoot(document.getElementById("root")).render(<ThemeModeProvider><WorkerPanel plugins/></ThemeModeProvider>)
-`,
-)
+const entry = path.resolve("apps/web/src/worker-panel.test-entry.tsx")
 execFileSync("bun", [
   "build",
   entry,
+  "--entry-naming",
+  "panel.[ext]",
   "--outdir",
   dir,
   "--production",

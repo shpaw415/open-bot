@@ -364,7 +364,10 @@ test("mixed and API-only digests bind private code, exact routes and bounded gra
       '"access":"public","access":"member"',
     ),
     { ...mixed, bindings: { DB: { kind: "sqlite", access: "write" } } },
-    { ...mixed, bindings: { MAIL: {} } },
+    ...["MAIL", "AI", "TEAM_PACK", "DESKTOP"].map((name) => ({
+      ...mixed,
+      bindings: { [name]: {} },
+    })),
     {
       ...mixed,
       bindings: { ROOMS: { kind: "durableObject", namespace: "rooms" } },

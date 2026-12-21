@@ -1,6 +1,8 @@
 import { Database } from "bun:sqlite"
 import { expect, spyOn, test } from "bun:test"
-import { join } from "node:path"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, dirname, join, relative } from "node:path"
 import { pauseWorkerSnapshot } from "@open-bot/db"
 import { workerDisclosure } from "../../../../packages/plugin-kit/src/worker-pilot"
 import { pluginDatabasePath, workerLedgerId } from "../plugin-db"
@@ -131,7 +133,7 @@ dockerTest(
   30000,
 )
 
-test("the broker refuses an undeclared operation and a provider row with extra fields", async () => {
+test("the broker refuses an undeclared operation, extra fields and a provider-selected table", async () => {
   const h = harness()
   try {
     const { secret, route, target, grant } = await sensors(h)
@@ -143,18 +145,20 @@ test("the broker refuses an undeclared operation and a provider row with extra f
     })
     expect((await h.send(secret, report, route.path)).status).toBe(503)
     expect(dispatch).toHaveBeenCalledTimes(1)
-    dispatch
-      .mockResolvedValueOnce({
-        binding: "LOG",
-        operation: "observe",
-        input: reading,
-      })
-      .mockResolvedValueOnce({
-        effect: "database.receipt",
-        row: { ...reading, receipt: "wrong" },
-      })
-    expect((await h.send(secret, report, route.path)).status).toBe(503)
-    expect(dispatch).toHaveBeenCalledTimes(3)
+    for (const proposal of [
+      { row: { ...reading, receipt: "wrong" } },
+      { table: "other", row: reading },
+    ]) {
+      dispatch
+        .mockResolvedValueOnce({
+          binding: "LOG",
+          operation: "observe",
+          input: reading,
+        })
+        .mockResolvedValueOnce({ effect: "database.receipt", ...proposal })
+      expect((await h.send(secret, report, route.path)).status).toBe(503)
+    }
+    expect(dispatch).toHaveBeenCalledTimes(5)
     dispatch.mockRestore()
     expect((await h.run({ op: "receipts", target, grant })).deliveries).toEqual(
       [],
@@ -222,3 +226,67 @@ test("reordered service fields remain compatible but the same SQLite affinity ca
     await h.cleanup()
   }
 })
+
+dockerTest(
+  "restored control and typed ledger replay only after fresh owner authorization",
+  async () => {
+    const snapshot = mkdtempSync(join(tmpdir(), "ob-deploy-"))
+    let h = harness()
+    try {
+      const { secret, route, grant } = await sensors(h)
+      const response = await h.send(secret, report, route.path)
+      expect(response.status).toBe(200)
+      const receipt = await response.json()
+      const id = required(h.db.installedPlugin(user, "station-log")).id
+      const ledger = pluginDatabasePath(user, workerLedgerId(id))
+      // Quiescent pair. Restore into a distinct directory and session.
+      for (const file of [h.db.objects.path, ledger]) {
+        const target = join(snapshot, relative(h.dir, file))
+        mkdirSync(dirname(target), { recursive: true })
+        const source = new Database(file, { readonly: true })
+        try {
+          source.run("VACUUM INTO ?", [target])
+        } finally {
+          source.close()
+        }
+      }
+      pauseWorkerSnapshot(join(snapshot, "live.sqlite"))
+      await h.cleanup()
+      h = harness(true, { snapshot: basename(snapshot) })
+      h.db.workers.recover()
+      const installed = (await h.state()).installed
+      expect(installed).toHaveLength(2)
+      for (const item of installed) {
+        expect(item.enabled).toBeFalse()
+        expect(item.placement).toBeUndefined()
+        expect(item.route?.grant).toBeUndefined()
+      }
+      expect((await h.send(secret, report, route.path)).status).toBe(404)
+      for (const item of installed)
+        await h.run({ op: "resume", target: ref(item) })
+      const fresh = await h.run({ op: "rotate", target: ref(await h.intake()) })
+      const hook = await h.intake(),
+        target = ref(hook),
+        current = required(hook.route)
+      const provider = required(current.providers[0])
+      expect((await h.send(fresh.secret, report, route.path)).status).toBe(503)
+      expect((await h.post({ op: "receipts", target, grant })).status).toBe(409)
+      await h.run({
+        op: "bind",
+        target,
+        provider,
+        disclosure: workerDisclosure(current, provider),
+      })
+      const replay = await h.send(fresh.secret, report, route.path)
+      expect(replay.status).toBe(200)
+      expect(await replay.json()).toEqual(receipt)
+      expect(
+        h.audit.recent().some((e) => e.depth > 0 || e.commitMs !== undefined),
+      ).toBeFalse()
+    } finally {
+      rmSync(snapshot, { recursive: true, force: true })
+      await h.cleanup()
+    }
+  },
+  30000,
+)

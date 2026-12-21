@@ -1,7 +1,15 @@
 // Linux Docker, local images only. Run as a standalone process with bun --no-env-file.
-import { mkdtempSync, rmSync } from "node:fs"
+
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import {
+  asserted,
+  checkPrivateOutput,
+  type Measurement,
+  measurements,
+  placements,
+} from "./worker-e2e/evidence"
 
 function docker(...args: string[]) {
   const p = Bun.spawnSync(["docker", ...args], { timeout: 120000 })
@@ -78,10 +86,68 @@ async function verifyOrders(userId: string, state: "awake" | "asleep") {
     throw Error(`Order verification failed while ${state}`)
 }
 
+async function verifyBindings(
+  userId: string,
+  state: Measurement["phase"],
+  dir: string,
+) {
+  const file = join(dir, `e2e-${state}.xml`)
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      "test",
+      "--reporter=junit",
+      `--reporter-outfile=${file}`,
+      join(import.meta.dir, "worker-e2e.test.ts"),
+    ],
+    {
+      env: {
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        TEST_WORKER_IMAGE: process.env.TEST_WORKER_IMAGE,
+        NODE_PATH: process.env.NODE_PATH,
+        CHROMIUM_EXECUTABLE_PATH: process.env.CHROMIUM_EXECUTABLE_PATH,
+        TEST_WORKER_E2E: "1",
+        DATA_DIR: dir,
+        DESKTOP_BENCH_USER: userId,
+        DESKTOP_BENCH_STATE: state,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [code, output, diagnostic] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  checkPrivateOutput(output, diagnostic)
+  if (code !== 0) {
+    const stage = placements.find((p) =>
+      diagnostic.includes(`(fail) ${p} Worker delivery`),
+    )
+    const at =
+      diagnostic.match(
+        /scripts\/(worker-e2e(?:\/[a-z-]+|\.test)\.ts:\d+)/,
+      )?.[1] ?? "harness"
+    throw Error(
+      `Worker E2E failed during ${state} ${stage ?? "setup"} at ${at}`,
+    )
+  }
+  asserted(
+    readFileSync(file, "utf8"),
+    placements.map((p) => `${p} Worker delivery across restart`),
+  )
+  return measurements(output, state)
+}
+
 async function main(dir: string) {
-  const verify = process.argv[2] === "--verify"
+  const e2e = process.argv[2] === "--e2e"
+  const verify = e2e || process.argv[2] === "--verify"
   if (process.argv.length !== (verify ? 3 : 2))
-    throw Error("Expected no arguments or --verify")
+    throw Error("Expected no arguments, --verify or --e2e")
   if (
     verify &&
     !/^sha256:[0-9a-f]{64}$/.test(process.env.TEST_WORKER_IMAGE ?? "")
@@ -328,6 +394,7 @@ async function main(dir: string) {
     console.error("Desktop created", initialCreateMs)
     if (interrupted) throw Error("Interrupted")
     if (verify) {
+      const evidence: Measurement[] = []
       const last = db.desktop(userId)?.lastActiveAt
       if (!last) throw Error("Missing desktop activity")
       for (const state of ["awake", "asleep"] as const) {
@@ -335,11 +402,16 @@ async function main(dir: string) {
         else
           for (const container of [n.opencode, n.computer, external])
             pssMiB(container)
-        await verifyOrders(userId, state)
+        if (e2e) evidence.push(...(await verifyBindings(userId, state, dir)))
+        else await verifyOrders(userId, state)
         if (db.desktop(userId)?.lastActiveAt !== last || !(await healthy()))
           throw Error("Unexpected desktop activity or unhealthy shared memory")
       }
-      return { images, verified: ["awake", "asleep"] }
+      return {
+        images,
+        verified: ["awake", "asleep"],
+        ...(e2e ? { evidence } : {}),
+      }
     }
     docker(
       "exec",
