@@ -14,6 +14,10 @@ type Entry = {
   grant?: string
   depth: number
   queueMs: number
+  starts: number
+  startupMs: number
+  commitMs?: number
+  fanoutMs?: number
   status: number
 }
 const context = new AsyncLocalStorage<Entry>()
@@ -71,6 +75,27 @@ export function queued() {
   }
 }
 
+// Capture the submitting context here. The pool can start this runner
+// later from another request's completion callback.
+export function startupObserver() {
+  const entry = context.getStore()
+  return (ms: number) => {
+    if (!entry) return
+    entry.starts++
+    entry.startupMs += ms
+  }
+}
+
+export function auditCommit(ms: number) {
+  const entry = context.getStore()
+  if (entry && Number.isFinite(ms) && ms >= 0) entry.commitMs = ms
+}
+
+export function auditFanout(ms: number) {
+  const entry = context.getStore()
+  if (entry) entry.fanoutMs = ms
+}
+
 export function workerAudit() {
   const history: Entry[] = []
   async function trace<T>(
@@ -84,6 +109,8 @@ export function workerAudit() {
       trigger,
       depth: 0,
       queueMs: 0,
+      starts: 0,
+      startupMs: 0,
       status: 500,
     }
     try {

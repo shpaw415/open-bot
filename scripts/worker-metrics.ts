@@ -34,7 +34,7 @@ export function docker(...args: string[]) {
 export function runners(instance: string) {
   const ids = docker(
     "ps",
-    "-q",
+    "-aq",
     "--no-trunc",
     "--filter",
     `label=open-bot.worker=${instance}`,

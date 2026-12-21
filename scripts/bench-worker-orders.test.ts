@@ -173,11 +173,22 @@ async function measure(placement: Placement) {
     )
     stats.push(...h.audit.recent().filter((e) => e.trigger === "order"))
     samples.queueMs.push(...stats.map((e) => e.queueMs))
+    const writes = stats.filter((e) => e.status === 200)
     const report = {
       placement,
       image,
       trials,
       failures,
+      ...(placement === "single" || !writes.length
+        ? {}
+        : {
+            starts: stats.reduce((n, e) => n + e.starts, 0),
+            startupMs: summarize(
+              stats.filter((e) => e.starts).map((e) => e.startupMs),
+            ),
+            commitMs: summarize(writes.map((e) => required(e.commitMs))),
+            fanoutMs: summarize(writes.map((e) => required(e.fanoutMs))),
+          }),
       processRestartMs,
       idleMs,
       freeGiB: Math.floor((disk.bavail * disk.bsize) / 2 ** 30),

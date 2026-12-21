@@ -327,3 +327,35 @@ test("transient dispatch failures retry the same alarm and overlap with a second
     await h.close()
   }
 })
+
+test("an idle scan reclaims expired receipts without a dispatch or a state change", async () => {
+  const h = setup()
+  const sql = new Database(h.path)
+  const dispatch = spyOn(h.service, "dispatch")
+  try {
+    const objects = workerObjects(h.db, h.service, user)
+    const row = await h.service.activate(fixture(h.db, plugin).stage())
+    const scope = {
+      user,
+      actor: user,
+      plugin,
+      revision: required(row.frameRevision),
+      room,
+    }
+    h.db.objects.grant(scope, false)
+    const result = h.db.objects.command(scope, "first", 1)
+    if (!("snapshot" in result)) throw Error("unexpected receipt")
+    h.db.objects.commit(result.snapshot, { count: 1, alarmMs: -1 })
+    sql.run("UPDATE worker_room_log_v1 SET created_at=0")
+    await objects.scan()
+    expect(sql.query("SELECT * FROM worker_room_usage_v1").all()).toEqual([
+      { scope: "global", entries: 0 },
+    ])
+    expect(h.db.objects.projection(scope)).toEqual({ sequence: 1, count: 1 })
+    expect(dispatch).not.toHaveBeenCalled()
+  } finally {
+    dispatch.mockRestore()
+    sql.close()
+    await h.close()
+  }
+})

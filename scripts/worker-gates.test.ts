@@ -20,6 +20,11 @@ const zero = {
 }
 const shared = {
   placement: "shared",
+  starts: 21,
+  startupMs: sample(21, 450),
+  commitMs: sample(129, 5),
+  fanoutMs: sample(129, 0),
+  queueMs: sample(129, 1),
   image: "same",
   failures: 0,
   desktop: zero,
@@ -27,14 +32,24 @@ const shared = {
   warmMs: sample(100, 80),
   coldMs: sample(20, 600),
   idlePssMiB: sample(20, 120),
+  evictionMs: sample(20, 2100),
 }
 const dedicated = {
   ...shared,
   placement: "dedicated",
+  starts: 42,
   idlePssMiB: sample(20, 155),
 }
 test("release comparisons require same-image observations and complete sample counts", () => {
   expect(() => workerGates(desktop, [shared])).toThrow()
+  for (const invalid of [
+    { evictionMs: sample(19, 2100) },
+    { starts: 41 },
+    { commitMs: sample(128, 3) },
+  ])
+    expect(() =>
+      workerGates(desktop, [shared, { ...dedicated, ...invalid }]),
+    ).toThrow()
   expect(() =>
     workerGates(desktop, [shared, { ...dedicated, image: "other" }]),
   ).toThrow()
@@ -78,9 +93,14 @@ test("a skipped, duplicate or wrong-image room benchmark cannot pass verificatio
     paced: true,
     image: "reviewed",
     starts: 1,
-    commitMs: { n: 125 },
-    queueMs: { n: 125 },
-    warmMs: { n: 124 },
+    desktop: zero,
+    elapsedMs: 62000,
+    messagesPerSecond: 2,
+    startupMs: sample(1, 500),
+    commitMs: sample(125, 3),
+    queueMs: sample(125, 0),
+    fanoutMs: sample(125, 1),
+    warmMs: sample(124, 55),
   })
   const check = (text: string) => checkRoomReport(text, "paced", "reviewed")
   expect(() => check(`bun test\n${row}\n`)).not.toThrow()
@@ -90,7 +110,43 @@ test("a skipped, duplicate or wrong-image room benchmark cannot pass verificatio
     `${row}\n${row}`,
     row.replace("reviewed", "other"),
     row.replace("124", "123"),
+    ...[
+      { elapsedMs: 58000 },
+      { messagesPerSecond: 1.89 },
+      { warmMs: sample(124, 100) },
+      { fanoutMs: undefined },
+      { queueMs: { n: 125, p50: 0, p95: null } },
+      { desktop: { ...zero, wake: 1 } },
+    ].map((fields) => JSON.stringify({ ...JSON.parse(row), ...fields })),
   ])
     expect(() => check(bad)).toThrow()
   expect(() => checkRoomReport(row, "16", "reviewed")).toThrow()
+})
+
+test("eviction runs require paired socket and control samples", () => {
+  const row = {
+    roomSize: 8,
+    paced: false,
+    image: "reviewed",
+    starts: 20,
+    desktop: zero,
+    coldMs: sample(20, 300),
+    warmMs: sample(100, 45),
+    startupMs: sample(20, 200),
+    commitMs: sample(120, 5),
+    queueMs: sample(120, 1),
+    fanoutMs: sample(120, 0),
+    idleControlMiB: sample(5, 75),
+    idleRoomMiB: sample(5, 76),
+    addedKiBPerSocket: [1, 2, -3, 4, 5],
+  }
+  const check = (changes: object) =>
+    checkRoomReport(JSON.stringify({ ...row, ...changes }), "8", "reviewed")
+  expect(() => check({})).not.toThrow()
+  for (const bad of [
+    { addedKiBPerSocket: "12345" },
+    { idleControlMiB: undefined },
+    { idleRoomMiB: sample(4, 20) },
+  ])
+    expect(() => check(bad)).toThrow()
 })

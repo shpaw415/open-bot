@@ -7,7 +7,7 @@ import type {
   ObjectSnapshot,
 } from "@open-bot/db"
 import type { WorkerRef } from "../../../../packages/plugin-kit/src/worker-pilot"
-import { queued } from "./audit"
+import { auditCommit, auditFanout, queued } from "./audit"
 import type { deploymentService } from "./deployments"
 import { lockSidecar } from "./lease"
 import { digest, objectProposal, unavailable } from "./placement"
@@ -136,11 +136,14 @@ export function workerObjects(
     )
     authorize()
     const change = objectProposal(result)
+    const began = performance.now()
     const receipt = db.atomic(() => {
       signal.throwIfAborted()
       check()
       return db.objects.commit(snapshot, change)
     })
+    const committed = performance.now()
+    auditCommit(committed - began)
     // A failed subscriber cannot undo a durable receipt. The next connection
     // catches up from SQLite, including commits made by HTTP and alarms.
     for (const notify of listeners) {
@@ -148,6 +151,7 @@ export function workerObjects(
         notify(snapshot, receipt)
       } catch {}
     }
+    auditFanout(performance.now() - committed)
     return receipt
   }
 
@@ -214,6 +218,7 @@ export function workerObjects(
   async function scan() {
     if (stopped.aborted) return
     await Promise.all(db.objects.due(user).map(deliver))
+    if (!stopped.aborted) db.objects.compact()
   }
   const timer = setInterval(() => void scan().catch(() => {}), 1000)
   timer.unref()

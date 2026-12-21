@@ -36,7 +36,7 @@ test("the integration journal preserves main and links every snapshot", () => {
     when: 1797813892020,
   })
   let previous = ""
-  for (const entry of entries.slice(46, 55)) {
+  for (const entry of entries.slice(46)) {
     const prefix = entry.tag.slice(0, 4)
     expect(Number(prefix)).toBe(entry.idx)
     expect(entry.when).toBeGreaterThan(entries[entry.idx - 1].when)
@@ -139,6 +139,12 @@ for (const version of ["main", 47, 48, 49, 50, 51, 52] as const) {
             db.query("SELECT table_name FROM worker_ledgers").get(),
           ).toEqual({ table_name: "orders" })
         if (version >= 49) {
+          expect(
+            db.query("SELECT * FROM worker_room_usage_v1 ORDER BY scope").all(),
+          ).toEqual([
+            { scope: "global", entries: 1 },
+            { scope: "i:w", entries: 1 },
+          ])
           expect(
             db.query("SELECT count,period,alarms FROM worker_rooms_v1").get(),
           ).toEqual({ count: 4, period: null, alarms: 0 })

@@ -131,16 +131,6 @@ test.skipIf(!target || target === "clients")(
     try {
       await activate(h)
       launches.mockClear()
-      // Time the complete transaction, including the WAL commit. The only
-      // traffic after setup is one room's increments and their fan-out.
-      const commits: number[] = []
-      const atomic = h.db.atomic
-      h.db.atomic = <T>(write: () => T) => {
-        const start = performance.now()
-        const value = atomic(write)
-        commits.push(performance.now() - start)
-        return value
-      }
       const setup: Setup = {
         port: required(h.port),
         instance: h.instance,
@@ -183,12 +173,17 @@ test.skipIf(!target || target === "clients")(
       const status = await child.exited
       if (status !== 0) {
         const attempts = h.audit.recent().filter((e) => e.trigger === "room")
+        const last = attempts.at(-1)
         console.error("Room benchmark stopped", {
           size,
           paced,
           attempts: attempts.length,
           starts: launches.mock.calls.length,
-          status: attempts.at(-1)?.status,
+          status: last?.status,
+          queueMs: last?.queueMs,
+          startupMs: last?.startupMs,
+          committed: last?.commitMs !== undefined,
+          notified: last?.fanoutMs !== undefined,
         })
       }
       expect(status).toBe(0)
@@ -220,13 +215,19 @@ test.skipIf(!target || target === "clients")(
           ...memory,
           ...result,
           starts: launches.mock.calls.length,
-          commitMs: summarize(commits),
+          startupMs: summarize(
+            entries.filter((e) => e.starts).map((e) => e.startupMs),
+          ),
+          commitMs: summarize(entries.map((e) => required(e.commitMs))),
+          fanoutMs: summarize(entries.map((e) => required(e.fanoutMs))),
           queueMs: summarize(entries.map((e) => e.queueMs)),
           desktop: h.wakeCounts(),
         }),
       )
       expect(launches).toHaveBeenCalledTimes(paced ? 1 : 20)
-      expect(commits).toHaveLength(entries.length)
+      expect(entries.reduce((n, e) => n + e.starts, 0)).toBe(
+        launches.mock.calls.length,
+      )
       expect(result.warmMs.p95).toBeLessThan(100)
       if (paced) expect(result.messagesPerSecond).toBeGreaterThanOrEqual(1.9)
     } finally {

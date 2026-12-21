@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { workerAudit } from "./audit"
 import { digest, type Placement, prepare, proposal } from "./placement"
 import { workerPool } from "./pool"
 
@@ -431,4 +432,34 @@ test("shutdown waits for all retirements when one removal fails", async () => {
   removal.resolve()
   await stopped
   expect(settled).toBeTrue()
+})
+
+test("a cold launch belongs to the submitting request and is separate from queue time", async () => {
+  const audit = workerAudit()
+  const pool = workerPool("test", image, {}, () => {
+    Bun.sleepSync(20)
+    return {
+      ready: Promise.resolve(),
+      alive: true,
+      async invoke(_slot, body) {
+        return {
+          effect: "database.receipt",
+          row: (body as { input: unknown }).input,
+        }
+      },
+      async retire() {},
+    }
+  })
+  try {
+    const group = pool.register(fixture())
+    await audit.room("one", () => run(group, 1))
+    await audit.room("two", () => run(group, 2))
+    const [cold, warm] = audit.recent()
+    expect(cold.starts).toBe(1)
+    expect(cold.startupMs).toBeGreaterThanOrEqual(19)
+    expect(cold.queueMs).toBeLessThan(cold.startupMs)
+    expect(warm).toMatchObject({ starts: 0, startupMs: 0 })
+  } finally {
+    await pool.shutdown()
+  }
 })

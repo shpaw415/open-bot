@@ -89,7 +89,7 @@ export type {
   ObjectScope,
   ObjectSnapshot,
 } from "./worker-objects"
-export { RoomEventConflict } from "./worker-objects"
+export { RoomEventConflict, RoomLogCapacity } from "./worker-objects"
 export { pauseWorkerSnapshot } from "./workers"
 
 export type Role = "admin" | "user"

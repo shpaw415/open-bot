@@ -28,6 +28,7 @@ import { HttpError, RetryableError } from "./http-error"
 import { packBinding } from "./pack-state"
 import type { ReceiptResult } from "./plugin-db-engine"
 import { pageServerByToken } from "./plugin-pages"
+import { auditCommit, auditFanout, queued } from "./workers/audit"
 
 /**
  * Plugin databases (`dashboard.database`): one SQLite file per owner and
@@ -322,9 +323,11 @@ function call<T>(
 ): Promise<T> {
   const timeoutMs = pluginDbTimeoutMs()
   const previous = queues.get(key) ?? Promise.resolve()
+  const leave = method === "receipt" ? queued() : undefined
   const run = previous
     .catch(() => {})
     .then(async () => {
+      leave?.()
       check()
       const prior = idles.get(key)
       if (prior) clearTimeout(prior)
@@ -640,15 +643,21 @@ export function workerLedger(
       row?: unknown,
     ) {
       access.check()
-      const result = await call<ReceiptResult>(access, "receipt", {
+      const { commitMs, ...result } = await call<
+        ReceiptResult & { commitMs?: number }
+      >(access, "receipt", {
         source,
         table,
         receipt,
         fingerprint,
         row,
       })
-      if (result.status === "inserted")
+      if (result.status === "inserted") {
+        if (commitMs !== undefined) auditCommit(commitMs)
+        const began = performance.now()
         access.changed(hub, result.seq, [table], "worker")
+        auditFanout(performance.now() - began)
+      }
       return result
     },
   }

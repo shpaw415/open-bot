@@ -1160,7 +1160,17 @@ export const workerRoomLog = sqliteTable(
       t.eventId,
     ),
     index("room_expiry").on(t.installation, t.createdAt),
+    index("room_expiry_global").on(t.createdAt),
   ],
+)
+
+export const workerRoomUsage = sqliteTable(
+  "worker_room_usage_v1",
+  {
+    scope: text("scope").primaryKey(),
+    entries: integer("entries").notNull(),
+  },
+  (t) => [check("room_usage_nonnegative", sql`${t.entries} >= 0`)],
 )
 
 export const workerRoomAlarms = sqliteTable(

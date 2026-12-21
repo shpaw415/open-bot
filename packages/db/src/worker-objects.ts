@@ -2,6 +2,13 @@ import type { Database } from "bun:sqlite"
 
 type Binding = { user: string; plugin: string; revision: string }
 export class RoomEventConflict extends Error {}
+export class RoomLogCapacity extends Error {}
+export const roomLogLimits = {
+  installation: 196608,
+  global: 524288,
+  alarmReserve: 32,
+  batch: 32,
+} as const
 type SocketAccess = {
   sessionId: string
   expiresAt: number
@@ -221,6 +228,68 @@ export function objectStore(sql: Database, path: string) {
     return { sequence: row.sequence, eventId: row.eventId, count: row.count }
   }
 
+  // Probe the two expiry indexes before taking a write lock. Even when
+  // alarms occupy reserved slots, look no further than one bounded page.
+  function reclaimable(now: number, offset: number, installation?: string) {
+    if (offset < 0) return true
+    if (offset >= roomLogLimits.batch) return false
+    const cutoff = now - retryWindow
+    return installation === undefined
+      ? !!sql
+          .query(
+            "SELECT 1 FROM worker_room_log_v1 WHERE created_at<? LIMIT 1 OFFSET ?",
+          )
+          .get(cutoff, offset)
+      : !!sql
+          .query(
+            "SELECT 1 FROM worker_room_log_v1 WHERE installation=? AND created_at<? LIMIT 1 OFFSET ?",
+          )
+          .get(installation, cutoff, offset)
+  }
+
+  function compact(now: number, installation?: string) {
+    if (!reclaimable(now, 0, installation)) return 0
+    const cutoff = now - retryWindow
+    // RETURNING counts only receipts, excluding the accounting triggers.
+    const rows =
+      installation === undefined
+        ? sql
+            .query(`DELETE FROM worker_room_log_v1 WHERE rowid IN (
+          SELECT rowid FROM worker_room_log_v1 WHERE created_at < ?
+          ORDER BY created_at LIMIT ?) RETURNING rowid`)
+            .all(cutoff, roomLogLimits.batch)
+        : sql
+            .query(`DELETE FROM worker_room_log_v1 WHERE rowid IN (
+          SELECT rowid FROM worker_room_log_v1 WHERE installation=? AND created_at < ?
+          ORDER BY created_at LIMIT ?) RETURNING rowid`)
+            .all(installation, cutoff, roomLogLimits.batch)
+    return rows.length
+  }
+
+  function capacity(s: ObjectSnapshot, writing: boolean, now: number) {
+    const usage = sql
+      .query<{ total: number; local: number }, [string]>(
+        `SELECT g.entries AS total, coalesce(i.entries,0) AS local
+       FROM worker_room_usage_v1 g LEFT JOIN worker_room_usage_v1 i ON i.scope=?
+       WHERE g.scope='global'`,
+      )
+      .get(`i:${s.installation}`)
+    if (!usage) throw unavailable()
+    const reserve = s.alarm ? 0 : roomLogLimits.alarmReserve
+    const local = usage.local + reserve - roomLogLimits.installation
+    const global = usage.total + reserve - roomLogLimits.global
+    if (local < 0 && global < 0) return
+    // Skip cold dispatch unless the writer can free enough expired slots.
+    // Recheck after compaction in the same transaction as the insert.
+    if (
+      !writing &&
+      reclaimable(now, local, s.installation) &&
+      reclaimable(now, global)
+    )
+      return
+    throw new RoomLogCapacity("Room log quota exceeded")
+  }
+
   function command(
     scope: ObjectScope,
     eventId: string,
@@ -242,7 +311,9 @@ export function objectStore(sql: Database, path: string) {
     })
     issued.add(snapshot)
     const saved = receipt(snapshot)
-    return saved ? { receipt: saved } : { snapshot }
+    if (saved) return { receipt: saved }
+    capacity(snapshot, false, Date.now())
+    return { snapshot }
   }
 
   function alarm(d: ObjectDelivery): ObjectSnapshot {
@@ -315,20 +386,10 @@ export function objectStore(sql: Database, path: string) {
     )
       throw unavailable()
     const now = Date.now()
-    // Receipt and outbound batch share one log row. Preserve at least a day
-    // even under pressure, refusing new events before touching live state.
-    sql.run(
-      "DELETE FROM worker_room_log_v1 WHERE installation=? AND created_at<?",
-      [s.installation, now - retryWindow],
-    )
-    if (
-      sql
-        .query(
-          "SELECT 1 FROM worker_room_log_v1 WHERE installation=? LIMIT 1 OFFSET 4095",
-        )
-        .get(s.installation)
-    )
-      throw quota()
+    // Charge and reclaim in the same transaction as the state and receipt.
+    compact(now, s.installation)
+    compact(now)
+    capacity(s, true, now)
     sql.run(
       "UPDATE worker_rooms_v1 SET count=?,sequence=? WHERE installation=? AND room=?",
       [count, sequence, s.installation, s.scope.room],
@@ -436,6 +497,8 @@ export function objectStore(sql: Database, path: string) {
         .all(installation(binding))
         .map((row) => ({ ...row, granted: !!row.period, alarms: !!row.alarms }))
     },
+    // Also drain an expired backlog when no new writes can be admitted.
+    compact: () => compact(Date.now()),
     command: sql.transaction(command).deferred,
     alarm: sql.transaction(alarm).deferred,
     authorize(s: ObjectSnapshot) {

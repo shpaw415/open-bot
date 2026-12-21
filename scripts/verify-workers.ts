@@ -9,13 +9,17 @@ import {
   type OrderReport,
   workerGates,
 } from "./worker-gates"
+import { diskPressure } from "./worker-pressure"
 
 const mode = process.argv[2]
+const pressure = process.argv[3] === "--pressure"
 if (
-  process.argv.length > 3 ||
+  process.argv.length > (pressure ? 4 : 3) ||
   (mode !== undefined && !["--benchmark", "--rooms"].includes(mode))
 )
-  throw Error("Expected no options, --benchmark or --rooms")
+  throw Error(
+    "Expected no options, --benchmark or --rooms, with optional --pressure for timings",
+  )
 const image = process.env.TEST_WORKER_IMAGE
 if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
   throw Error("Set TEST_WORKER_IMAGE to the reviewed local image ID")
@@ -24,6 +28,7 @@ const dir = mkdtempSync(join(tmpdir(), "ob-verify-workers-"))
 const env = {
   PATH: process.env.PATH,
   HOME: process.env.HOME,
+  TMPDIR: dir,
   TEST_WORKER_IMAGE: image,
   DATA_DIR: dir,
 }
@@ -39,6 +44,7 @@ async function run(args: string[], options: Record<string, string> = {}) {
   if ((await child.exited) !== 0) throw Error("Worker verification step failed")
   return output
 }
+let stopPressure: Awaited<ReturnType<typeof diskPressure>> | undefined
 try {
   const local = Bun.spawnSync(
     ["docker", "image", "inspect", "-f", "{{.Id}}", image],
@@ -46,6 +52,7 @@ try {
   )
   if (local.exitCode !== 0 || local.stdout.toString().trim() !== image)
     throw Error("Reviewed Worker image unavailable")
+  if (pressure) stopPressure = await diskPressure(dir)
   if (mode === "--rooms") {
     for (const size of ["2", "8", "16", "paced"]) {
       const output = await run(
@@ -76,6 +83,8 @@ try {
       .split("\n")
       .filter((line) => line.startsWith('{"placement":'))
       .map((line) => JSON.parse(line) as OrderReport)
+    if (orders.some((r) => r.image !== image))
+      throw Error("Unexpected Worker benchmark image")
     const gates = workerGates(desktop, orders)
     console.log(JSON.stringify({ gates }))
     if (Object.values(gates).includes(false)) process.exitCode = 1
@@ -104,5 +113,10 @@ try {
     await run(["scripts/bench-worker-desktop.ts", "--verify"])
   }
 } finally {
-  rmSync(dir, { recursive: true, force: true })
+  try {
+    if (stopPressure)
+      console.log(JSON.stringify({ pressure: await stopPressure() }))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }

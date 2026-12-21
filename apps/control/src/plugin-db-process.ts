@@ -125,7 +125,10 @@ async function handle(request: Request) {
     } else if (method === "state") value = state()
     else if (method === "receipt" || method === "deliveries") {
       if (!engine) throw new DbEngineError("plugin_db_request", "not opened")
-      value = method === "receipt" ? engine.receipt(args) : engine.deliveries(args.source)
+      if (method === "receipt") {
+        const timing = {}
+        value = { ...engine.receipt(args, timing), ...timing }
+      } else value = engine.deliveries(args.source)
     } else if (method === "push") value = push(args)
     else if (method === "write") {
       if (!engine) throw new DbEngineError("plugin_db_request", "not opened")

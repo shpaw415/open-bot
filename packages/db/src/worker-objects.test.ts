@@ -10,7 +10,7 @@ import {
   pauseWorkerSnapshot,
   RoomEventConflict,
 } from "./index"
-import { objectStore } from "./worker-objects"
+import { objectStore, roomLogLimits } from "./worker-objects"
 
 const owner = "owner",
   plugin = "counter"
@@ -290,26 +290,116 @@ test("room and alarm quota refusals roll back log and count, keeping retries rea
   )
 })
 
-test("log storage is bounded across the installation and projection recovers after expiry", () => {
-  const { db, scope, objects: o } = setup()
-  o.grant(scope, false)
-  db.atomic(() => {
-    for (let i = 0; i < 4096; i++)
-      o.commit(command(db, scope, `e${i}`), { count: i + 1, alarmMs: -1 })
-  })
-  expect(o.replay(scope, 0)).toHaveLength(128)
+test("a full day of installation receipts survives restart and pressure, then expires in bounded pages", () => {
+  const { db, scope, objects: o, path, reopen } = setup()
   const other = { ...scope, room: "other" }
-  o.grant(other, false)
-  expect(() => o.commit(command(db, other), increment)).toThrow("quota")
-  expect(o.command(scope, "e0", 1)).toEqual({
-    receipt: { sequence: 1, count: 1, eventId: "e0" },
+  const limit = roomLogLimits.installation - roomLogLimits.alarmReserve
+  expect(limit).toBeGreaterThan(172800)
+  const start = Date.now()
+  setSystemTime(start)
+  o.grant(scope, false)
+  o.grant(other, true)
+  o.commit(command(db, scope, "first"), increment)
+  setSystemTime(start + 1)
+  o.commit(command(db, other, "scheduled"), schedule)
+  const raw = new Database(path)
+  try {
+    // Seed fixed-shape commits over a virtual day. Exercise the real indexes
+    // and accounting triggers without waiting for 196,000 isolate launches.
+    raw.run(
+      `WITH RECURSIVE ids(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM ids WHERE i<?)
+      INSERT INTO worker_room_log_v1
+      SELECT installation,room,i,?,period,'evt-'||i,'increment:1',i,?+i*439
+      FROM worker_rooms_v1 CROSS JOIN ids WHERE room=?`,
+      [limit - 1, owner, start, scope.room],
+    )
+    raw.run("UPDATE worker_rooms_v1 SET sequence=?,count=? WHERE room=?", [
+      limit - 1,
+      limit - 1,
+      scope.room,
+    ])
+    expect(
+      raw
+        .query("SELECT entries FROM worker_room_usage_v1 ORDER BY scope")
+        .all(),
+    ).toEqual([{ entries: limit }, { entries: limit }])
+  } finally {
+    raw.close()
+  }
+  setSystemTime(start + 86400000)
+  expect(() => o.command(other, "full", 1)).toThrow("quota")
+  const live = reopen()
+  const store = live.objects
+  expect(store.compact()).toBe(0)
+  expect(store.command(scope, "first", 1)).toEqual({
+    receipt: { sequence: 1, count: 1, eventId: "first" },
   })
-  advance(86401000)
-  o.commit(command(db, other), increment)
-  expect(() => o.replay(scope, 0)).toThrow()
-  expect(o.projection(scope)).toEqual({ sequence: 4096, count: 4096 })
-  o.revoke(scope)
-  expect(() => o.projection(scope)).toThrow()
+  expect(() => store.command(scope, "first", 2)).toThrow(RoomEventConflict)
+  expect(store.replay(scope, 0)).toHaveLength(128)
+  // A previously scheduled reset can use the reserve, but new increments
+  // cannot consume it. At the exact boundary the original receipt is live.
+  const alarm = store.alarm(store.due(owner)[0])
+  store.commit(alarm, { count: 0, alarmMs: 0 })
+  expect(() => store.command(other, "full", 1)).toThrow("quota")
+  setSystemTime(start + 86400000 + 1)
+  // One expired row cannot yet repay the alarm reserve and admit a write.
+  expect(() => store.command(other, "full", 1)).toThrow("quota")
+  setSystemTime(start + 86400000 + 2)
+  // Two eligible rows now let admission and the commit-time sweep proceed.
+  store.commit(command(live, other, "full"), increment)
+  expect(store.compact()).toBe(0)
+  expect(() => store.replay(scope, 0)).toThrow()
+  expect(store.projection(scope)).toEqual({
+    sequence: limit - 1,
+    count: limit - 1,
+  })
+  advance(60000)
+  expect(store.compact()).toBe(roomLogLimits.batch)
+  expect(store.command(scope, `evt-${limit - 1}`, 1)).toHaveProperty("receipt")
+  expect(store.command(other, "full", 1)).toHaveProperty("receipt")
+  advance(86400001)
+  // Drain a stopped listener's entire backlog. Group the pages in one
+  // transaction in this test to avoid thousands of physical disk syncs.
+  const removed = live.atomic(() => {
+    let total = 0
+    while (total < limit) {
+      const n = store.compact()
+      if (!n) break
+      total += n
+    }
+    return total
+  })
+  expect(removed).toBe(limit - roomLogLimits.batch)
+  expect(store.compact()).toBe(0)
+  expect(store.projection(other)).toEqual({ sequence: 3, count: 1 })
+  expect(
+    store.commit(command(live, other, "next"), { count: 2, alarmMs: -1 })
+      .sequence,
+  ).toBe(4)
+}, 60000)
+
+test("a racing final host slot refuses the commit atomically, including its alarm", () => {
+  const { db, scope, objects: o, path } = setup()
+  o.grant(scope, true)
+  const next = command(db, scope)
+  const raw = new Database(path)
+  try {
+    raw.run("UPDATE worker_room_usage_v1 SET entries=? WHERE scope='global'", [
+      roomLogLimits.global - roomLogLimits.alarmReserve,
+    ])
+    expect(() => o.command(scope, "new", 1)).toThrow("quota")
+    expect(() => o.commit(next, schedule)).toThrow("quota")
+    expect(o.projection(scope)).toEqual({ sequence: 0, count: 0 })
+    expect(o.list(scope)[0].status).toBeNull()
+    raw.run("UPDATE worker_room_usage_v1 SET entries=0")
+    expect(o.commit(next, schedule).sequence).toBe(1)
+    db.deleteInstalledPlugin(owner, plugin)
+    expect(raw.query("SELECT * FROM worker_room_usage_v1").all()).toEqual([
+      { scope: "global", entries: 0 },
+    ])
+  } finally {
+    raw.close()
+  }
 })
 
 test("a runtime mismatch pauses only the current delivery until explicit alarm approval", () => {
@@ -419,6 +509,11 @@ test("SQLITE_FULL during commit rolls back state, batch, receipt and alarm toget
     expect(store.projection(scope)).toEqual({ count: 1, sequence: 1 })
     expect(store.replay(scope, 1)).toEqual([])
     expect(store.list(scope)).toEqual(original)
+    expect(
+      sql
+        .query("SELECT entries FROM worker_room_usage_v1 ORDER BY scope")
+        .all(),
+    ).toEqual([{ entries: 1 }, { entries: 1 }])
   } finally {
     sql.close()
   }

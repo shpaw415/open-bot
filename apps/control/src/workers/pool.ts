@@ -1,4 +1,4 @@
-import { queued } from "./audit"
+import { queued, startupObserver } from "./audit"
 import {
   type Placement,
   type Prepared,
@@ -56,6 +56,7 @@ type Job = {
   body: unknown
   deadline: number
   authorize?: () => void
+  started: (ms: number) => void
   dequeued: () => void
   finish: (result?: Proposal) => void
 }
@@ -193,19 +194,28 @@ export function workerPool(
           }
           continue
         }
+        job.dequeued()
         job.budget?.charge(true)
         try {
+          const began = performance.now()
           g.runner = start(instance, image, g.plan)
+          const observe = job.started
+          void g.runner.ready.then(
+            () => observe(performance.now() - began),
+            () => {},
+          )
           g.starting = true
         } catch {
           fail(g)
           continue
         }
-      } else job.budget?.charge(false)
+      } else {
+        job.dequeued()
+        job.budget?.charge(false)
+      }
       clearTimeout(g.idle)
       turns.set(account, ++turn)
       jobs.splice(jobs.indexOf(job), 1)
-      job.dequeued()
       active.add(job)
       g.running.add(slot)
       void run(job)
@@ -238,6 +248,7 @@ export function workerPool(
       const body = payload(group.plan.slots[slot], input)
       const entered = performance.now()
       const leave = queued()
+      let waiting = true
       const job: Job = {
         budget,
         group,
@@ -245,10 +256,13 @@ export function workerPool(
         body,
         finish,
         dequeued() {
+          if (!waiting) return
+          waiting = false
           leave()
           budget?.waited(performance.now() - entered)
         },
         authorize,
+        started: startupObserver(),
         deadline: entered + limits.deadlineMs,
       }
       function cancel() {

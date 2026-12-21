@@ -440,7 +440,10 @@ export class PluginDbEngine {
   // Only the host receipt adapter uses this operation. The durable key and
   // original input fingerprint live with the business row, beyond log compaction
   // and eviction of ordinary operation IDs. No guest SQL or generic opId enters.
-  receipt(args: Record<string, unknown>): ReceiptResult {
+  receipt(
+    args: Record<string, unknown>,
+    timing?: { commitMs?: number },
+  ): ReceiptResult {
     const { table, receipt, fingerprint, row } = args
     const spec = typeof table === "string" ? this.tables.get(table) : undefined
     if (
@@ -453,6 +456,7 @@ export class PluginDbEngine {
     )
       throw new DbEngineError("plugin_db_request", "Invalid receipt request")
     const name = quoteDbIdent(spec.name)
+    const began = performance.now()
     this.db.exec(row === undefined ? "BEGIN" : "BEGIN IMMEDIATE")
     try {
       const previous = this.db
@@ -502,6 +506,7 @@ export class PluginDbEngine {
         )
       }
       this.db.exec("COMMIT")
+      if (timing) timing.commitMs = performance.now() - began
       this.compactIfNeeded()
       return { status: "inserted", receipt, seq }
     } catch (error) {

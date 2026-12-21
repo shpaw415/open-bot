@@ -384,3 +384,63 @@ test("the activation decision must include the reviewed socket and grants no roo
     await h.cleanup()
   }
 })
+
+test("a saturated room refuses new work before dispatch and still replays an authorized receipt", async () => {
+  const h = harness(true, options)
+  const dispatch = counter(h)
+  const raw = new Database(h.db.objects.path)
+  try {
+    const access = await activate(h)
+    const peer = connect(h)
+    await peer.join()
+    peer.send(command)
+    await peer.next("batch")
+    const receipt = await peer.next("receipt")
+    raw.run(
+      "UPDATE worker_room_usage_v1 SET entries=524288 WHERE scope='global'",
+    )
+    const fresh = { ...command, eventId: "busy" }
+    peer.send(fresh)
+    expect(await peer.next("error")).toEqual({
+      type: "error",
+      eventId: "busy",
+      code: "retry",
+    })
+    const response = await h.post({
+      op: "increment",
+      ...access,
+      eventId: fresh.eventId,
+      amount: 1,
+    })
+    expect(response.status).toBe(429)
+    expect(response.headers.get("retry-after")).toBe("60")
+    peer.send(command)
+    expect(await peer.next("receipt")).toEqual(receipt)
+    peer.send({ ...command, amount: 2 })
+    expect((await peer.next("error")).code).toBe("conflict")
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(peer.queue).toEqual([])
+    raw.run("UPDATE worker_room_usage_v1 SET entries=1 WHERE scope='global'")
+    peer.send(fresh)
+    expect((await peer.next("batch")).sequence).toBe(2)
+    expect((await peer.next("receipt")).sequence).toBe(2)
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    const successful = h.audit
+      .recent()
+      .filter((e) => e.trigger === "room" && e.status === 200)
+    expect(successful.map((e) => e.commitMs !== undefined)).toEqual([
+      true,
+      false,
+      true,
+    ])
+    expect(successful.map((e) => e.fanoutMs !== undefined)).toEqual([
+      true,
+      false,
+      true,
+    ])
+  } finally {
+    raw.close()
+    dispatch.mockRestore()
+    await h.cleanup()
+  }
+})

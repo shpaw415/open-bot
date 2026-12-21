@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto"
-import type { Db, User } from "@open-bot/db"
+import { type Db, RoomLogCapacity, type User } from "@open-bot/db"
 import { csrfErrorForCookieMutation } from "../backup-api"
 import { readBoundedBytes } from "../body-limit"
 import type { EventHub } from "../events"
@@ -229,6 +229,7 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
       )
       return reply(200, result)
     } catch (error) {
+      if (error instanceof RoomLogCapacity) return limited()
       if (
         error instanceof HttpError &&
         [400, 409, 413, 415].includes(error.status)
