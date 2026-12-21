@@ -1,3 +1,4 @@
+import { registerWebsite, websiteSpec, websiteAction } from "./website-login"
 import type { AgentQuestion, Db, User } from "@open-bot/db"
 import {
   ASK_MARKER,
@@ -119,6 +120,17 @@ export async function askThread(
   userId: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
+  if (body.kind === "website-action") return websiteAction(db, userId, body)
+  const website = body.kind === "website" ? websiteSpec(body.origin) : null
+  if (
+    body.kind === "website" &&
+    (!website ||
+      Object.keys(body).some((k) => !["session", "kind", "origin"].includes(k)))
+  )
+    return Response.json(
+      { error: "Use an exact public HTTPS origin without a path." },
+      { status: 400 },
+    )
   const session = body.session
   // The request body is the cron marker's JSON with the session beside it;
   // the parser ignores what it does not read and bounds everything it does.
@@ -135,12 +147,14 @@ export async function askThread(
       { error: "Unsupported sign-in. Use screen handoff instead." },
       { status: 400 },
     )
-  const spec = site
-    ? signInSpec(site)
-    : body.kind === "help-mode"
-      ? helpModeQuestion(body)
-      : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`)
-  const ttlMs = site ? 15 * 60_000 : questionTtlMs(body.ttl)
+  const spec =
+    website ??
+    (site
+      ? signInSpec(site)
+      : body.kind === "help-mode"
+        ? helpModeQuestion(body)
+        : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`))
+  const ttlMs = spec?.signIn ? 15 * 60_000 : questionTtlMs(body.ttl)
   if (
     typeof session !== "string" ||
     !SESSION_ID.test(session) ||
@@ -171,7 +185,7 @@ export async function askThread(
   if (
     !info ||
     /^cron-run:/.test(title) ||
-    ((site || spec.helpMode) &&
+    ((spec.signIn || spec.helpMode) &&
       (thread !== session ||
         WORKER_TITLE.test(title) ||
         Boolean(db.councilMemberBySession?.(userId, thread))))
@@ -238,6 +252,7 @@ export async function askThread(
       },
       { status: 409 },
     )
+  if (website) registerWebsite(row)
   if (site) registerSignIn(row, site)
   const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
   hub.emit(userId, {

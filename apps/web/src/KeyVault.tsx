@@ -1,3 +1,4 @@
+import { WebsiteAccounts } from "./WebsiteLogin"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -182,6 +183,7 @@ function ProtectedKeys() {
   }
   return (
     <Stack spacing={1}>
+      <WebsiteAccounts />
       <Typography variant="h6">Protected secrets</Typography>
       <Typography variant="body2">
         Save or replace a token through a secure chat request. Approval is

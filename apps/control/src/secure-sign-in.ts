@@ -1,3 +1,4 @@
+import { canResumeWebsite, logoutWebsites } from "./website-login"
 import type { AgentQuestion, Db } from "@open-bot/db"
 import type { EventHub } from "./events"
 import {
@@ -109,6 +110,7 @@ function release(id: string) {
 // The provider session is gone. Only a live consent binding can authorize
 // a queued report. Losing it (including a restart) must fail closed.
 export function canDeliverReport(db: Db, q: AgentQuestion) {
+  if (q.spec.signIn?.chrome) return canResumeWebsite(db, q)
   const flow = flows.get(q.id)
   if (
     flow?.state !== "verified" ||
@@ -128,6 +130,7 @@ export function canDeliverReport(db: Db, q: AgentQuestion) {
 }
 
 export function closeBrowserSignIns(browser: string) {
+  logoutWebsites(browser)
   for (const [id, flow] of flows) if (flow.browser === browser) release(id)
 }
 
@@ -183,7 +186,8 @@ export async function handleSignIn(
   if (!body || typeof body !== "object" || Array.isArray(body))
     return reply("invalid", 400)
   const q = db.userQuestion(id, owner)
-  if (!q?.spec.signIn || q.source !== "thread") return reply("gone", 404)
+  if (!q?.spec.signIn || q.spec.signIn.chrome || q.source !== "thread")
+    return reply("gone", 404)
   const pending = () =>
     authorized(db, owner, browser) &&
     Date.now() < q.expiresAt &&

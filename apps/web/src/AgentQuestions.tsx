@@ -19,6 +19,7 @@ import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
 import { getNoticeFocus } from "./notify"
 import { ScreenTakeover } from "./ScreenView"
 import { SecureSignIn } from "./SecureSignIn"
+import { WebsiteLogin } from "./WebsiteLogin"
 import { THREADS_UI } from "./texts"
 
 export type GuardQuestionSpec = {
@@ -62,7 +63,12 @@ export type Question = {
     helpMode?: "en" | "fr"
     /** The user's hands are needed on the asking thread's screen. */
     screen?: boolean
-    signIn?: { origin: string; report: string; recovery?: string }
+    signIn?: {
+      chrome?: boolean
+      origin: string
+      report: string
+      recovery?: string
+    }
     guard?: GuardQuestionSpec
   }
 }
@@ -441,6 +447,8 @@ export function QuestionCard({
     !screen && !guardSpec && (spec.kind === "information" || choice === -1)
   const guard = item.source === "cron" && /^plugin:.+:guard$/.test(item.label)
   const gaveBack = screen && handedBack.includes(item.id)
+  if (spec.signIn?.chrome)
+    return <WebsiteLogin key={item.id} item={item} answered={answered} />
   if (spec.signIn)
     return (
       <SecureSignIn

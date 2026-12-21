@@ -1587,3 +1587,231 @@ test("a request nobody answered is raised again after ten minutes, then hourly",
     db.close()
   }
 })
+
+test("website vault defaults on without a site catalog, requires private owner review, isolates credentials and revokes access", async () => {
+  const { askLine } = await import("./agent-questions")
+  const chrome = await import("./website-browser")
+  const { protectedVault, ProtectedVault } = await import("./protected-vault")
+  const { mkdtempSync, rmSync, readFileSync, readdirSync } = await import(
+    "node:fs"
+  )
+  const tmp = mkdtempSync("/tmp/ob-website-")
+  const vault = new ProtectedVault(join(tmp, "data"), join(tmp, "key"))
+  const mocks = [
+    spyOn(protectedVault, "website").mockImplementation(
+      vault.website.bind(vault),
+    ),
+    spyOn(protectedVault, "websites").mockImplementation(
+      vault.websites.bind(vault),
+    ),
+    spyOn(protectedVault, "updateWebsite").mockImplementation(
+      vault.updateWebsite.bind(vault),
+    ),
+  ]
+  const close = mock(() => {})
+  const run = mock(async (cmd: Record<string, unknown>) =>
+    cmd.agent
+      ? { text: "Signed in", controls: [] }
+      : { image: "private", blocked: false },
+  )
+  const launch = spyOn(chrome, "startWebsiteBrowser").mockReturnValue({
+    run,
+    close,
+  })
+  const w = world()
+  try {
+    expect(askLine(SESSION, true)).toContain(
+      "ob-chrome --session ses_work login HTTPS_ORIGIN",
+    )
+    const origin = "https://shop.example.org"
+    const now = Date.now()
+    w.daemon.tail = [said("msg_user", now - 2000), step("msg_ask", now - 1000)]
+    const ask = (value: string) =>
+      w.ask(["website", "--session", SESSION, "--origin", value])
+    for (const bad of [
+      "http://shop.example.org",
+      "https://127.0.0.1",
+      "https://shop.example.org/login",
+      "https://owner@shop.example.org",
+      "https://xn--test.org",
+    ])
+      expect((await ask(bad)).code).toBe(1)
+    const filed = await ask(origin)
+    expect(filed.code).toBe(0)
+    const id = JSON.parse(filed.stdout).question
+    const route = "/api/questions/" + id + "/website"
+    const post = (
+      body: object,
+      path = route,
+      extra: Record<string, string> = {},
+    ) =>
+      fetch(w.base + path, {
+        method: "POST",
+        headers: {
+          ...w.cookie("phone"),
+          origin: w.base,
+          "content-type": "application/json",
+          "x-open-bot-sign-in": "1",
+          "sec-fetch-site": "same-origin",
+          ...extra,
+        },
+        body: JSON.stringify(body),
+      })
+    const agent = (args: string[], session = SESSION) =>
+      post({ kind: "website-action", id, session, args }, "/api/ask", {
+        authorization: "Bearer agent",
+        cookie: "",
+      })
+    const owner = async (action: string, revision?: string, data?: object) =>
+      await (await post({ action, revision, ...data })).json()
+    expect(
+      (
+        await post({ action: "status" }, route, {
+          authorization: "Bearer agent",
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await post({ action: "status" }, route, {
+          origin: "https://evil.invalid",
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (await post({ action: "status" }, route, w.cookie("other-phone"))).status,
+    ).toBe(409)
+    expect(
+      (
+        await w.post("/api/questions/" + id + "/answer", "phone", {
+          action: "reply",
+          text: "approve",
+        })
+      ).status,
+    ).toBe(400)
+    const ready = await owner("status")
+    expect(ready.saved).toBe(false)
+    expect(launch).not.toHaveBeenCalled()
+    const opened = await owner("open", ready.revision, { path: "/login" })
+    expect(opened.state).toBe("private")
+    expect((await owner("share", opened.revision)).error).toBe("invalid")
+    const credentials = {
+      username: "private-user",
+      password: "private-password",
+    }
+    const login = await owner("login", opened.revision, credentials)
+    expect((await owner("login", opened.revision, credentials)).state).toBe(
+      "stale",
+    )
+    expect(run).toHaveBeenCalledTimes(2)
+    expect((await agent(["read"])).status).toBe(403)
+    const mfa = await owner("code", login.revision, { code: "754630" })
+    const review = await owner("review", mfa.revision, { path: "/account" })
+    expect(review.state).toBe("review")
+    expect(vault.website("u", origin)).toBeNull()
+    w.daemon.busy = false
+    w.daemon.tail = [
+      said("msg_user", now - 2000),
+      step("msg_ask", now - 1000, "stop"),
+    ]
+    expect((await owner("share", review.revision, { save: true })).state).toBe(
+      "shared",
+    )
+    await until(() => w.db.userQuestion(id, "u")?.state === "resumed")
+    const prompt = JSON.stringify(w.send.mock.calls)
+    expect(prompt).toContain("vault " + id + " read")
+    expect(prompt + JSON.stringify(w.db.userQuestion(id, "u"))).not.toMatch(
+      /private-password|private-user|754630/,
+    )
+    expect(vault.website("u", origin)).toMatchObject(credentials)
+    expect(vault.website("other", origin)).toBeNull()
+    expect(vault.website("u", "https://other.example.org")).toBeNull()
+    expect(JSON.stringify(vault.list("u"))).not.toContain(origin)
+    for (const file of readdirSync(join(tmp, "data"), { recursive: true }))
+      if (String(file).includes("web."))
+        expect(
+          readFileSync(join(tmp, "data", String(file)), "utf8"),
+        ).not.toContain(credentials.password)
+    expect((await agent(["read"], "ses_other")).status).toBe(403)
+    expect((await agent(["eval", "document.cookie"])).status).toBe(400)
+    expect((await agent(["navigate", "//other.example.org"])).status).toBe(400)
+    const proc = Bun.spawn(
+      [
+        "sh",
+        join(import.meta.dir, "../../../images/opencode/ob-chrome.sh"),
+        "--session",
+        SESSION,
+        "vault",
+        id,
+        "read",
+      ],
+      {
+        env: {
+          ...process.env,
+          OPEN_BOT_CONTROL_URL: w.base,
+          OPEN_BOT_LLM_TOKEN: "agent",
+        },
+        stdout: "pipe",
+      },
+    )
+    expect(await proc.exited).toBe(0)
+    expect(await new Response(proc.stdout).json()).toEqual({
+      state: "ok",
+      text: "Signed in",
+      controls: [],
+    })
+    const list = await (
+      await post({ action: "list" }, "/api/questions/websites")
+    ).json()
+    expect(JSON.stringify(list)).not.toMatch(/private-user|private-password/)
+    expect(list.sessions[0].id).toBe(id)
+    expect(
+      (await post({ action: "stop", id }, "/api/questions/websites")).ok,
+    ).toBe(true)
+    expect((await agent(["read"])).status).toBe(403)
+    w.daemon.busy = true
+    w.daemon.tail = [said("msg_u2", now), step("msg_ask2", now + 1)]
+    const second = JSON.parse((await ask(origin)).stdout).question
+    const route2 = "/api/questions/" + second + "/website"
+    const again = async (action: string, revision?: string, data?: object) =>
+      await (await post({ action, revision, ...data }, route2)).json()
+    const saved = await again("status")
+    expect(saved.saved).toBe(true)
+    const next = await again("open", saved.revision, { path: "/login" })
+    w.db.createSession({
+      id: "same-user",
+      userId: "u",
+      tokenHash: sha256("same-user"),
+      expiresAt: Date.now() + 60000,
+    })
+    expect(
+      (await post({ action: "status" }, route2, w.cookie("same-user"))).status,
+    ).toBe(409)
+    const wait = Promise.withResolvers<{ image: string }>()
+    run.mockImplementationOnce(async () => ({
+      ...(await wait.promise),
+      blocked: false,
+    }))
+    const pending = again("login", next.revision, { saved: true })
+    await until(() => run.mock.calls.at(-1)?.[0].action === "login")
+    expect(run.mock.calls.at(-1)?.[0]).toMatchObject(credentials)
+    expect(
+      (
+        await post(
+          { action: "delete", ...list.sites[0] },
+          "/api/questions/websites",
+        )
+      ).ok,
+    ).toBe(true)
+    wait.resolve({ image: "private" })
+    expect((await pending).state).toBe("interrupted")
+    expect(vault.website("u", origin)).toBeNull()
+    expect(close).toHaveBeenCalledTimes(2)
+    expect((await agent(["read"])).status).toBe(403)
+  } finally {
+    for (const m of mocks) m.mockRestore()
+    launch.mockRestore()
+    await w.close()
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})

@@ -1,6 +1,6 @@
 ---
 name: secret
-description: Request protected credentials, API slots, unattended fetch grants, private GitHub git access, and user-held plugin secrets with ob-secret. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
+description: Use the private Chrome vault for website logins. Request protected credentials, API slots, unattended fetch grants, private GitHub git access, and user-held plugin secrets with ob-secret. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
 ---
 
 # Protected secrets (`ob-secret`)
@@ -9,7 +9,11 @@ Protected credentials live in the control-plane secret vault and never enter cha
 - For a protected API key, GitHub/Cloudflare token, or `vaultCreate` plugin secret: never pass it to any CLI — advise rotating the exposed key first and pasting the **new** key into the secure approval card (`ob-secret`), noting the card stays open for **10 minutes** (or offer to send a fresh card once rotated).
 - For a chat provider, memory, media generation, voice, or `vaultRead` plugin key: never pass it to any CLI or `ob-secret` — advise rotating it and point them directly to **Settings (Paramètres) → AI Services (Services IA)**, **Memory (Mémoire)**, **Media generation (Génération de médias)**, **Voice (Voix)**, or **Extensions** (use exact French labels directly in French).
 - If unsure what a pasted key is for: advise rotating it and ask which service they want to connect.
-- For an ad-hoc website sign-in volunteered in chat: follow `AGENTS.md` (never pass it to `ob-secret`).
+- For website logins, never use credentials pasted into chat. Recommend changing the exposed password.
+
+## Website accounts
+
+Use the website vault by default for a new website login. Load `desktop`, then use `ob-chrome --session SESSION login HTTPS_ORIGIN` once. The owner chooses whether to reuse or save credentials, completes MFA and approves access to a temporary private Chrome session. Point to the card and end the turn. Only the owner can manage these accounts in Settings → API Keys. Never request a website password via `ob-secret`, an API slot, a plugin, chat or a generic question. Only a matching one-time report listed in the prompt uses `ob-chrome ... sign-in`.
 
 ## Core flow
 
