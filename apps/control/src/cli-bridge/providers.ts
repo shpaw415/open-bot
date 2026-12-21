@@ -13,9 +13,6 @@
 // (opencode.json provider entries, re-derived every boot by
 // apply-config.ts from the same shapes below), and the bridge itself.
 
-import { readdirSync } from "node:fs"
-import { join } from "node:path"
-
 export const CLI_BRIDGE_PORT = 4760
 export const CLI_BRIDGE_URL = `http://127.0.0.1:${CLI_BRIDGE_PORT}/v1`
 // Dummy key written into opencode's auth.json while the CLI is logged in;
@@ -319,7 +316,7 @@ export const SKILLS_BLOCK_START = "<available_skills>"
 export const SKILLS_BLOCK_END = "</available_skills>"
 const SKILLS_LEAD_IN = "Skills provide specialized instructions"
 export const SKILLS_NOTE =
-  "The desktop's skills are not listed here: they are in your own skill catalog — load them with your own skill tool."
+  "Use the skills in your session catalog within the thread personality’s scope."
 
 export function trimSkillsIndex(system: string): string {
   const start = system.indexOf(SKILLS_BLOCK_START)
@@ -336,8 +333,8 @@ export function trimSkillsIndex(system: string): string {
 
 export const CLI_ADAPTER_NOTE = [
   "Bridge note: you are answering as the open-bot desktop agent through a CLI bridge.",
-  "The desktop's skills are in your own skill catalog (the same set): load them with your own skill tool.",
-  "OpenViking is connected as an MCP server, so the openviking_* tools and the desktop skills work as documented; the ob-* CLIs are on PATH for your shell tool.",
+  "Use only skills and MCP tools available in this session and permitted by the thread personality.",
+  "Use openviking_* tools only when available and in scope. The ob-* CLIs are on PATH for your shell tool.",
   "opencode-native tools (task subagents) are unavailable — use your own equivalents. Work in the current directory.",
   "The conversation transcript below is the full thread history; reply to the last user message with one final message.",
 ].join(" ")
@@ -828,22 +825,6 @@ export function scopeMcpServers<T>(
   return Object.fromEntries(
     Object.entries(servers).filter(([name]) => keep.has(name)),
   )
-}
-
-// The skills mirrored into a harness's root that a scope does not allow.
-export function disallowedSkills(
-  home: string,
-  root: string,
-  allowed: string[],
-): string[] {
-  const keep = new Set(allowed)
-  try {
-    return readdirSync(join(home, root))
-      .filter((name) => !keep.has(name))
-      .sort()
-  } catch {
-    return []
-  }
 }
 
 // Why a tool call reaches into a skill the thread's persona does not

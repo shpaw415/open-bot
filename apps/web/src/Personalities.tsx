@@ -279,6 +279,7 @@ export function ScopePicker(props: {
   entries: ScopeEntry[]
   dirs: ScopeGroup[]
   max: number
+  runtimeEntry?: string
   baseLocked: string[] | null
   selected: string[]
   catalogLoading: boolean
@@ -321,7 +322,7 @@ export function ScopePicker(props: {
     entry.name.toLowerCase().includes(query) ||
     entry.description.toLowerCase().includes(query)
   // Selected count for the live cap counter.
-  const cap = props.selected.length
+  const cap = props.selected.filter((name) => name !== props.runtimeEntry).length
   const capTone =
     cap >= props.max
       ? "error"
@@ -375,7 +376,7 @@ export function ScopePicker(props: {
         (entry) => !props.selected.includes(entry.name),
       )
       if (adding.length === 0) return
-      if (cap + adding.length > props.max) {
+      if (cap + adding.filter((entry) => entry.name !== props.runtimeEntry).length > props.max) {
         setGroupError(
           `This would exceed the limit of ${props.max} — select fewer.`,
         )
@@ -1577,6 +1578,7 @@ export function Personalities() {
                   entries={catalog?.mcp ?? []}
                   dirs={catalog?.mcpDirs ?? []}
                   max={16}
+                  runtimeEntry="openviking"
                   baseLocked={draft.mcpBaseLocked}
                   selected={
                     draft.mcpBaseLocked !== null

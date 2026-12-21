@@ -16,6 +16,9 @@ export type ChatPart = {
   mime?: string
   url?: string
   filename?: string
+  /** Display-only harness activity. A full part supersedes streamed updates. */
+  steps?: { id: string; tool: string; title: string; status: string }[]
+  incremental?: boolean
   /** Tool parts only: the opencode tool name (read, bash, grep…). */
   tool?: string
   /** Tool parts only: run state as opencode reports it. */
@@ -1456,6 +1459,12 @@ function upsertMessagePart(
   if (index === -1) return null
   const target = messages[index]
   const parts = target.parts ?? []
+  if (part.type === "harness-steps" && part.incremental) {
+    const prior = parts.find((row) => row.id === partId)
+    const steps = new Map(prior?.steps?.map((step) => [step.id, step]))
+    for (const step of part.steps ?? []) steps.set(step.id, step)
+    part = { ...part, incremental: undefined, steps: [...steps.values()] }
+  }
   const nextParts = parts.some((row) => row.id === partId)
     ? parts.map((row) => (row.id === partId ? part : row))
     : [...parts, part]

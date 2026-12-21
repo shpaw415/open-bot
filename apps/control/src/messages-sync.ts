@@ -4,6 +4,7 @@ import {
   type SyncReply,
   type SyncRequest,
 } from "../../../packages/message-sync"
+import type { HarnessSteps } from "./harness-steps"
 import { trimDashboardMessages } from "./messages-trim"
 
 const MAX_KNOWN = 100_000
@@ -47,8 +48,9 @@ export async function syncMessages(
   messages: unknown[],
   request: SyncRequest,
   screenOutcome?: ScreenOutcomeSync | null,
+  live?: HarnessSteps,
 ): Promise<SyncReply> {
-  trimDashboardMessages(messages)
+  trimDashboardMessages(messages, undefined, live)
   const rows: { id: string; user: boolean; version: string; message: unknown }[] = []
   // Sequential hashing avoids allocating a second full transcript worth of
   // canonical JSON at once on large conversations.
@@ -114,6 +116,7 @@ export async function serveMessageSync(
   headers: HeadersInit,
   sessionId: string,
   screenOutcome?: ScreenOutcomeSync | null,
+  live?: HarnessSteps,
 ): Promise<Response> {
   const json = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { "cache-control": "no-store" } })
@@ -157,7 +160,7 @@ export async function serveMessageSync(
     const messages: unknown = await upstream.json()
     if (!Array.isArray(messages))
       return json({ error: "invalid message list" }, 502)
-    return json(await syncMessages(messages, request, screenOutcome))
+    return json(await syncMessages(messages, request, screenOutcome, live))
   } catch {
     return json({ error: "message sync failed" }, 502)
   }

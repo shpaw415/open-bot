@@ -38,7 +38,33 @@ function messageSteps(message: ChatMessage): WorkStep[] {
   const cached = stepsByMessage.get(message)
   if (cached) return cached
   const steps: WorkStep[] = []
+  // A bridge call may complete in a later reasoning part, after the
+  // harness sent assistant text. Ids are local to one assistant message.
+  const positions = new Map<string, number>()
+  let legacy = 0
   for (const part of message.parts ?? []) {
+    if (part.type === "harness-steps") {
+      for (const { id, tool, title, status } of part.steps ?? []) {
+        const step = {
+          tool,
+          title,
+          status: status === "running" && message.info?.time?.completed != null
+            ? ""
+            : status,
+        }
+        const key = id.startsWith("legacy-") ? `legacy-${++legacy}` : id
+        const index = positions.get(key)
+        if (index === undefined) {
+          if (positions.size >= 1000) continue
+          positions.set(key, steps.length)
+          steps.push(step)
+        } else {
+          steps[index] = step
+        }
+      }
+      continue
+    }
+
     if (part.type !== "tool") continue
     const tool = part.tool?.trim() || "tool"
     steps.push({
