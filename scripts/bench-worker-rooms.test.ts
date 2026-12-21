@@ -160,8 +160,12 @@ test.skipIf(!target || target === "clients")(
     expect(docker("image", "inspect", "--format", "{{.Id}}", image)).toBe(image)
     const launches = spyOn(runner, "launch")
     const h = harness(true, { objects: true, sockets: true, idleMs })
+    const v2 = process.env.BENCH_ROOM_VERSION === "2"
+    const began = performance.now()
+    let phase = "setup"
+    let warmP95Ms: number | undefined
+    let messagesPerSecond: number | undefined
     try {
-      const v2 = process.env.BENCH_ROOM_VERSION === "2"
       if (v2) await activateOccupancy(h)
       else await activate(h)
       launches.mockClear()
@@ -176,6 +180,7 @@ test.skipIf(!target || target === "clients")(
       }
       expect(runners(h.instance)).toHaveLength(0)
       const kib: number[] = []
+      phase = "client"
       const child = Bun.spawn(
         [
           process.execPath,
@@ -236,9 +241,12 @@ test.skipIf(!target || target === "clients")(
         })
       }
       expect(status).toBe(0)
+      phase = "metrics"
       const result = JSON.parse(
         required(output.split("\n").find((line) => line.startsWith("{"))),
       )
+      warmP95Ms = result.warmMs.p95
+      messagesPerSecond = result.messagesPerSecond
       expect(result.warmMs.n).toBe(paced ? 124 : 100)
       if (!paced) expect(result.coldMs.n).toBe(20)
       const entries = h.audit.recent().filter((e) => e.trigger === "room")
@@ -288,9 +296,37 @@ test.skipIf(!target || target === "clients")(
       )
       expect(result.warmMs.p95).toBeLessThan(100)
       if (paced) expect(result.messagesPerSecond).toBeGreaterThanOrEqual(1.9)
+      phase = "cleanup"
     } finally {
+      const starts = launches.mock.calls.length
+      const desktopCalls = Object.values(h.wakeCounts()).reduce(
+        (sum, n) => sum + n,
+        0,
+      )
       launches.mockRestore()
-      await h.cleanup()
+      try {
+        await h.cleanup()
+        if (phase === "cleanup") phase = "complete"
+      } finally {
+        if (!process.env.WORKER_OVERLAP) {
+          // Keep the last commands even when a client or the timing gate fails.
+          const attempts = h.audit.recent().filter((e) => e.trigger === "room")
+          console.log(
+            JSON.stringify({
+              roomTrace: target,
+              version: v2 ? 2 : 1,
+              attempts: attempts.length,
+              starts,
+              phase,
+              elapsedMs: performance.now() - began,
+              desktopCalls,
+              warmP95Ms,
+              messagesPerSecond,
+              entries: attempts.slice(-6).map(trace),
+            }),
+          )
+        }
+      }
     }
   },
   210000,

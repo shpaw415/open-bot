@@ -184,7 +184,11 @@ export function failureTrace(output: string) {
     entries.length > 16
   )
     return
-  const safe = entries.map((e: Entry) => {
+  return { failedOverlap, entries: safeEntries(entries) }
+}
+
+function safeEntries(entries: Entry[]) {
+  return entries.map((e) => {
     const { stage, ...numbers } = trace(e)
     if (
       (stage !== undefined && !workerStages.includes(stage)) ||
@@ -193,7 +197,57 @@ export function failureTrace(output: string) {
       throw Error("Invalid diagnostic")
     return { stage, ...numbers }
   })
-  return { failedOverlap, entries: safe }
+}
+
+export function roomDiagnostics(output: string) {
+  const lines = output
+    .split("\n")
+    .filter((line) => line.startsWith('{"roomTrace":'))
+  if (lines.length > 4) throw Error("Too many room reports")
+  return lines.map((line) => {
+    if (line.length > 8192) throw Error("Invalid room report")
+    const {
+      roomTrace,
+      phase,
+      elapsedMs,
+      desktopCalls,
+      version,
+      attempts,
+      starts,
+      warmP95Ms,
+      messagesPerSecond,
+      entries,
+    } = JSON.parse(line)
+    if (
+      !["2", "8", "16", "paced"].includes(roomTrace) ||
+      ![1, 2].includes(version) ||
+      !["setup", "client", "metrics", "cleanup", "complete"].includes(phase) ||
+      !duration(elapsedMs) ||
+      !Number.isSafeInteger(desktopCalls) ||
+      desktopCalls < 0 ||
+      ![attempts, starts].every(
+        (n) => Number.isSafeInteger(n) && n >= 0 && n <= 125,
+      ) ||
+      ![warmP95Ms, messagesPerSecond].every(
+        (n) => n === undefined || duration(n),
+      ) ||
+      !Array.isArray(entries) ||
+      entries.length !== Math.min(attempts, 6)
+    )
+      throw Error("Invalid room diagnostic")
+    return {
+      roomTrace,
+      phase,
+      elapsedMs,
+      desktopCalls,
+      version,
+      attempts,
+      starts,
+      warmP95Ms,
+      messagesPerSecond,
+      entries: safeEntries(entries),
+    }
+  })
 }
 
 export async function exerciseOverlap(

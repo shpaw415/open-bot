@@ -14,7 +14,7 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { asserted } from "./worker-e2e/evidence"
 import { desktopImages } from "./worker-gates"
-import { checkOverlap, failureTrace } from "./worker-overlap"
+import { checkOverlap, failureTrace, roomDiagnostics } from "./worker-overlap"
 import {
   type Candidate,
   claim,
@@ -133,7 +133,19 @@ async function run(
     stderr: "ignore",
   })
   const output = child.stdout ? await new Response(child.stdout).text() : ""
-  if ((await child.exited) !== 0) {
+  const passed = (await child.exited) === 0
+  if (["rooms", "roomsLoaded", "v2", "v2Loaded"].includes(gate)) {
+    const rooms = roomDiagnostics(output)
+    if (rooms.length) {
+      mkdirSync(state, { recursive: true, mode: 0o700 })
+      writeFileSync(
+        join(state, `${runId}.${gate}.json`),
+        JSON.stringify({ passed, rooms }),
+        { flag: "wx", mode: 0o600 },
+      )
+    }
+  }
+  if (!passed) {
     if (gate === "overlap") {
       const failure = failureTrace(output)
       if (failure) {

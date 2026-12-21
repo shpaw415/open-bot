@@ -6,7 +6,12 @@ import {
   workerGates,
 } from "./worker-gates"
 import { summarize } from "./worker-metrics"
-import { checkOverlap, checkWindow, failureTrace } from "./worker-overlap"
+import {
+  checkOverlap,
+  checkWindow,
+  failureTrace,
+  roomDiagnostics,
+} from "./worker-overlap"
 
 const sample = (n: number, value: number) => summarize(Array(n).fill(value))
 const desktop = {
@@ -275,4 +280,37 @@ test("failed overlap diagnostics discard test logs, credentials and unknown stag
   expect(() => failureTrace(line.replace("invoke", "private"))).toThrow()
   expect(() => failureTrace(line.replace("503", '"private"'))).toThrow()
   expect(failureTrace(`${line}\n${line}`)).toBeUndefined()
+})
+
+test("room diagnostics retain a failed command or missed timing gate without raw fields", () => {
+  const row = {
+    roomTrace: "2",
+    phase: "client",
+    elapsedMs: 33000,
+    desktopCalls: 0,
+    version: 1,
+    attempts: 1,
+    starts: 1,
+    secret: "private",
+    entries: [{ stage: "invoke", status: 503, secret: "private" }],
+  }
+  const failed = JSON.stringify(row)
+  const slow = JSON.stringify({ ...row, roomTrace: "8", warmP95Ms: 108 })
+  const result = roomDiagnostics(`private\n${failed}\n${slow}`)
+  expect(result[0].entries[0]).toMatchObject({ stage: "invoke", status: 503 })
+  expect(result[1].warmP95Ms).toBe(108)
+  expect(JSON.stringify(result)).not.toContain("private")
+  for (const change of [
+    { entries: [] },
+    { version: 3 },
+    { roomTrace: "private" },
+    { phase: "private" },
+    { desktopCalls: "private" },
+    { attempts: -1 },
+    { warmP95Ms: "private" },
+    { entries: [{ status: "private" }] },
+  ])
+    expect(() =>
+      roomDiagnostics(JSON.stringify({ ...row, ...change })),
+    ).toThrow()
 })

@@ -225,6 +225,8 @@ With the same local images and `TEST_WORKER_IMAGE`, run `bun --no-env-file scrip
 
 On success, inspect `<run>.overlap.json` for the wake intervals, flush timestamps and request timings. A failed burst can leave `<run>.overlap-failure.json` in the same private directory. It contains the scenario and bounded host observations when the listener returned traces. A crash before capture can leave no trace. Never attach unfiltered test output.
 
+For the separate room benchmarks, preflight retains the last six observed commands per client count, launch totals and any completed warm p95 or paced rate in `<run>.rooms.json`, `<run>.roomsLoaded.json`, `<run>.v2.json` and `<run>.v2Loaded.json`. Inspect `passed` and compare the measurements with the timing limits. A stopped run can have a partial record.
+
 The stage shows the last observed host step. For example, `invoke` points to a call in progress, `retired` to another job losing its runner and `ledger` to persistence. Check commit and fan-out timings before investigating delivery. A missing timing cannot prove a write was rolled back. Check the durable receipt before any operator-directed retry. Preserve the original failure record and resolve the cause before attesting `loadIncidentsResolved`.
 
 ### Exercise the target
