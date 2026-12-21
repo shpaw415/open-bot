@@ -15,6 +15,7 @@ import { isDeepStrictEqual } from "node:util"
 import { orderDiagnostics, roomDiagnostics } from "./worker-diagnostics"
 import { asserted } from "./worker-e2e/evidence"
 import { desktopImages } from "./worker-gates"
+import { verifyLocalWorkerImage } from "./worker-image"
 import { checkOverlap, failureTrace } from "./worker-overlap"
 import {
   type Candidate,
@@ -52,10 +53,10 @@ function current(): Candidate {
   if (
     !image ||
     !/^sha256:[0-9a-f]{64}$/.test(image) ||
-    id(image) !== image ||
     inspect("git", "status", "--porcelain", "--untracked-files=all")
   )
     throw Error("Expected a clean checkout and a locally pinned image")
+  verifyLocalWorkerImage(image, env)
   return {
     commit: inspect("git", "rev-parse", "HEAD"),
     image,

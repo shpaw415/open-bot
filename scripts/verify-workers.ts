@@ -1,5 +1,6 @@
 // Standalone pilot verifier. No production flags, project environment file,
 // build, pull, update or deployment. Run the timing legs sequentially.
+
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,6 +14,7 @@ import {
   verifyOrderSamples,
   workerGates,
 } from "./worker-gates"
+import { verifyLocalWorkerImage } from "./worker-image"
 import { diskPressure } from "./worker-pressure"
 
 const mode = process.argv[2]
@@ -81,12 +83,7 @@ async function checkTests(
 
 let stopPressure: Awaited<ReturnType<typeof diskPressure>> | undefined
 try {
-  const local = Bun.spawnSync(
-    ["docker", "image", "inspect", "-f", "{{.Id}}", image],
-    { env, timeout: 15000 },
-  )
-  if (local.exitCode !== 0 || local.stdout.toString().trim() !== image)
-    throw Error("Reviewed Worker image unavailable")
+  verifyLocalWorkerImage(image, env)
   if (pressure) stopPressure = await diskPressure(dir)
   if (mode === "--e2e") await verifyE2E(dir, image, env)
   else if (mode === "--overlap")
@@ -163,6 +160,7 @@ try {
       "workers",
       ["apps/control/src/workers", "apps/control/src/worker-contract.test.ts"],
       [
+        "only the authenticated supervisor can release each response",
         "a marketplace response cannot activate",
         "rollback quarantines deployed code",
         "real Supabase room serializes",

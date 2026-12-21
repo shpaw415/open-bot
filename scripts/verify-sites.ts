@@ -1,9 +1,11 @@
 // Disposable local infrastructure only. No setup, image pulls, or changes
 // to the running instance. A successful report never changes rollout flags.
+
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { siteEvidence, siteTiming } from "./site-gates"
+import { verifyLocalWorkerImage } from "./worker-image"
 
 const workers = process.argv[2] === "--with-workers"
 if (process.argv.length !== (workers ? 3 : 2))
@@ -17,22 +19,7 @@ const env: Record<string, string | undefined> = {
 if (workers) {
   if (!image || !/^sha256:[0-9a-f]{64}$/.test(image))
     throw Error("Set TEST_WORKER_IMAGE to the reviewed local image ID")
-  const local = Bun.spawnSync(
-    [
-      "docker",
-      "image",
-      "inspect",
-      "-f",
-      "{{.Id}} {{.Os}}/{{.Architecture}}",
-      image,
-    ],
-    { env, timeout: 15000 },
-  )
-  if (
-    local.exitCode !== 0 ||
-    local.stdout.toString().trim() !== `${image} linux/amd64`
-  )
-    throw Error("Reviewed Linux amd64 Worker image unavailable")
+  verifyLocalWorkerImage(image, env)
   env.TEST_WORKER_DOCKER = "1"
   env.TEST_WORKER_IMAGE = image
 }

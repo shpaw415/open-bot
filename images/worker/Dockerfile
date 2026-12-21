@@ -4,6 +4,7 @@ FROM supabase/edge-runtime@sha256:4d50831a5151f3c35a984c0ff939051634b24800e5d9e1
 COPY --from=supervisor /usr/local/bin/bun /usr/local/bin/bun
 COPY main /opt/main
 COPY supervisor.js guest.js /opt/
+LABEL org.open-bot.worker.invocation="ack-v1"
 USER 65534:65534
 ENV HOME=/tmp DENO_DIR=/tmp/deno
 ENTRYPOINT ["/usr/local/bin/bun", "--no-install", "/opt/supervisor.js"]

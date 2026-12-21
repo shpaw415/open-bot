@@ -58,6 +58,7 @@ export async function checkWorkerImage(image: string) {
     local.Architecture !== "amd64" ||
     local.Config.User !== "65534:65534" ||
     local.Config.Volumes ||
+    local.Config.Labels?.["org.open-bot.worker.invocation"] !== "ack-v1" ||
     JSON.stringify(local.Config.Entrypoint) !==
       '["/usr/local/bin/bun","--no-install","/opt/supervisor.js"]'
   )

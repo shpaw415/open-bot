@@ -14,6 +14,12 @@ bun scripts/bench-worker.ts
 
 The [benchmark](../../scripts/bench-worker.ts) expects systemd and a readable local cgroup v2 hierarchy. It checks both sample digests and manually relays the intake proposal to the ledger. It never opens a database. Each of ten trials starts a new container, calls both handlers once cold and ten more times warm, samples memory after 250 ms and removes the container. Working set is current cgroup memory minus inactive file cache. Peak is the kernel's high-water mark for the full container. Both include the supervisor, main service and guests. See [the cost check](../../docs/open-bot-workers-plan.md#adapter-cost-check) for results.
 
+### Upgrade the Worker transport
+
+Build and review a new Worker image for this control release. The supervisor, dynamic site pilot and verification commands require the `org.open-bot.worker.invocation=ack-v1` label in addition to the exact image ID. Refresh the trusted test runner’s local image and `TEST_WORKER_IMAGE` variable before running the binding suite. Earlier measurements describe the old image.
+
+Stop admission, revoke access and back up control and private ledgers together before changing the pin. Discard staged candidates under the old pin. Staged, active and previous bundles include the image ID. Review and stage from source again, renew grants and placement approvals and rotate ingress secrets. Never rewrite a stored digest. Keep the previous control build, matching image and paired backup for offline restore. A previous-image bundle cannot be selected for rollback under the new pin. Restore paused and require fresh approval. There is no database migration.
+
 ## Boundary and failure behavior
 
 - The [placement check](../../apps/control/src/workers/placement.ts) takes host-owned records. Each names an account, installation, authority, revision, approved digest, schema and target. A shared process needs an explicit matching group for every member. Dedicated placement holds one member. The checker verifies both the original module and emitted JavaScript. The host sends only the emitted code and derived keys at startup.
@@ -21,6 +27,10 @@ The [benchmark](../../scripts/bench-worker.ts) expects systemd and a readable lo
 - Each request gets a fresh isolate and a new request containing only validated input and the selected helper names. The [guest adapter](guest.js) returns one proposal. The host verifies its exact shape, dispatch ID and process incarnation. A rejected order fails that request. A timeout, active cancellation or broken transport retires the process and interrupts its peers. No automatic retries. Queued cancellation drops only the waiter.
 - The [pool](../../apps/control/src/workers/pool.ts) permits four processes per instance and two per account, with at most four members per process and one active call per member. It starts on demand, rotates waiting accounts, evicts after 15 minutes idle and bounds admission and execution together to ten seconds. A removal failure continues to consume capacity. Keep the instance lease through shutdown. On restart, reap only that instance's labeled orphans.
 - These tests cover trusted local fixtures. A shared native process cannot provide a hostile-code isolation guarantee. Public access, the owner grant UI and HTTP endpoints remain gated by the [implementation plan](../../docs/open-bot-workers-plan.md#delivery-plan). Never wire this adapter directly to uploads, desktop agents or marketplace content.
+
+### One-shot response ordering
+
+Supabase Edge Runtime 1.83.0 propagates the parent connection’s cancellation token to the one-shot guest. Finishing the guest before the parent has returned HTTP headers can produce an internal `connection aborted` 503. The main service returns a pending stream and a random header to the supervisor. Only an authenticated `POST /accept` on the private container loopback can release that invocation. The key is consumed once, before guest dispatch. The guest receives neither credential. The initial request, acknowledgement and complete proposal share one 5.5-second deadline. Control still validates the whole proposal and current authority before committing. A lost acknowledgement never triggers a second dispatch.
 
 ## Isolation and resource limits
 

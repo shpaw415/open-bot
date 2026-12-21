@@ -66,14 +66,25 @@ async function start({ id, members }) {
 async function invoke({ id, slot, body }) {
   if (++active > 4 || !Number.isInteger(slot)) fail()
   try {
+    // Both requests and the complete proposal share one deadline.
+    const signal = AbortSignal.timeout(5500)
     const response = await fetch(base + slot, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(5500),
+      signal,
     })
     if (!response.ok || !response.body) fail()
+    const key = response.headers.get("x-ob-invocation")
+    if (!key) fail()
+    const ack = await fetch(base + "accept", {
+      method: "POST",
+      headers: { ...headers, "x-ob-invocation": key },
+      redirect: "error",
+      signal,
+    })
+    if (ack.status !== 204) fail()
     let size = 0
     const chunks = []
     for await (const chunk of response.body) {
