@@ -73,6 +73,25 @@ test("promotion is atomic, bound to one staged copy and survives lost replies", 
   }
 })
 
+test("room installs expose the static namespace to the CLI without granting access", async () => {
+  const { db, service, close } = setup()
+  try {
+    const f = fixture(db, "room-counter")
+    const row = await service.activate(f.stage())
+    const { id, name, version, worker } = f.snapshot.manifest
+    expect(row.manifest).toEqual({ id, name, version, worker })
+    expect(
+      db.objects.list({
+        user,
+        plugin: id,
+        revision: required(row.frameRevision),
+      }),
+    ).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
 test("rotation, provider change, disable, restore and account cleanup fence old authority", async () => {
   const { db, service, close, dir, path } = setup()
   const raw = new Database(path)

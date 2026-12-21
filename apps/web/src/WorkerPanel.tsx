@@ -13,6 +13,7 @@ import { ApiHttpError, api } from "./api"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import Stack from "./stack"
+import { WorkerRooms } from "./WorkerRooms"
 
 const url = "/api/worker-pilot"
 type Reply = { secret?: string; state?: string; deliveries?: WorkerDelivery[] }
@@ -156,7 +157,9 @@ export function WorkerPanel({
     const health = !item.enabled
       ? t("Paused", "En pause")
       : !placement
-        ? t("Placement required", "Placement requis")
+        ? item.rooms
+          ? t("On demand", "À la demande")
+          : t("Placement required", "Placement requis")
         : placement.health === "asleep"
           ? t("Idle", "En veille")
           : placement.health === "running"
@@ -242,6 +245,16 @@ export function WorkerPanel({
               )}
             </>
           )}
+          {item.rooms && item.enabled && (
+            <WorkerRooms
+              key={item.revision}
+              rooms={item.rooms}
+              target={target}
+              fr={fr}
+              busy={busy}
+              control={control}
+            />
+          )}
           <Stack direction="row" spacing={1} flexWrap="wrap">
             {item.enabled && route && (
               <>
@@ -300,19 +313,22 @@ export function WorkerPanel({
                 )}
               </>
             )}
-            {placement
-              ? control(
-                  t("Disconnect process", "Déconnecter le processus"),
-                  { op: "disconnect", target, connection },
-                  peers || plugin,
-                )
-              : item.enabled &&
-                !item.blocked &&
-                control(
-                  t("Use dedicated process", "Utiliser un processus dédié"),
-                  { op: "dedicate", target },
-                  item.digest,
-                )}
+            {item.rooms?.some((r) => r.granted)
+              ? null
+              : placement
+                ? control(
+                    t("Disconnect process", "Déconnecter le processus"),
+                    { op: "disconnect", target, connection },
+                    peers || plugin,
+                  )
+                : item.enabled &&
+                  !item.rooms &&
+                  !item.blocked &&
+                  control(
+                    t("Use dedicated process", "Utiliser un processus dédié"),
+                    { op: "dedicate", target },
+                    item.digest,
+                  )}
             {item.enabled
               ? control(
                   t("Pause", "Suspendre"),
@@ -452,6 +468,15 @@ export function WorkerPanel({
             sx={{ p: 2, overflowWrap: "anywhere" }}
           >
             {c.plugin} · v{c.version} · <code>{c.digest.slice(0, 12)}</code>
+            {c.namespace && (
+              <Typography variant="body2">
+                {c.namespace} ·{" "}
+                {t(
+                  "Persistent counters with reset alarms. Each room requires separate approval.",
+                  "Compteurs persistants avec alarmes de remise à zéro. Chaque salon nécessite une autorisation distincte.",
+                )}
+              </Typography>
+            )}
             {control(
               t("Activate reviewed bundle", "Activer la version vérifiée"),
               {
@@ -459,7 +484,14 @@ export function WorkerPanel({
                 candidate: c,
                 operationId: crypto.randomUUID(),
               },
-              c.digest + (c.parent ? `\n${reset}` : ""),
+              (c.namespace
+                ? c.namespace +
+                  " · increment · " +
+                  t("reset alarm", "alarme de remise à zéro") +
+                  "\n"
+                : "") +
+                c.digest +
+                (c.parent ? `\n${reset}` : ""),
             )}
           </Paper>
         ))}

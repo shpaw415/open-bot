@@ -447,7 +447,14 @@ function buildPlugin(
         descriptor,
         deployment: "disabled",
         execution: "static",
-        requiresOwnerGrant: descriptor.imports.map((m) => `${m.binding}.${m.name}`),
+        requiresOwnerGrant: [
+          ...descriptor.imports.map((m) => `${m.binding}.${m.name}`),
+          ...descriptor.objects.flatMap(({ binding, methods }) => [
+            `${binding}.membership`,
+            ...methods.map((name) => `${binding}.${name}`),
+            `${binding}.alarm`,
+          ]),
+        ],
       },
     }
   }

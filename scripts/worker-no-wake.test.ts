@@ -1,8 +1,12 @@
 // Called by the desktop verifier on its own disposable UUID. This client
 // never opens the desktop benchmark database or inherits its credentials.
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { names } from "../apps/control/src/env"
-import { required } from "../apps/control/src/workers/fixtures.test-support"
+import {
+  fixture,
+  required,
+} from "../apps/control/src/workers/fixtures.test-support"
 import { harness, ref } from "../apps/control/src/workers/listener.test-support"
 import { docker } from "./worker-metrics"
 
@@ -10,7 +14,7 @@ const account = process.env.DESKTOP_BENCH_USER
 const phase = process.env.DESKTOP_BENCH_STATE
 
 test.skipIf(!account)(
-  "Orders preserve the disposable desktop and last activity, including with wake-capable hooks",
+  "Orders, room commands and alarms preserve the disposable desktop and last activity, including with wake-capable hooks",
   async () => {
     if (
       !account ||
@@ -87,7 +91,7 @@ test.skipIf(!account)(
         expect(results[0]).toMatch(/^[0-9a-f]{64}$/)
         const dir = h.dir
         await h.cleanup(true)
-        h = harness(true, { reopen: dir, account })
+        h = harness(true, { reopen: dir, account, objects: true })
         const retry = await h.send(secret)
         expect(await retry.json()).toEqual({ receipt: results[0] })
         expect(
@@ -100,6 +104,52 @@ test.skipIf(!account)(
         await h.run({ op: "rotate", target })
         expect((await h.send(secret)).status).toBe(404)
         await h.run({ op: "disable", target: ref(await h.intake()) })
+        const counter = await h.service.activate(
+          fixture(h.db, "room-counter", undefined, account).stage(),
+        )
+        const room = "demo",
+          roomTarget = {
+            plugin: counter.pluginId,
+            revision: required(counter.frameRevision),
+          }
+        const { period } = await h.run({
+          op: "grantRoom",
+          room,
+          target: roomTarget,
+          period: null,
+          approval: null,
+          alarms: true,
+        })
+        const access = { target: roomTarget, room, period }
+        const command = {
+          ...access,
+          op: "increment",
+          amount: 1,
+          eventId: "one",
+        }
+        const receipt = await h.run(command)
+        expect(await h.run(command)).toEqual(receipt)
+        // Bring the actual persisted reset forward, leaving the scheduler,
+        // fresh isolate and replay path unchanged.
+        const sql = new Database(h.db.objects.path)
+        try {
+          sql.run("UPDATE worker_room_alarms_v1 SET due=0")
+        } finally {
+          sql.close()
+        }
+        const scope = { ...roomTarget, room, user: account, actor: account }
+        for (
+          let i = 0;
+          i < 150 && h.db.objects.projection(scope).sequence < 2;
+          i++
+        )
+          await Bun.sleep(100)
+        expect(
+          (await h.run({ ...access, op: "replay", after: 0 })).batches,
+        ).toEqual([
+          { sequence: 1, events: [{ type: "count", value: 1 }] },
+          { sequence: 2, events: [{ type: "count", value: 0 }] },
+        ])
         expect(h.db.desktop(account)?.lastActiveAt).toBe(now)
       } finally {
         await h.cleanup()

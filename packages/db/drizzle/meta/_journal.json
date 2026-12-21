@@ -344,6 +344,13 @@
       "when": 1797806234716,
       "tag": "0048_worker_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1797811252488,
+      "tag": "0049_worker_objects",
+      "breakpoints": true
     }
   ]
 }

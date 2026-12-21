@@ -205,5 +205,5 @@ export function workerRegistry(db: Db, image: string) {
     check()
     return { source, target, route, service, spec, grantId, check }
   }
-  return { discover, discovery, bind, resolve }
+  return { load, discover, discovery, bind, resolve }
 }

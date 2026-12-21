@@ -2924,7 +2924,9 @@ EOF
       "\(.pluginId) v\(.version) · \(if .enabled then "enabled" else "paused" end)",
       (if .manifest.worker then
         "Worker · no desktop wake",
-        (if .workerStatus then
+        (if .manifest.worker.objects then
+          "ROOMS · rooms.v1 · requires room membership, increment and alarm grants"
+        elif .workerStatus then
           "\(.workerStatus.route) · \(.workerStatus.permission) · \(if .workerStatus.granted then "granted" else "owner grant required" end)"
         else empty end),
         "Owner checks placement and credentials in Config → Endpoints."

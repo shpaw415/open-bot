@@ -157,7 +157,10 @@ export function deploymentService(
           id: plugin,
           name,
           version,
-          worker: { entry: snapshot.manifest.worker?.entry },
+          worker: {
+            entry: snapshot.manifest.worker?.entry,
+            objects: snapshot.manifest.worker?.objects,
+          },
         }),
         source: "local",
         readme: null,

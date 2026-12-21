@@ -142,7 +142,37 @@ export function validateWorker(
       }
     })
   }
-  if (w.exports !== undefined) {
+  if (w.objects !== undefined) {
+    if (
+      dashboard ||
+      w.exports !== undefined ||
+      w.imports !== undefined ||
+      w.triggers !== undefined
+    )
+      issue(
+        "worker.objects",
+        "a room counter cannot declare a database, exports, imports or triggers",
+      )
+    const room =
+      Array.isArray(w.objects) && w.objects.length === 1 && w.objects[0]
+    if (!record(room)) issue("worker.objects", "expected one room namespace")
+    else {
+      const path = "worker.objects[0]"
+      if (room.binding !== "ROOMS") issue(`${path}.binding`, "expected ROOMS")
+      if (room.namespace !== "rooms")
+        issue(`${path}.namespace`, "expected rooms")
+      if (room.version !== 1)
+        issue(`${path}.version`, "only version 1 is supported")
+      if (
+        !Array.isArray(room.methods) ||
+        room.methods.length !== 1 ||
+        room.methods[0] !== "increment"
+      )
+        issue(`${path}.methods`, "expected only the increment method")
+      if (room.alarms !== true)
+        issue(`${path}.alarms`, "expected true for rooms.v1")
+    }
+  } else if (w.exports !== undefined) {
     if (w.triggers !== undefined || w.imports !== undefined)
       issue(
         "worker.exports",

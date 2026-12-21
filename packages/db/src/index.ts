@@ -73,7 +73,15 @@ import {
   workspaceMedia,
 } from "./schema"
 
+import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
+
+export type {
+  ObjectDelivery,
+  ObjectReceipt,
+  ObjectScope,
+  ObjectSnapshot,
+} from "./worker-objects"
 export { pauseWorkerSnapshot } from "./workers"
 
 export type Role = "admin" | "user"
@@ -1301,6 +1309,7 @@ export function openDatabase(path: string) {
   const workers = workerStore(sqlite)
   return {
     workers,
+    objects: objectStore(sqlite, path),
     createUser(user: User) {
       orm.insert(users).values(user).run()
     },

@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { type Approval, digest, prepare } from "./placement"
+import {
+  type Approval,
+  digest,
+  objectInput,
+  payload,
+  prepare,
+  proposal,
+} from "./placement"
 import { workerPool } from "./pool"
 import { launch, reapOrphans } from "./runner"
 
@@ -249,6 +256,98 @@ dockerTest(
       await pool.shutdown()
     }
     expect(containers(name)).toEqual([])
+  },
+  30000,
+)
+
+const command = { room: "alpha", count: 2, amount: 3, alarm: false }
+const alarm = { ...command, amount: 0, alarm: true }
+const increment = {
+  effect: "object.commit",
+  count: 5,
+  alarmMs: 60_000,
+} as const
+
+function counter(source?: string): Approval {
+  return {
+    ...member("room-counter", source),
+    input: objectInput,
+    target: { effect: "object.commit" },
+  }
+}
+
+test("object slots accept only bounded snapshots and state / alarm proposals", () => {
+  const [slot, ledger] = prepare(
+    approved(counter(), member("ledger")),
+    image,
+  ).slots
+  expect(() =>
+    prepare(approved({ ...counter(), input: shape }), image),
+  ).toThrow()
+  expect(payload(slot, command)).toEqual({ input: command, object: true })
+  expect(payload(slot, alarm)).toEqual({ input: alarm, object: true })
+  for (const change of [
+    { room: "" },
+    { room: "x".repeat(65) },
+    { room: "a/b" },
+    { amount: 0 },
+    { amount: 1001 },
+    { amount: 1.5 },
+    { count: -1 },
+    { alarm: true },
+    { actor: "guest" },
+  ])
+    expect(() => payload(slot, { ...command, ...change })).toThrow()
+  for (const alarmMs of [-1, 0, 1000, 86400000]) {
+    const result = { ...increment, alarmMs }
+    expect(proposal(slot, result)).toEqual(result)
+  }
+  for (const change of [
+    { room: "beta" },
+    { sequence: 1 },
+    { effect: "database.receipt" },
+    { count: -1 },
+    { count: Number.MAX_SAFE_INTEGER + 1 },
+    { count: NaN },
+    { alarmMs: -2 },
+    { alarmMs: 999 },
+    { alarmMs: 1000.1 },
+    { alarmMs: 86400001 },
+  ])
+    expect(() => proposal(slot, { ...increment, ...change })).toThrow()
+  expect(() => proposal(ledger, increment)).toThrow()
+})
+
+dockerTest(
+  "the object helper is bound to the host-selected room for this invocation",
+  async () => {
+    const pool = workerPool(instance(), image)
+    const group = pool.register(approved(counter(), member("ledger")))
+    try {
+      expect(await group.invoke("room-counter", command, signal)).toEqual(
+        increment,
+      )
+      expect(await group.invoke("room-counter", alarm, signal)).toEqual({
+        effect: "object.commit",
+        count: 0,
+        alarmMs: 0,
+      })
+      await group.revoke()
+      const wrongRoom = pool.register(
+        approved(
+          counter(`
+      export default function change(input, env) {
+        input.room = "beta"
+        return env.ROOMS.getByName(input.room).commit({count: 42, alarmMs: 0})
+      }`),
+        ),
+      )
+      await expect(
+        wrongRoom.invoke("room-counter", command, signal),
+      ).rejects.toThrow("Worker unavailable")
+    } finally {
+      await pool.shutdown()
+    }
   },
   30000,
 )

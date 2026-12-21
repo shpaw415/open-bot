@@ -26,6 +26,15 @@ test("0047 preserves existing installs, revisions and applied logs across migrat
     db.close()
     const raw = new Database(path)
     raw.exec(`
+      DROP TRIGGER worker_room_pause;
+      DROP TRIGGER worker_room_replaced;
+      DROP TRIGGER worker_room_purge;
+      DROP TRIGGER worker_room_uninstall;
+      DROP TRIGGER worker_room_owner_remove;
+      DROP TRIGGER worker_room_owner_revoke;
+      DROP TABLE worker_room_alarms_v1;
+      DROP TABLE worker_room_log_v1;
+      DROP TABLE worker_rooms_v1;
       DROP TRIGGER worker_revision;
       DROP TRIGGER worker_remove;
       DROP TRIGGER worker_user_remove;

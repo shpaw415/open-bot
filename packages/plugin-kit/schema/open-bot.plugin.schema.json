@@ -48,11 +48,23 @@
       "description": "Static preview only. A single offline module with no desktop contributions. Deployment and publishing are disabled.",
       "type": "object", "additionalProperties": false, "required": ["entry"],
       "oneOf": [
-        { "required": ["imports","triggers"], "not": { "required": ["exports"] } },
-        { "required": ["exports"], "not": { "anyOf": [{ "required": ["imports"] },{ "required": ["triggers"] }] } }
+        { "required": ["imports","triggers"], "propertyNames": { "enum": ["entry","imports","triggers"] } },
+        { "required": ["exports"], "propertyNames": { "enum": ["entry","exports"] } },
+        { "required": ["objects"], "propertyNames": { "enum": ["entry","objects"] } }
       ],
       "properties": {
         "entry": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,60}\\.(js|ts)$" },
+        "objects": { "type": "array", "minItems": 1, "maxItems": 1, "items": {
+          "description": "Room counter with private state. Each room requires explicit membership, increment and alarm grants.",
+          "type": "object", "additionalProperties": false, "required": ["binding","namespace","version","methods","alarms"],
+          "properties": {
+            "binding": { "const": "ROOMS" },
+            "namespace": { "const": "rooms" },
+            "version": { "const": 1 },
+            "methods": { "const": ["increment"] },
+            "alarms": { "const": true }
+          }
+        } },
         "imports": { "type": "array", "minItems": 1, "maxItems": 8, "items": {
           "type": "object", "additionalProperties": false, "required": ["binding","interface","methods"],
           "properties": {

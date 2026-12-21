@@ -15,6 +15,17 @@ const changed = () => new Error("Worker deployment changed")
 // One transaction for both an offline backup and a live downgrade. Preserve
 // approved code, ledger reservations and receipts, never pending approvals.
 function quarantine(sql: Database) {
+  // The detached database can predate 0049. Never restore a membership or
+  // a live delivery, even if the same code is explicitly enabled again.
+  if (
+    sql
+      .query(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_rooms_v1'",
+      )
+      .get()
+  )
+    sql.exec(`UPDATE worker_rooms_v1 SET generation=lower(hex(randomblob(16))),period=NULL,revision=NULL,alarms=0;
+      UPDATE worker_room_alarms_v1 SET status='paused';`)
   sql.exec(`DELETE FROM worker_grants;
     DELETE FROM worker_bundles WHERE phase='staged';
     UPDATE worker_deployments SET authority=NULL, endpoint_digest=NULL;

@@ -36,7 +36,7 @@ export const ref = (s: WorkerStatus) => ({
 
 export function harness(
   enabled = true,
-  options: Parameters<typeof setup>[1] = {},
+  options: Parameters<typeof setup>[1] & { objects?: true } = {},
 ) {
   const { db, service, close, dir, instance } = setup(undefined, options)
   const account = options.account ?? user
@@ -84,7 +84,14 @@ export function harness(
   const server = createServer(db, {} as never, "127.0.0.1", hub as never, {
     port: 0,
     workerPilot: enabled
-      ? { audit, owner: account, origin, proxyIp: "127.0.0.1", service }
+      ? {
+          audit,
+          objects: options.objects,
+          owner: account,
+          origin,
+          proxyIp: "127.0.0.1",
+          service,
+        }
       : undefined,
   })
   const base = `http://127.0.0.1:${server.port}`

@@ -236,3 +236,86 @@ test("a legacy endpoint response cannot take down Endpoints or enable Worker act
     },
   )
 })
+
+test("room approvals, alarm cancellation and revocation use the displayed room and revision", async () => {
+  const roomTarget = { plugin: "room-counter", revision: "v2" }
+  const rooms = [
+    { room: "green", period: null, approval: "revoked", status: "paused" },
+    {
+      room: "red",
+      period: "active",
+      approval: "current",
+      status: "scheduled",
+      due: Date.now(),
+      alarms: true,
+    },
+    {
+      room: "blue",
+      period: "failed",
+      approval: "retry",
+      status: "failed",
+      attempts: 5,
+      alarms: true,
+    },
+  ]
+  await mount(
+    {
+      installed: [
+        {
+          ...roomTarget,
+          name: "Room counter",
+          version: "1",
+          enabled: true,
+          digest: "a".repeat(64),
+          rooms,
+        },
+      ],
+      staged: [],
+    },
+    async (el, click, requests) => {
+      expect(el.textContent).toContain("rooms.v1")
+      expect(el.textContent).toContain("Alarm paused")
+      expect(el.textContent).toContain("Alarm failed")
+      expect(el.textContent).toContain("Attempts 5")
+      expect(el.textContent).not.toContain("Use dedicated process")
+      window.confirm = () => false
+      await click("Authorize room and alarm")
+      expect(requests.some((s) => s.includes("grantRoom"))).toBeFalse()
+      window.confirm = () => true
+      await click("Authorize room and alarm")
+      await click("Cancel alarm")
+      await click("Revoke room access")
+      await click("Renew access and alarm")
+      expect(
+        requests
+          .filter((r) => r.startsWith("{"))
+          .map((r) => JSON.parse(r).action),
+      ).toEqual([
+        {
+          op: "grantRoom",
+          target: roomTarget,
+          room: "green",
+          approval: "revoked",
+          period: null,
+          alarms: true,
+        },
+        {
+          op: "cancelAlarm",
+          target: roomTarget,
+          room: "green",
+          approval: "revoked",
+          period: null,
+        },
+        { op: "revokeRoom", target: roomTarget, room: "red", period: "active" },
+        {
+          op: "grantRoom",
+          target: roomTarget,
+          room: "blue",
+          approval: "retry",
+          period: "failed",
+          alarms: true,
+        },
+      ])
+    },
+  )
+})

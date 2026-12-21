@@ -1190,4 +1190,14 @@ test("Worker test validates frozen source and service bindings without executing
     recursive: true,
   })
   expect(check(true).descriptor.services[0].effect).toBe("database.receipt")
+  cpSync(join(import.meta.dir, "../examples/workers/room-counter"), dir, {
+    recursive: true,
+  })
+  expect(check(true)).toMatchObject({
+    execution: "static",
+    deployment: "disabled",
+    descriptor: { objects: [{ namespace: "rooms", version: 1 }] },
+    requiresOwnerGrant: ["ROOMS.membership", "ROOMS.increment", "ROOMS.alarm"],
+  })
+  expect(check(false, "dev").error).toContain("disabled")
 }, 20000)

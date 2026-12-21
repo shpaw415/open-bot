@@ -1,6 +1,9 @@
 import { expect, expectTypeOf, test } from "bun:test"
 import intake from "../../../examples/workers/intake/open-bot.plugin.json"
 import ledger from "../../../examples/workers/ledger/open-bot.plugin.json"
+import counter from "../../../examples/workers/room-counter/open-bot.plugin.json"
+import type counterHandler from "../../../examples/workers/room-counter/worker"
+import schema from "../schema/open-bot.plugin.schema.json"
 import type { PluginManifest } from "./manifest"
 import {
   parsePluginManifest,
@@ -11,6 +14,9 @@ import { unknownManifestFields } from "./unknown-fields"
 import {
   matchesWorkerValue,
   type WorkerBindings,
+  type WorkerObjectBindings,
+  type WorkerObjectInput,
+  type WorkerObjectProposal,
   type WorkerShape,
   type WorkerValue,
   workerDescriptor,
@@ -19,7 +25,7 @@ import {
 
 const check = (value: unknown) =>
   parsePluginManifest(JSON.stringify(value), "author")
-test("both Worker contracts round-trip only for authoring", () => {
+test("order Worker contracts round-trip only for authoring", () => {
   for (const fixture of [intake, ledger]) {
     const parsed = check(fixture)
     if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
@@ -35,6 +41,65 @@ test("both Worker contracts round-trip only for authoring", () => {
     expect(summary).not.toContain("into the desktop")
     expect(summary).not.toContain("browser")
   }
+})
+test("the room example matches the generated bindings and requires explicit grants", () => {
+  const parsed = check(counter)
+  if (!parsed.ok || !parsed.manifest.worker?.objects)
+    throw Error("invalid fixture")
+  expect(check(parsed.manifest)).toEqual(parsed)
+  expect(validatePluginManifest(counter).ok).toBe(false)
+  expect(parsePluginManifest(JSON.stringify(parsed.manifest)).ok).toBe(false)
+  const descriptor = workerDescriptor(parsed.manifest.worker)
+  expect<unknown>(descriptor.objects).toEqual(counter.worker.objects)
+  expect(descriptor.routes).toHaveLength(0)
+  const summary = pluginPermissionSummary(parsed.manifest).join(" ")
+  expect(summary).toContain("rooms.v1 via ROOMS")
+  expect(summary).toContain("room membership, increment and alarm grants")
+  type Env = WorkerObjectBindings<typeof descriptor.objects>
+  expectTypeOf<typeof counterHandler>().toMatchTypeOf<
+    (input: WorkerObjectInput, env: Env) => WorkerObjectProposal
+  >()
+})
+test("the room namespace is closed and exclusive", () => {
+  const w = counter.worker
+  const room = w.objects[0]
+  const declaration = schema.properties.worker.properties.objects.items
+  expect([...declaration.required].sort()).toEqual(Object.keys(room).sort())
+  expect(
+    Object.fromEntries(
+      Object.entries(declaration.properties).map(([name, rule]) => [
+        name,
+        rule.const,
+      ]),
+    ),
+  ).toEqual(room)
+  expect(check({ ...counter, dashboard: ledger.dashboard }).ok).toBe(false)
+  for (const patch of [
+    { triggers: intake.worker.triggers },
+    { imports: intake.worker.imports },
+    { exports: ledger.worker.exports },
+    ...[
+      null,
+      [],
+      [null],
+      [room, room],
+      ...[
+        { binding: "OTHER" },
+        { namespace: "other" },
+        { version: 2 },
+        { methods: [] },
+        { methods: ["increment", "delete"] },
+        { alarms: false },
+        { alarms: undefined },
+        { membership: true },
+        { grants: ["admin"] },
+      ].map((p) => [{ ...room, ...p }]),
+    ].map((objects) => ({ objects })),
+  ])
+    expect(
+      check({ ...counter, worker: { ...w, ...patch } }).ok,
+      JSON.stringify(patch),
+    ).toBe(false)
 })
 test("Worker contracts reject mixed privileges, unavailable bindings and unsafe entries", () => {
   const w = intake.worker,

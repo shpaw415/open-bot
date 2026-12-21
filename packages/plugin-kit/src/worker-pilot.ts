@@ -1,6 +1,17 @@
 // Host dashboard contract. No guest code, authentication data or order input.
 export type WorkerRef = { plugin: string; revision: string }
 export type WorkerDelivery = { receipt: string; at: number }
+export type RoomStatus = {
+  room: string
+  period: string | null
+  approval: string
+  granted: boolean
+  floor: number | null
+  alarms: boolean
+  status: "scheduled" | "paused" | "failed" | null
+  due: number | null
+  attempts: number
+}
 export type WorkerStatus = WorkerRef & {
   name: string
   version: string
@@ -9,6 +20,7 @@ export type WorkerStatus = WorkerRef & {
   blocked?: boolean
   placement?: { id: string; peers: string[]; health: string }
   cleanupPending: boolean
+  rooms?: RoomStatus[]
   route?: {
     path: string
     secured: boolean
@@ -24,6 +36,7 @@ export type WorkerCandidate = {
   digest: string
   id: string
   parent: string | null
+  namespace?: "rooms.v1"
   connection?: string
 }
 export type WorkerOverview = {
@@ -31,7 +44,26 @@ export type WorkerOverview = {
   staged: WorkerCandidate[]
   installed: WorkerStatus[]
 }
+type RoomTarget = { target: WorkerRef; room: string; period: string }
 export type WorkerCommand =
+  | {
+      op: "grantRoom"
+      target: WorkerRef
+      room: string
+      period: string | null
+      alarms: boolean
+      approval: string | null
+    }
+  | (RoomTarget & { op: "revokeRoom" })
+  | {
+      op: "cancelAlarm"
+      target: WorkerRef
+      room: string
+      period: string | null
+      approval: string
+    }
+  | (RoomTarget & { op: "increment"; eventId: string; amount: number })
+  | (RoomTarget & { op: "replay"; after: number | null })
   | { op: "activate"; candidate: WorkerCandidate; operationId: string }
   | { op: "progress"; operationId: string }
   | { op: "bind"; target: WorkerRef; provider: WorkerRef }

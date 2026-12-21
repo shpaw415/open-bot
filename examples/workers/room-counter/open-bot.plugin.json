@@ -1,0 +1,31 @@
+{
+  "id": "room-counter",
+  "name": "Room counter",
+  "version": "0.1.0",
+  "description": "Count increments in one room and reset after a minute of inactivity.",
+  "author": "Open Bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": {
+    "minApiVersion": "1.2.0"
+  },
+  "files": [
+    {
+      "name": "worker.ts",
+      "source": "worker.ts",
+      "exec": false
+    }
+  ],
+  "worker": {
+    "entry": "worker.ts",
+    "objects": [
+      {
+        "binding": "ROOMS",
+        "namespace": "rooms",
+        "version": 1,
+        "methods": ["increment"],
+        "alarms": true
+      }
+    ]
+  }
+}

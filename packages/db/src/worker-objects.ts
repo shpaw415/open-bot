@@ -1,0 +1,440 @@
+import type { Database } from "bun:sqlite"
+
+type Binding = { user: string; plugin: string; revision: string }
+export type ObjectScope = Binding & { actor: string; room: string }
+export type ObjectDelivery = ObjectScope & {
+  generation: string
+  delivery: string
+}
+export type ObjectReceipt = { eventId: string; sequence: number; count: number }
+export type ObjectSnapshot = {
+  scope: ObjectScope
+  installation: string
+  generation: string
+  period: string
+  sequence: number
+  count: number
+  alarm: boolean
+  delivery?: ObjectDelivery
+  eventId: string
+  amount: number
+}
+type State = {
+  count: number
+  sequence: number
+  generation: string
+  period: string
+  alarms: number
+  floor: number
+}
+type Listing = {
+  generation: string
+  alarmGeneration: string | null
+  floor: number | null
+  room: string
+  period: string | null
+  status: "scheduled" | "paused" | "failed" | null
+  due: number | null
+  attempts: number
+  alarms: number
+}
+const identifier = (s: string) =>
+  typeof s === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(s)
+const unavailable = () => Error("Room unavailable")
+const quota = () => Error("Room quota exceeded")
+const retryWindow = 86400000
+
+// rooms.v1 is owner-only. An explicit period grants increment, and optionally
+// a reset alarm. Changing either permission starts a new period and history floor.
+// All state, receipt and batch data are bounded scalar columns. With bounded IDs
+// the row limits also cap logical bytes regardless of a handler's return size.
+export function objectStore(sql: Database, path: string) {
+  const issued = new WeakSet<ObjectSnapshot>()
+  function installation({ user, plugin, revision }: Binding) {
+    const row = sql
+      .query<{ id: string }, [string, string, string]>(`SELECT p.id
+      FROM installed_plugins p JOIN users u ON u.id=p.user_id
+      JOIN worker_deployments d ON d.installation_id=p.id
+      JOIN worker_bundles b ON b.id=d.bundle_id
+      WHERE p.user_id=? AND p.plugin_id=? AND p.frame_revision=? AND p.enabled=1
+      AND u.disabled=0 AND u.role='admin' AND u.must_change_password=0 AND d.revision=p.frame_revision AND d.authority IS NOT NULL
+      AND b.phase='active' AND b.user_id=p.user_id AND b.plugin_id=p.plugin_id`)
+      .get(user, plugin, revision)
+    if (
+      !row ||
+      !user ||
+      user.length > 128 ||
+      row.id.length > 128 ||
+      revision.length > 128
+    )
+      throw unavailable()
+    return row.id
+  }
+
+  function key(scope: ObjectScope): [string, string] {
+    if (scope.actor !== scope.user || !identifier(scope.room))
+      throw unavailable()
+    return [installation(scope), scope.room]
+  }
+
+  function read(scope: ObjectScope) {
+    const id = key(scope)
+    const row = sql
+      .query<
+        State,
+        [string, string, string]
+      >(`SELECT count,sequence,period,generation,alarms,floor
+      FROM worker_rooms_v1 WHERE installation=? AND room=? AND revision=? AND period IS NOT NULL`)
+      .get(...id, scope.revision)
+    if (!row) throw unavailable()
+    return { ...row, installation: id[0] }
+  }
+
+  function grant(scope: ObjectScope, alarms: boolean) {
+    const [id, room] = key(scope)
+    // The manifest on the installed row is deliberately inert. Check the
+    // approved bundle once here. Its revision fences all subsequent calls.
+    if (
+      typeof alarms !== "boolean" ||
+      !sql
+        .query(`SELECT 1 FROM worker_deployments d
+      JOIN worker_bundles b ON b.id=d.bundle_id
+      WHERE d.installation_id=? AND json_array_length(b.payload,'$.snapshot.manifest.worker.objects')=1
+        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].namespace')='rooms'
+        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].binding')='ROOMS'
+        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].version')=1
+        AND json_extract(b.payload,'$.snapshot.manifest.worker.objects[0].methods')='["increment"]'
+        AND json_type(b.payload,'$.snapshot.manifest.worker.objects[0].alarms')='true'`)
+        .get(id)
+    )
+      throw unavailable()
+    const period = crypto.randomUUID()
+    if (
+      !sql.run(
+        `UPDATE worker_rooms_v1 SET period=?,revision=?,alarms=?,floor=sequence
+      WHERE installation=? AND room=?`,
+        [period, scope.revision, +alarms, id, room],
+      ).changes
+    ) {
+      if (
+        sql
+          .query(
+            "SELECT 1 FROM worker_rooms_v1 WHERE installation=? LIMIT 1 OFFSET 63",
+          )
+          .get(id)
+      )
+        throw quota()
+      sql.run(
+        `INSERT INTO worker_rooms_v1(installation,room,generation,count,sequence,period,revision,floor,alarms)
+        VALUES(?,?,?,0,0,?,?,0,?)`,
+        [id, room, crypto.randomUUID(), period, scope.revision, +alarms],
+      )
+    }
+    if (alarms) {
+      sql.run(
+        `UPDATE worker_room_alarms_v1 SET revision=?,period=?,generation=?,delivery=?,attempts=0,status='scheduled'
+        WHERE installation=? AND room=? AND actor=?`,
+        [
+          scope.revision,
+          period,
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          id,
+          room,
+          scope.actor,
+        ],
+      )
+    } else pause([id, room])
+    return period
+  }
+
+  function pause(id: [string, string]) {
+    sql.run(
+      "UPDATE worker_room_alarms_v1 SET status='paused' WHERE installation=? AND room=?",
+      id,
+    )
+  }
+
+  function checkDelivery(d: ObjectDelivery) {
+    const state = read(d)
+    if (
+      !state.alarms ||
+      !sql
+        .query(`SELECT 1 FROM worker_room_alarms_v1
+      WHERE installation=? AND room=? AND actor=? AND revision=? AND period=?
+      AND generation=? AND delivery=? AND status='scheduled' AND due<=? AND effect='reset'`)
+        .get(
+          state.installation,
+          d.room,
+          d.actor,
+          d.revision,
+          state.period,
+          d.generation,
+          d.delivery,
+          Date.now(),
+        )
+    )
+      throw unavailable()
+    return state
+  }
+
+  function current(s: ObjectSnapshot) {
+    if (!issued.has(s)) throw unavailable()
+    const state = s.delivery ? checkDelivery(s.delivery) : read(s.scope)
+    if (
+      state.installation !== s.installation ||
+      state.generation !== s.generation ||
+      state.period !== s.period
+    )
+      throw unavailable()
+    return state
+  }
+
+  // Alarm IDs use a separate domain from client-provided event IDs. The
+  // fingerprint is the canonical, lossless encoding of this closed command.
+  function fingerprint(s: ObjectSnapshot) {
+    return s.alarm ? "reset" : `increment:${s.amount}`
+  }
+
+  function receipt(s: ObjectSnapshot): ObjectReceipt | undefined {
+    const row = sql
+      .query<
+        ObjectReceipt & { fingerprint: string },
+        [string, string, string, string, string]
+      >(`SELECT sequence,event_id AS eventId,count,fingerprint
+      FROM worker_room_log_v1 WHERE installation=? AND room=? AND actor=? AND period=? AND event_id=?`)
+      .get(s.installation, s.scope.room, s.scope.actor, s.period, s.eventId)
+    if (!row) return
+    if (row.fingerprint !== fingerprint(s)) throw Error("Room event conflict")
+    return { sequence: row.sequence, eventId: row.eventId, count: row.count }
+  }
+
+  function command(
+    scope: ObjectScope,
+    eventId: string,
+    amount: number,
+  ): { receipt: ObjectReceipt } | { snapshot: ObjectSnapshot } {
+    if (
+      !identifier(eventId) ||
+      !Number.isSafeInteger(amount) ||
+      amount < 1 ||
+      amount > 1000
+    )
+      throw unavailable()
+    const snapshot = Object.freeze({
+      ...read(scope),
+      scope: Object.freeze({ ...scope }),
+      eventId,
+      amount,
+      alarm: false,
+    })
+    issued.add(snapshot)
+    const saved = receipt(snapshot)
+    return saved ? { receipt: saved } : { snapshot }
+  }
+
+  function alarm(d: ObjectDelivery): ObjectSnapshot {
+    const snapshot = Object.freeze({
+      ...checkDelivery(d),
+      scope: Object.freeze({ ...d }),
+      delivery: Object.freeze({ ...d }),
+      eventId: `alarm:${d.delivery}`,
+      amount: 0,
+      alarm: true,
+    })
+    issued.add(snapshot)
+    return snapshot
+  }
+
+  function schedule(s: ObjectSnapshot, delay: number, now: number) {
+    if (delay === -1 && !s.alarm) return
+    const id = [s.installation, s.scope.room]
+    sql.run(
+      "DELETE FROM worker_room_alarms_v1 WHERE installation=? AND room=?",
+      id,
+    )
+    if (delay <= 0) return
+    if (
+      sql
+        .query(
+          "SELECT 1 FROM worker_room_alarms_v1 WHERE installation=? LIMIT 1 OFFSET 31",
+        )
+        .get(s.installation)
+    )
+      throw quota()
+    sql.run(
+      `INSERT INTO worker_room_alarms_v1(installation,room,generation,delivery,actor,revision,period,effect,due,attempts,status)
+        VALUES(?,?,?,?,?,?,?,'reset',?,0,'scheduled')`,
+      [
+        ...id,
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        s.scope.actor,
+        s.scope.revision,
+        s.period,
+        now + delay,
+      ],
+    )
+  }
+
+  function commit(
+    s: ObjectSnapshot,
+    proposal: { count: number; alarmMs: number },
+  ): ObjectReceipt {
+    const state = current(s)
+    const saved = receipt(s)
+    if (saved) return saved
+    const { count, alarmMs } = proposal
+    const sequence = state.sequence + 1
+    if (
+      state.sequence !== s.sequence ||
+      state.count !== s.count ||
+      !Number.isSafeInteger(sequence) ||
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count !== (s.alarm ? 0 : s.count + s.amount) ||
+      !Number.isSafeInteger(alarmMs) ||
+      alarmMs < -1 ||
+      alarmMs > retryWindow ||
+      // The grant permits one reset, never a self-renewing schedule.
+      (s.alarm && alarmMs > 0) ||
+      (alarmMs > 0 && alarmMs < 1000) ||
+      (alarmMs !== -1 && !state.alarms)
+    )
+      throw unavailable()
+    const now = Date.now()
+    // Receipt and outbound batch share one log row. Preserve at least a day
+    // even under pressure, refusing new events before touching live state.
+    sql.run(
+      "DELETE FROM worker_room_log_v1 WHERE installation=? AND created_at<?",
+      [s.installation, now - retryWindow],
+    )
+    if (
+      sql
+        .query(
+          "SELECT 1 FROM worker_room_log_v1 WHERE installation=? LIMIT 1 OFFSET 4095",
+        )
+        .get(s.installation)
+    )
+      throw quota()
+    sql.run(
+      "UPDATE worker_rooms_v1 SET count=?,sequence=? WHERE installation=? AND room=?",
+      [count, sequence, s.installation, s.scope.room],
+    )
+    sql.run(
+      `INSERT INTO worker_room_log_v1(installation,room,sequence,actor,period,event_id,fingerprint,count,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`,
+      [
+        s.installation,
+        s.scope.room,
+        sequence,
+        s.scope.actor,
+        s.period,
+        s.eventId,
+        fingerprint(s),
+        count,
+        now,
+      ],
+    )
+    schedule(s, alarmMs, now)
+    return { sequence, count, eventId: s.eventId }
+  }
+
+  function replay(scope: ObjectScope, after: number) {
+    const state = read(scope)
+    if (
+      !Number.isSafeInteger(after) ||
+      after < state.floor ||
+      after > state.sequence
+    )
+      throw unavailable()
+    const rows = sql
+      .query<
+        { sequence: number; count: number },
+        [string, string, string, string, number]
+      >(`SELECT sequence,count FROM worker_room_log_v1
+      WHERE installation=? AND room=? AND actor=? AND period=? AND sequence>? ORDER BY sequence LIMIT 128`)
+      .all(state.installation, scope.room, scope.actor, state.period, after)
+    if (rows.length !== Math.min(state.sequence - after, 128))
+      throw unavailable()
+    return rows.map(({ sequence, count }, index) => {
+      if (sequence !== after + index + 1) throw unavailable()
+      return { sequence, events: [{ type: "count" as const, value: count }] }
+    })
+  }
+
+  return {
+    path,
+    grant: sql.transaction(grant).immediate,
+    revoke: sql.transaction((scope: ObjectScope) => {
+      const id = key(scope)
+      sql.run(
+        "UPDATE worker_rooms_v1 SET period=NULL,revision=NULL,alarms=0,generation=lower(hex(randomblob(16))) WHERE installation=? AND room=?",
+        id,
+      )
+      pause(id)
+    }).immediate,
+    cancel: sql.transaction((scope: ObjectScope) => {
+      const id = key(scope)
+      sql.run(
+        "DELETE FROM worker_room_alarms_v1 WHERE installation=? AND room=?",
+        id,
+      )
+      sql.run(
+        "UPDATE worker_rooms_v1 SET generation=? WHERE installation=? AND room=?",
+        [crypto.randomUUID(), ...id],
+      )
+    }).immediate,
+    list(binding: Binding) {
+      return sql
+        .query<
+          Listing,
+          [string]
+        >(`SELECT r.room,r.generation,a.generation AS alarmGeneration,r.period,CASE WHEN r.period IS NOT NULL THEN r.floor END AS floor,r.alarms,a.status,a.due,coalesce(a.attempts,0) AS attempts
+        FROM worker_rooms_v1 r LEFT JOIN worker_room_alarms_v1 a USING(installation,room)
+        WHERE r.installation=? ORDER BY r.room`)
+        .all(installation(binding))
+        .map((row) => ({ ...row, granted: !!row.period, alarms: !!row.alarms }))
+    },
+    command: sql.transaction(command).deferred,
+    alarm: sql.transaction(alarm).deferred,
+    authorize(s: ObjectSnapshot) {
+      if (current(s).sequence !== s.sequence) throw unavailable()
+    },
+    commit: sql.transaction(commit).immediate,
+    replay: sql.transaction(replay).deferred,
+    projection: sql.transaction((scope: ObjectScope) => {
+      const { sequence, count } = read(scope)
+      return { sequence, count }
+    }).deferred,
+    due(user: string, now = Date.now()) {
+      return sql
+        .query<
+          ObjectDelivery,
+          [string, number]
+        >(`SELECT a.actor,p.user_id AS user,p.plugin_id AS plugin,a.revision,a.room,a.generation,a.delivery
+        FROM worker_room_alarms_v1 a JOIN installed_plugins p ON p.id=a.installation AND p.user_id=a.actor
+        WHERE a.actor=? AND a.status='scheduled' AND a.due<=? ORDER BY a.due LIMIT 16`)
+        .all(user, now)
+    },
+    // A mismatched runtime cannot run this grant. Fence in-flight writes and
+    // require explicit alarm approval even if the previous runtime returns.
+    pause: sql.transaction((d: ObjectDelivery) => {
+      const { installation } = checkDelivery(d)
+      pause([installation, d.room])
+      sql.run(
+        "UPDATE worker_rooms_v1 SET generation=?,alarms=0 WHERE installation=? AND room=?",
+        [crypto.randomUUID(), installation, d.room],
+      )
+    }).immediate,
+    fail: sql.transaction((d: ObjectDelivery) => {
+      const { installation } = checkDelivery(d)
+      sql.run(
+        `UPDATE worker_room_alarms_v1 SET attempts=attempts+1, due=?+1000*(1<<attempts),
+        status=CASE WHEN attempts>=4 THEN 'failed' ELSE 'scheduled' END
+        WHERE installation=? AND room=?`,
+        [Date.now(), installation, d.room],
+      )
+    }).immediate,
+  }
+}

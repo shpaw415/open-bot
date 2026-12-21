@@ -4597,6 +4597,15 @@ test("Worker doctor validates as an author and status discloses no credentials",
             secret: "PRIVATE",
             endpointDigest: "PRIVATE",
           },
+          {
+            pluginId: "room-counter",
+            version: "1",
+            enabled: true,
+            manifest: {
+              worker: { entry: "worker.ts", objects: [{ binding: "ROOMS" }] },
+            },
+            alarm: { id: "PRIVATE" },
+          },
         ],
       }),
     )
@@ -4606,6 +4615,12 @@ test("Worker doctor validates as an author and status discloses no credentials",
       "POST /orders · LEDGER.record · owner grant required",
     )
     expect(status.stdout).not.toContain("PRIVATE")
+    const rooms = await run(home, ["status", "room-counter"], bin)
+    expect(rooms.code).toBe(0)
+    expect(rooms.stdout).toContain(
+      "rooms.v1 · requires room membership, increment and alarm grants",
+    )
+    expect(rooms.stdout).not.toContain("PRIVATE")
     expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
       "/api/plugins/installed",
     )

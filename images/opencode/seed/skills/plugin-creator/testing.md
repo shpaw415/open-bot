@@ -6,6 +6,8 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
 
 For a Worker-only checkout, use `ob-plugin validate DIR` and `ob-plugin doctor DIR` for static author checks. Obtain council approval before `ob-plugin test DIR`. Review the reported routes and required grants. A static pass never executes a handler. The host operator can separately run the isolated Supabase tests in `examples/workers/README.md` from the Open Bot repository. Reading the checkout needs a running desktop. Serving a staged Worker does not. Use `ob-plugin status ID` for installed status. Leave secret issuance, placement and grants to the owner in Config → Endpoints. Never send a live order as a test or request the credential. Skip desktop preview and publishing for Workers.
 
+For a room counter, review `descriptor.objects` and `requiresOwnerGrant` in the static test report. The isolated pilot supports only `rooms.v1` bound as `ROOMS`, with the `increment` method and reset alarms. Use the standalone example in `examples/workers/room-counter`. Leave room membership, method access and alarm permission to the owner. Do not send commands or schedule alarms from the desktop.
+
 ## The ladder
 
 1. **Source review first** (`review.md`): Security, Good practices, UI/UX for any dashboard or textbox buttons/renderers, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.

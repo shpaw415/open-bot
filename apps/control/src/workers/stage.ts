@@ -8,6 +8,7 @@ import { discardSnapshot } from "../plugin-revision"
 import {
   type Approval,
   digest,
+  objectInput,
   prepare,
   runtime,
   unavailable,
@@ -99,6 +100,8 @@ export function member(snapshot: Snapshot): Approval {
     trust: "operator-approved-local" as const,
     entry: worker.entry,
   }
+  if (worker.objects?.length === 1)
+    return { ...base, input: objectInput, target: { effect: "object.commit" } }
   if (worker.exports?.length === 1 && worker.exports[0].methods.length === 1) {
     return {
       ...base,

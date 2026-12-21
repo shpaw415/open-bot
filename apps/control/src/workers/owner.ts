@@ -12,6 +12,7 @@ import { installReceipt } from "../plugin-install-receipts"
 import { auditBinding, auditOwner } from "./audit"
 import type { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
+import type { workerObjects } from "./objects"
 import { digest, unavailable } from "./placement"
 import { verifyBundle } from "./stage"
 
@@ -38,6 +39,7 @@ export function workerOwner(
   service: Service,
   broker: Broker,
   user: string,
+  objects?: ReturnType<typeof workerObjects>,
 ) {
   function candidate(plugin: string): WorkerCandidate {
     const bundle = db.workers.bundle(user, plugin, "staged")
@@ -54,12 +56,15 @@ export function workerOwner(
       plugin,
       service.image,
     )
+    const room = manifest.worker?.objects?.length
+    if (room && !objects) throw unavailable()
     const connection = bundle.parentRevision
       ? service.placement({ user, plugin, revision: bundle.parentRevision })?.id
       : undefined
     return {
       plugin,
       version: manifest.version,
+      ...(room ? { namespace: "rooms.v1" as const } : {}),
       digest: bundle.digest,
       id: bundle.id,
       parent: bundle.parentRevision,
@@ -100,6 +105,10 @@ export function workerOwner(
       enabled,
       placement: service.placement({ user, ...target }),
       cleanupPending: service.cleanupPending(user, plugin),
+    }
+    if (manifest.worker.objects?.length) {
+      if (!objects) throw unavailable()
+      result.rooms = enabled ? objects.list(target) : []
     }
     const route = workerDescriptor(manifest.worker).routes[0]
     if (route && route.method === "POST" && route.path === "/orders") {
@@ -177,7 +186,11 @@ export function workerOwner(
       throw unavailable()
     return { state: result.operation?.state }
   }
-  async function command(action: WorkerCommand, check: () => void) {
+  async function command(
+    action: WorkerCommand,
+    check: () => void,
+    signal: AbortSignal,
+  ) {
     check()
     auditOwner(action.op)
     if (action.op === "progress") {
@@ -188,12 +201,21 @@ export function workerOwner(
       exact(action, "candidate op operationId")
       exact(
         action.candidate,
-        action.candidate.connection
-          ? "connection digest id parent plugin version"
-          : "digest id parent plugin version",
+        [
+          action.candidate.connection && "connection",
+          "digest",
+          "id",
+          action.candidate.namespace && "namespace",
+          "parent",
+          "plugin",
+          "version",
+        ]
+          .filter(Boolean)
+          .join(" "),
       )
       const c = candidate(action.candidate.plugin)
       if (
+        c.namespace !== action.candidate.namespace ||
         c.connection !== action.candidate.connection ||
         c.id !== action.candidate.id ||
         c.digest !== action.candidate.digest ||
@@ -237,8 +259,11 @@ export function workerOwner(
       }
       checked()
       if (action.op === "disable") await service.disable(identity, checked)
-      else if (action.op === "disconnect") await service.disconnect(identity)
-      else {
+      else if (action.op === "disconnect") {
+        if (status(identity.plugin).rooms?.some((r) => r.granted))
+          throw unavailable()
+        await service.disconnect(identity)
+      } else {
         const current = status(action.target.plugin)
         if (!same(current, action.target) || !current.enabled || !current.route)
           throw unavailable()
@@ -256,6 +281,73 @@ export function workerOwner(
     auditOwner(action.op, target.revision)
     const route = current.route
     switch (action.op) {
+      case "grantRoom":
+      case "revokeRoom":
+      case "cancelAlarm":
+      case "increment":
+      case "replay": {
+        if (!objects || !current.rooms || !current.enabled) throw unavailable()
+        const { room, period } = action
+        if (typeof room !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(room))
+          throw unavailable()
+        if (action.op === "grantRoom") {
+          exact(action, "alarms approval op period room target")
+          if (typeof action.alarms !== "boolean") throw unavailable()
+          return db.atomic(() => {
+            check()
+            const scope = objects.roomScope(
+              target,
+              room,
+              period,
+              action.approval,
+            )
+            return { period: db.objects.grant(scope, action.alarms) }
+          })
+        }
+        if (action.op === "cancelAlarm") {
+          exact(action, "approval op period room target")
+          if (
+            typeof action.approval !== "string" ||
+            !current.rooms.some((r) => r.room === room && r.status)
+          )
+            throw unavailable()
+          return db.atomic(() => {
+            check()
+            db.objects.cancel(
+              objects.roomScope(target, room, period, action.approval),
+            )
+            return {}
+          })
+        }
+        if (typeof period !== "string" || !period) throw unavailable()
+        if (action.op === "increment") {
+          exact(action, "amount eventId op period room target")
+          return {
+            receipt: await objects.increment(
+              target,
+              room,
+              period,
+              action.eventId,
+              action.amount,
+              check,
+              signal,
+            ),
+          }
+        }
+        return db.atomic(() => {
+          check()
+          const scope = objects.roomScope(target, room, period)
+          if (action.op === "replay") {
+            exact(action, "after op period room target")
+            return action.after === null
+              ? { projection: db.objects.projection(scope) }
+              : { batches: db.objects.replay(scope, action.after) }
+          }
+          exact(action, "op period room target")
+          db.objects.revoke(scope)
+          return {}
+        })
+      }
       case "bind":
         exact(action, "op provider target")
         exact(action.provider, "plugin revision")

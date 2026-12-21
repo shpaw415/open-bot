@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import {
   isWorkerShape,
   matchesWorkerValue,
@@ -7,6 +8,7 @@ import {
   WORKER_ENTRY,
   WORKER_NAME,
   type WorkerCall,
+  type WorkerObjectProposal,
   type WorkerReceipt,
   type WorkerShape,
   type WorkerValue,
@@ -15,7 +17,7 @@ import { checkWorkerModule } from "../../../../packages/plugin-kit/src/worker-mo
 
 export const runtime = {
   edge: "1.83.0",
-  adapter: 1,
+  adapter: 2,
   sdk: WORKER_API_VERSION,
   policy: 1,
 } as const
@@ -40,6 +42,7 @@ export type Approval = {
   target:
     | { binding: string; operation: string; request: WorkerShape }
     | { effect: "database.receipt" }
+    | { effect: "object.commit" }
 }
 export type Placement = {
   account: string
@@ -48,7 +51,37 @@ export type Placement = {
   members: readonly Approval[]
 }
 type Value = WorkerValue<WorkerShape>
-export type Proposal = WorkerCall<Value> | WorkerReceipt<Value>
+export type Proposal =
+  | WorkerCall<Value>
+  | WorkerReceipt<Value>
+  | WorkerObjectProposal
+
+export const objectInput = {
+  room: "string",
+  count: "integer",
+  amount: "integer",
+  alarm: "boolean",
+} as const
+
+// Only the host selects an entity, a delivery and a sequence. The same closed
+// proposal applies to both incremental commands and explicit alarm grants.
+export function objectProposal(value: unknown): WorkerObjectProposal {
+  if (
+    !matchesWorkerValue(
+      { effect: "string", count: "integer", alarmMs: "integer" } as const,
+      value,
+    )
+  )
+    throw unavailable()
+  const { effect, count, alarmMs } = value
+  if (
+    effect !== "object.commit" ||
+    count < 0 ||
+    (alarmMs !== -1 && alarmMs !== 0 && (alarmMs < 1000 || alarmMs > 86400000))
+  )
+    throw unavailable()
+  return { effect, count, alarmMs }
+}
 
 export function prepare(placement: Placement, image: string) {
   const { account, group, generation, members } = placement
@@ -85,6 +118,8 @@ export function prepare(placement: Placement, image: string) {
         !isWorkerShape(target.request)
       )
         throw unavailable()
+    } else if (target.effect === "object.commit") {
+      if (!isDeepStrictEqual(m.input, objectInput)) throw unavailable()
     } else if (target.effect !== "database.receipt") throw unavailable()
     checkWorkerModule(m.entry, Buffer.from(m.source))
     const loader = m.entry.endsWith(".ts") ? "ts" : "js"
@@ -127,8 +162,20 @@ export type Prepared = ReturnType<typeof prepare>
 type Slot = Prepared["slots"][number]
 
 export function payload(slot: Slot, value: unknown) {
-  if (!matchesWorkerValue(slot.input, value)) throw unavailable()
   const { target } = slot
+  if ("effect" in target && target.effect === "object.commit") {
+    if (
+      !matchesWorkerValue(objectInput, value) ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(value.room) ||
+      value.count < 0 ||
+      (value.alarm
+        ? value.amount !== 0
+        : value.amount < 1 || value.amount > 1000)
+    )
+      throw unavailable()
+    return { input: structuredClone(value), object: true }
+  }
+  if (!matchesWorkerValue(slot.input, value)) throw unavailable()
   const input = structuredClone(value)
   return "binding" in target
     ? { input, binding: target.binding, operation: target.operation }
@@ -154,6 +201,7 @@ export function proposal(slot: Slot, value: unknown): Proposal {
       input: a.input,
     }
   }
+  if (target.effect === "object.commit") return objectProposal(value)
   if (
     Object.keys(a).length !== 2 ||
     a.effect !== "database.receipt" ||

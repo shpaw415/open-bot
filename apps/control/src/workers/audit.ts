@@ -22,6 +22,11 @@ export function auditOwner(operation: string, revision?: string) {
   if (
     !entry ||
     ![
+      "grantRoom",
+      "revokeRoom",
+      "cancelAlarm",
+      "increment",
+      "replay",
       "activate",
       "progress",
       "bind",

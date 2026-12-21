@@ -1117,3 +1117,70 @@ export const workerLedgers = sqliteTable("worker_ledgers", {
   userId: text("user_id").notNull(),
   tableName: text("table_name").notNull(),
 })
+
+// Host-private rooms.v1. One owner membership per room in this pilot.
+// A count is both the complete state and the complete outbound batch.
+export const workerRooms = sqliteTable(
+  "worker_rooms_v1",
+  {
+    installation: text("installation").notNull(),
+    room: text("room").notNull(),
+    generation: text("generation").notNull(),
+    count: integer("count").notNull(),
+    sequence: integer("sequence").notNull(),
+    period: text("period"),
+    revision: text("revision"),
+    floor: integer("floor").notNull(),
+    alarms: integer("alarms", { mode: "boolean" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.installation, t.room] })],
+)
+
+export const workerRoomLog = sqliteTable(
+  "worker_room_log_v1",
+  {
+    installation: text("installation").notNull(),
+    room: text("room").notNull(),
+    sequence: integer("sequence").notNull(),
+    actor: text("actor").notNull(),
+    period: text("period").notNull(),
+    eventId: text("event_id").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    count: integer("count").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.installation, t.room, t.sequence] }),
+    uniqueIndex("room_receipt").on(
+      t.installation,
+      t.room,
+      t.actor,
+      t.period,
+      t.eventId,
+    ),
+    index("room_expiry").on(t.installation, t.createdAt),
+  ],
+)
+
+export const workerRoomAlarms = sqliteTable(
+  "worker_room_alarms_v1",
+  {
+    installation: text("installation").notNull(),
+    room: text("room").notNull(),
+    generation: text("generation").notNull(),
+    delivery: text("delivery").notNull(),
+    actor: text("actor").notNull(),
+    revision: text("revision").notNull(),
+    period: text("period").notNull(),
+    effect: text("effect").notNull(),
+    due: integer("due").notNull(),
+    attempts: integer("attempts").notNull(),
+    status: text("status", {
+      enum: ["scheduled", "paused", "failed"],
+    }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.installation, t.room] }),
+    index("room_due").on(t.actor, t.status, t.due),
+  ],
+)

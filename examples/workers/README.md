@@ -1,8 +1,8 @@
 # Worker contract examples
 
-These two plugins exercise the static authoring preview for plugin API 1.2.0. The running host still advertises 1.1.0. No endpoint, service grant, database, runner or desktop process is created by these checks.
+These plugins exercise the static authoring preview for plugin API 1.2.0. The running host still advertises 1.1.0. No endpoint, service grant, database, runner or desktop process is created by these checks.
 
-From the root of the Open Bot repository, inspect both fixtures.
+From the root of the Open Bot repository, inspect the order fixtures.
 
 ```sh
 bun scripts/plugin-dev.ts test examples/workers/intake
@@ -19,9 +19,18 @@ The [isolated adapter pilot](../../images/worker/README.md) runs these exact fix
 - An [intake](intake/open-bot.plugin.json) declares POST webhooks on literal, single-segment paths. Each identifies one imported method. Its [handler](intake/worker.ts) returns a proposed call. The pilot broker checks the actual arguments, approved provider and current grant.
 - A [provider](ledger/open-bot.plugin.json) declares private exports and its own SQLite schema in `dashboard.database`. Each method names a table for the `database.receipt` effect. Its [handler](ledger/worker.ts) returns a proposed row. The broker owns persistence, event identity and deduplication. It adds the receipt key and original input fingerprint to each row. Only the receipt key is unique, so distinct events may carry identical orders.
 - Each request or response has 1–16 required fields. Values are strings up to 1,024 UTF-8 bytes, safe integers or booleans. Extra fields fail validation. Use the dependency-free `@open-bot/plugin-kit/worker` types and helpers in host tooling. Worker payloads remain standalone.
-- Desktop features, pages, other permissions, sockets and object namespaces are unavailable in these manifests. The [implementation plan](../../docs/open-bot-workers-plan.md) describes subsequent stages.
+- A [room counter](room-counter/open-bot.plugin.json) declares a single object namespace. It cannot declare imports, exports, triggers or a plugin database.
+- Desktop features, pages, other permissions and sockets are unavailable in these manifests. The [implementation plan](../../docs/open-bot-workers-plan.md) describes subsequent stages.
 
 On an updated authoring desktop, use `ob-plugin validate DIR` and follow the normal council review before `ob-plugin test DIR`. The latter checks the approved revision. Live preview, execution via `ob-plugin council test`, installation and publishing remain disabled for Workers.
+
+## Room counter
+
+Run `bun scripts/plugin-dev.ts test examples/workers/room-counter`. Check the `rooms.v1` declaration in `descriptor.objects` and the permissions listed in `requiresOwnerGrant`. The example needs room membership, the increment method and permission to schedule a reset alarm. The owner authorizes them separately for each room.
+
+The [handler](room-counter/worker.ts) receives the authorized room, its current count, an amount and an alarm flag. `env.ROOMS.getByName(input.room)` returns a reference scoped to that room. A command proposes a new count and replaces the reset alarm with one due in 60 seconds. On alarm delivery the handler proposes zero and clears the alarm. Control validates the proposal and commits the state and receipt before acknowledging it.
+
+The SDK exports `WorkerObjectInput`, `WorkerObjectBindings<typeof descriptor.objects>` and `WorkerObjectProposal` for host tooling. Keep the handler standalone. Set `alarmMs` to an integer from 1,000 to 86,400,000 to replace the alarm, or to zero to cancel it. With increment access alone, return `alarmMs: -1` to leave the alarm unchanged. The example schedules a reset on every increment, so without alarm permission the entire command fails.
 
 ## Order walkthrough
 

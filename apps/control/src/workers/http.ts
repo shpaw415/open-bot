@@ -7,12 +7,14 @@ import { HttpError } from "../http-error"
 import { workerAudit } from "./audit"
 import { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
+import { workerObjects } from "./objects"
 import { workerOwner } from "./owner"
 import { digest, unavailable } from "./placement"
 
 // Only an isolated listener may opt in before the release verification stage.
 // The trusted TLS proxy must replace forwarded headers and retain the Host.
 export type WorkerPilot = {
+  objects?: true
   audit?: ReturnType<typeof workerAudit>
   owner: string
   origin: string
@@ -102,7 +104,8 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
     throw unavailable()
   const audit = pilot.audit ?? workerAudit()
   const broker = workerBroker(db, service, hub)
-  const dashboard = workerOwner(db, service, broker, owner)
+  const objects = pilot.objects && workerObjects(db, service, owner)
+  const dashboard = workerOwner(db, service, broker, owner, objects)
   const admit = rate(120),
     manage = rate(120)
   const eligible = (u?: User | null) =>
@@ -158,7 +161,7 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         const check = () => {
           if (!eligible(session())) throw unavailable()
         }
-        const result = await dashboard.command(body.action, check)
+        const result = await dashboard.command(body.action, check, req.signal)
         check()
         return reply(200, result)
       }
