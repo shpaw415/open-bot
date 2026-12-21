@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test"
-import { checkRoomReport, workerGates } from "./worker-gates"
+import {
+  checkRoomReport,
+  workerGates,
+  desktopImages,
+  verifyOrderSamples,
+} from "./worker-gates"
 import { summarize } from "./worker-metrics"
 
 const sample = (n: number, value: number) => summarize(Array(n).fill(value))
@@ -152,4 +157,23 @@ test("eviction runs require paired socket and control samples", () => {
     { idleRoomMiB: sample(4, 20) },
   ])
     expect(() => check(bad)).toThrow()
+})
+
+test("release timings keep the single baseline and pin all desktop images", () => {
+  const single = { ...shared, placement: "single" }
+  verifyOrderSamples([shared, dedicated, single], "same")
+  for (const reports of [
+    [shared, dedicated],
+    [shared, dedicated, { ...single, image: "other" }],
+    [shared, dedicated, { ...single, coldMs: sample(1, 1) }],
+  ])
+    expect(() => verifyOrderSamples(reports, "same")).toThrow()
+  const digest = `sha256:${"a".repeat(64)}`
+  const images = {
+    OPENCODE_IMAGE: digest,
+    COMPUTER_IMAGE: digest,
+    VIKING_IMAGE: digest,
+  }
+  expect(desktopImages({ ...images, unrelated: "private" })).toEqual(images)
+  expect(() => desktopImages({ ...images, VIKING_IMAGE: "latest" })).toThrow()
 })

@@ -62,12 +62,19 @@ function pssMiB(id: string, retries = 2): number {
   return pss
 }
 
-async function verifyOrders(userId: string, state: "awake" | "asleep") {
+async function verifyOrders(
+  userId: string,
+  state: "awake" | "asleep",
+  dir: string,
+) {
+  const file = join(dir, `orders-${state}.xml`)
   const child = Bun.spawn(
     [
       process.execPath,
       "--no-env-file",
       "test",
+      "--reporter=junit",
+      `--reporter-outfile=${file}`,
       join(import.meta.dir, "worker-no-wake.test.ts"),
     ],
     {
@@ -84,6 +91,9 @@ async function verifyOrders(userId: string, state: "awake" | "asleep") {
   )
   if ((await child.exited) !== 0)
     throw Error(`Order verification failed while ${state}`)
+  asserted(readFileSync(file, "utf8"), [
+    "Orders, live room sockets and alarms preserve",
+  ])
 }
 
 async function verifyBindings(
@@ -403,7 +413,7 @@ async function main(dir: string) {
           for (const container of [n.opencode, n.computer, external])
             pssMiB(container)
         if (e2e) evidence.push(...(await verifyBindings(userId, state, dir)))
-        else await verifyOrders(userId, state)
+        else await verifyOrders(userId, state, dir)
         if (db.desktop(userId)?.lastActiveAt !== last || !(await healthy()))
           throw Error("Unexpected desktop activity or unhealthy shared memory")
       }

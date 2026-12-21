@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { desktopImages } from "../worker-gates"
 import {
   asserted,
   checkPrivateOutput,
@@ -139,7 +140,11 @@ export async function verifyE2E(
         /Worker E2E failed during (?:awake|asleep) [a-z]+ at [a-z0-9./:-]+/,
       )?.[0] ?? "Disposable desktop verification failed",
     )
-  const data: { evidence: Measurement[]; verified: string[] } = JSON.parse(out)
+  const data: {
+    evidence: Measurement[]
+    verified: string[]
+    images: Record<string, string>
+  } = JSON.parse(out)
   const phases = ["awake", "asleep"] as const
   if (
     data.verified.length !== phases.length ||
@@ -158,6 +163,7 @@ export async function verifyE2E(
       commit: sha,
       dirty: dirty.stdout.length > 0,
       image,
+      desktopImages: desktopImages(data.images),
       passed,
       skipped: 0,
       cases: required.map((name) => ({ name, result: "passed" })),

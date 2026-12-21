@@ -1,4 +1,16 @@
 type Sample = { n: number; p50: number; p95: number }
+export function desktopImages(value: Record<string, string>) {
+  const { OPENCODE_IMAGE, COMPUTER_IMAGE, VIKING_IMAGE } = value
+  const images = { OPENCODE_IMAGE, COMPUTER_IMAGE, VIKING_IMAGE }
+  if (
+    !Object.values(images).every(
+      (id) => typeof id === "string" && /^sha256:[a-f0-9]{64}$/.test(id),
+    )
+  )
+    throw Error("Missing desktop image ID")
+  return images
+}
+
 export type DesktopReport = {
   wakeMs: Sample
   desktopPssMiB: Sample
@@ -43,6 +55,21 @@ function noWake(counts: Record<string, number>) {
     "exec",
     "pageWake",
   ].every((key) => counts?.[key] === 0)
+}
+
+// The single-isolate baseline bypasses the broker, so has no commit metrics.
+export function verifyOrderSamples(reports: OrderReport[], image: string) {
+  const single = reports.find((r) => r.placement === "single")
+  if (
+    reports.length !== 3 ||
+    !single ||
+    reports.some((r) => r.image !== image) ||
+    !valid(single.coldMs, 20) ||
+    !valid(single.warmMs, 100) ||
+    !valid(single.idlePssMiB, 20) ||
+    !valid(single.evictionMs, 20)
+  )
+    throw Error("Incomplete Worker benchmark")
 }
 
 export function workerGates(desktop: DesktopReport, reports: OrderReport[]) {

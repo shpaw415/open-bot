@@ -1,11 +1,13 @@
 // Standalone pilot verifier. No production flags, project environment file,
 // build, pull, update or deployment. Run the timing legs sequentially.
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { asserted } from "./worker-e2e/evidence"
 import { verifyE2E } from "./worker-e2e/verify"
 import {
   checkRoomReport,
+  verifyOrderSamples,
   type DesktopReport,
   type OrderReport,
   workerGates,
@@ -49,6 +51,28 @@ async function run(args: string[], options: Record<string, string> = {}) {
   if ((await child.exited) !== 0) throw Error("Worker verification step failed")
   return output
 }
+async function checkTests(
+  name: string,
+  files: string[],
+  required: string[],
+  options: Record<string, string> = {},
+) {
+  const file = join(dir, `${name}.xml`)
+  const output = await run(
+    [
+      "test",
+      "--timeout",
+      "60000",
+      "--reporter=junit",
+      `--reporter-outfile=${file}`,
+      ...files,
+    ],
+    options,
+  )
+  asserted(readFileSync(file, "utf8"), required)
+  return output
+}
+
 let stopPressure: Awaited<ReturnType<typeof diskPressure>> | undefined
 try {
   const local = Bun.spawnSync(
@@ -60,19 +84,27 @@ try {
   if (pressure) stopPressure = await diskPressure(dir)
   if (mode === "--e2e") await verifyE2E(dir, image, env)
   else if (mode === "--isolation") {
-    const output = await run(["test", "scripts/worker-isolation.test.ts"], {
-      TEST_WORKER_ISOLATION: "1",
-    })
+    const output = await checkTests(
+      "proxy",
+      ["scripts/worker-isolation.test.ts"],
+      ["TLS proxy preserves the route"],
+      {
+        TEST_WORKER_ISOLATION: "1",
+      },
+    )
     if (!output.split("\n").includes("Worker TLS isolation verified"))
       throw Error("Missing TLS isolation evidence")
-    const report = await run(
+    const report = await checkTests(
+      "pressure",
       [
-        "test",
-        "--timeout",
-        "60000",
         "apps/control/src/workers/runner.test.ts",
         "apps/control/src/workers/pool.test.ts",
         "apps/control/src/workers/broker.test.ts",
+      ],
+      [
+        "two accounts saturate four dedicated runners",
+        "two real shared Supabase handlers",
+        "two real dedicated Supabase handlers",
       ],
       { TEST_WORKER_DOCKER: "1" },
     )
@@ -111,33 +143,36 @@ try {
       .split("\n")
       .filter((line) => line.startsWith('{"placement":'))
       .map((line) => JSON.parse(line) as OrderReport)
-    if (orders.some((r) => r.image !== image))
-      throw Error("Unexpected Worker benchmark image")
+    verifyOrderSamples(orders, image)
     const gates = workerGates(desktop, orders)
     console.log(JSON.stringify({ gates }))
     if (Object.values(gates).includes(false)) process.exitCode = 1
   } else {
-    await run(
+    await checkTests(
+      "workers",
+      ["apps/control/src/workers", "apps/control/src/worker-contract.test.ts"],
       [
-        "test",
-        "--timeout",
-        "60000",
         "apps/control/src/workers",
         "apps/control/src/worker-contract.test.ts",
       ],
       { TEST_WORKER_DOCKER: "1" },
     )
-    await run([
-      "test",
-      "--timeout",
-      "60000",
-      "packages/db/src/worker-objects.test.ts",
-      "apps/control/src/backup-plugin-db.test.ts",
-      "packages/plugin-kit/src/worker-room.test.ts",
-      "apps/web/src/worker-room.test.ts",
-      "apps/web/src/worker-room-client.test.ts",
-      "apps/web/src/worker-panel.render.test.tsx",
-    ])
+    await checkTests(
+      "rooms",
+      [
+        "packages/db/src/worker-objects.test.ts",
+        "apps/control/src/backup-plugin-db.test.ts",
+        "packages/plugin-kit/src/worker-room.test.ts",
+        "apps/web/src/worker-room.test.ts",
+        "apps/web/src/worker-room-client.test.ts",
+        "apps/web/src/worker-panel.render.test.tsx",
+      ],
+      [
+        "room and alarm quota refusals",
+        "owner explicitly joins a live room",
+        "room client frames",
+      ],
+    )
     await run(["scripts/bench-worker-desktop.ts", "--verify"])
   }
 } finally {
