@@ -133,6 +133,8 @@ function overview(ctx: Hosting, owner: string): SitesOverview {
     }),
     sites: ctx.db.sites.list(owner).map(({ owner: _, builds, ...site }) => {
       const domain = siteHost(ctx.domain, site.id, false)
+      const { traffic, failures, staticResponses, staticMs, revalidated } =
+        ctx.metrics(site.id)
       return {
         ...site,
         domain,
@@ -145,7 +147,16 @@ function overview(ctx: Hosting, owner: string): SitesOverview {
         viewers: hosting
           .viewers(site.id)
           .map((id) => ({ id, email: ctx.db.userById(id)?.email ?? "" })),
-        ...ctx.metrics(site.id),
+        traffic,
+        failures,
+        operations: {
+          storageBytes: sites.storage(site.id),
+          staticResponses,
+          staticMeanMs: staticResponses ? staticMs / staticResponses : 0,
+          revalidated,
+          activeSockets: ctx.live?.active(site.id) ?? 0,
+          worker: ctx.runtime?.metrics?.(site.id),
+        },
         builds: builds.map((build) => ({
           ...build,
           approvedAudience: build.worker

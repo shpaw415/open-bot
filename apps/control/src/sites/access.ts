@@ -1,4 +1,4 @@
-import type { Db } from "@open-bot/db"
+import { type Db, siteLimits } from "@open-bot/db"
 import { randomToken, sha256 } from "../passwords"
 import type { siteLive } from "./live"
 import type { registry } from "./registry"
@@ -123,15 +123,24 @@ export function siteMetrics() {
     string,
     {
       traffic: { requests: number; bytes: number; denied: number }
+      staticResponses: number
+      staticMs: number
+      revalidated: number
       failures: { at: number; message: string }[]
     }
   >()
   return (id: string) => {
     let entry = records.get(id)
     if (!entry) {
-      if (records.size >= 128)
+      if (records.size >= siteLimits.instanceSites)
         records.delete(records.keys().next().value as string)
-      entry = { traffic: { requests: 0, bytes: 0, denied: 0 }, failures: [] }
+      entry = {
+        traffic: { requests: 0, bytes: 0, denied: 0 },
+        failures: [],
+        staticResponses: 0,
+        staticMs: 0,
+        revalidated: 0,
+      }
       records.set(id, entry)
     }
     return entry

@@ -34,7 +34,15 @@ type Group = {
   blockedUntil: number
   revoked: boolean
 }
+// Attached by the host to the individual job, even in a shared process.
+// The pump may run under a different caller's async context.
+type DispatchBudget = {
+  allows(cold: boolean): boolean
+  charge(cold: boolean): void
+  waited(ms: number): void
+}
 type Job = {
+  budget?: DispatchBudget
   group: Group
   slot: number
   body: unknown
@@ -137,6 +145,22 @@ export function workerPool(
         job.finish()
         continue
       }
+      // Reject over-budget work before it can evict an idle peer. Charge
+      // only after a slot is available, including failed launch attempts.
+      if (job.budget) {
+        // A queued site request can lose its session or authority before
+        // a slot opens. Recheck here and again after the runner is ready.
+        try {
+          job.authorize?.()
+        } catch {
+          job.finish()
+          continue
+        }
+        if (!job.budget.allows(!g.runner)) {
+          job.finish()
+          continue
+        }
+      }
       const account = g.plan.account
       if (!g.runner) {
         const busy = [...groups.values()].filter((x) => x.runner || x.closing)
@@ -161,6 +185,7 @@ export function workerPool(
           }
           continue
         }
+        job.budget?.charge(true)
         try {
           g.runner = start(instance, image, g.plan)
           g.starting = true
@@ -168,7 +193,7 @@ export function workerPool(
           fail(g)
           continue
         }
-      }
+      } else job.budget?.charge(false)
       clearTimeout(g.idle)
       turns.set(account, ++turn)
       jobs.splice(jobs.indexOf(job), 1)
@@ -185,6 +210,7 @@ export function workerPool(
     input: unknown,
     signal: AbortSignal,
     authorize?: () => void,
+    budget?: DispatchBudget,
   ) {
     return new Promise<Proposal>((resolve, reject) => {
       const same = jobs.filter((j) => j.group === group)
@@ -202,14 +228,20 @@ export function workerPool(
       )
         throw unavailable()
       const body = payload(group.plan.slots[slot], input)
+      const entered = performance.now()
+      const leave = queued()
       const job: Job = {
+        budget,
         group,
         slot,
         body,
         finish,
-        dequeued: queued(),
+        dequeued() {
+          leave()
+          budget?.waited(performance.now() - entered)
+        },
         authorize,
-        deadline: performance.now() + limits.deadlineMs,
+        deadline: entered + limits.deadlineMs,
       }
       function cancel() {
         if (active.has(job)) fail(group)
@@ -293,6 +325,7 @@ export function workerPool(
           input: unknown,
           signal: AbortSignal,
           authorize?: () => void,
+          budget?: DispatchBudget,
         ) =>
           enqueue(
             group,
@@ -300,6 +333,7 @@ export function workerPool(
             input,
             signal,
             authorize,
+            budget,
           ),
         revoke: () => revoke(group),
       }

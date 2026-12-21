@@ -344,3 +344,70 @@ test("late work after replacement cannot resolve a request under the same grants
     await pool.shutdown()
   }
 })
+
+test("a cold-start refusal cannot displace a warm peer", async () => {
+  const { pool, started, stopped } = harness({ processes: 1 })
+  const a = pool.register(fixture("a"))
+  const b = pool.register(fixture("b"))
+  try {
+    await run(a, 1)
+    const budget = {
+      allows: (cold: boolean) => !cold,
+      charge() {
+        throw Error("refused launch spent budget")
+      },
+      waited(_ms: number) {},
+    }
+    await expect(
+      b.invoke("ledger", { id: 2 }, signal, undefined, budget),
+    ).rejects.toThrow()
+    await run(a, 3)
+    expect(started).toEqual(["a"])
+    expect(stopped).toEqual([])
+  } finally {
+    await pool.shutdown()
+  }
+})
+
+test("a site that loses access in the queue cannot evict a peer, spend or start", async () => {
+  const { pool, started, stopped, blocked } = harness({ processes: 1 })
+  const a = pool.register(fixture("a"))
+  const b = pool.register(fixture("b"))
+  const gate = Promise.withResolvers<void>()
+  blocked.set(1, gate.promise)
+  let allowed = true
+  let charged = 0
+  let checks = 0
+  const budget = {
+    allows: () => true,
+    charge() {
+      charged++
+    },
+    waited(_ms: number) {},
+  }
+  try {
+    const current = run(a, 1)
+    const pending = b.invoke(
+      "ledger",
+      { id: 2 },
+      signal,
+      () => {
+        checks++
+        if (!allowed) throw Error("revoked")
+      },
+      budget,
+    )
+    expect(checks).toBe(1)
+    allowed = false
+    gate.resolve()
+    await current
+    await expect(pending).rejects.toThrow()
+    expect(checks).toBe(2)
+    expect(charged).toBe(0)
+    expect(started).toEqual(["a"])
+    expect(stopped).toEqual([])
+  } finally {
+    gate.resolve()
+    await pool.shutdown()
+  }
+})

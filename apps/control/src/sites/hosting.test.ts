@@ -6,6 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { openDatabase } from "@open-bot/db"
@@ -86,6 +87,13 @@ function harness(
     spyOn(wake, "wakeDesktop").mockRejectedValue(Error("unexpected wake")),
     spyOn(docker, "startDesktop").mockRejectedValue(
       Error("unexpected desktop"),
+    ),
+    spyOn(docker, "opencodeExec").mockRejectedValue(Error("unexpected exec")),
+    spyOn(pages, "ensurePluginPageServer").mockRejectedValue(
+      Error("unexpected page"),
+    ),
+    spyOn(pages, "wakeDesktopForPage").mockRejectedValue(
+      Error("unexpected page wake"),
     ),
     spyOn(pages, "launchPluginPageServer").mockRejectedValue(
       Error("unexpected page"),
@@ -220,6 +228,7 @@ function harness(
       confirmed: true,
     })
   return {
+    controlPort: Number(control.port),
     api,
     post,
     run,
@@ -526,7 +535,23 @@ test("CLI upload and HTTPS after cold restart without checkout, desktop or runne
   const site = await h.view()
   expect(output).toContain(site.builds[0].id)
   await h.activate(id, site.builds[0].id)
+  async function publish(name: string, visible: boolean) {
+    const id = await h.create()
+    const { build } = await (await h.upload(id, h.build(name, true))).json()
+    await h.activate(id, build, 1, visible)
+    return { id, build, host: `s-${id}.hosted.test` }
+  }
+  const spa = await publish("spa", true)
+  const privateSite = await publish("private", false)
+  const cookie = await memberSession(
+    h,
+    privateSite.id,
+    privateSite.build,
+    privateSite.host,
+  )
   rmSync(h.checkout, { recursive: true })
+  const visited = await h.visit(privateSite.host, "/", { headers: { cookie } })
+  expect(await visited.text()).toBe("private")
   for (const spy of h.spies) expect(spy).not.toHaveBeenCalled()
   const restartPort = h.sites.server.port
   if (!restartPort) throw Error("Expected a TCP listener")
@@ -563,6 +588,38 @@ test("CLI upload and HTTPS after cold restart without checkout, desktop or runne
   })
   const port = await promise
   expect(port).toBe(restartPort)
+  const read = (
+    host: string,
+    path: string,
+    method = "GET",
+    headers: Record<string, string> = {},
+  ) =>
+    fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      headers: { ...h.proxy(host, path), accept: "text/html", ...headers },
+    })
+  const deep = await read(spa.host, "/notes/42")
+  expect(await deep.text()).toBe("spa")
+  const head = await read(spa.host, "/", "HEAD")
+  expect(head.status).toBe(200)
+  expect(await head.text()).toBe("")
+  expect(
+    (
+      await read(spa.host, "/", "GET", {
+        "if-none-match": String(deep.headers.get("etag")),
+      })
+    ).status,
+  ).toBe(304)
+  expect((await read(spa.host, "/missing.css")).status).toBe(404)
+  expect((await read(site.domain, "/notes/42")).status).toBe(404)
+  expect(
+    (
+      await read(privateSite.host, "/", "GET", {
+        cookie,
+        "if-none-match": String(visited.headers.get("etag")),
+      })
+    ).status,
+  ).toBe(404)
   const edge = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -579,6 +636,7 @@ test("CLI upload and HTTPS after cold restart without checkout, desktop or runne
   const curl = Bun.spawn(
     [
       "curl",
+      "--disable",
       "--silent",
       "--show-error",
       "--fail",
@@ -903,8 +961,12 @@ test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
         body: JSON.stringify({ query: "W" }),
       })
       expect(await search.json()).toEqual({ notes: ["Wren"] })
+      const httpBytes = (await h.view()).traffic.bytes
       const room = roomClient(h, domain, cookie)
       expect((await room.join()).initial.count).toBe(0)
+      const joined = await h.view()
+      expect(joined.operations?.activeSockets).toBe(1)
+      expect(joined.traffic.bytes).toBeGreaterThan(httpBytes)
       const deadline = performance.now() + 10000
       while (running() && performance.now() < deadline) await Bun.sleep(100)
       expect(running()).toBe("")
@@ -917,8 +979,14 @@ test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
       ])
       expect((await room.next("receipt")).sequence).toBe(1)
       expect(running()).not.toBe("")
+      const active = await h.view()
+      expect(active.operations?.worker?.workerCalls).toBeGreaterThanOrEqual(3)
+      expect(active.operations?.worker?.coldStarts).toBeGreaterThanOrEqual(2)
       await pilot.runtime.shutdown()
       expect(await room.closed).toBe(1008)
+      const retired = await h.view()
+      expect(retired.operations?.activeSockets).toBe(0)
+      expect(retired.operations?.worker).toEqual(active.operations?.worker)
       expect((await h.visit(domain, "/api/notes")).status).toBe(503)
       expect((await h.visit(domain)).status).toBe(200)
     } finally {
@@ -1056,7 +1124,7 @@ test("exact approved routes isolate credentials, require current membership and 
   const grant = await h.exchange(host, (await bob.json()).code)
   const viewer = String(grant.headers.get("set-cookie")).split(";")[0]
   const shared = roomClient(h, host, viewer)
-  await shared.join()
+  const prior = await shared.join()
   await h.run({
     op: "uninvite",
     id,
@@ -1066,6 +1134,32 @@ test("exact approved routes isolate credentials, require current membership and 
   })
   expect(await shared.closed).toBe(1008)
   expect((await search(viewer)).status).toBe(404)
+  await h.run({
+    op: "invite",
+    id,
+    generation: 4,
+    email: "bob@invalid",
+    confirmed: true,
+  })
+  // Regranting the same member does not reactivate a cookie or replay cursor.
+  const expired = roomClient(h, host, viewer)
+  expect(await expired.closed).toBe(1006)
+  const fresh = await h.post(
+    { op: "open", id, build, preview: false },
+    { cookie: "ob_session=bob" },
+  )
+  const renewed = await h.exchange(host, (await fresh.json()).code)
+  const rejoined = roomClient(
+    h,
+    host,
+    String(renewed.headers.get("set-cookie")).split(";")[0],
+  )
+  await rejoined.next("hello")
+  rejoined.send({ type: "resume", cursor: prior.initial.cursor })
+  const projection = await rejoined.next("projection")
+  expect(projection.cursor).not.toBe(prior.initial.cursor)
+  await rejoined.next("ready")
+  rejoined.ws.close()
   available = false
   expect(await (await h.visit(host, "/api/notes")).text()).toBe("")
   expect((await h.visit(host, "/api/notes")).status).toBe(503)
@@ -1150,4 +1244,348 @@ test("API-only public declarations stay private on a private site and release no
     ).json(),
   ).toEqual({ ok: true })
   expect(calls).toBe(1)
+}, 30000)
+
+test("two owners cannot reuse preview credentials, ETags or a detached hostname", async () => {
+  const host = "notes.custom.test"
+  const certDir = mkdtempSync(join(tmpdir(), "domain-transfer-"))
+  cleanups.push(() => rmSync(certDir, { recursive: true, force: true }))
+  let proof = "",
+    target = ""
+  const h = harness("hosted.test", {
+    certDir,
+    verify: (input, certs) =>
+      verifyDomain(input, certs, {
+        resolveTxt: async () => [[proof]],
+        resolveCname: async () => [target],
+      }),
+  })
+  writeFileSync(join(certDir, `${host}.pem`), h.config.certificate)
+  async function publish(name: string) {
+    const auth = { ...owner, cookie: `ob_session=${name}` }
+    const { id } = await (await h.post({ op: "create", name }, auth)).json()
+    const { build } = await (
+      await h.upload(id, h.build(name, false), auth)
+    ).json()
+    const view = async (): Promise<Site> =>
+      (await (await h.api(sitesPath, { headers: auth })).json()).sites[0]
+    const edit = async (op: string) =>
+      h.post(
+        {
+          op,
+          id,
+          generation: (await view()).generation,
+          confirmed: true,
+          ...(op === "activate" ? { build, public: false } : { host }),
+        },
+        auth,
+      )
+    expect((await edit("activate")).ok).toBeTrue()
+    const site = await view()
+    const preview = new URL(site.builds[0].preview).host
+    const open = (alias?: string) =>
+      h.post(
+        {
+          op: "open",
+          id,
+          build,
+          preview: !alias,
+          ...(alias ? { host: alias } : {}),
+        },
+        auth,
+      )
+    async function enter(alias?: string) {
+      const { code } = await (await open(alias)).json()
+      const grant = await h.exchange(alias ?? preview, code)
+      expect(grant.status).toBe(303)
+      return String(grant.headers.get("set-cookie")).split(";")[0]
+    }
+    return { id, build, auth, preview, view, edit, open, enter }
+  }
+  const alice = await publish("alice")
+  const bob = await publish("bob")
+  for (const [self, other] of [
+    [alice, bob],
+    [bob, alice],
+  ]) {
+    const cookie = await self.enter()
+    const res = await h.visit(self.preview, "/", { headers: { cookie } })
+    expect(await res.text()).toBe(self === alice ? "alice" : "bob")
+    expect(res.headers.get("cache-control")).toContain("no-store")
+    const headers = { cookie, "if-none-match": String(res.headers.get("etag")) }
+    expect((await h.visit(self.preview, "/", { headers })).status).toBe(304)
+    expect((await h.visit(other.preview, "/", { headers })).status).toBe(404)
+    expect(
+      (
+        await h.visit(self.preview, "/", {
+          headers: { ...headers, "x-site-sni": other.preview },
+        })
+      ).status,
+    ).toBe(404)
+    expect(
+      (
+        await h.post(
+          { op: "open", id: self.id, build: self.build, preview: true },
+          other.auth,
+        )
+      ).status,
+    ).toBe(404)
+    expect(
+      (
+        await h.visit(self.preview, "/_ob/logout", {
+          method: "POST",
+          headers: { cookie, origin: `https://${self.preview}` },
+        })
+      ).status,
+    ).toBe(200)
+    const cached = await h.visit(self.preview, "/", { headers })
+    expect(cached.status).toBe(404)
+    expect(cached.headers.has("etag")).toBeFalse()
+  }
+  expect((await alice.edit("claim")).status).toBe(200)
+  expect((await bob.edit("claim")).status).toBe(409)
+  const first = (await alice.view()).domains?.[0]
+  if (!first) throw Error("Expected reservation")
+  proof = first.proof
+  target = first.target
+  await h.sites.refresh()
+  const cookie = await alice.enter(host)
+  const { code } = await (await alice.open(host)).json()
+  const active = await h.visit(host, "/", { headers: { cookie } })
+  expect(await active.text()).toBe("alice")
+  expect((await alice.edit("detach")).ok).toBeTrue()
+  expect((await h.visit(host, "/", { headers: { cookie } })).status).toBe(404)
+  expect((await bob.edit("claim")).ok).toBeTrue()
+  const second = (await bob.view()).domains?.[0]
+  if (!second) throw Error("Expected new reservation")
+  expect(second.proof).not.toBe(proof)
+  target = second.target
+  await h.sites.refresh()
+  expect((await bob.open(host)).status).toBe(404)
+  proof = second.proof
+  await h.sites.refresh()
+  expect((await h.exchange(host, code)).status).toBe(404)
+  const headers = {
+    cookie,
+    "if-none-match": String(active.headers.get("etag")),
+  }
+  expect((await h.visit(host, "/", { headers })).status).toBe(404)
+  expect(
+    await (
+      await h.visit(host, "/", {
+        headers: { ...headers, cookie: await bob.enter(host) },
+      })
+    ).text(),
+  ).toBe("bob")
+  expect(
+    (await h.api("/api/session", { headers: { host, ...owner } })).status,
+  ).toBe(404)
+})
+
+test("concurrent promotions choose one revision and retired previews stay closed", async () => {
+  const h = harness()
+  const id = await h.create()
+  const publish = async (content: string) =>
+    (await (await h.upload(id, h.build(content))).json()).build as string
+  const drafts = [await publish("first"), await publish("second")]
+  const activate = (build: string, generation: number) =>
+    h.post({
+      op: "activate",
+      id,
+      build,
+      public: true,
+      confirmed: true,
+      generation,
+    })
+  const outcomes = await Promise.all(drafts.map((build) => activate(build, 1)))
+  expect(outcomes.map((r) => r.status).sort()).toEqual([200, 409])
+  const winner = outcomes.findIndex((r) => r.ok)
+  const site = await h.view()
+  expect(site.active).toBe(drafts[winner])
+  const retired = drafts[1 - winner]
+  const preview = site.builds.find((b) => b.id === retired)
+  if (!preview) throw Error("Missing preview")
+  const host = new URL(preview.preview).host
+  const open = { op: "open", id, build: retired, preview: true }
+  const { code } = await h.run(open)
+  const cookie = String(
+    (await h.exchange(host, code)).headers.get("set-cookie"),
+  ).split(";")[0]
+  expect((await h.visit(host, "/", { headers: { cookie } })).status).toBe(200)
+  for (let i = 0; i < 4; i++) await publish(`draft-${i}`)
+  const after = await h.view()
+  expect(after.generation).toBe(2)
+  expect(after.builds.some((b) => b.id === retired)).toBeFalse()
+  expect((await h.visit(host, "/", { headers: { cookie } })).status).toBe(404)
+  expect((await h.post(open)).status).toBe(404)
+  expect((await activate(retired, after.generation)).status).toBe(409)
+  expect(await (await h.visit(site.domain)).text()).toBe(
+    winner === 0 ? "first" : "second",
+  )
+})
+
+test("an interrupted HTTP upload releases its reservation without publishing", async () => {
+  const h = harness()
+  const id = await h.create()
+  const { build } = await (await h.upload(id, h.build())).json()
+  await h.activate(id, build)
+  const { token } = await h.run({ op: "rotate", id, confirmed: true })
+  const path = `${sitesPath}/${id}/upload`
+  const body = h.build("incomplete")
+  const admitted = Promise.withResolvers<void>()
+  const lookup = h.db.sites.deployOwner
+  const check = spyOn(h.db.sites, "deployOwner").mockImplementation(
+    (site, digest) => {
+      const user = lookup(site, digest)
+      if (user) admitted.resolve()
+      return user
+    },
+  )
+  cleanups.push(() => check.mockRestore())
+  const socket = createConnection(h.controlPort, "127.0.0.1")
+  cleanups.push(() => socket.destroy())
+  socket.once("error", admitted.reject)
+  const fields = {
+    ...h.proxy("control.example.test", path),
+    ...tar,
+    authorization: `Bearer ${token}`,
+    "content-length": String(body.length),
+  }
+  socket.write(
+    [
+      `POST ${path} HTTP/1.1`,
+      ...Object.entries(fields).map(([key, value]) => `${key}: ${value}`),
+      "",
+      "",
+    ].join("\r\n"),
+  )
+  socket.write(body.slice(0, 512))
+  await admitted.promise
+  expect((await h.upload(id, body)).status).toBe(429)
+  socket.destroy()
+  const deadline = performance.now() + 3000
+  const retry = h.build("retry")
+  let res: Response
+  do {
+    await Bun.sleep(20)
+    res = await h.upload(id, retry)
+  } while (res.status === 429 && performance.now() < deadline)
+  expect(res.status).toBe(200)
+  const after = await h.view()
+  expect(after.builds).toHaveLength(2)
+  expect(after.active).toBe(build)
+  expect(await (await h.visit(after.domain)).text()).toBe("first")
+}, 10000)
+
+test("owner metrics separate sites and match a loopback first-byte probe without visitor data", async () => {
+  const h = harness()
+  const id = await h.create()
+  const html = "<main>Static release check</main>"
+  const { build } = await (await h.upload(id, h.build(html))).json()
+  await h.activate(id, build)
+  const { domain } = await h.view()
+  const path = "/notes/visitor-canary"
+  // curl times the first response byte independently of the Bun listener.
+  // One invocation reuses the connection after the first request.
+  const count = 31
+  const curl = Bun.spawn(
+    [
+      "curl",
+      "--disable",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--noproxy",
+      "*",
+      "--max-time",
+      "5",
+      ...Object.entries({
+        ...h.proxy(domain, path),
+        accept: "text/html",
+      }).flatMap(([name, value]) => ["--header", `${name}: ${value}`]),
+      "--write-out",
+      "%{http_code} %{size_download} %{time_starttransfer}\\n",
+      ...Array.from({ length: count }, () => [
+        "--output",
+        "/dev/null",
+        `http://127.0.0.1:${h.sites.server.port}${path}`,
+      ]).flat(),
+    ],
+    { stdout: "pipe", stderr: "pipe", timeout: 15000 },
+  )
+  const output = await new Response(curl.stdout).text()
+  expect(await new Response(curl.stderr).text()).toBe("")
+  expect(await curl.exited).toBe(0)
+  const samples = output
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const [status, size, time] = line.split(" ").map(Number)
+      expect(status).toBe(200)
+      expect(size).toBe(Buffer.byteLength(html))
+      expect(Number.isFinite(time) && time >= 0).toBe(true)
+      return time * 1000
+    })
+  expect(samples).toHaveLength(count)
+  const head = await h.visit(domain, "/", { method: "HEAD" })
+  expect(head.status).toBe(200)
+  const tag = head.headers.get("etag")
+  expect(tag).toBeTruthy()
+  expect(
+    (await h.visit(domain, "/", { headers: { "if-none-match": String(tag) } }))
+      .status,
+  ).toBe(304)
+  expect(
+    (
+      await h.visit(domain, "/missing.js", {
+        headers: { cookie: "visitor-canary=private", accept: "text/html" },
+      })
+    ).status,
+  ).toBe(404)
+  const other = await h.create()
+  const { sites }: { sites: Site[] } = await (
+    await h.api(sitesPath, { headers: owner })
+  ).json()
+  const site = sites.find((s) => s.id === id)
+  expect(JSON.stringify(sites)).not.toContain("visitor-canary")
+  expect(sites.find((s) => s.id === other)).toMatchObject({
+    traffic: { requests: 0, bytes: 0, denied: 0 },
+    operations: {
+      storageBytes: 0,
+      staticResponses: 0,
+      staticMeanMs: 0,
+      revalidated: 0,
+      activeSockets: 0,
+    },
+  })
+  expect(site?.traffic).toEqual({
+    requests: count + 3,
+    bytes: count * Buffer.byteLength(html),
+    denied: 1,
+  })
+  expect(site?.operations).toEqual({
+    storageBytes: Buffer.byteLength(`${html}aboutvoid 0`),
+    staticResponses: count + 2,
+    staticMeanMs: expect.any(Number),
+    revalidated: 1,
+    activeSockets: 0,
+  })
+  expect(site?.operations?.staticMeanMs).toBeGreaterThan(0)
+  if (process.env.REPORT_SITE_TIMING === "1") {
+    const [firstMs, ...warm] = samples
+    warm.sort((a, b) => a - b)
+    const percentile = (p: number) => warm[Math.ceil(warm.length * p) - 1]
+    console.log(
+      JSON.stringify({
+        loopback: {
+          firstMs,
+          warmSamples: warm.length,
+          p50Ms: percentile(0.5),
+          p95Ms: percentile(0.95),
+        },
+        traffic: site?.traffic,
+        operations: site?.operations,
+      }),
+    )
+  }
 }, 30000)

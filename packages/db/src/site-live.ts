@@ -35,6 +35,52 @@ function receiptKey(scope: SiteRoomScope, eventId: string, amount: number) {
     .digest("hex")
 }
 
+const history = 128
+
+// Validate the pilot counter and its retained tail before a deployment
+// takes ownership. A newer format or a broken receipt chain must never be
+// silently replaced by an empty room.
+export function prepareSiteRoom(sql: Database, site: string) {
+  sql.run(
+    "INSERT OR IGNORE INTO site_rooms(site,sequence,count,cursor_key) VALUES(?,0,0,lower(hex(randomblob(32))))",
+    [site],
+  )
+  const room = sql
+    .query<Position & { key: string }, [string]>(
+      "SELECT sequence,count,cursor_key AS key FROM site_rooms WHERE site=?",
+    )
+    .get(site)
+  if (
+    !room ||
+    !Number.isSafeInteger(room.sequence) ||
+    room.sequence < 0 ||
+    !Number.isSafeInteger(room.count) ||
+    !/^[a-f0-9]{64}$/.test(room.key)
+  )
+    throw unavailable()
+  const tail = sql
+    .query<Position & { amount: number; receipt: string }, [string, number]>(
+      "SELECT sequence,count,amount,receipt FROM site_room_events WHERE site=? ORDER BY sequence DESC LIMIT ?",
+    )
+    .all(site, history + 1)
+  if (tail.length !== Math.min(room.sequence, history)) throw unavailable()
+  let { sequence, count } = room
+  for (const row of tail) {
+    if (
+      row.sequence !== sequence ||
+      row.count !== count ||
+      !Number.isSafeInteger(row.amount) ||
+      row.amount < 1 ||
+      row.amount > 1000 ||
+      !/^[a-f0-9]{64}$/.test(row.receipt)
+    )
+      throw unavailable()
+    sequence--
+    count -= row.amount
+  }
+  if (count < sequence || count > 1000 * sequence) throw unavailable()
+}
+
 export function siteLiveStore(sql: Database) {
   function state({
     site,
@@ -117,7 +163,7 @@ export function siteLiveStore(sql: Database) {
     )
     sql.run("DELETE FROM site_room_events WHERE site=? AND sequence<=?", [
       scope.site,
-      sequence - 128,
+      sequence - history,
     ])
     return { sequence, count }
   }

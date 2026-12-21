@@ -46,6 +46,7 @@ export async function serveSite(
   peer?: string,
   upgrade?: Upgrade,
 ) {
+  const started = performance.now()
   const h = req.headers
   const host = h.get("host") ?? ""
   const url = new URL(req.url)
@@ -64,7 +65,8 @@ export async function serveSite(
 
   const route = ctx.registry.resolve(host)
   if (!route) return deniedSite()
-  const { traffic } = ctx.metrics(route.id)
+  const counters = ctx.metrics(route.id)
+  const { traffic } = counters
   traffic.requests++
   function deny(status = 404) {
     traffic.denied++
@@ -188,16 +190,26 @@ export async function serveSite(
     etag: tag,
     "cache-control": cache,
   }
+  // Listener time ends at response construction. The release probe measures
+  // the first byte across the socket separately.
+  function served(response: Response) {
+    counters.staticResponses++
+    counters.staticMs += performance.now() - started
+    if (response.status === 304) counters.revalidated++
+    return response
+  }
   if (matches(tag, h.get("if-none-match")))
-    return new Response(null, { status: 304, headers: meta })
+    return served(new Response(null, { status: 304, headers: meta }))
   const head = req.method === "HEAD"
   if (!head && !ctx.budget(route.id, bytes.byteLength)) return deny(429)
   if (!head) traffic.bytes += bytes.byteLength
-  return new Response(head ? null : new Uint8Array(bytes), {
-    headers: {
-      ...meta,
-      "content-length": String(bytes.byteLength),
-      "content-type": Bun.file(asset).type || "application/octet-stream",
-    },
-  })
+  return served(
+    new Response(head ? null : new Uint8Array(bytes), {
+      headers: {
+        ...meta,
+        "content-length": String(bytes.byteLength),
+        "content-type": Bun.file(asset).type || "application/octet-stream",
+      },
+    }),
+  )
 }

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   type Approval,
   digest,
@@ -7,7 +7,13 @@ import {
   proposal,
   siteInput,
 } from "../workers/placement"
-import { checkSiteSource, type SiteApproval, siteRuntime } from "./runtime"
+import * as runner from "../workers/runner"
+import {
+  checkSiteSource,
+  type SiteApproval,
+  siteRuntime,
+  siteWorkerBudget,
+} from "./runtime"
 
 const image = `sha256:${"a".repeat(64)}`
 const signal = new AbortController().signal
@@ -158,6 +164,117 @@ test("placements isolate site JSON from plugin actions and bound both wire direc
     expect(() => proposal(slot, value)).toThrow()
 })
 
+test("site compute budgets count actual shared dispatch, queue delay and quota refusals", async () => {
+  const first = site("reports")
+  const second = site("reports")
+  const gate = Promise.withResolvers<void>()
+  const start = spyOn(runner, "launch").mockImplementation(() => ({
+    ready: gate.promise,
+    alive: true,
+    async retire() {},
+    async invoke() {
+      return { ok: true }
+    },
+  }))
+  const runtime = siteRuntime("test", image, [first, second])
+  const command = {
+    handler: "increment",
+    body: '{"count":2,"amount":1}',
+    data: "",
+  }
+  const call = (ref: SiteApproval, body = input, abort = signal) =>
+    runtime.invoke(ref, body, abort, () => {})
+  try {
+    const active = call(first)
+    const peer = call(second)
+    const abort = new AbortController()
+    const waiting = call(first, command, abort.signal)
+    await Bun.sleep(10)
+    abort.abort()
+    await expect(waiting).rejects.toThrow()
+    expect(runtime.metrics(first.site).queueMs).toBeGreaterThan(5)
+    gate.resolve()
+    await Promise.all([active, peer])
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(runtime.metrics(first.site)).toMatchObject({
+      workerCalls: 1,
+      coldStarts: 1,
+      workerDenied: 0,
+    })
+    expect(runtime.metrics(second.site)).toMatchObject({
+      workerCalls: 1,
+      coldStarts: 0,
+      workerDenied: 0,
+    })
+    const snapshot = runtime.metrics(first.site)
+    snapshot.workerCalls = 0
+    for (let i = 1; i < 120; i++) await call(first, command)
+    await expect(call(first)).rejects.toThrow()
+    expect(runtime.metrics(first.site)).toMatchObject({
+      workerCalls: 120,
+      coldStarts: 1,
+      workerDenied: 1,
+    })
+    expect(await call(second)).toEqual({ ok: true })
+    expect(runtime.metrics(second.site)).toMatchObject({
+      workerCalls: 2,
+      coldStarts: 0,
+      workerDenied: 0,
+    })
+    expect(runtime.metrics("unknown")).toEqual({
+      workerCalls: 0,
+      coldStarts: 0,
+      queueMs: 0,
+      workerDenied: 0,
+    })
+    expect(start).toHaveBeenCalledTimes(1)
+  } finally {
+    gate.resolve()
+    start.mockRestore()
+    await runtime.shutdown()
+  }
+  expect(runtime.metrics(first.site).workerDenied).toBe(1)
+})
+
+test("cold-start limits survive failed launches and reset without clearing totals", async () => {
+  let now = 0
+  const budget = siteWorkerBudget(() => now)
+  for (let i = 0; i < 6; i++) {
+    expect(budget.allows(true)).toBeTrue()
+    budget.charge(true)
+  }
+  now = 59999
+  expect(budget.allows(true)).toBeFalse()
+  expect(budget.allows(false)).toBeTrue()
+  budget.charge(false)
+  now = 60000
+  expect(budget.allows(true)).toBeTrue()
+  budget.charge(true)
+  expect(budget.snapshot()).toEqual({
+    workerCalls: 8,
+    coldStarts: 7,
+    queueMs: 0,
+    workerDenied: 1,
+  })
+
+  const ref = site()
+  const start = spyOn(runner, "launch").mockImplementation(() => {
+    throw Error("runner unavailable")
+  })
+  const runtime = siteRuntime("test", image, [ref])
+  try {
+    await expect(runtime.invoke(ref, input, signal, () => {})).rejects.toThrow()
+    expect(runtime.metrics(ref.site)).toMatchObject({
+      workerCalls: 1,
+      coldStarts: 1,
+      workerDenied: 0,
+    })
+  } finally {
+    start.mockRestore()
+    await runtime.shutdown()
+  }
+})
+
 function containers(instance: string) {
   const result = Bun.spawnSync([
     "docker",
@@ -191,6 +308,9 @@ test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
         { ok: true },
       ])
       expect(containers(instance)).toHaveLength(1)
+      expect(runtime.metrics(a.site).coldStarts).toBe(1)
+      expect(runtime.metrics(b.site).coldStarts).toBe(0)
+      expect(runtime.metrics(c.site).workerCalls).toBe(0)
       expect(
         await runtime.invoke(
           c,
@@ -204,7 +324,7 @@ test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
         ),
       ).toEqual({ count: 7 })
       expect(containers(instance)).toHaveLength(2)
-      for (const revokeAt of [2, 3]) {
+      for (const revokeAt of [2, 3, 4]) {
         let checks = 0
         await expect(
           runtime.invoke(a, input, signal, () => {
@@ -218,6 +338,11 @@ test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
       await runtime.shutdown()
     }
     expect(containers(instance)).toHaveLength(0)
+    expect(runtime.metrics(c.site)).toMatchObject({
+      workerCalls: 1,
+      coldStarts: 1,
+      workerDenied: 0,
+    })
   },
   60000,
 )

@@ -1,6 +1,11 @@
 import type { Db } from "@open-bot/db"
 import { reapOrphans } from "../workers/runner"
-import { type SiteRevision, type SiteRuntime, siteRuntime } from "./runtime"
+import {
+  emptyWorkerMetrics,
+  type SiteRevision,
+  type SiteRuntime,
+  siteRuntime,
+} from "./runtime"
 
 export type SiteReview = SiteRevision & { group?: string }
 
@@ -13,9 +18,11 @@ export async function sitePilot(
   idleMs?: number,
 ) {
   await reapOrphans(instance)
-  let current: SiteRuntime | undefined
+  let current: ReturnType<typeof siteRuntime> | undefined
+  let metrics: ReturnType<typeof siteRuntime>["metrics"] = emptyWorkerMetrics
   let closed = false
   const runtime: SiteRuntime = {
+    metrics: (site) => metrics(site),
     approved(ref) {
       return !!current?.approved(ref)
     },
@@ -52,6 +59,7 @@ export async function sitePilot(
       },
     )
     current = siteRuntime(instance, image, approvals, idleMs)
+    metrics = current.metrics
   }
   return { runtime, approve }
 }

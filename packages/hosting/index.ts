@@ -27,7 +27,21 @@ export type SharedSite = {
   build: string
   url: string
 }
+export type SiteOperations = {
+  storageBytes: number
+  staticResponses: number
+  staticMeanMs: number
+  revalidated: number
+  activeSockets: number
+  worker?: {
+    workerCalls: number
+    coldStarts: number
+    queueMs: number
+    workerDenied: number
+  }
+}
 export type Site = {
+  operations?: SiteOperations
   domains?: SiteDomain[]
   viewers?: { id: string; email: string }[]
   audit?: { at: number; event: string; detail: string }[]

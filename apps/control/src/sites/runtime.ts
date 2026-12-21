@@ -21,7 +21,49 @@ export type SiteApproval = SiteRevision & {
   group?: string
 }
 export type SiteInput = { handler: string; body: string; data: string }
-export type SiteRuntime = ReturnType<typeof siteRuntime>
+export type SiteRuntime = Omit<ReturnType<typeof siteRuntime>, "metrics"> &
+  Partial<Pick<ReturnType<typeof siteRuntime>, "metrics">>
+
+export const emptyWorkerMetrics = () => ({
+  workerCalls: 0,
+  coldStarts: 0,
+  queueMs: 0,
+  workerDenied: 0,
+})
+
+// One meter per approved site, shared by all hosts, HTTP and room commands.
+// The pool checks eligibility more than once while awaiting capacity. Only
+// a dispatch consumes budget. A refusal removes the job immediately.
+export function siteWorkerBudget(now = () => performance.now()) {
+  const totals = emptyWorkerMetrics()
+  let windowStart = now(),
+    calls = 0,
+    starts = 0
+  return {
+    allows(cold: boolean) {
+      const at = now()
+      if (at - windowStart >= 60_000) {
+        windowStart = at
+        calls = starts = 0
+      }
+      if (calls < 120 && (!cold || starts < 6)) return true
+      totals.workerDenied++
+      return false
+    },
+    charge(cold: boolean) {
+      calls++
+      totals.workerCalls++
+      if (cold) {
+        starts++
+        totals.coldStarts++
+      }
+    },
+    waited(ms: number) {
+      totals.queueMs += ms
+    },
+    snapshot: () => ({ ...totals }),
+  }
+}
 
 function moduleName(entry: string, source: string) {
   // The compiler skips declaration files. Entries must be executable modules.
@@ -80,6 +122,7 @@ export function siteRuntime(
     image,
     idleMs === undefined ? {} : { idleMs },
   )
+  const budgets = new Map<string, ReturnType<typeof siteWorkerBudget>>()
   const groups = new Map<string, Approval[]>()
   const revisions = new Map<string, string>()
   const handles = new Map<string, ReturnType<typeof pool.register>>()
@@ -99,6 +142,7 @@ export function siteRuntime(
       throw unavailable()
     const authority = identity(ref)
     revisions.set(site, authority)
+    budgets.set(site, siteWorkerBudget())
     const key = group === undefined ? `site:${site}` : `group:${group}`
     const members = groups.get(key) ?? []
     members.push({
@@ -132,6 +176,9 @@ export function siteRuntime(
   }
   return {
     approved,
+    metrics(site: string) {
+      return budgets.get(site)?.snapshot() ?? emptyWorkerMetrics()
+    },
     async invoke(
       ref: SiteRevision,
       input: SiteInput,
@@ -140,14 +187,15 @@ export function siteRuntime(
     ) {
       const site = ref.site
       const handle = handles.get(site)
-      if (!handle) throw unavailable()
+      const budget = budgets.get(site)
+      if (!handle || !budget) throw unavailable()
       function check() {
         if (signal.aborted || !approved(ref) || ref.site !== site)
           throw unavailable()
         authorize()
       }
       check()
-      const result = await handle.invoke(site, input, signal, check)
+      const result = await handle.invoke(site, input, signal, check, budget)
       check()
       if (!("effect" in result) || result.effect !== "site.json")
         throw unavailable()

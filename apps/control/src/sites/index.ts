@@ -124,7 +124,10 @@ export function startSites(db: Db, config: SiteConfig) {
         }
       })()
     : undefined
-  if (config.runtime) ctx.live = siteLive(db, budget)
+  if (config.runtime)
+    ctx.live = siteLive(db, budget, (site, bytes) => {
+      ctx.metrics(site).traffic.bytes += bytes
+    })
   function refresh() {
     if (config.refreshCertificate) {
       try {

@@ -12,6 +12,7 @@ import {
   siteDigest,
   siteLimits,
 } from "./index"
+import { siteStore } from "./sites"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -704,4 +705,175 @@ test("0052 keeps static digests and upgrades a paused 0051 backup without enabli
   expect(restored.file(id, build, "index.html")?.bytes).toEqual(
     upload.files[0].bytes,
   )
+})
+
+test("storage counts retained assets, UTF-8 modules and notes for one site", () => {
+  const { sites, id } = setup()
+  const other = sites.create("bob", "Other")
+  const notes = ["Québec", "💡"]
+  const source = `${program.source} // café`
+  const mixed = dynamic({ ...program, source }, bundle("🐦").files)
+  expect(sites.storage(id)).toBe(0)
+  sites.seed("alice", id, notes)
+  sites.upload("alice", id, mixed)
+  sites.upload("alice", id, mixed)
+  sites.upload("alice", id, dynamic({ ...program, source }))
+  sites.upload("bob", other, bundle("one"))
+  expect(sites.storage(other)).toBe(Buffer.byteLength("onebody{}"))
+  expect(sites.storage(id)).toBe(
+    Buffer.byteLength(`🐦body{}${source}${source}${JSON.stringify(notes)}`),
+  )
+  for (let i = 0; i < siteLimits.builds; i++)
+    sites.upload("alice", id, bundle(String(i)))
+  expect(sites.storage(id)).toBe(
+    Buffer.byteLength(JSON.stringify(notes)) +
+      siteLimits.builds * Buffer.byteLength("0body{}"),
+  )
+  sites.remove("alice", id, 1)
+  expect(() => sites.storage(id)).toThrow()
+})
+
+test("SQLITE_FULL preserves retained builds and live state during upload, promotion and room commit", () => {
+  const { sites, id, scope, raw, open } = liveSite()
+  const guard = () => {}
+  const first = sites.commit(scope, "first", 3, 0, 3, guard)
+  for (let i = 1; i < siteLimits.builds; i++)
+    sites.upload("alice", id, bundle(`draft-${i}`))
+  const before = sites.get(id)
+  const candidate = before?.builds[0].id ?? ""
+  const usage = sites.storage(id)
+  // SQLite applies this cap only to the connection targeting the temporary
+  // control database. A real asset allocation fails after draft pruning.
+  raw.exec(`
+    CREATE TABLE pressure(bytes BLOB);
+    CREATE TEMP TRIGGER fill_on_promotion AFTER UPDATE OF active ON hosted_sites
+    BEGIN INSERT INTO pressure VALUES (zeroblob(1048576)); END;
+    CREATE TEMP TRIGGER fill_on_event AFTER INSERT ON site_room_events
+    BEGIN INSERT INTO pressure VALUES (zeroblob(1048576)); END;
+    PRAGMA max_page_count=1;
+  `)
+  const capped = siteStore(raw)
+  const full = expect.objectContaining({ code: "SQLITE_FULL" })
+  expect(() => capped.upload("alice", id, bundle("x".repeat(1048576)))).toThrow(
+    full,
+  )
+  expect(() => capped.activate("alice", id, 2, candidate, false)).toThrow(full)
+  expect(() => capped.commit(scope, "retry", 2, 1, 5, guard)).toThrow(full)
+  const fresh = open().sites
+  expect(fresh.get(id)).toEqual(before)
+  expect(fresh.storage(id)).toBe(usage)
+  expect(fresh.room(scope)).toEqual(first)
+  expect(fresh.receipt(scope, "retry", 2)).toBeUndefined()
+  expect(fresh.events(scope, 0)).toEqual([first])
+  expect(fresh.commit(scope, "retry", 2, 1, 5, guard)).toEqual({
+    sequence: 2,
+    count: 5,
+  })
+  fresh.activate("alice", id, 2, candidate, false)
+  expect(fresh.route(id, false)).toMatchObject({
+    build: candidate,
+    public: false,
+  })
+})
+
+test("rollback refuses incompatible binding data while static builds remain deployable", () => {
+  const { sites, id, scope, raw } = liveSite()
+  const original = sites.commit(scope, "saved", 2, 0, 2, () => {})
+  const plain = sites.upload("alice", id, bundle("maintenance"))
+  const newer = sites.upload(
+    "alice",
+    id,
+    dynamic({ ...program, live: false, database: false }),
+  )
+  sites.activate("alice", id, 2, newer, false)
+  const before = sites.get(id)
+  const future = JSON.stringify({ version: 2, notes: ["future"] })
+  raw.run("INSERT INTO site_notes(site,notes) VALUES(?,?)", [id, future])
+  expect(() => sites.activate("alice", id, 3, scope.build, true)).toThrow()
+  expect(sites.get(id)).toEqual(before)
+  expect(raw.query("SELECT notes FROM site_notes").get()).toEqual({
+    notes: future,
+  })
+  sites.seed("alice", id, ["supported"])
+  raw.exec("UPDATE site_room_events SET amount=3")
+  expect(() => sites.activate("alice", id, 3, scope.build, true)).toThrow()
+  expect(sites.get(id)).toEqual(before)
+  expect(raw.query("SELECT amount FROM site_room_events").get()).toEqual({
+    amount: 3,
+  })
+  raw.run("UPDATE site_notes SET notes=?", [future])
+  sites.activate("alice", id, 3, plain, false)
+  expect(sites.route(id, false)).toMatchObject({ build: plain, public: false })
+  expect(raw.query("SELECT count,sequence FROM site_rooms").get()).toEqual(
+    original,
+  )
+  expect(raw.query("SELECT notes FROM site_notes").get()).toEqual({
+    notes: future,
+  })
+  sites.seed("alice", id, ["supported"])
+  raw.exec("UPDATE site_room_events SET amount=2")
+  sites.activate("alice", id, 4, scope.build, false)
+  const restored = { ...scope, generation: 5 }
+  expect(sites.room(restored)).toEqual(original)
+  expect(sites.events(restored, 0)).toEqual([original])
+})
+
+test("retired builds cannot reclaim a route or read a restored room", () => {
+  const { sites, id, scope, raw, db, dir, open } = liveSite()
+  const first = sites.commit(scope, "saved", 1, 0, 1, () => {})
+  let generation = 2
+  let active = scope.build
+  for (let i = 0; i < siteLimits.builds; i++) {
+    active = sites.upload(
+      "alice",
+      id,
+      dynamic({ ...program, source: `${program.source} // ${i}` }),
+    )
+    sites.activate("alice", id, generation++, active, true)
+  }
+  expect(sites.route(scope.build, true)).toBeUndefined()
+  expect(sites.program(id, scope.build)).toBeUndefined()
+  expect(() =>
+    sites.activate("alice", id, generation, scope.build, true),
+  ).toThrow()
+  expect(sites.route(id, false)?.build).toBe(active)
+  const claim = db.hosting.claim("alice", id, generation++, "notes.custom.test")
+  db.hosting.checked(claim.id, 0, "active", Date.now() + 600000)
+  db.hosting.viewer("alice", id, generation++, "bob", true)
+  const old = {
+    ...scope,
+    generation,
+    member: "bob",
+    host: claim.host,
+    build: active,
+  }
+  expect(sites.room(old)).toEqual(first)
+  const backup = join(dir, "restored.sqlite")
+  raw.run("VACUUM INTO ?", [backup])
+  pauseWorkerSnapshot(backup)
+  const restored = open(backup)
+  expect(restored.sites.route(id, false)).toBeUndefined()
+  expect(restored.sites.route(active, true)).toBeUndefined()
+  expect(restored.hosting.route(claim.host)).toBeUndefined()
+  expect(() => restored.sites.room(old)).toThrow()
+  generation = restored.sites.get(id)?.generation ?? 0
+  expect(() =>
+    restored.sites.activate("alice", id, generation, scope.build, true),
+  ).toThrow()
+  restored.sites.activate("alice", id, generation++, active, false)
+  expect(() => restored.sites.room({ ...old, generation })).toThrow()
+  const renewal = restored.hosting.claim("alice", id, generation++, claim.host)
+  expect(renewal.proof).not.toBe(claim.proof)
+  expect(
+    restored.hosting.checked(claim.id, 0, "active", Date.now() + 600000),
+  ).toBeFalse()
+  expect(restored.hosting.route(claim.host)).toBeUndefined()
+  expect(
+    restored.hosting.checked(renewal.id, 0, "active", Date.now() + 600000),
+  ).toBeTrue()
+  restored.hosting.viewer("alice", id, generation++, "bob", true)
+  expect(restored.sites.room({ ...old, generation })).toEqual(first)
+  expect(() =>
+    restored.sites.room({ ...old, generation, build: scope.build }),
+  ).toThrow()
 })

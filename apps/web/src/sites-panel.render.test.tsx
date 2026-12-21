@@ -589,3 +589,49 @@ test("site review discloses Worker bindings, audience approval and static previe
     await h.close()
   }
 })
+
+test("hosting metrics report actual storage, cache validation and isolated runtime usage in both languages", async () => {
+  for (const fr of [false, true]) {
+    const h = await mount(fr)
+    try {
+      h.site.operations = {
+        storageBytes: 704,
+        staticResponses: 19,
+        staticMeanMs: 0.217,
+        revalidated: 8,
+        activeSockets: 3,
+        worker: {
+          workerCalls: 12,
+          coldStarts: 2,
+          queueMs: 1.221,
+          workerDenied: 4,
+        },
+      }
+      await h.click("Sites")
+      await h.click(fr ? "Actualiser les sites" : "Refresh sites")
+      for (const text of fr
+        ? [
+            "704 octets",
+            "Réponses statiques · 19",
+            "Revalidations du cache (304) · 8",
+            "WebSockets ouverts · 3",
+            "Démarrages à froid · 2",
+            "Attente cumulée · 1.22 ms",
+            "Refus liés au quota Worker · 4",
+          ]
+        : [
+            "704 bytes",
+            "Static responses · 19",
+            "Cache revalidations (304) · 8",
+            "Open WebSockets · 3",
+            "Cold starts · 2",
+            "Total queue time · 1.22 ms",
+            "Worker quota refusals · 4",
+          ])
+        expect(h.el.textContent).toContain(text)
+      expect(h.el.textContent).toContain("0.22 ms")
+    } finally {
+      await h.close()
+    }
+  }
+})

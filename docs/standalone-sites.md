@@ -2,6 +2,8 @@
 
 Standalone hosting is an opt-in pilot for one trusted instance. Open Bot control serves ordinary HTML, CSS, JavaScript and other prebuilt files from its SQLite database. You can remove the project checkout, shut down the desktop and leave Supabase stopped. The control process, TLS proxy and DNS still need to be available. Public visitors need no account for static files. The [dynamic site pilot](#dynamic-site-pilot) uses an isolated listener.
 
+See [hosting operations](#hosting-operations-and-release-checks) for the local release verifier, limits, metrics and recovery steps.
+
 ## Publish the example
 
 Ask the operator to configure the [dedicated listener](#operator-setup) first. From the repository root, package the [sample project](../examples/sites/field-notes/open-bot.app.json) with GNU tar.
@@ -111,7 +113,7 @@ OPEN_BOT_HOSTING_CERT_DIR=/etc/open-bot/certificates
 
 - Reject unknown, ambiguous and non-HTTPS authorities. Verify the TLS server name matches the request authority. Preserve the validated Host without the default port, Origin, cookies and raw request path. Strip untrusted forwarding metadata, set `X-Forwarded-Proto` to `https` and set `X-Original-URI` to the original path with any query string. For sites, set `X-Site-SNI` from the verified TLS server name. Preserve Authorization for CLI uploads on the dashboard.
 - Disable caching and HTML rewriting at the proxy. Never log tokens, cookies, codes or request bodies. Preserve the service-worker and upgrade indicators or refuse those requests at the proxy. Site responses grant no cross-origin read access. Public responses revalidate using site and revision ETags.
-- Apply connection and traffic limits at the edge. Control limits a site and its aliases together to 1,200 requests and 128 MiB of response bodies per minute. The last 50 domain, viewer, token and promotion events per site survive restarts. These records exclude credentials and visitor identities.
+- Apply connection and traffic limits at the edge. Control limits a site and its aliases together to 1,200 requests and 128 MiB of metered traffic per minute. The last 50 domain, viewer, token and promotion events per site survive restarts. These records exclude credentials and visitor identities.
 - Test the sample both signed in and signed out. Verify an unrecognized host fails, a private page stays private after logout and a custom site closes after loss of its proof. The panel reflects the exported certificate and DNS checks. Check the externally served TLS chain and reachability separately.
 
 To disable hosting, close the proxy routes, unset `OPEN_BOT_HOSTING` and restart control. Keep the migrations and their triggers on downgrade. The saved public selection survives a normal restart, so review DNS, certificates and access before reopening ingress. Full backups verify file integrity. Restored sites are paused, previews expire and deployment tokens, custom claims and viewer grants are cleared. Recheck the origin, promote a retained build or upload a new one, then reauthorize each domain and viewer.
@@ -147,7 +149,47 @@ The [end-to-end test](../apps/control/src/sites/hosting.test.ts) creates a dispo
 - Pair `ROOMS` with one member-only `/live` socket. Use the [room protocol](../packages/plugin-kit/src/worker-room.ts) with `openbot.rooms.v1` and the exact HTTPS site origin. Each site has one durable counter named `main` across revisions and aliases. The gateway handles resume, ping and fan-out. Only a fresh increment needs the Worker. The reserved handler `increment` receives a JSON body with `room`, `count` and `amount` and must return exactly the new count in `{count}`. The gateway validates the sum and commits it with the receipt. The latest 128 updates support replay and retry deduplication. A stale cursor yields a fresh projection.
 - The gateway limits connections to 32 overall, 16 per site and eight per member on a site. Send resume within ten seconds and a frame at least every 45 seconds. The host rechecks the session, domain, generation and approval during delivery, before committing updates and on a one-second sweep. Logout, revocation, promotion and domain loss close affected connections. Keep one gateway process for local fan-out. Server-rendered HTML and general Durable Object APIs remain outside the pilot.
 
-## Verification
+## Hosting operations and release checks
+
+Run the [site verifier](../scripts/verify-sites.ts) from the repository root with Bun, workspace dependencies, GNU tar, OpenSSL and curl installed. It creates temporary databases and certificates and binds local listeners. It does not read the instance environment file, pull images, deploy code or enable features.
+
+```sh
+bun --no-env-file scripts/verify-sites.ts
+```
+
+The default run checks static delivery, host and identity isolation, and deployment recovery without a runner image. Dynamic and live results say `not run`. The full run also needs Docker and the reviewed local Linux amd64 adapter image. Use the image ID printed by the [Worker build](../images/worker/README.md). The verifier checks the local image ID and platform before starting the tests.
+
+```sh
+TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file scripts/verify-sites.ts --with-workers
+```
+
+Use the last JSON line for the release record. A failed test, a missing required assertion, an unexpected skip or a missing timing sample fails verification. Check the [gate definitions](../scripts/site-gates.ts) when renaming or replacing release tests. The full run requires real Supabase dispatch, sharing and idle eviction. Passing the local checks leaves the [Stage 6 and 9 rollout decisions](open-bot-workers-plan.md#pilot-release-checklist) unchanged. Verify external DNS, certificate chains and proxy routing separately.
+
+### Reading site metrics
+
+Open **Hosting → Sites**, choose **Refresh sites** and expand **Hosting metrics**. Only the owner receives the site totals. The gateway combines aliases and previews under the site ID. Routine counters exclude paths, visitor identities, cookies, payloads and credentials.
+
+| Metric | Interpretation |
+|---|---|
+| Storage | Retained file bytes, private Worker source and stored notes JSON. Reserve additional space for room rows, metadata, WAL files and backups. |
+| Requests, bytes and denials | Resolved site requests, static and API response bodies plus outgoing room frames, and refused site requests. Unknown hosts have no site attribution. |
+| Static responses and cache revalidations | Successful GET and HEAD responses including 304s. A 304 counts as a revalidated cache hit with no response body. A browser cache hit that never contacts the host is invisible. |
+| Mean static processing time | Average time from listener entry through construction of those responses. The verifier measures first byte separately using curl over HTTP loopback, with one initial request and 30 subsequent SPA navigations. It reports the median and p95 in milliseconds. Neither measurement predicts public network latency. |
+| Open WebSockets | Current connections in this gateway, including clients awaiting resume. |
+| Worker calls, cold starts and queue time | Dispatch and launch attempts, including failed launches. Total queue time counts waits before dispatch or cancellation. The site triggering a shared process start pays for that start. |
+| Worker quota refusals | Dispatches blocked by the site's compute budget. HTTP callers receive 503 and room clients receive a retry frame. Check this counter alongside runner availability. |
+
+The gateway keeps up to 128 in-memory site records and the five latest failure summaries per site. Old records may expire under site churn. Restarting the listener resets its counters. Worker totals last for the isolated pilot lifetime. The database keeps the last 50 hosting audit events per site, up to five builds, and the most recent 128 room updates and receipts. Unpromoted previews expire after 24 hours.
+
+### Limits and recovery
+
+- Per minute, the gateway admits at most 1,200 requests per site and budgets 128 MiB across served assets, API request and response bodies, and outgoing room frames. Apply connection and bandwidth limits at the proxy too.
+- The pilot allows 120 Worker dispatch attempts and six cold starts per approved site in a fixed 60-second window. Aliases, HTTP handlers and live commands share that budget. A warm invocation can still run after the cold-start limit. Authorization and quota checks precede runner eviction. Heartbeats and replay consume no Worker calls. These process-local limits reset on restart. Keep external spending controls for any separately billed services.
+- If promotion conflicts, refresh the site and compare the current revision and audience before trying again. A disconnected upload can be retried with the same archive. It cannot publish a revision.
+- For a full disk, free space outside the live database, check storage and retry the failed operation. Failed writes preserve the prior build, room count and receipts. The verifier simulates exhaustion with a page cap on a disposable SQLite connection.
+- If a retained Worker cannot read the current notes format or room history, promotion fails. Promote a compatible static maintenance build and preserve the original database for repair. Restore into a paused instance, verify the retained digest, reapprove bindings and audience, then obtain fresh domain proofs, viewer grants and site sessions. A retired revision requires a fresh upload and review.
+
+## Additional checks
 
 Run from the repository root with Bun, OpenSSL, GNU tar and curl. The tests use temporary certificates and loopback sockets. They require no Docker image or external DNS.
 

@@ -112,7 +112,11 @@ function rate(limit: number) {
   }
 }
 
-export function siteLive(db: Db, budget: ReturnType<typeof siteBudget>) {
+export function siteLive(
+  db: Db,
+  budget: ReturnType<typeof siteBudget>,
+  sent?: (site: string, bytes: number) => void,
+) {
   const clients = new Set<ReturnType<typeof connection>>()
   const starts = rate(120),
     siteStarts = siteBudget(60),
@@ -189,6 +193,7 @@ export function siteLive(db: Db, budget: ReturnType<typeof siteBudget>) {
         finish(1013)
         throw Error("Slow consumer")
       }
+      sent?.(site, bytes)
     }
     function batch(rows: Update[]) {
       const next = rows[rows.length - 1].sequence
@@ -346,6 +351,11 @@ export function siteLive(db: Db, budget: ReturnType<typeof siteBudget>) {
   timer.unref()
   return {
     sweep,
+    active(site: string) {
+      let count = 0
+      for (const client of clients) if (client.site === site) count++
+      return count
+    },
     shutdown() {
       closed = true
       clearInterval(timer)

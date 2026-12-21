@@ -287,12 +287,12 @@ function SiteCard({
   run: Run
   t: Translate
 }) {
-  const { id, builds, traffic } = site
+  const { id, builds, traffic, operations } = site
   const [choice, select] = useState(builds[0]?.id ?? "")
   const selected = choice ? builds.find((b) => b.id === choice) : builds[0]
-  const storage = builds
-    .flatMap((b) => b.files)
-    .reduce((sum, f) => sum + f.size, 0)
+  const storage =
+    operations?.storageBytes ??
+    builds.flatMap((b) => b.files).reduce((sum, f) => sum + f.size, 0)
   const [file, choose] = useState<File>()
   const input = useRef<HTMLInputElement>(null)
   const rotate = site.hasToken
@@ -349,6 +349,46 @@ function SiteCard({
           {t("requests", "requêtes")} · {traffic.bytes.toLocaleString()}{" "}
           {t("bytes", "octets")} · {traffic.denied} {t("denied", "refusées")}
         </Typography>
+        {operations && (
+          <details>
+            <summary>{t("Hosting metrics", "Mesures d’hébergement")}</summary>
+            <Typography variant="body2">
+              {t("Static responses", "Réponses statiques")} ·{" "}
+              {operations.staticResponses.toLocaleString()}
+              {" · "}
+              {t("Cache revalidations (304)", "Revalidations du cache (304)")} ·{" "}
+              {operations.revalidated.toLocaleString()}
+              <br />
+              {t(
+                "Mean static processing time",
+                "Temps moyen de traitement statique",
+              )}{" "}
+              ·{" "}
+              {operations.staticResponses
+                ? `${operations.staticMeanMs.toFixed(2)} ms`
+                : "—"}
+              <br />
+              {t("Open WebSockets", "WebSockets ouverts")} ·{" "}
+              {operations.activeSockets}
+              {operations.worker && (
+                <>
+                  <br />
+                  {t("Worker calls", "Appels Worker")} ·{" "}
+                  {operations.worker.workerCalls.toLocaleString()}
+                  {" · "}
+                  {t("Cold starts", "Démarrages à froid")} ·{" "}
+                  {operations.worker.coldStarts.toLocaleString()}
+                  <br />
+                  {t("Total queue time", "Attente cumulée")} ·{" "}
+                  {operations.worker.queueMs.toFixed(2)} ms
+                  {" · "}
+                  {t("Worker quota refusals", "Refus liés au quota Worker")} ·{" "}
+                  {operations.worker.workerDenied.toLocaleString()}
+                </>
+              )}
+            </Typography>
+          </details>
+        )}
         {site.failures.length > 0 && (
           <details>
             <summary>

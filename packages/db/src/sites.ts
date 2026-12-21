@@ -5,7 +5,7 @@ import {
   type SiteWorker,
   validSiteProgram,
 } from "../../hosting"
-import { siteLiveStore } from "./site-live"
+import { prepareSiteRoom, siteLiveStore } from "./site-live"
 
 export const siteLimits = {
   files: 256,
@@ -385,11 +385,12 @@ export function siteStore(sql: Database) {
       ).changes
     )
       throw unavailable()
-    if (verify(sql, build)?.live)
-      sql.run(
-        "INSERT OR IGNORE INTO site_rooms(site,sequence,count,cursor_key) VALUES(?,0,0,lower(hex(randomblob(32))))",
-        [id],
-      )
+    // A rollback can reattach an old handler to newer site data. Read only
+    // its declared bindings before switching routes. Never reset live state
+    // to make an older handler work, and keep static rollback available.
+    const worker = verify(sql, build)
+    if (worker?.database) data(id)
+    if (worker?.live) prepareSiteRoom(sql, id)
     if (
       !sql.run(
         `UPDATE hosted_sites SET generation=generation+1,active=?,public=?
@@ -427,6 +428,16 @@ export function siteStore(sql: Database) {
     return encoded
   }
 
+  function data(id: string) {
+    const row = sql
+      .query<{ notes: string | null }, [string]>(
+        `SELECT n.notes FROM hosted_sites s ${owner} LEFT JOIN site_notes n ON n.site=s.id WHERE s.id=?`,
+      )
+      .get(id)
+    if (!row) throw unavailable()
+    return row.notes === null ? "[]" : notesJson(JSON.parse(row.notes))
+  }
+
   function seed(user: string, id: string, notes: string[]) {
     siteFor(user, id)
     sql.run(
@@ -439,14 +450,21 @@ export function siteStore(sql: Database) {
     ...siteLiveStore(sql),
     program: sql.transaction(program).deferred,
     seed: sql.transaction(seed).immediate,
-    data(id: string) {
+    data,
+    // Logical payload retained across builds. Room and receipt rows have
+    // their own count limits. SQLite metadata and journals are not payload.
+    storage(id: string) {
       const row = sql
-        .query<{ notes: string | null }, [string]>(
-          `SELECT n.notes FROM hosted_sites s ${owner} LEFT JOIN site_notes n ON n.site=s.id WHERE s.id=?`,
+        .query<{ bytes: number }, [string]>(
+          `SELECT
+          COALESCE((SELECT SUM(length(f.bytes)) FROM site_builds b JOIN site_files f ON f.build=b.id WHERE b.site=s.id),0) +
+          COALESCE((SELECT SUM(length(CAST(p.source AS BLOB))) FROM site_builds b JOIN site_programs p ON p.build=b.id WHERE b.site=s.id),0) +
+          COALESCE((SELECT length(CAST(n.notes AS BLOB)) FROM site_notes n WHERE n.site=s.id),0) AS bytes
+        FROM hosted_sites s ${owner} WHERE s.id=?`,
         )
         .get(id)
       if (!row) throw unavailable()
-      return row.notes === null ? "[]" : notesJson(JSON.parse(row.notes))
+      return row.bytes
     },
     create: sql.transaction(create).immediate,
     upload: sql.transaction(upload).immediate,
