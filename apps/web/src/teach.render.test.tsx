@@ -6,6 +6,47 @@ import { setupReactDom } from "./test-support/react-dom"
 
 const { createRoot } = await setupReactDom()
 
+test("dismissing an automation suggestion hides only that reply in this thread and tab", async () => {
+  const { TeachSuggestion } = await import("./TeachSuggestion")
+  const div = document.createElement("div")
+  const root = createRoot(div)
+  const taught: string[] = []
+  const render = (replyId: string, sessionId = "thread", fr = true) =>
+    act(async () =>
+      root.render(
+        <TeachSuggestion
+          account="tester"
+          sessionId={sessionId}
+          replyId={replyId}
+          fr={fr}
+          onTeach={(id) => taught.push(id)}
+        />,
+      ),
+    )
+  try {
+    await render("reply-1")
+    expect(div.textContent).toContain("Demande répétée · Automatiser ?")
+    const close = div.querySelector<HTMLButtonElement>(
+      'button[aria-label="Masquer la suggestion d’automatisation"]',
+    )
+    if (!close) throw new Error("Missing dismiss button")
+    await act(async () => close.click())
+    expect(div.children).toHaveLength(0)
+    expect(taught).toEqual([])
+
+    await render("reply-1", "other", false)
+    expect(div.textContent).toContain("Repeated request · Automate this?")
+    await render("reply-1")
+    expect(div.children).toHaveLength(0)
+    await render("reply-2")
+    await act(async () => div.querySelector("button")?.click())
+    expect(taught).toEqual(["reply-2"])
+  } finally {
+    await act(async () => root.unmount())
+    sessionStorage.removeItem("ob-teach-dismissed:tester:thread")
+  }
+})
+
 test("click capture is opt-in, debounced and guarded through discard and review", async () => {
   const { TeachCapture } = await import("./TeachCapture")
   const div = document.createElement("div")
