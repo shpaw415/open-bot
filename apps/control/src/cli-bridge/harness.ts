@@ -20,11 +20,9 @@ import {
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { ACP_METHOD_NOT_FOUND, AcpClient } from "./acp"
-import {
-  parseClaudeRateLimitPayload,
-  parseCodexAppServerRateLimits,
-  recordDesktopUsageSnapshot,
-} from "./subscription-usage"
+import { claudeActivity, codexActivity, museActivity } from "./activity"
+import { codexCanContinue, codexThreadConfig } from "./codex-config"
+import { claudeScope, museScopeArgs } from "./launch-scope"
 import {
   bridgeMcpServers,
   type CliId,
@@ -32,7 +30,6 @@ import {
   type CliSession,
   claudeMcpConfig,
   type DiscoveredModels,
-  disallowedSkills,
   looksLoggedOut,
   museFailedMcpServer,
   parseClaudeLine,
@@ -50,6 +47,11 @@ import {
   setupTimeout,
   uuidv7,
 } from "./session"
+import {
+  parseClaudeRateLimitPayload,
+  parseCodexAppServerRateLimits,
+  recordDesktopUsageSnapshot,
+} from "./subscription-usage"
 
 // The server a refused session/start names. `muse exec` says "Required
 // MCP server `X` failed"; MSP's own wording for it is not observed, so
@@ -68,47 +70,6 @@ function refusedMcpServer(message: string, servers: Record<string, unknown>) {
 const describe = (error: unknown) =>
   error instanceof Error ? error.message : String(error)
 
-// A tool call's arguments, short enough for one line of the thread.
-function brief(input: unknown) {
-  if (input === undefined || input === null) return ""
-  let text = ""
-  try {
-    text = JSON.stringify(input)
-  } catch {
-    return ""
-  }
-  if (!text || text === "{}") return ""
-  return `: ${text.length > 140 ? `${text.slice(0, 140)}…` : text}`
-}
-
-// What Codex is doing, from the item it started: null for the items
-// that are not tool calls (the messages, the reasoning).
-function codexToolLine(item: Record<string, unknown> | undefined) {
-  if (!item) return null
-  const type = item.type
-  if (type === "commandExecution") {
-    const command = item.command
-    const text = Array.isArray(command)
-      ? command.join(" ")
-      : typeof command === "string"
-        ? command
-        : ""
-    return `[tool] $ ${text.length > 140 ? `${text.slice(0, 140)}…` : text}`.trimEnd()
-  }
-  if (type === "fileChange") return "[tool] file changes"
-  if (type === "webSearch") return "[tool] web search"
-  if (type === "mcpToolCall") {
-    const server = typeof item.server === "string" ? item.server : ""
-    const tool = typeof item.tool === "string" ? item.tool : ""
-    return `[tool] ${server ? `${server} ` : ""}${tool || "MCP call"}`
-  }
-  if (type === "tool" || type === "dynamicToolCall") {
-    const name = item.name ?? item.tool
-    return `[tool] ${typeof name === "string" ? name : "tool call"}`
-  }
-  return null
-}
-
 const textOf = (value: unknown) =>
   typeof value === "string" && value ? value : null
 
@@ -122,7 +83,7 @@ function tempFile(tag: string, ext: string, bytes: string | Uint8Array) {
     "/tmp",
     `ob-cli-bridge-${tag}-${process.pid}-${Math.floor(Math.random() * 1e9)}.${ext}`,
   )
-  writeFileSync(path, bytes, { mode: 0o600 })
+  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" })
   return path
 }
 
@@ -169,24 +130,14 @@ async function openClaudeSession(
   // The effort is a startup flag: a turn asking for another one
   // reopens the session (sessionKey below).
   if (opts.effort) args.push("--effort", opts.effort)
-  if (opts.systemPrompt) {
-    const file = tempFile("claude-system", "txt", opts.systemPrompt)
+  const scoped = claudeScope(opts.systemPrompt, opts.env, opts.scope)
+  args.push(...scoped.args)
+  if (scoped.prompt) {
+    const file = tempFile("claude-system", "txt", scoped.prompt)
     temps.push(file)
     args.push("--system-prompt-file", file)
   }
-  // A persona's scope: only its MCP servers, and its skill list held by
-  // refusing the loader for every mirrored skill outside it (Claude
-  // Code's `Skill(<name>)` permission rule).
   const mcp = claudeMcpConfig(opts.config, opts.env, opts.scope?.mcp)
-  if (opts.scope?.skills) {
-    const refused = disallowedSkills(
-      opts.env.HOME ?? "",
-      ".claude/skills",
-      opts.scope.skills,
-    )
-    if (refused.length)
-      args.push("--disallowedTools", ...refused.map((name) => `Skill(${name})`))
-  }
   if (mcp) {
     const file = tempFile("claude-mcp", "json", mcp)
     temps.push(file)
@@ -253,18 +204,7 @@ async function openClaudeSession(
       if (inner?.type === "message_start")
         state.synthetic = inner.message?.model === "<synthetic>"
     }
-    if (raw?.type === "assistant") {
-      const content = (raw.message as { content?: unknown } | null)?.content
-      for (const block of Array.isArray(content) ? content : []) {
-        const row = block as {
-          type?: unknown
-          name?: unknown
-          input?: unknown
-        } | null
-        if (row?.type !== "tool_use" || typeof row.name !== "string") continue
-        session.onActivity?.(`[tool] ${row.name}${brief(row.input)}`)
-      }
-    }
+    if (raw && session.onActivity) claudeActivity(raw, session.onActivity)
     // The init line (system/init) is not a start signal: measured on
     // 2.1.287, Claude Code sends it after the first user message, not
     // at startup, so the first turn is what proves the session.
@@ -428,6 +368,8 @@ async function openMuseSession(
 ): Promise<OpenedSession> {
   const bin = opts.env.OPEN_BOT_MUSE_BIN || "muse"
   const timeoutMs = setupTimeout(opts.env)
+  const readScope = () => museScopeArgs(bin, opts.cwd, opts.env, opts.scope)
+  const scopeArgs = await readScope()
   // --no-session-log: memory-only sessions, like the headless run.
   const argv = [
     bin,
@@ -435,6 +377,7 @@ async function openMuseSession(
     "--trust-workspace",
     "--disable-sandbox",
     "--no-session-log",
+    ...scopeArgs,
   ]
   const state = {
     live: true,
@@ -464,19 +407,15 @@ async function openMuseSession(
         row.sessionId !== state.sessionId
       )
         return
+      if (slot.turnId && row.turnId && row.turnId !== slot.turnId) return
       if (method === "item/started" && row.item?.kind === "agentMessage") {
         const id = row.item.itemId ?? row.item.id
         if (typeof id === "string") slot.messages.add(id)
-      } else if (method === "item/started" && row.item?.kind === "toolCall") {
-        const item = row.item as {
-          title?: unknown
-          toolName?: unknown
-          name?: unknown
-        }
-        const title = [item.title, item.toolName, item.name].find(
-          (value) => typeof value === "string" && value,
-        )
-        session.onActivity?.(`[tool] ${title ?? "tool call"}`)
+      } else if (
+        (method === "item/started" || method === "item/completed") &&
+        session.onActivity
+      ) {
+        museActivity(method, row, session.onActivity)
       } else if (method === "item/delta") {
         const text =
           typeof row.itemId === "string" &&
@@ -579,8 +518,15 @@ async function openMuseSession(
         get live() {
           return state.live
         },
+        // Muse can discover a new skill while the process is alive. A
+        // changed deny list requires a fresh host with new -c overrides.
+        canContinue:
+          opts.scope?.skills != null || opts.scope?.mcp != null
+            ? async () =>
+                JSON.stringify(await readScope()) === JSON.stringify(scopeArgs)
+            : undefined,
         onDelta: undefined,
-        prompt: (blocks) =>
+        prompt: (blocks, turnOptions = opts) =>
           new Promise((resolve, reject) => {
             if (!state.live || state.slot || !state.sessionId) {
               reject(new Error("the Muse session is not taking a turn"))
@@ -620,7 +566,9 @@ async function openMuseSession(
                       },
                     ]
                   }),
-                  ...(opts.effort ? { reasoningEffort: opts.effort } : {}),
+                  ...(turnOptions.effort
+                    ? { reasoningEffort: turnOptions.effort }
+                    : {}),
                 },
                 { timeoutMs: 120_000 },
               )
@@ -897,7 +845,8 @@ export async function discoverHarnessModels(opts: {
     ? rememberedHarnessModels(opts.home)
     : {}
   const [muse, codex] = await Promise.all([
-    cached["muse-code"] ?? discoverHarness("muse-code", opts, () => askMuse(opts)),
+    cached["muse-code"] ??
+      discoverHarness("muse-code", opts, () => askMuse(opts)),
     cached.codex ?? discoverHarness("codex", opts, () => askCodex(opts)),
   ])
   return {
@@ -957,19 +906,25 @@ async function openCodexSession(
         }
       }
       if (method === "account/rateLimits/updated") {
-        const snap = parseCodexAppServerRateLimits(params, Date.now(), "passive")
+        const snap = parseCodexAppServerRateLimits(
+          params,
+          Date.now(),
+          "passive",
+        )
         if (snap) recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
         return
       }
       const slot = state.slot
+      if (row.threadId && row.threadId !== threadId) return
+      if (slot?.turnId && row.turnId && row.turnId !== slot.turnId) return
       if (method === "error" && slot && typeof row.error?.message === "string")
         slot.error = row.error.message
-      if (method === "item/started" && slot) {
-        const line = codexToolLine(
+      if (slot && session.onActivity)
+        codexActivity(
+          method,
           row.item as Record<string, unknown> | undefined,
+          session.onActivity,
         )
-        if (line) session.onActivity?.(line)
-      }
       if (!slot) return
       if (
         method === "item/agentMessage/delta" &&
@@ -1030,23 +985,14 @@ async function openCodexSession(
       { timeoutMs },
     )
     if (!account?.account) throw notLoggedIn("Codex")
-    // The desktop's MCP servers ride the thread's config overrides.
-    const config: Record<string, string | string[]> = {}
-    for (const [name, server] of Object.entries(
-      scopeMcpServers(bridgeMcpServers(opts.config, opts.env), opts.scope?.mcp),
-    )) {
-      if (server.kind !== "stdio") continue
-      config[`mcp_servers.${name}.command`] = server.command
-      if (server.args.length) config[`mcp_servers.${name}.args`] = server.args
-      for (const [key, value] of Object.entries(server.env))
-        config[`mcp_servers.${name}.env.${key}`] = value
-    }
+    const config = await codexThreadConfig(client, opts, timeoutMs)
     session = {
+      canContinue: codexCanContinue(client, opts, timeoutMs, config),
       get live() {
         return state.live
       },
       onDelta: undefined,
-      prompt: (blocks) =>
+      prompt: (blocks, turnOptions = opts) =>
         new Promise((resolve, reject) => {
           if (!state.live || state.slot || !threadId) {
             reject(new Error("the Codex thread is not taking a turn"))
@@ -1077,8 +1023,8 @@ async function openCodexSession(
                   temps.push(path)
                   return { type: "localImage", path }
                 }),
-                ...(opts.model ? { model: opts.model } : {}),
-                ...(opts.effort ? { effort: opts.effort } : {}),
+                ...(turnOptions.model ? { model: turnOptions.model } : {}),
+                ...(turnOptions.effort ? { effort: turnOptions.effort } : {}),
               },
               { timeoutMs: 120_000 },
             )

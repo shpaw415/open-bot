@@ -1,0 +1,55 @@
+# CLI harnesses in the Open-bot dashboard
+
+OpenCode handles the conversation and its history. The subscription providers Codex, Claude Code, Muse and Antigravity each run a separate tool loop inside the desktop. The dashboard uses the same work row for all of them. Native OpenCode providers still use their original tool parts.
+
+## Activity
+
+The bridge translates tool starts and results into bounded `[ob-step]` records inside the existing reasoning stream. A local ordinal identifies the step within the assistant message. Tool labels come from a fixed vocabulary. Commands, arguments, opaque IDs, results and reasoning stay out of that record. Never send executable tool calls back to OpenCode for actions the harness already took.
+
+Control's `HarnessSteps` handles fragments on the per-user event pump and sends only validated changes to the dashboard. History, pagination and message sync supply complete snapshots under the same part IDs. The browser reconciles terminal states even when an intervening text part separates start and result. Older `[tool]` history gets generic labels with no inferred success. After control restarts, an unfinished reasoning part can recover its earlier steps only once OpenCode flushes that part. Activity is limited to 1,000 calls per assistant message.
+
+OpenCode can turn reasoning into assistant text on a model change. The desktop’s seeded `tool-guards.ts` plugin filters CLI assistant reasoning from the model view before OpenCode converts messages or compacts history. This also handles legacy `[tool]` events. Saved dashboard steps, native reasoning, tool results and literal examples in chat text stay intact.
+
+## Switching providers
+
+Switch between turns in the same dashboard conversation. The first turn on a CLI receives the available OpenCode transcript and supported images. A return to a live CLI session sends only the intervening exchanges and the new request. This preserves its own tool context. The bridge requires a matching thread ID, launch settings, and conversation prefix ending in a completed reply. The session must be idle. A changed project, screen hold, persona or catalog can require a fresh session. After eviction, a restart, a fork or history compaction, a new session receives the available history, including any summary supplied by OpenCode.
+
+The handoff labels past tool results and keeps the beginning and end of each result within 4,000 characters. It never turns history into executable tool calls. An agent can inspect the shared workspace for up-to-date results. The other CLI’s private tool output, reasoning, running commands and pending approvals stay with that CLI. Switching does not transfer ownership of a running operation.
+
+## Conversation settings
+
+A session belongs to a provider and thread. Persona identity and instructions, skill and MCP allowlists, the mirrored skill inventory, effective MCP configuration and startup-only provider options participate in reuse. Changes reopen the harness with the conversation history. Codex and Muse also recheck their scoped catalogs before continuing. Codex receives the current model and effort per turn. Muse receives the current effort. Returning to default effort reopens a session so a previous explicit override cannot persist.
+
+The Assistant allows all desktop skills by default. Built-in personas allow the desktop's non-plugin MCP servers and any explicit additions. The runtime OpenViking server is included in the catalog, clone snapshots and deny rules. Explicit blocks win. The MCP settings page shows OpenCode's connection status. Each CLI establishes its own connections. The bridge log's `configuredMcpServers` counts eligible configuration entries only.
+
+| Provider | Scoped skills | Scoped MCP |
+| --- | --- | --- |
+| Codex | Disable excluded paths through thread-local skill configuration, preserving existing disabled paths. | Send nested stdio and HTTP entries with literal names. Disable inherited MCP servers, apps and plugin contributions. Refuse ambiguous collisions with native entries. |
+| Claude Code | Disable native slash-command discovery and give the file reader an index of permitted desktop skills. | Use strict MCP configuration. Keep credentials in an owner-only temporary file. |
+| Muse | Apply temporary activation overrides to user, project, bundled and plugin skills. | Use session servers. Refuse a scoped launch when native settings would add servers that cannot be isolated. Forced one-shot runs report unrepresentable names such as dotted server names. |
+| Antigravity | Disable default customizations in scoped sessions and use an allowed file index with ACP permission checks for scoped skills. | Send the filtered registry through ACP. The shared headless transport cannot honor scopes. |
+
+A scoped session failure never retries through a less restrictive transport. These settings curate discovery and tool access. All four providers retain the desktop shell, workspace and permission to read files as the desktop user. A persona is not a filesystem sandbox. OpenCode's own subagent implementation and providers' native tools can differ.
+
+## Verification and deployment
+
+Run the suites in separate processes because some desktop and UI tests install process-wide mocks.
+
+```sh
+bun test images/opencode/tool-guards.test.ts
+bun scripts/verify-harness-transfer.ts
+TEST_CODEX_OFFLINE=1 bun test apps/control/src/cli-bridge
+bun test apps/control/src/{harness-steps,events,messages-sync,messages-trim,personas,thread-post,prompt-send,threads}.test.ts
+bun test apps/control/src/mcp.test.ts
+bun test apps/web/src/{harness-steps.render.test.tsx,chat-view.test.ts,timeline.test.ts,thread-timeline.render.test.tsx,message-db-engine.test.ts,conversation-store.test.ts,personalities-scope.render.test.tsx}
+bun test apps/web/src/providers-cli.render.test.tsx
+bun run --cwd apps/control typecheck
+bun run --cwd apps/web typecheck
+bun run --cwd apps/web build
+```
+
+The transfer check uses the local `open-bot-opencode:local` Docker image with external networking disabled. It runs the real OpenCode server with the checkout’s bridge and plugin, local provider fixtures, all 20 ordered provider switches, a bridge restart and compaction.
+
+The optional Codex check uses a temporary home and local test servers. It needs the Codex binary. For a signed-in smoke test, start a conversation with a restricted persona, run two tools, reload while one is running and check that each call has one step. Change the persona instructions and effort, then disable all skills and servers. Verify the next turn uses the new settings. Repeat on each provider.
+
+Deploy the dashboard, control and desktop bridge together with `bun run update` from the configured instance checkout. Existing desktops need the new image when they next recycle. No database migration is needed.

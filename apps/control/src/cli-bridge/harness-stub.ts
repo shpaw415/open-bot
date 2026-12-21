@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs"
+import { appendFileSync, readFileSync } from "node:fs"
 
 const kind = process.argv[2]
 const capture = process.env.STUB_CAPTURE
@@ -22,9 +22,36 @@ const record = (row: Record<string, unknown>) => {
 const text = (value: unknown): string =>
   typeof value === "string" ? value : ""
 
+if (kind === "muse" && process.argv[4] === "list") {
+  const skills = process.argv[3] === "skills"
+  const file = process.env.STUB_MUSE_SKILL_FILE
+  if (skills && file) console.log(readFileSync(file, "utf8"))
+  else
+    console.log(
+      skills
+        ? (process.env.STUB_MUSE_SKILLS ?? '{"skills":[]}')
+        : (process.env.STUB_MUSE_MCP ?? '{"servers":[]}'),
+    )
+  process.exit(0)
+}
+if (kind === "muse" && process.argv[3] === "exec") {
+  record({ argv: process.argv.slice(3) })
+  console.log(
+    JSON.stringify({
+      payload_type: "run.output.delta",
+      payload: { kind: "run_output_delta", text: "headless" },
+    }),
+  )
+  process.exit(0)
+}
+const claudeSystem = () => {
+  const index = process.argv.indexOf("--system-prompt-file")
+  return index >= 0 ? readFileSync(process.argv[index + 1], "utf8") : undefined
+}
+
 if (kind === "claude" && !process.argv.includes("--input-format")) {
   // The headless run: drains stdin, emits two text deltas + a result.
-  record({ argv: process.argv.slice(3) })
+  record({ argv: process.argv.slice(3), system: claudeSystem() })
   await Bun.stdin.text()
   const say = (line: Record<string, unknown>) =>
     process.stdout.write(`${JSON.stringify(line)}\n`)
@@ -54,7 +81,7 @@ if (kind === "claude" && !process.argv.includes("--input-format")) {
 }
 
 if (kind === "claude") {
-  record({ argv: process.argv.slice(3) })
+  record({ argv: process.argv.slice(3), system: claudeSystem() })
   let buffer = ""
   let turn = 0
   let announced = false
@@ -239,7 +266,7 @@ if (kind === "muse") {
         const prompt = (params.input as { text?: string }[])
           .map((item) => item.text)
           .join("")
-        record({ turnStart: params })
+        record({ prompt, turnStart: params })
         const turnId = `t${turn}`
         reply(id, {
           commandId: params.commandId,
@@ -273,7 +300,12 @@ if (kind === "muse") {
         }
         note("item/started", {
           sessionId: "ses_muse",
-          item: { kind: "toolCall", itemId: "tool1", title: "list files" },
+          item: {
+            kind: "toolCall",
+            itemId: "tool1",
+            tool: "bash",
+            title: "list files",
+          },
           viewCursor: "v2b",
         })
         note("item/completed", {
@@ -368,6 +400,12 @@ if (kind === "codex") {
             { model: "gpt-hidden", hidden: true },
           ],
         })
+      else if (method === "config/read")
+        reply(id, { config: { mcp_servers: {} } })
+      else if (method === "skills/list")
+        reply(id, {
+          data: [{ cwd: (params.cwds as string[])[0], skills: [], errors: [] }],
+        })
       else if (method === "thread/start") {
         record({ threadStart: params })
         reply(id, { thread: { id: "th1", sessionId: "ses_codex" } })
@@ -376,7 +414,7 @@ if (kind === "codex") {
         const prompt = (params.input as { text?: string }[])
           .map((item) => item.text)
           .join("")
-        record({ prompt })
+        record({ prompt, turnStart: params })
         const turnId = `c${turn}`
         note("turn/started", {
           threadId: "th1",

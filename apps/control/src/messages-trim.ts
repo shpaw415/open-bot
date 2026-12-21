@@ -1,3 +1,5 @@
+import { type HarnessSteps, projectHarnessParts } from "./harness-steps"
+
 // The dashboard refetches a session's whole message list on every stream
 // tick, so a thread where the agent read large files (base64 image
 // attachments, long tool output) can balloon to tens of MB and stall the
@@ -43,10 +45,12 @@ function trimParts(parts: unknown, cap: number): void {
 export function trimDashboardMessages(
   messages: unknown,
   cap = TOOL_OUTPUT_CAP,
+  live?: HarnessSteps,
 ): unknown {
   if (!Array.isArray(messages)) return messages
   for (const message of messages) {
     if (!message || typeof message !== "object") continue
+    projectHarnessParts(message, live)
     trimParts((message as { parts?: unknown }).parts, cap)
   }
   return messages

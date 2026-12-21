@@ -1,5 +1,9 @@
 # open-bot
 
+## CLI harness parity (2026-12-21)
+
+[Dashboard activity, scope rules and rollout](docs/cli-harness-parity.md) supersedes the earlier bridge limitations below. Codex, Claude Code, Muse and Antigravity report display-only steps through the bridge. Preserve per-user event routing, bounded history projection and a single work row across live updates and reloads. Keep CLI activity out of the model view with the seeded tool guard. Resume only matching live threads and test provider switches with `bun scripts/verify-harness-transfer.ts`. Recheck persona instructions, allowed catalogs, MCP settings and effort on continuation. Explicit blocks include the runtime OpenViking server. Scope controls curate the tools and skills shown to a desktop agent. They leave shell access unchanged. Run the listed suites separately and ship dashboard, control and desktop image with `bun run update`. No migration.
+
 ## Team projects in the dashboard (2026-12-21)
 
 In Team mode, instance admins reach **Projets d’équipe** beside **Packs d’équipe** in Settings, from global search or from Projects. The protected route `/config/team-projects` reuses `apps/web/src/admin/TeamProjects.tsx`. Admin → Team keeps the compact manager above packs so admins can prepare projects before switching modes. Shared folders sync in Team mode. Shared OpenViking is optional. Keep settings links admin-only, use the server’s `canCreateShared` on Projects and in global search, and preserve restricted access by default. The French Settings page and English Admin panel share the same forms, confirmation dialogs and project list. Keep folder ID validation aligned with control through `packages/team-projects`. Run the settings, team-admin, IDE projects, search, routes, nav-dom and shared-projects tests. No migration.

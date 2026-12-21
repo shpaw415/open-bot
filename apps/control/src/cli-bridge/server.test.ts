@@ -239,6 +239,10 @@ test("claude runs receive OpenViking + user MCP via --mcp-config", async () => {
     "claude-capture",
     `#!/bin/sh
 printf '%s' "$*" > "${capture}"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --mcp-config ]; then cat "$2" > "${capture}.json"; break; fi
+  shift
+done
 cat >/dev/null
 printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
 `,
@@ -270,9 +274,11 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"
   expect(res.status).toBe(200)
   const argv = readFileSync(capture, "utf8")
   expect(argv).toContain("--mcp-config")
-  expect(argv).toContain("http://viking:1933/mcp")
-  expect(argv).toContain("Bearer ukey")
-  expect(argv).toContain("files")
+  expect(argv).not.toContain("Bearer ukey")
+  const payload = readFileSync(`${capture}.json`, "utf8")
+  expect(payload).toContain("http://viking:1933/mcp")
+  expect(payload).toContain("Bearer ukey")
+  expect(payload).toContain("files")
 })
 
 test("muse runs receive MCP as -c pairs and drop dead servers", async () => {

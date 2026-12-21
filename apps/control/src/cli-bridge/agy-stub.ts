@@ -188,7 +188,7 @@ for await (const chunk of process.stdin) {
           refuse(id, -32603, "the agent failed the turn")
           break
         }
-        const answer = `[${sessionId}] ${text}`
+        const answer = process.env.STUB_AGY_REPLY ?? `[${sessionId}] ${text}`
         const finish = () => {
           // A tool call is announced, then updated: reported once. Only
           // when asked (STUB_TOOLS): older tests count notifications.

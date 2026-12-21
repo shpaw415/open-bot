@@ -1,0 +1,129 @@
+import { expect, test } from "bun:test"
+import {
+  acpActivity,
+  activityWriter,
+  claudeActivity,
+  codexActivity,
+  headlessActivity,
+  museActivity,
+} from "./activity"
+
+function capture() {
+  const lines: string[] = []
+  const { emit } = activityWriter((line) => lines.push(line))
+  return { lines, emit }
+}
+test("concurrent calls keep separate ids and only publish sanitized terminal updates", () => {
+  const { lines, emit } = capture()
+  const call = {
+    id: "sensitive",
+    type: "commandExecution",
+    command: "never publish",
+  }
+  codexActivity("item/started", call, emit)
+  codexActivity("item/started", call, emit)
+  codexActivity(
+    "item/started",
+    { ...call, id: "another", type: "mcpToolCall", server: "sensitive" },
+    emit,
+  )
+  codexActivity(
+    "item/completed",
+    { ...call, id: "another", type: "mcpToolCall", status: "completed" },
+    emit,
+  )
+  codexActivity("item/completed", { ...call, exitCode: 1 }, emit)
+  codexActivity("item/completed", call, emit)
+  codexActivity("item/started", { type: "reasoning" }, emit)
+  expect(lines.map((line) => JSON.parse(line.slice(10)))).toEqual([
+    { id: "1", tool: "bash", title: "Run command", status: "running" },
+    { id: "2", tool: "mcp", title: "Call MCP tool", status: "running" },
+    { id: "2", tool: "mcp", title: "Call MCP tool", status: "completed" },
+    { id: "1", tool: "bash", title: "Run command", status: "error" },
+  ])
+})
+test("tool failures use the same display record on ACP, Claude, and Muse", () => {
+  const { lines, emit } = capture()
+  acpActivity({ toolCallId: 1, kind: "read", title: "private" }, emit)
+  acpActivity({ toolCallId: 1, status: "failed" }, emit)
+  claudeActivity(
+    {
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: 2, name: "private" }] },
+    },
+    emit,
+  )
+  claudeActivity(
+    {
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: 2, is_error: true }],
+      },
+    },
+    emit,
+  )
+  museActivity("item/started", { item: { kind: "toolCall", id: 3 } }, emit)
+  museActivity(
+    "item/completed",
+    { item: { kind: "toolCall", id: 3, status: "failed" } },
+    emit,
+  )
+  expect(lines).toHaveLength(6)
+  expect(lines.join("")).not.toContain("private")
+  expect(lines.filter((line) => line.includes('"error"'))).toHaveLength(3)
+})
+test("headless adapters use the same sanitized activity and enforce bounds", () => {
+  const { lines, emit } = capture()
+  headlessActivity(
+    "claude-code",
+    JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "a", name: "Read" }] },
+    }),
+    emit,
+  )
+  headlessActivity(
+    "muse-code",
+    JSON.stringify({
+      payload_type: "run.tool.started",
+      payload: { id: "b", name: "write_file" },
+    }),
+    emit,
+  )
+  headlessActivity(
+    "antigravity",
+    JSON.stringify({
+      event: "step_update",
+      step_update: { step_id: "c", step_type: "run_command" },
+    }),
+    emit,
+  )
+  expect(lines.map((line) => JSON.parse(line.slice(10)).tool)).toEqual([
+    "read",
+    "edit",
+    "bash",
+  ])
+  for (let id = 0; id < 2000; id++)
+    emit({ id, tool: "tool", status: "running" })
+  expect(lines).toHaveLength(1000)
+})
+test("Muse reports terminal failures and non-toolCall work with its protocol names", () => {
+  const { lines, emit } = capture()
+  for (const [id, kind, status] of [
+    ["1", "webSearch", "completed"],
+    ["2", "userShell", "rejected"],
+    ["3", "subagent", "timedOut"],
+  ]) {
+    museActivity("item/completed", { item: { kind, id, status } }, emit)
+  }
+  expect(
+    lines.map((line) => {
+      const { tool, status } = JSON.parse(line.slice(10))
+      return [tool, status]
+    }),
+  ).toEqual([
+    ["web", "completed"],
+    ["bash", "error"],
+    ["task", "error"],
+  ])
+})

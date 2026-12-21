@@ -44,6 +44,7 @@ type Row = {
   sessionId?: string
   argv?: string[]
   prompt?: string
+  system?: string
   sessionStart?: Record<string, unknown>
   threadStart?: Record<string, unknown>
   turnStart?: Record<string, unknown>
@@ -330,6 +331,7 @@ test("Codex answers signed-out before any turn, and streams its thread otherwise
   expect(answer(first)).toBe("codex-1")
   const second = await ask({
     model: "gpt-6.2-sol",
+    reasoning_effort: "low",
     messages: [
       { role: "system", content: "be brief" },
       user("hello"),
@@ -345,8 +347,7 @@ test("Codex answers signed-out before any turn, and streams its thread otherwise
   expect(start.ephemeral).toBe(true)
   expect(String(start.developerInstructions)).toContain("be brief")
   expect(start.config).toEqual({
-    "mcp_servers.files.command": "npx",
-    "mcp_servers.files.args": ["srv"],
+    mcp_servers: { files: { command: "npx", args: ["srv"] } },
   })
   expect(launches("codex").filter((row) => row.argv)).toHaveLength(1)
 })
@@ -451,18 +452,44 @@ const ofDelta = (text: string, key: string) =>
     .filter((value): value is string => typeof value === "string")
     .join("")
 
-test("the harness's tool calls reach the stream as reasoning, not as its reply", async () => {
+function expectActivity(
+  value: string | undefined,
+  tool: string,
+  title: string,
+) {
+  const events = value
+    ?.trim()
+    .split("\n")
+    .map((line) => {
+      expect(line.startsWith("[ob-step] ")).toBe(true)
+      return JSON.parse(line.slice(10))
+    })
+  expect(events).toEqual(
+    ["running", "completed"].map((status) => ({
+      id: "1",
+      tool,
+      title,
+      status,
+    })),
+  )
+}
+
+test("the bridge reports safe activity separately from replies on every transport", async () => {
   const cases = [
-    ["haiku", '[tool] Bash: {"command":"ls -la"}\n', "session-1"],
-    ["default", "[tool] list files\n", "muse turn-1"],
-    ["gpt-6.2-sol", "[tool] $ ls -la\n", "codex-1"],
+    ["haiku", "bash", "session-1"],
+    ["default", "bash", "muse turn-1"],
+    ["gpt-6.2-sol", "bash", "codex-1"],
   ] as const
   for (const [model, activity, reply] of cases) {
     const out = await stream({ model, messages: [user("hello")] })
     expect(out.status).toBe(200)
     // The stream opens at once, so a client waiting for bytes has them.
     expect(out.body.startsWith(": open\n\n")).toBe(true)
-    expect(ofDelta(out.body, "reasoning_content")).toBe(activity)
+    expectActivity(
+      ofDelta(out.body, "reasoning_content"),
+      activity,
+      "Run command",
+    )
     expect(ofDelta(out.body, "content")).toBe(reply)
   }
 })
@@ -470,10 +497,12 @@ test("the harness's tool calls reach the stream as reasoning, not as its reply",
 test("a non-streaming answer carries the same activity", async () => {
   const ask = await completions()
   const out = await ask({ model: "default", messages: [user("hello")] })
-  expect(
+  expectActivity(
     (out.body as { choices: { message: { reasoning_content?: string } }[] })
       .choices[0].message.reasoning_content,
-  ).toBe("[tool] list files\n")
+    "bash",
+    "Run command",
+  )
 })
 
 test("a silent turn keeps its stream open", async () => {
@@ -537,7 +566,7 @@ test("Antigravity's tool calls are reported once, however it updates them", asyn
     { OPEN_BOT_AGY_BIN: agy, STUB_TOOLS: "1" },
   )
   expect(out.status).toBe(200)
-  expect(ofDelta(out.body, "reasoning_content")).toBe("[tool] list files\n")
+  expectActivity(ofDelta(out.body, "reasoning_content"), "bash", "Run command")
   expect(ofDelta(out.body, "content")).toContain("hello")
 })
 
@@ -649,6 +678,9 @@ test("a scope's MCP list reaches every harness as the servers it is given", asyn
     model: "gemini-4-hydrogen-high",
     messages: [scopedSystem(undefined, "files"), user("hello")],
   })
+  expect(agyLog().find((row) => row.argv)?.argv).toContain(
+    "--include-default-customizations=false",
+  )
   const created = agyLog().find((row) => row.method === "session/new")
     ?.params as {
     mcpServers?: { name: string }[]
@@ -656,20 +688,125 @@ test("a scope's MCP list reaches every harness as the servers it is given", asyn
   expect(created.mcpServers?.map((server) => server.name)).toEqual(["files"])
 })
 
-test("a scope's skill list is held where the harness offers a hook", async () => {
-  // Claude Code: the loader is refused by name for every skill outside.
-  for (const name of ["apps", "web-perf", "xlsx"])
-    mkdirSync(join(home, ".claude", "skills", name), { recursive: true })
-  const claude = await completions()
-  await claude({
-    model: "haiku",
-    messages: [scopedSystem("apps", undefined), user("hello")],
-  })
-  const argv = launches("claude").find((row) => row.argv)?.argv ?? []
-  const at = argv.indexOf("--disallowedTools")
-  expect(at).toBeGreaterThan(0)
-  expect(argv.slice(at + 1)).toEqual(["Skill(web-perf)", "Skill(xlsx)"])
+test("a new excluded Muse skill reopens the host before the next turn", async () => {
+  const file = join(dir, "muse-skills.json")
+  writeFileSync(file, '{"skills":[]}')
+  const ask = await completions({ STUB_MUSE_SKILL_FILE: file })
+  const messages = [scopedSystem("", ""), user("first")]
+  const first = await ask({ model: "default", messages })
+  messages.push(reply(answer(first) ?? ""), user("second"))
+  const second = await ask({ model: "default", messages })
+  expect(answer(second)).toBe("muse turn-2")
+  writeFileSync(
+    file,
+    JSON.stringify({
+      skills: [
+        {
+          name: "new",
+          id: "new",
+          scope: "user",
+          path: "new",
+          activation: "on",
+        },
+      ],
+    }),
+  )
+  messages.push(reply(answer(second) ?? ""), user("third"))
+  const third = await ask({ model: "default", messages })
+  expect(answer(third)).toBe("muse turn-1")
+  const spawns = launches("muse").filter((row) => row.argv)
+  expect(spawns).toHaveLength(2)
+  expect(spawns.at(-1)?.argv?.join(" ")).toContain('"new":"off"')
 })
+
+for (const transport of ["session", "headless"]) {
+  test(`Claude ${transport} disables inherited servers and supplies a scoped skill index`, async () => {
+    for (const name of ["apps", "web-perf"]) {
+      const skill = join(home, ".claude", "skills", name)
+      mkdirSync(skill, { recursive: true })
+      writeFileSync(join(skill, "SKILL.md"), "demo")
+    }
+    const claude = await completions({ OPEN_BOT_CLI_TRANSPORT: transport })
+    const out = await claude({
+      model: "haiku",
+      messages: [scopedSystem("apps", ""), user("hello")],
+    })
+    expect(out.status).toBe(200)
+    const rows = launches("claude")
+    const argv = rows.find((row) => row.argv)?.argv ?? []
+    expect(argv).toContain("--strict-mcp-config")
+    expect(argv).not.toContain("--mcp-config")
+    expect(argv).toContain("--disable-slash-commands")
+    const system = rows.find((row) => row.system)?.system
+    expect(system).toContain("Available names are apps.")
+    expect(system).not.toContain("web-perf")
+    const none = await claude({
+      model: "haiku",
+      messages: [scopedSystem("", ""), user("no skills")],
+    })
+    expect(none.status).toBe(200)
+    const empty = launches("claude")
+      .filter((row) => row.system)
+      .at(-1)
+    expect(empty?.system).toContain("No desktop skill files")
+    expect(empty?.system).not.toContain("SKILL.md")
+  })
+
+  test(`Muse ${transport} scopes the skill inventory without changing saved activations`, async () => {
+    const skills = [
+      { name: "apps", id: "apps", scope: "user", path: "a", activation: "on" },
+      { name: "mail", id: "mail", scope: "user", path: "b", activation: "on" },
+      { name: "off", id: "off", scope: "user", path: "c", activation: "off" },
+      {
+        name: "repo",
+        id: "repo",
+        scope: "project",
+        path: "d",
+        activation: "on",
+      },
+      {
+        name: "plan",
+        id: "bundled:plan",
+        scope: "bundled",
+        path: "e",
+        activation: "on",
+      },
+    ]
+    const muse = await completions({
+      OPEN_BOT_CLI_TRANSPORT: transport,
+      STUB_MUSE_SKILLS: JSON.stringify({ skills }),
+    })
+    const out = await muse({
+      model: "default",
+      messages: [scopedSystem("apps off", ""), user("hello")],
+    })
+    expect(out.status).toBe(200)
+    const argv = launches("muse").find((row) => row.argv)?.argv ?? []
+    const flag = argv.find((arg) => arg.startsWith("skills.activation="))
+    expect(
+      JSON.parse(flag?.slice("skills.activation=".length) ?? "null"),
+    ).toMatchObject({
+      user: { b: "off", c: "off" },
+      projects: { [dir]: { d: "off" } },
+      bundled: { "bundled:plan": "off" },
+    })
+    expect(flag).not.toContain('"a":')
+  })
+
+  test(`Muse ${transport} refuses active native servers before any turn`, async () => {
+    const muse = await completions({
+      OPEN_BOT_CLI_TRANSPORT: transport,
+      STUB_MUSE_MCP: '{"servers":[{"name":"native","enabled":true}]}',
+    })
+    const out = await muse({
+      model: "default",
+      messages: [scopedSystem(undefined, ""), user("hello")],
+    })
+    expect(out.status).toBe(502)
+    expect(out.body.error?.message).toContain("native MCP servers")
+    expect(existsSync(capture)).toBe(false)
+  })
+}
 
 test("a scoped Antigravity session asks before each call and refuses a skill outside the list", async () => {
   for (const name of ["apps", "web-perf"])
@@ -800,4 +937,239 @@ test("a tail-forked thread opens a fresh harness session with its own OPEN_BOT_S
   const spawns = launches("claude").filter((row) => row.argv)
   expect(spawns).toHaveLength(2)
   expect(spawns.map((row) => row.sessionId)).toEqual(["ses_orig", "ses_fork"])
+})
+
+test("same-scope persona edits reopen Codex and updated effort and model ride the next turn", async () => {
+  const ask = await completions()
+  const system = (revision: string) => ({
+    role: "system",
+    content: `<open-bot-persona-revision value="${revision}"/>\nPersona ${revision}\n<open-bot-persona-scope skills="" mcp=""/>`,
+  })
+  const history = [user("hello")]
+  for (const [revision, model, effort] of [
+    ["aa", "gpt-6.2-sol", "low"],
+    ["bb", "gpt-6.2-sol", "low"],
+    ["bb", "gpt-6.2", "high"],
+  ] as const) {
+    const out = await ask({
+      model,
+      reasoning_effort: effort,
+      messages: [system(revision), ...history],
+    })
+    expect(out.status).toBe(200)
+    history.push(reply(answer(out) ?? ""), user("next"))
+  }
+  const rows = launches("codex")
+  const starts = rows.flatMap((row) =>
+    row.threadStart ? [row.threadStart] : [],
+  )
+  expect(starts).toHaveLength(2)
+  expect(starts[1]?.developerInstructions).toContain("Persona bb")
+  const turns = rows.flatMap((row) => (row.turnStart ? [row.turnStart] : []))
+  expect(turns[2]).toMatchObject({ model: "gpt-6.2", effort: "high" })
+})
+
+test("Codex drops a removed server on the next turn even with unchanged allowlists", async () => {
+  const config = join(dir, "scope-change.json")
+  writeFileSync(
+    config,
+    JSON.stringify({ mcp: { files: { type: "local", command: ["files"] } } }),
+  )
+  const ask = await completions({ OPEN_BOT_OPENCODE_CONFIG: config })
+  const messages = [scopedSystem(undefined, "files"), user("hello")]
+  const model = "gpt-6.2-sol"
+  const first = await ask({ model, messages })
+  expect(first.status).toBe(200)
+  writeFileSync(config, "{}")
+  const second = await ask({
+    model,
+    messages: [...messages, reply(answer(first) ?? ""), user("again")],
+  })
+  expect(second.status).toBe(200)
+  const starts = launches("codex").flatMap((row) =>
+    row.threadStart ? [row.threadStart] : [],
+  )
+  expect(starts).toHaveLength(2)
+  expect(starts[0]?.config).toMatchObject({
+    mcp_servers: { files: { command: "files" } },
+  })
+  expect(starts[1]?.config).not.toHaveProperty("mcp_servers")
+})
+
+test("returning from explicit effort to default clears sticky settings", async () => {
+  for (const model of ["gpt-6.2-sol", "default"]) {
+    const ask = await completions()
+    const first = await ask({
+      model,
+      reasoning_effort: "high",
+      messages: [user("one")],
+    })
+    const next = await ask({
+      model,
+      messages: [user("one"), reply(answer(first) ?? ""), user("two")],
+    })
+    expect(answer(next)).toBe(answer(first))
+  }
+})
+test("forced Muse exec reports an unsupported dotted server instead of silently dropping it", async () => {
+  const config = join(dir, "dotted-mcp.json")
+  writeFileSync(
+    config,
+    JSON.stringify({
+      mcp: { "files.local": { type: "local", command: ["example"] } },
+    }),
+  )
+  const ask = await completions({
+    OPEN_BOT_CLI_TRANSPORT: "headless",
+    OPEN_BOT_OPENCODE_CONFIG: config,
+  })
+  const out = await ask({ model: "default", messages: [user("hi")] })
+  expect(out.status).toBe(502)
+  expect(out.body.error?.message).toContain("default Muse session")
+})
+
+test("every harness refreshes persona instructions without confusing transient system context for an edit", async () => {
+  const agy = join(dir, "agy-persona")
+  writeFileSync(
+    agy,
+    `#!/bin/sh\nexec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"\n`,
+    { mode: 0o755 },
+  )
+  for (const [kind, model] of [
+    ["claude", "haiku"],
+    ["muse", "default"],
+    ["codex", "gpt-6.2-sol"],
+    ["agy", "gemini-4-hydrogen-high"],
+  ]) {
+    const log = join(dir, "agy-scope.log")
+    rmSync(log, { force: true })
+    rmSync(capture, { force: true })
+    const ask = await completions({ OPEN_BOT_AGY_BIN: agy, STUB_LOG: log })
+    const history: { role: string; content: string }[] = []
+    for (const [revision, turn] of [
+      ["a", "one"],
+      ["a", "two"],
+      ["b", "three"],
+    ]) {
+      const system = {
+        role: "system",
+        content: `<open-bot-persona-revision value="${revision}"/>\nPersona ${revision}\nTransient ${turn}`,
+      }
+      history.push(user(turn))
+      const out = await ask({ model, messages: [system, ...history] })
+      expect(out.status).toBe(200)
+      history.push(reply(answer(out) ?? ""))
+    }
+    const rows = kind === "agy" ? agyLog() : launches(kind)
+    expect(rows.filter((row) => row.argv)).toHaveLength(2)
+    expect(rows.filter((row) => row.prompt).at(-1)?.prompt).toContain(
+      "Conversation so far",
+    )
+  }
+}, 10000)
+
+test("a returning Codex thread gets missing exchanges, images and tool diagnostics once", async () => {
+  const ask = await completions()
+  const model = "gpt-6.2-sol"
+  const system = {
+    role: "system",
+    content:
+      "This thread's screen id (also your session id, for ob-thread --from) is ses_transfer.",
+  }
+  const image = (data: string) => ({
+    type: "image_url",
+    image_url: { url: `data:image/png;base64,${data}` },
+  })
+  const start = [
+    system,
+    {
+      role: "user",
+      content: [{ type: "text", text: "already known" }, image("QUFB")],
+    },
+  ]
+  const first = await ask({ model, messages: start })
+  const messages = [
+    ...start,
+    reply(answer(first) ?? ""),
+    user("check the build"),
+    {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        { id: "c1", function: { name: "bash", arguments: "never replay me" } },
+      ],
+    },
+    {
+      role: "tool",
+      tool_call_id: "c1",
+      content: `started${"x".repeat(8000)}final error`,
+    },
+    reply("the build failed"),
+    {
+      role: "user",
+      content: [{ type: "text", text: "fix it" }, image("QkJC")],
+    },
+  ]
+  const next = await ask({ model, messages })
+  expect(next.status).toBe(200)
+  const again = await ask({
+    model,
+    messages: [...messages, reply(answer(next) ?? ""), user("now what")],
+  })
+  expect(again.status).toBe(200)
+  const rows = launches("codex")
+  expect(rows.filter((r) => r.threadStart)).toHaveLength(1)
+  const prompts = rows.filter((r) => r.prompt)
+  const handoff = prompts[1]?.prompt ?? ""
+  expect(handoff).toContain("Conversation since your last reply")
+  expect(handoff).not.toContain("already known")
+  expect(handoff).toContain("check the build")
+  expect(handoff).toContain("[tool result from bash] started")
+  expect(handoff).toContain("tool output truncated")
+  expect(handoff).toContain("final error")
+  expect(handoff).not.toContain("never replay me")
+  expect(handoff).toContain("the build failed")
+  expect(handoff.endsWith("fix it\n[image attached]")).toBe(true)
+  const input = prompts[1]?.turnStart?.input as { type: string; path: string }[]
+  expect(input.map((block) => block.type)).toEqual(["text", "localImage"])
+  expect(readFileSync(input[1]?.path ?? "", "utf8")).toBe("BBB")
+  expect(prompts[2]?.prompt).toBe("now what")
+})
+
+test("a handoff falls back to fresh history without identity or after a fork, project, screen or persona change", async () => {
+  const id =
+    "This thread's screen id (also your session id, for ob-thread --from) is ses_a."
+  for (const [before, after] of [
+    ["", ""],
+    [id, id.replace("ses_a", "ses_b")],
+    [id, `${id}\nThis thread's active local project is new.`],
+    [id, `${id}\nThe user holds this screen. Do not click.`],
+    [id, `${id}\n<open-bot-persona-revision value="aa"/>`],
+    [id, `${id}\n<open-bot-persona-scope skills="" mcp=""/>`],
+  ] as const) {
+    const ask = await completions()
+    const model = "haiku"
+    const first = await ask({
+      model,
+      messages: [{ role: "system", content: before }, user("old")],
+    })
+    const next = await ask({
+      model,
+      messages: [
+        { role: "system", content: after },
+        user("old"),
+        reply(answer(first) ?? ""),
+        user("other agent"),
+        reply("updated"),
+        user("continue"),
+      ],
+    })
+    expect(next.status).toBe(200)
+    const prompt = launches("claude")
+      .filter((r) => r.prompt)
+      .at(-1)?.prompt
+    expect(prompt).toContain("Conversation so far")
+    expect(prompt).toContain("old")
+    expect(prompt).toContain("updated")
+  }
 })
