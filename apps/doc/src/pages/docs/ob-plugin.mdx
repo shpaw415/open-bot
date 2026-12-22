@@ -14,6 +14,7 @@ Full plugin lifecycle from the desktop (`scripts/ob-plugin.sh`, seed skill `plug
 ob-plugin new NAME                    # React dashboard in ~/plugins-create/NAME
 ob-plugin new NAME --template plain    # plain TypeScript starter
 ob-plugin new NAME --template react-dashboard  # also react-fab, react-floating, react-full
+ob-plugin project DIR                 # verify or add this checkout in Projects → Plugins
 ob-plugin council start DIR --from SESSION
 ob-plugin council finish DIR          # after all reviewers approve
 ob-thread council close NAME          # use the returned council name
@@ -53,6 +54,14 @@ ob-plugin restart ID                  # bounce the page server (wakes a sleeping
 ```
 
 When a task needs a capability you lack, `ob-plugin search` first and install a fit — only scaffold with `ob-plugin new` when nothing suitable exists.
+
+## Dashboard projects
+
+`ob-plugin new` and `init` register the new folder in **Projects → Plugins**. A successful local `ob-plugin install --path DIR` also checks the link for a checkout directly under `~/plugins-create`. Preview and marketplace installs leave Projects alone.
+
+For a manual checkout, a clone or a registration warning, run `ob-plugin project ~/plugins-create/my-plugin`. It checks the exact folder, keeps an existing display name and adds a missing link. If a different folder owns the name, it tries `my-plugin (plugin)`. If both names are taken, use `ob-project add --path ~/plugins-create/my-plugin --name "My other plugin"`.
+
+The project command returns a nonzero status if it cannot verify the link. A registration failure during creation or installation prints a warning and preserves the files and installation result. Retry only the project command when control is reachable.
 
 ## Preferred file viewers
 
