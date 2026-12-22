@@ -142,6 +142,12 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
 
   const [selected, setSelected] = useState<ShellTheme | null>(null)
   const [overrides, setOverrides] = useState<ShellThemeOverrides | null>(null)
+  const customColors = !!(selected || overrides)
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.toggleAttribute("data-ob-custom-colors", customColors)
+    return () => root.removeAttribute("data-ob-custom-colors")
+  }, [customColors])
   const palettes = useMemo(
     () => ({
       light: resolveTheme("light", selected?.light, overrides?.light).tokens,

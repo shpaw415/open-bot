@@ -2,7 +2,7 @@
 
 ## Plugin appearance (2026-12-22)
 
-See [plugin themes and appearance packs](docs/plugin-appearance.md) for API 1.6.0, Night Garden, the theme template and verification. Keep seven required author colors and sixteen public frame colors. Only the host renders presets. Keep the new settings user-only, sound opt-in separate and inline renderer updates independent of chat draws. Keep legacy palette commands. Ship marketplace readers first, then control, dashboard, CLI and rebuilt desktop together. No migration or React runtime change.
+See [plugin themes and appearance packs](docs/plugin-appearance.md) for API 1.6.0, Night Garden, the theme template and verification. Keep seven required author colors and sixteen public frame colors. Only the host renders presets. Keep the new settings user-only, sound opt-in separate and inline renderer updates independent of chat draws. Keep legacy palette commands. Ship marketplace readers first, then control with the updated DB package, dashboard, CLI and rebuilt desktop together. No migration or React runtime change.
 
 ## Agent dialogs (2026-12-22)
 

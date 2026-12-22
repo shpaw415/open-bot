@@ -83,13 +83,8 @@ function cells(art: string) {
 }
 const artwork = /^[.apst]{64}$/
 
-export function AppearanceWallpaper({
-  desktop,
-}: {
-  desktop?: Appearance["desktop"]
-}) {
-  const current = useAppearance()
-  const art = (desktop ?? current.desktop)?.art
+export function AppearanceWallpaper() {
+  const art = useAppearance().desktop?.art
   const id = useId()
   if (!art || !artwork.test(art)) return null
   return (
@@ -132,15 +127,8 @@ const bot = (
   </g>
 )
 
-export function AppearanceMark({
-  brand,
-  size = 30,
-}: {
-  brand?: Appearance["brand"]
-  size?: number
-}) {
-  const current = useAppearance()
-  const { art, mark } = brand ?? current.brand ?? {}
+export function AppearanceMark({ size = 30 }: { size?: number }) {
+  const { art, mark } = useAppearance().brand ?? {}
   const custom = art && artwork.test(art)
   if (!custom && !mark)
     return <img src="/logo-mark.png" alt="" width={size} height={size} />
@@ -184,7 +172,7 @@ export function AppearanceBrand() {
   const { brand } = useAppearance()
   return (
     <>
-      <AppearanceMark brand={brand} />
+      <AppearanceMark />
       <span className="ob-header-name">open-bot</span>
       {brand?.badge && (
         <bdi className="ob-skin-badge" dir="auto">
@@ -197,12 +185,9 @@ export function AppearanceBrand() {
 
 // Chat only. Setup, credentials, live calls and other uses of AgentOrb
 // deliberately keep the original host image and animation.
-export function ThinkingIndicator({
-  chat,
-  ...props
-}: AgentOrbProps & { chat?: Appearance["chat"] }) {
+export function ThinkingIndicator(props: AgentOrbProps) {
   const current = useAppearance()
-  const { mascot, thinking } = chat ?? current.chat ?? {}
+  const { mascot, thinking } = current.chat ?? {}
   const size = props.size ?? 112
   const face = mascot && mascot !== "none"
   if (

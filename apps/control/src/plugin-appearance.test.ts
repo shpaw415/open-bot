@@ -206,3 +206,31 @@ test("pack undo restores palette ownership and refuses later edits, disabled or 
     db.close()
   }
 })
+
+for (const cleanup of ["resetDesktopState", "deleteUser"] as const) {
+  test(`${cleanup} clears appearance and undo history for only that account`, async () => {
+    const { db, read, request } = setup()
+    try {
+      for (const user of ["one", "two"]) {
+        const response = await request(
+          {
+            action: "set",
+            selection: { sounds: "night-garden:chime" },
+            audioEnabled: true,
+            expected: (await read(user)).version,
+          },
+          user,
+        )
+        expect(response.status).toBe(200)
+        expect(response.body.undoId).toBeTruthy()
+      }
+      const other = await read("two")
+      expect(db.getSetting("plugin_appearance:one")).toBeTruthy()
+      db[cleanup]("one")
+      expect(db.getSetting("plugin_appearance:one")).toBeNull()
+      expect(await read("two")).toEqual(other)
+    } finally {
+      db.close()
+    }
+  })
+}

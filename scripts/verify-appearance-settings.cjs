@@ -67,6 +67,12 @@ async function verify(page) {
   })
   // A minimal installed-plugin API. Control's own tests cover validation,
   // revision checks and persistence. Here we check requests and UI refresh.
+  let installed = structuredClone(manifest)
+  installed.dashboard.appearance.tokens.push({
+    id: "still",
+    name: "Still",
+    motion: "none",
+  })
   const requests = []
   let before
   let current = { selection: {}, audioEnabled: false }
@@ -93,7 +99,7 @@ async function verify(page) {
               name: manifest.name,
               enabled: true,
               frameRevision: "rev",
-              manifest,
+              manifest: installed,
             },
           ],
           theme: { name: current.selection.theme ?? "default" },
@@ -175,6 +181,13 @@ async function verify(page) {
   await draft.fill("Keep this draft")
   await packSelect.selectOption(prefix + pack.id)
   const previews = page.locator(".ob-look-preview")
+  const tokens = page.getByRole("combobox", { name: "Typography and spacing" })
+  await tokens.selectOption(prefix + "still")
+  assert.equal(
+    await previews.locator(".ob-skin-thinking[data-static]").count(),
+    2,
+  )
+  await packSelect.selectOption(prefix + pack.id)
   assert.equal(await previews.count(), 2)
   assert.equal(await color(previews.first()), palette.light.background)
   assert.equal(await color(previews.last()), palette.dark.background)
@@ -231,7 +244,9 @@ async function verify(page) {
   assert.equal(await color(shell), builtin)
   assert.equal(await workspace.getAttribute("data-frame"), builtin)
   assert.equal(await audio.isChecked(), false)
+  await page.waitForFunction(() => window.hasDirty())
   await button("Cancel").click()
+  await page.waitForFunction(() => !window.hasDirty())
   assert.equal(await color(previews.last()), builtin)
   assert.equal(requests.length, 0)
   await packSelect.selectOption(prefix + pack.id)
@@ -308,13 +323,72 @@ async function verify(page) {
   await page.emulateMedia({ forcedColors: "none" })
   await page.locator("html[data-ob-skin]").waitFor()
   assert.equal(await color(shell), palette.dark.background)
+  // Compose the pack with unsaved choices. Neither changing the pack nor
+  // switching back to individual choices should silently discard edits.
+  await show(settings)
+  const tools = page.getByRole("combobox", {
+    name: "Editor, terminal and charts",
+  })
+  await tools.selectOption(prefix + "forest")
+  await audio.uncheck()
+  await packSelect.selectOption(prefix + pack.id)
+  assert.equal(await tools.inputValue(), prefix + "forest")
+  assert.equal(await audio.isChecked(), false)
+  await packSelect.selectOption("")
+  assert.equal(await tools.inputValue(), prefix + "forest")
+  await button("Cancel").click()
+  assert.equal(await tools.inputValue(), "")
+  assert.equal(await audio.isChecked(), true)
+  await tools.selectOption(prefix + "forest")
+  await audio.uncheck()
+  await packSelect.selectOption(prefix + pack.id)
+  await save("Apply", {
+    action: "set",
+    selection: { ...choices, tools: prefix + "forest" },
+    audioEnabled: false,
+  })
+  await page.waitForFunction(() => !window.hasDirty())
   await page.goto("https://appearance.test/?safe-ui=1")
   await packSelect.waitFor()
   await show("/chat")
   assert.equal(await shell.getAttribute("data-ob-skin"), null)
   assert.equal(await color(shell), builtin)
   assert.equal(await workspace.getAttribute("data-frame"), builtin)
-  assert.equal(requests.length, 6)
+  // A valid dark-mode palette can have a light surface matching the host's
+  // light foreground exactly. Protected rows need their own opaque backing.
+  installed = structuredClone(manifest)
+  Object.assign(installed.dashboard.themes[0].dark, {
+    background: "#f3f4f6",
+    surface: "#f3f4f6",
+    text: "#000000",
+    muted: "#000000",
+    accent: "#000000",
+  })
+  await page.goto("https://appearance.test/")
+  await packSelect.waitFor()
+  await show("/chat", null, true)
+  const sample = page.locator("[data-protected-test]")
+  assert.equal(
+    await sample.evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgb(243, 244, 246)",
+  )
+  const controls = sample.locator('[data-ob-ui-protected="true"]')
+  assert.equal(await controls.count(), 3)
+  for (const el of await controls.all()) {
+    const pair = await el.evaluate((el) => {
+      const css = getComputedStyle(el)
+      return [css.color, css.backgroundColor]
+    })
+    assert.deepEqual(pair, ["rgb(243, 244, 246)", "rgb(24, 27, 34)"])
+  }
+  await controls.first().hover()
+  assert.equal(
+    await controls
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgb(32, 36, 45)",
+  )
+  assert.equal(requests.length, 7)
   assert.deepEqual(errors, [])
 }
 

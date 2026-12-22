@@ -6,7 +6,7 @@ Start with `ob-plugin new evening-star --template theme`. The generated plugin c
 
 1. Validate and review the plugin like any other plugin. A theme-only plugin has no app to launch. Its CLI test reports mode `none`.
 2. Install and enable the reviewed version. Open **Config → Appearance** and choose a pack. Preview both modes, tab to the sample button and try it. Cancel discards the draft. The sample buttons send no messages.
-3. Change any individual selection, even one from another plugin. A pack fills only its named choices. A new sound selection starts muted. Check the sound box separately to hear it and keep notification sounds enabled on this device.
+3. Change any individual selection, even one from another plugin. A pack replaces only its named choices and preserves the other edits in your draft. A new sound selection starts muted. Check the sound box separately to hear it and keep notification sounds enabled on this device.
 4. Apply, then return to the workspace. The header's light/dark switch changes the mode. **Undo last change** restores the previous saved combination. **Reset to built-in** clears every style and returns to the stock palette. A changed installation or another palette edit can invalidate undo.
 5. If you need the built-in UI immediately, load `/config/appearance?safe-ui=1`. This bypass lasts through in-app navigation until reload. Reset the selection to make it permanent.
 
@@ -56,7 +56,7 @@ Protected routes in either split pane use the built-in UI. Dialogs and protected
 
 ## Operator checks
 
-`GET /api/plugins/installed` includes the active selection, audio preference, version and optional undo ID. `POST /api/plugins/appearance` accepts `apply`, `set`, `undo` or `reset` with the observed version in `expected`. The control plane resolves choices against current enabled revisions and atomically commits the palette and styles. Stale requests return 409. A provider update invalidates its new style bindings. The legacy palette follows the existing name-based selection rules.
+`GET /api/plugins/installed` includes the active selection, audio preference, version and optional undo ID. `POST /api/plugins/appearance` accepts `apply`, `set`, `undo` or `reset` with the observed version in `expected`. The control plane resolves choices against current enabled revisions and atomically commits the palette and styles. Stale requests return 409. A provider update invalidates its new style bindings. The legacy palette follows the existing name-based selection rules. Desktop reset and account deletion clear saved choices, sound consent and undo history for that account.
 
 Run the isolated checks in [the plugin workflow](../.github/workflows/plugin-react.yml) with Bun 1.5.0. For local Chrome verification put Playwright on NODE_PATH, set CHROME_PATH and CHROMIUM_EXECUTABLE_PATH to Chrome, build the [chat examples](../examples/chat-renderers/README.md) and run each script separately.
 
@@ -68,4 +68,4 @@ node scripts/verify-plugin-react.cjs
 node scripts/verify-desktop.cjs
 ```
 
-Release marketplace and review readers first. Ship control, dashboard, plugin-kit, CLI and rebuilt desktop seed together. Review installed plugins that cap `maxApiVersion` below 1.6.0 before upgrading. No schema migration or compiler catalog change is required. On downgrade, reset the choices and disable plugins requiring 1.6.0 before replacing the readers.
+Release marketplace and review readers first. Ship control with the updated DB package, dashboard, plugin-kit, CLI and rebuilt desktop seed together. Review installed plugins that cap `maxApiVersion` below 1.6.0 before upgrading. No schema migration or compiler catalog change is required. On downgrade, reset the choices and disable plugins requiring 1.6.0 before replacing the readers.

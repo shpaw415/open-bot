@@ -9,10 +9,25 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  PLUGIN_API_VERSION,
   applyAppearancePack,
   resolveTheme,
   validatePluginManifest,
 } from "../packages/plugin-kit/src"
+
+test("the desktop creator guide advertises the running plugin API", () => {
+  const guide = readFileSync(
+    join(
+      import.meta.dir,
+      "../images/opencode/seed/skills/plugin-creator/manifest.md",
+    ),
+    "utf8",
+  )
+  expect(guide).toContain(
+    "Current platform API is `" + PLUGIN_API_VERSION + "`",
+  )
+  expect(guide).toContain("`dashboard.appearance`")
+})
 
 for (const verb of ["new", "init"]) {
   test(`ob-plugin ${verb} --template theme creates a manifest-only pack`, () => {

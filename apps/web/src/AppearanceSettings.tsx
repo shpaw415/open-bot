@@ -17,6 +17,8 @@ import {
 } from "./AppearanceStage"
 import { api } from "./api"
 import { appearanceCatalog } from "./appearance"
+import { AppearanceContext } from "./appearance-context"
+import { useDirtyFlag } from "./dirty-form"
 import { shellColors } from "./plugin-theme"
 import { usePlugins } from "./plugin-ui"
 import "./appearance-settings.css"
@@ -54,63 +56,67 @@ export function AppearancePreview({
     Object.entries(shellColors(t)).map(([k, v]) => [`--ob-${k}`, v]),
   ) as CSSProperties
   return (
-    <div
-      className="ob-look-preview"
-      {...appearanceAttributes(styles)}
-      style={{ ...style, colorScheme: mode }}
-    >
-      <div className="ob-look-top">
-        <AppearanceMark brand={styles.brand} size={22} />
-        <span className="ob-header-name">
-          {styles.brand?.badge || "Open-bot"}
-        </span>
-        <strong>
-          {mode === "dark" ? (fr ? "Sombre" : "Dark") : fr ? "Clair" : "Light"}
-        </strong>
-      </div>
-      <div className="desk-stage ob-look-stage">
-        <AppearanceWallpaper desktop={styles.desktop} />
-        <div className="desk-window ob-look-window" data-active="true">
-          <div className="desk-title ob-look-title">
-            <span className="ob-nav-active ob-nav-label">
-              {fr ? "Conversation" : "Chat"}
-            </span>
-            <span className="ob-look-status">
-              ● {fr ? "En ligne" : "Online"}
-            </span>
-          </div>
-          <div className="ob-bubble ob-bubble-user">
-            <span className="ob-md">{fr ? "Bonjour !" : "Hello!"}</span>
-          </div>
-          <div className="ob-look-demo">
-            {styles.chat?.mascot || styles.chat?.thinking ? (
-              <ThinkingIndicator
-                size={26}
-                state="thinking"
-                chat={styles.chat}
-              />
-            ) : (
-              <span>•••</span>
-            )}
-            <button
-              type="button"
-              aria-pressed={sent}
-              onClick={() => setSent(!sent)}
-            >
-              {sent ? (fr ? "Envoyé ✓" : "Sent ✓") : fr ? "Envoyer" : "Send"}
-            </button>
+    <AppearanceContext.Provider value={{ ...styles, audioEnabled: false }}>
+      <div
+        className="ob-look-preview"
+        {...appearanceAttributes(styles)}
+        style={{ ...style, colorScheme: mode }}
+      >
+        <div className="ob-look-top">
+          <AppearanceMark size={22} />
+          <span className="ob-header-name">
+            {styles.brand?.badge || "Open-bot"}
+          </span>
+          <strong>
+            {mode === "dark"
+              ? fr
+                ? "Sombre"
+                : "Dark"
+              : fr
+                ? "Clair"
+                : "Light"}
+          </strong>
+        </div>
+        <div className="desk-stage ob-look-stage">
+          <AppearanceWallpaper />
+          <div className="desk-window ob-look-window" data-active="true">
+            <div className="desk-title ob-look-title">
+              <span className="ob-nav-active ob-nav-label">
+                {fr ? "Conversation" : "Chat"}
+              </span>
+              <span className="ob-look-status">
+                ● {fr ? "En ligne" : "Online"}
+              </span>
+            </div>
+            <div className="ob-bubble ob-bubble-user">
+              <span className="ob-md">{fr ? "Bonjour !" : "Hello!"}</span>
+            </div>
+            <div className="ob-look-demo">
+              {styles.chat?.mascot || styles.chat?.thinking ? (
+                <ThinkingIndicator size={26} state="thinking" />
+              ) : (
+                <span>•••</span>
+              )}
+              <button
+                type="button"
+                aria-pressed={sent}
+                onClick={() => setSent(!sent)}
+              >
+                {sent ? (fr ? "Envoyé ✓" : "Sent ✓") : fr ? "Envoyer" : "Send"}
+              </button>
+            </div>
           </div>
         </div>
+        {rejected.length > 0 && (
+          <small>
+            {fr
+              ? "Contraste insuffisant, teintes remplacées"
+              : "Low contrast, using fallback colors"}{" "}
+            ({rejected.join(", ")})
+          </small>
+        )}
       </div>
-      {rejected.length > 0 && (
-        <small>
-          {fr
-            ? "Contraste insuffisant, teintes remplacées"
-            : "Low contrast, using fallback colors"}{" "}
-          ({rejected.join(", ")})
-        </small>
-      )}
-    </div>
+    </AppearanceContext.Provider>
   )
 }
 
@@ -134,23 +140,50 @@ export function AppearanceEditor({
   const [audio, setAudio] = useState(state.audioEnabled)
   const [packKey, setPackKey] = useState("")
   const chosen = catalog.resolve(selection)
-  const dirty =
-    appearanceSlots.some((slot) => selection[slot] !== state.selection[slot]) ||
-    audio !== state.audioEnabled
+  const matchesDraft = (other: AppearanceSelection, enabled: boolean) =>
+    audio === enabled &&
+    appearanceSlots.every((slot) => selection[slot] === other[slot])
+  const dirty = !matchesDraft(state.selection, state.audioEnabled)
+  useDirtyFlag(dirty)
   const hasChoices =
     !!catalog.themes.length ||
     !!catalog.packs.length ||
     appearanceSlots.some(
       (slot) => slot !== "theme" && catalog.list(slot).length,
     )
+  const findPack = (key: string) => catalog.packs.find((p) => p.key === key)
+  function cancel() {
+    setPackKey("")
+    setSelection(state.selection)
+    setAudio(state.audioEnabled)
+  }
   function choosePack(key: string) {
-    const item = catalog.packs.find((p) => p.key === key)
-    const next = item
-      ? applyAppearancePack(state.selection, item.provider, item.pack)
-      : state.selection
+    const item = findPack(key)
     setPackKey(key)
+    if (!item) return
+    const next = applyAppearancePack(selection, item.provider, item.pack)
     setSelection(next)
-    setAudio(state.audioEnabled && next.sounds === state.selection.sounds)
+    if (next.sounds !== selection.sounds) setAudio(false)
+  }
+  function apply() {
+    // The server applies a pack to the saved state. Include the full draft
+    // instead when the user also edited a field the pack leaves alone.
+    const item = findPack(packKey)
+    if (item) {
+      const saved = applyAppearancePack(
+        state.selection,
+        item.provider,
+        item.pack,
+      )
+      if (
+        matchesDraft(
+          saved,
+          state.audioEnabled && saved.sounds === state.selection.sounds,
+        )
+      )
+        return save({ action: "apply", pack: packKey })
+    }
+    save({ action: "set", selection, audioEnabled: audio })
   }
   function choose(slot: AppearanceSlot, key: string) {
     const next = { ...selection }
@@ -233,22 +266,12 @@ export function AppearanceEditor({
       </fieldset>
       <div className="ob-look-actions">
         {hasChoices && (
-          <button
-            type="button"
-            disabled={busy || !dirty}
-            onClick={() =>
-              save(
-                packKey
-                  ? { action: "apply", pack: packKey }
-                  : { action: "set", selection, audioEnabled: audio },
-              )
-            }
-          >
+          <button type="button" disabled={busy || !dirty} onClick={apply}>
             {fr ? "Appliquer" : "Apply"}
           </button>
         )}
         {dirty && (
-          <button type="button" disabled={busy} onClick={() => choosePack("")}>
+          <button type="button" disabled={busy} onClick={cancel}>
             {fr ? "Annuler" : "Cancel"}
           </button>
         )}

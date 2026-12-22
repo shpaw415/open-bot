@@ -1,5 +1,5 @@
 /* Host-only surfaces keep the built-in roles even when shown over a themed conversation. */
-html[data-theme="dark"]
+html[data-ob-custom-colors][data-theme="dark"]
 :is(
   [data-ob-ui-protected="true"]:not(.desk-root),
   dialog,
@@ -42,7 +42,7 @@ html[data-theme="dark"]
   letter-spacing: normal;
   cursor: auto;
 }
-html[data-theme="light"]
+html[data-ob-custom-colors][data-theme="light"]
   :is(
     [data-ob-ui-protected="true"]:not(.desk-root),
     dialog,
@@ -84,4 +84,29 @@ html[data-theme="light"]
   font-family: system-ui, sans-serif;
   letter-spacing: normal;
   cursor: auto;
+}
+
+/* Transparent controls need the host surface behind the host foreground.
+   Keep full-pane permission layers and dialog backdrops transparent. */
+html[data-ob-custom-colors]
+:is(
+  button,
+  input,
+  .ob-renderer-bar,
+  .ob-account-summary
+)[data-ob-ui-protected="true"] {
+  background-color: var(--ob-surface);
+}
+html[data-ob-custom-colors]
+  button[data-ob-ui-protected="true"]:is(
+    :hover,
+    :focus-visible,
+    .ob-search-active
+  ) {
+  background-color: var(--ob-elevated);
+}
+html[data-ob-custom-colors]
+  :is(button, input)[data-ob-ui-protected="true"]:focus-visible {
+  outline: 2px solid var(--ob-focus);
+  outline-offset: -3px;
 }
