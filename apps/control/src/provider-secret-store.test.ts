@@ -1,0 +1,268 @@
+import { afterEach, expect, test } from "bun:test"
+import { openDatabase } from "@open-bot/db"
+import { keyVault, resolveChatKeys } from "./key-vault"
+import { providerSecretsFor } from "./provider-secret-store"
+import { SecretRequests } from "./secret-requests"
+import { saveTeamConfig } from "./team"
+import {
+  resolveVoiceConfig,
+  voiceProviders,
+  voiceReady,
+} from "./voice-providers"
+
+const origin = "https://dashboard.test"
+const sessionId = "ses_provider"
+const token = "synthetic:credential_123456789"
+const accountId = "a".repeat(32)
+const bucket = new SecretRequests()
+const databases: ReturnType<typeof openDatabase>[] = []
+afterEach(() => {
+  bucket.clear()
+  for (const db of databases.splice(0)) db.close()
+})
+
+function fixture() {
+  const db = openDatabase(":memory:")
+  databases.push(db)
+  const id = "owner"
+  db.createUser({
+    id,
+    email: "owner@localhost",
+    passwordHash: "hash",
+    role: "user",
+    createdAt: 1,
+    mustChangePassword: false,
+    disabled: false,
+  })
+  db.ensureDesktop({
+    userId: id,
+    llmToken: "t",
+    opencodePassword: "p",
+    vikingKey: "v",
+    selectedProvider: null,
+    selectedModel: null,
+    thinkingEffort: null,
+    lastActiveAt: 1,
+  })
+  const notices: string[] = []
+  const sync: string[] = []
+  const state = { authorized: true, fail: false }
+  const providers = providerSecretsFor(
+    db,
+    id,
+    () => state.authorized,
+    async (change) => {
+      sync.push(change.slug)
+      if (state.fail) throw Error(change.key)
+      return {}
+    },
+  )
+  async function call(
+    path: string,
+    data?: object,
+    dashboard = false,
+    owner = id,
+    from = origin,
+  ) {
+    const url = new URL("/api/secrets/" + path, origin)
+    const body = JSON.stringify(data)
+    const res = await bucket.handle(
+      new Request(url, {
+        body,
+        method: data ? "POST" : "GET",
+        headers: {
+          origin: from,
+          "content-type": "application/json",
+          "content-length": String(Buffer.byteLength(body ?? "")),
+        },
+      }),
+      url,
+      {
+        userId: owner,
+        origin: dashboard ? origin : null,
+        providers,
+        valid: async (sid) => sid === sessionId,
+        changed: () => {},
+        wake: (_, text) => notices.push(text),
+        plugins: {
+          target: () => null,
+          apply: async () => {
+            throw Error("not a plugin")
+          },
+        },
+      },
+    )
+    const text = await res.text()
+    expect(text + notices.join("")).not.toContain(token)
+    expect(text).not.toContain(accountId)
+    expect(text).not.toContain("revision")
+    expect(res.headers.get("cache-control")).toBe("no-store")
+    return { status: res.status, data: JSON.parse(text) }
+  }
+  async function request(target: string) {
+    const result = await call("requests", {
+      sessionId,
+      operation: "provider.store",
+      target,
+      source: "",
+    })
+    expect(result.status).toBe(201)
+    const path = "requests/" + result.data.id
+    const body = {
+      sessionId,
+      token,
+      providerTarget: target,
+      ...(result.data.provider.account && { accountId }),
+    }
+    return { path, body, submit: () => call(path + "/submit", body, true) }
+  }
+  return { db, id, call, request, notices, sync, state }
+}
+
+test("all voice targets work without exposing the key to the desktop vault", async () => {
+  for (const spec of voiceProviders) {
+    const { db, id, request, sync, notices, call } = fixture()
+    const original = {
+      ...db.getVoiceConfig(id),
+      language: "fr-CA",
+      ttsProvider: "openai-tts",
+      ttsVoice: "nova",
+      ttsModel: "tts-1",
+      ttsApiKey: "previous_credential_123456",
+    }
+    db.setVoiceConfig(id, original)
+    const { submit, path } = await request("voice/" + spec.id)
+    expect((await submit()).data.status).toBe("accepted")
+    const { value } = resolveVoiceConfig(db, id)
+    expect(voiceReady(value, spec.kind)).toBe(true)
+    expect(value[`${spec.kind}Provider`]).toBe(spec.id)
+    expect(value[`${spec.kind}ApiKey`]).toBe(token)
+    expect(value.language).toBe("fr-CA")
+    if (spec.kind === "stt" || spec.id === "openai-tts")
+      expect(value.ttsVoice).toBe("nova")
+    expect(db.getUserKeys(id)).toHaveLength(0)
+    expect(sync).toHaveLength(0)
+    expect(notices).toHaveLength(1)
+    expect((await call(path)).data.status).toBe("accepted")
+    await call("requests?sessionId=" + sessionId)
+    await call("providers")
+    bucket.clear()
+  }
+})
+
+test("every Keys entry reaches the usual resolver and sync, without forwarding sync errors", async () => {
+  for (const spec of keyVault) {
+    const { db, id, request, state, sync, notices } = fixture()
+    state.fail = spec.id === "openai"
+    const { submit } = await request("keys/" + spec.id)
+    expect((await submit()).data.status).toBe("accepted")
+    expect(sync).toEqual([spec.id])
+    expect(db.getUserKey(id, spec.id)?.apiKey).toBe(token)
+    if (spec.chatProvider)
+      expect(resolveChatKeys(db, id)).toEqual([{ slug: spec.id, key: token }])
+    if (state.fail) expect(notices[0]).toContain("sync incomplete")
+    bucket.clear()
+  }
+})
+
+test("only the same-origin owner can submit once for the reviewed target and chat", async () => {
+  const { request, call, db, id, sync } = fixture()
+  const { path, body, submit } = await request("keys/cloudflare")
+  const url = path + "/submit"
+  expect((await call(url, body)).status).toBe(403)
+  expect((await call(url, body, true, "other")).status).toBe(404)
+  expect((await call(url, body, true, id, "https://other.test")).status).toBe(
+    403,
+  )
+  expect(
+    (await call(url, { ...body, sessionId: "ses_other" }, true)).status,
+  ).toBe(403)
+  for (const changes of [
+    { providerTarget: undefined },
+    { providerTarget: "keys/xai" },
+    { token: "bad\nvalue" },
+    { accountId: "invalid" },
+    { automation: {} },
+  ]) {
+    expect((await call(url, { ...body, ...changes }, true)).status).toBe(400)
+  }
+  expect(db.getUserKeys(id)).toHaveLength(0)
+  expect(
+    (await Promise.all([submit(), submit()])).map((r) => r.status).sort(),
+  ).toEqual([200, 409])
+  expect(sync).toEqual(["cloudflare"])
+  const gateway = await request("keys/cloudflare/gatewayToken")
+  expect(
+    (
+      await call(
+        gateway.path + "/submit",
+        { ...gateway.body, token: "gateway-test" },
+        true,
+      )
+    ).data.status,
+  ).toBe("accepted")
+  expect(db.getUserKey(id, "cloudflare")).toMatchObject({
+    accountId,
+    apiKey: token,
+    gatewayToken: "gateway-test",
+  })
+})
+
+test("reject arbitrary targets, agent-supplied options, stale settings and revoked access", async () => {
+  const { db, id, request, call, state } = fixture()
+  const create = {
+    sessionId,
+    operation: "provider.store",
+    target: "keys/openai",
+  }
+  for (const extra of [
+    { target: "keys/plugin-key" },
+    { target: "voice/fake" },
+    { target: "keys/openai/gatewayToken" },
+    { target: "https://example.org/" },
+    { source: "api/github/X" },
+    { account: "abc" },
+    { baseUrl: "https://example.org" },
+    { token },
+  ]) {
+    expect((await call("requests", { ...create, ...extra })).status).toBe(400)
+  }
+  const first = await request("voice/openai-stt")
+  db.setVoiceConfig(id, { ...db.getVoiceConfig(id), sttApiKey: "changed" })
+  expect((await first.submit()).data.status).toBe("refused")
+  expect(db.getVoiceConfig(id).sttApiKey).toBe("changed")
+  const second = await request("keys/openai")
+  db.setUserKey(id, "openai", {
+    apiKey: "changed",
+    gatewayId: "",
+    gatewayToken: "",
+    gatewaySlug: "",
+    accountId: "",
+    baseUrl: "",
+  })
+  expect((await second.submit()).data.status).toBe("refused")
+  expect(db.getUserKey(id, "openai")?.apiKey).toBe("changed")
+  const third = await request("keys/xai")
+  state.authorized = false
+  expect((await third.submit()).data.status).toBe("refused")
+  state.authorized = true
+  const fourth = await request("keys/xai")
+  saveTeamConfig(db, { mode: "team" })
+  expect((await fourth.submit()).data.status).toBe("refused")
+  expect((await call("providers")).data.providers).toEqual([])
+  expect((await call("requests", create)).status).toBe(400)
+  expect(db.getUserKey(id, "xai")).toBeNull()
+})
+
+test("declining or switching to a plugin leaves Voice untouched", async () => {
+  const { db, id, request, call, notices } = fixture()
+  const declined = await request("voice/groq-stt")
+  const result = await call(declined.path + "/decline", { sessionId }, true)
+  expect(result.data.status).toBe("declined")
+  expect((await declined.submit()).status).toBe(409)
+  const pending = await request("voice/groq-stt")
+  db.setSetting(`plugin-service:${id}:stt`, JSON.stringify({ id: "gone" }))
+  expect((await pending.submit()).data.status).toBe("refused")
+  expect(db.getVoiceConfig(id).sttApiKey).toBe("")
+  expect(notices).toHaveLength(2)
+})

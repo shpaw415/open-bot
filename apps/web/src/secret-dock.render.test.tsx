@@ -307,3 +307,71 @@ describe("SecretDock git grant card", () => {
     }
   })
 })
+
+test("provider cards disclose the scope, clear both fields and bind a trusted submission to that target", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (url, init) => {
+    expect(String(url)).toBe("/api/secrets/requests/sr_voice/submit")
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  const render = (scope: "voice" | "keys") => (
+    <SecretCard
+      refresh={() => {}}
+      dismiss={() => {}}
+      card={{
+        id: "sr_" + scope,
+        sessionId: "ses_1",
+        label: "Cloudflare",
+        action: "Save",
+        method: "POST",
+        url: scope + "/cloudflare",
+        status: "pending",
+        expiresAt: Date.now() + 600000,
+        provider: {
+          target:
+            scope === "voice" ? "voice/cloudflare-stt" : "keys/cloudflare",
+          scope,
+          account: true,
+          configured: false,
+        },
+      }}
+    />
+  )
+  try {
+    const view = await mount(render("voice"))
+    expect(view.querySelector("[data-ob-ui-protected]")).toBeTruthy()
+    expect(view.textContent).toContain("Save voice settings")
+    expect(view.textContent).not.toContain("redeploy")
+    const field = view.querySelector<HTMLInputElement>("input[type=password]")!
+    const account = view.querySelector<HTMLInputElement>(
+      "[aria-label='Cloudflare account ID']",
+    )!
+    const form = view.querySelector("form")!
+    account.value = "a".repeat(32)
+    field.value = "synthetic_secret_token"
+    await act(async () => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      )
+    })
+    expect(bodies).toHaveLength(0)
+    await act(async () => trustedSubmit(form))
+    expect(field.value).toBe("")
+    expect(account.value).toBe("")
+    expect(bodies).toEqual([
+      {
+        sessionId: "ses_1",
+        providerTarget: "voice/cloudflare-stt",
+        token: "synthetic_secret_token",
+        accountId: "a".repeat(32),
+      },
+    ])
+    await act(async () => roots[0].root.render(render("keys")))
+    expect(view.textContent).toContain("including the agent")
+    expect(view.textContent).toContain("Save to API Keys")
+  } finally {
+    globalThis.fetch = original
+  }
+})

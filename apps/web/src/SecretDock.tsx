@@ -31,6 +31,12 @@ function leaseDurationLabel(seconds: number) {
 }
 
 type Card = {
+  provider?: {
+    target: string
+    scope: "voice" | "keys"
+    account: boolean
+    configured: boolean
+  }
   jsonBody?: string
   vault?: {
     mode: "store" | "link" | "revoke" | "use"
@@ -145,6 +151,7 @@ export function SecretCard(props: CardProps) {
 
 function RequestForm({ card, refresh, dismiss }: CardProps) {
   const field = useRef<HTMLInputElement>(null)
+  const account = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [automatic, setAutomatic] = useState(false)
@@ -193,7 +200,12 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         ? { durationSeconds: gitLeaseDuration }
         : undefined
     const token = action === "submit" ? field.current?.value : undefined
+    const provider = action === "submit" ? card.provider : undefined
+    const accountId = provider?.account
+      ? account.current?.value.trim()
+      : undefined
     if (field.current) field.current.value = ""
+    if (account.current) account.current.value = ""
     setBusy(true)
     setError("")
     try {
@@ -205,6 +217,8 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         body: JSON.stringify({
           sessionId: card.sessionId,
           token,
+          providerTarget: provider?.target,
+          accountId,
           automation,
           ...(gitLease ? { gitLease } : {}),
         }),
@@ -212,11 +226,13 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
       if (!res.ok)
         setError(
           res.status === 400
-            ? gitLease
-              ? "Check the git lease duration."
-              : automation
-                ? "Check the token and automation settings."
-                : "Check the token format."
+            ? provider
+              ? "Check the key and any required account ID."
+              : gitLease
+                ? "Check the git lease duration."
+                : automation
+                  ? "Check the token and automation settings."
+                  : "Check the token format."
             : "Request unavailable. Check your session and connection.",
         )
     } catch {
@@ -231,6 +247,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
     <section
       aria-label="Secure request"
       data-ob-ui-protected="true"
+      data-ob-secret="true"
       style={{
         width: "min(var(--ob-chat-column,860px), 96%)",
         margin: "8px auto",
@@ -250,7 +267,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         <>
           <div>
             <code>
-              {card.plugin
+              {card.plugin || card.provider
                 ? "Saving into:"
                 : card.git
                   ? card.git.mode === "push"
@@ -301,21 +318,25 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
             )}
           </div>
           <small>
-            {card.plugin
-              ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
-              : card.git
-                ? gitLeaseEnabled
-                  ? `Time-bounded lease (${leaseDurationLabel(gitLeaseDuration)}) · Revocable in Keys · Raw token stays in vault`
-                  : `One-time git ${card.git.mode} · Grant expires in 5 minutes · Raw token stays in vault`
-                : card.vault
-                  ? card.vault.mode === "use"
-                    ? `Use ${card.vault.slot.target} once`
-                    : card.vault.mode === "revoke"
-                      ? "Restarting automation requires a new authorization"
-                      : automatic
-                        ? "Automatic access · No per-request approval"
-                        : "Persistent change · Each use requires approval"
-                  : "One use"}{" "}
+            {card.provider
+              ? card.provider.scope === "voice"
+                ? "Saved in Voice for this service only. This does not add a desktop API key."
+                : "Desktop tools, including the agent, can read this key. Services and authorized plugins that use it will receive the change."
+              : card.plugin
+                ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
+                : card.git
+                  ? gitLeaseEnabled
+                    ? `Time-bounded lease (${leaseDurationLabel(gitLeaseDuration)}) · Revocable in Keys · Raw token stays in vault`
+                    : `One-time git ${card.git.mode} · Grant expires in 5 minutes · Raw token stays in vault`
+                  : card.vault
+                    ? card.vault.mode === "use"
+                      ? `Use ${card.vault.slot.target} once`
+                      : card.vault.mode === "revoke"
+                        ? "Restarting automation requires a new authorization"
+                        : automatic
+                          ? "Automatic access · No per-request approval"
+                          : "Persistent change · Each use requires approval"
+                    : "One use"}{" "}
             · Request expires {new Date(card.expiresAt).toLocaleTimeString()}.
             Only the result goes to chat.
           </small>
@@ -474,6 +495,28 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                 )}
               </fieldset>
             )}
+            {secure && card.provider?.account && (
+              <input
+                ref={account}
+                aria-label="Cloudflare account ID"
+                placeholder="Cloudflare account ID"
+                autoComplete="off"
+                required
+                pattern="[a-fA-F0-9]{32}"
+                maxLength={32}
+                title="32 hexadecimal characters"
+                spellCheck={false}
+                disabled={busy}
+                style={{
+                  flex: "1 1 200px",
+                  minWidth: 0,
+                  fontSize: 16,
+                  padding: 8,
+                }}
+                onPaste={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              />
+            )}
             {secure ? (
               card.vault && card.vault.mode !== "store" ? null : (
                 <input
@@ -487,8 +530,9 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                   }}
                   type="password"
                   autoComplete="new-password"
-                  placeholder={card.label}
+                  placeholder={card.provider ? "API key or token" : card.label}
                   required
+                  minLength={card.provider?.scope === "voice" ? 20 : undefined}
                   maxLength={4096}
                   spellCheck={false}
                   disabled={busy}
@@ -510,31 +554,35 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
               <button type="submit" disabled={busy}>
                 {busy
                   ? "Sending…"
-                  : card.plugin
-                    ? "Save to plugin"
-                    : card.git
-                      ? card.git.mode === "push"
-                        ? gitLeaseEnabled
-                          ? "Approve git push lease"
-                          : "Approve git push once"
-                        : gitLeaseEnabled
-                          ? "Approve git read lease"
-                          : "Approve git read once"
-                      : card.vault && card.vault.mode !== "use"
-                        ? {
-                            store: automatic
-                              ? "Save and allow automatic requests"
-                              : "Save securely",
-                            link: "Enable API access",
-                            revoke: "Disable API access",
-                          }[card.vault.mode]
-                        : card.method === "POST"
-                          ? binding
-                            ? "Approve POST"
-                            : "Approve redeploy"
-                          : binding
-                            ? "Approve GET"
-                            : "Verify once"}
+                  : card.provider
+                    ? card.provider.scope === "voice"
+                      ? "Save voice settings"
+                      : "Save to API Keys"
+                    : card.plugin
+                      ? "Save to plugin"
+                      : card.git
+                        ? card.git.mode === "push"
+                          ? gitLeaseEnabled
+                            ? "Approve git push lease"
+                            : "Approve git push once"
+                          : gitLeaseEnabled
+                            ? "Approve git read lease"
+                            : "Approve git read once"
+                        : card.vault && card.vault.mode !== "use"
+                          ? {
+                              store: automatic
+                                ? "Save and allow automatic requests"
+                                : "Save securely",
+                              link: "Enable API access",
+                              revoke: "Disable API access",
+                            }[card.vault.mode]
+                          : card.method === "POST"
+                            ? binding
+                              ? "Approve POST"
+                              : "Approve redeploy"
+                            : binding
+                              ? "Approve GET"
+                              : "Verify once"}
               </button>
             )}
           </form>

@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
 import { reactBuilder } from "../../../packages/plugin-build/src/runtime"
 import {
+  askLine,
   parseQuestion,
   questionTtlMs,
   threadContinuation,
@@ -13,6 +14,7 @@ import { patchNotifyPolicy, readNotifyPolicy } from "./notify-policy"
 import { sha256 } from "./passwords"
 import * as promptSend from "./prompt-send"
 import * as screens from "./screens"
+import { secretRequests } from "./secret-requests"
 import { createServer } from "./server"
 import { authenticate, type Site, transport } from "./sign-in-site"
 import {
@@ -71,7 +73,8 @@ async function cli(
   args: string[],
   executable = script,
 ) {
-  const proc = Bun.spawn(["sh", executable, ...args], {
+  const shell = executable.endsWith("/ob-secret.sh") ? "bash" : "sh"
+  const proc = Bun.spawn([shell, executable, ...args], {
     env: {
       ...process.env,
       OPEN_BOT_CONTROL_URL: `http://127.0.0.1:${port}`,
@@ -1596,7 +1599,6 @@ test("a request nobody answered is raised again after ten minutes, then hourly",
 })
 
 test("website vault defaults on without a site catalog, requires private owner review, isolates credentials and revokes access", async () => {
-  const { askLine } = await import("./agent-questions")
   const chrome = await import("./website-browser")
   const { protectedVault, ProtectedVault } = await import("./protected-vault")
   const { mkdtempSync, rmSync, readFileSync, readdirSync } = await import(
@@ -1969,3 +1971,65 @@ for (const engine of ["json", "html", "react"] as const) {
     }
   })
 }
+
+test("ob-secret connects a voice provider through the owner's dashboard and queues only a receipt", async () => {
+  const w = world()
+  const command = (args: string[]) =>
+    w.ask(args, "agent", join(import.meta.dir, "../../../scripts/ob-secret.sh"))
+  const target = "voice/groq-stt"
+  const token = "private_test_speech_credential"
+  try {
+    expect(askLine(SESSION, true)).toContain(
+      "ob-secret request --session ses_work --operation provider.store",
+    )
+    expect(askLine(SESSION, false)).not.toContain("provider.store")
+    const list = await command(["providers"])
+    expect(list.code, list.stderr).toBe(0)
+    expect(list.stdout).toContain(target)
+    const request = await command([
+      "request",
+      "--session",
+      SESSION,
+      "--operation",
+      "provider.store",
+      "--target",
+      target,
+    ])
+    expect(request.code, request.stdout).toBe(0)
+    const { id } = JSON.parse(request.stdout)
+    const submit = (who: string) =>
+      fetch(`${w.base}/api/secrets/requests/${id}/submit`, {
+        method: "POST",
+        headers: {
+          ...w.cookie(who),
+          origin: w.base,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          sessionId: SESSION,
+          providerTarget: target,
+          token,
+        }),
+      })
+    expect((await submit("other-phone")).status).toBe(404)
+    const response = await submit("phone")
+    expect(await response.json()).toMatchObject({ status: "accepted" })
+    expect(w.db.getVoiceConfig("u").sttApiKey).toBe(token)
+    expect(w.db.getUserKeys("u")).toHaveLength(0)
+    const status = await command(["status", id])
+    expect(status.stdout).toContain("accepted")
+    const queue = w.db.threadQueue("u", SESSION)
+    expect(queue[0]?.text).toContain("[secret request]")
+    expect(
+      JSON.stringify([
+        queue,
+        w.emit.mock.calls,
+        status.stdout,
+        (await command(["providers"])).stdout,
+      ]),
+    ).not.toContain(token)
+  } finally {
+    secretRequests.clear("u", SESSION)
+    await w.close()
+  }
+})

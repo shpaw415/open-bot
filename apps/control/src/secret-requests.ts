@@ -10,6 +10,11 @@ import {
   type Slot,
   slots,
 } from "./protected-vault"
+import type {
+  ProviderCard,
+  ProviderSave,
+  providerSecretsFor,
+} from "./provider-secret-store"
 import {
   permittedInputs,
   projectResponse,
@@ -109,6 +114,7 @@ export function publicAddress(ip: string) {
 }
 
 type Operation = {
+  provider?: Omit<ProviderCard, "label" | "action">
   jsonBody?: string
   vault?: {
     slot: Slot
@@ -342,11 +348,13 @@ type Context = {
   changed: (session: string) => void
   wake: (session: string, message: string) => void
   plugins: PluginSecretsAdapter
+  providers?: ReturnType<typeof providerSecretsFor>
 }
 export const SECRET_SERVER_CAPABILITIES = [
   "custom-slots",
   "endpoints",
   "plugin-store",
+  "provider-store",
   "fetch",
   "list-vault",
   "capabilities",
@@ -385,7 +393,12 @@ const fail = (status: number, error: string) => reply({ error }, status)
 export class SecretRequests {
   private rows = new Map<
     string,
-    { owner: string; card: Card; timer: ReturnType<typeof setTimeout> }
+    {
+      owner: string
+      card: Card
+      providerRevision?: string
+      timer: ReturnType<typeof setTimeout>
+    }
   >()
   private starts = new Map<string, number[]>()
   private fetches = new Map<string, number[]>()
@@ -804,6 +817,12 @@ export class SecretRequests {
         capabilityHeaders(req, agent),
       )
     }
+    if (agent && path === "providers" && req.method === "GET" && ctx.providers)
+      return reply(
+        { providers: ctx.providers.list() },
+        200,
+        capabilityHeaders(req, agent),
+      )
     if (path === "vault" && req.method === "GET") {
       const githubMeta = this.vault.metadata(userId, GITHUB_SLOT)
       if (!githubMeta.linked || !githubMeta.revision) {
@@ -849,16 +868,38 @@ export class SecretRequests {
         unknown
       > | null
       const sessionId = input?.sessionId
-      const op = this.resolve(
-        userId,
-        input?.operation === "quick-tool.use"
-          ? "api.request"
-          : input?.operation,
-        canonicalTarget(input?.target ?? ""),
-        canonicalTarget(input?.source),
-        input ?? {},
-        ctx.plugins,
-      )
+      let op: Operation | null
+      let providerRevision: string | undefined
+      if (input?.operation === "provider.store") {
+        if (
+          typeof input.target !== "string" ||
+          (input.source !== undefined && input.source !== "") ||
+          Object.keys(input).some(
+            (k) => !["sessionId", "target", "operation", "source"].includes(k),
+          )
+        )
+          return fail(400, "Expected only a provider target and session")
+        const reviewed = ctx.providers?.review(input.target)
+        if (!reviewed)
+          return fail(
+            400,
+            "Provider unavailable. Check ob-secret providers or Settings.",
+          )
+        providerRevision = reviewed.revision
+        const { label, action, ...provider } = reviewed.card
+        op = { provider, label, action, url: provider.target, method: "POST" }
+      } else {
+        op = this.resolve(
+          userId,
+          input?.operation === "quick-tool.use"
+            ? "api.request"
+            : input?.operation,
+          canonicalTarget(input?.target ?? ""),
+          canonicalTarget(input?.source),
+          input ?? {},
+          ctx.plugins,
+        )
+      }
       if (
         !op ||
         (op.vault?.mode === "use" &&
@@ -910,7 +951,7 @@ export class SecretRequests {
       const timer = setTimeout(() => {
         if (card.status === "pending") this.finish(ctx, card, "expired")
       }, this.ttl)
-      this.rows.set(card.id, { owner: userId, card, timer })
+      this.rows.set(card.id, { owner: userId, card, timer, providerRevision })
       ctx.changed(sessionId)
       return reply(card, 201, capabilityHeaders(req, agent))
     }
@@ -931,6 +972,8 @@ export class SecretRequests {
       : ((await req.json().catch(() => null)) as {
           sessionId?: unknown
           token?: unknown
+          providerTarget?: unknown
+          accountId?: unknown
           automation?: unknown
           gitLease?: unknown
         } | null)
@@ -950,7 +993,34 @@ export class SecretRequests {
     else {
       const v = card.vault
       const token = typeof data?.token === "string" ? data.token : undefined
-      if (
+      let saveProvider: (() => Promise<ProviderSave>) | undefined
+      if (card.provider) {
+        // Require an updated dashboard that displayed the exact storage scope.
+        const { providers } = ctx
+        const { providerRevision } = row
+        const { target } = card.provider
+        if (
+          !providers ||
+          !providerRevision ||
+          data?.providerTarget !== card.provider.target ||
+          !token ||
+          !/^[!-~]{1,4096}$/.test(token) ||
+          (card.provider.scope === "voice" && token.length < 20)
+        )
+          return fail(400, "Invalid provider submission")
+        let accountId: string | undefined
+        if (card.provider.account) {
+          if (
+            typeof data.accountId !== "string" ||
+            !/^[a-f0-9]{32}$/i.test(data.accountId)
+          )
+            return fail(400, "Invalid account ID")
+          accountId = data.accountId
+        } else if (data.accountId !== undefined)
+          return fail(400, "Unexpected account ID")
+        saveProvider = () =>
+          providers.apply(target, providerRevision, token, accountId)
+      } else if (
         (!v || v.mode === "store") &&
         (!token || !/^[A-Za-z0-9._~+/=-]{1,4096}$/.test(token))
       )
@@ -976,7 +1046,16 @@ export class SecretRequests {
       let result: Result = "unknown"
       let note: string | undefined
       try {
-        if (card.plugin) {
+        if (saveProvider) {
+          const saved = await saveProvider()
+          result = saved === "refused" ? "refused" : "accepted"
+          note =
+            saved === "refused"
+              ? "Provider settings unavailable or changed. Check Settings."
+              : saved === "pending-sync"
+                ? "Key saved. Desktop sync incomplete. Check Settings before continuing."
+                : "Provider settings saved. The credential has not been tested."
+        } else if (card.plugin) {
           // The write is the operation: the user-typed value goes straight
           // into the plugin's own configuration. It is never dispatched to a
           // URL and never reaches the agent.

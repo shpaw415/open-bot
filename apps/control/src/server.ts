@@ -301,6 +301,7 @@ import {
   screenHeldBounded,
   setScreenHold,
 } from "./screens"
+import { providerSecretsFor } from "./provider-secret-store"
 import { secretRequests } from "./secret-requests"
 import { websiteOwner } from "./website-login"
 import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
@@ -2886,6 +2887,19 @@ async function api(
       userId,
       origin: bearer ? null : rpInfoFor(req, url, db).origin,
       plugins: pluginSecretsFor(db, actor, hub),
+      providers: providerSecretsFor(
+        db,
+        userId,
+        () => {
+          const current = bearer ? null : userFrom(req, db)
+          return (
+            current?.id === userId &&
+            !current.disabled &&
+            !current.mustChangePassword
+          )
+        },
+        (change) => applyVaultChange(actor, db, change, [], hub),
+      ),
       valid: async (id) =>
         !((await relayTargetError(db, actor, id)) instanceof Response),
       changed: (sessionId) =>

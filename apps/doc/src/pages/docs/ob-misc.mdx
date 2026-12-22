@@ -99,6 +99,21 @@ ob-process kill ID                # TERM then KILL the whole process group
 
 Long-running jobs (servers, watchers, crawls) run detached under `setsid` with captured logs and a pid-reuse-guarded registry under `~/.open-bot/processes/`. Only registry ids are accepted — never raw pids — and agent infrastructure (opencode, Xvfb, x11vnc, websockify, ttyd) is refused. The dashboard mirrors it: Config → Avancé → **Processus** shows live CPU/RAM and a two-click kill.
 
+## ob-secret — request a provider key
+
+When a service needs an API key, the agent can open a private card in the current conversation. Enter the key only in the card on the HTTPS dashboard. The card expires after ten minutes. You can decline without changing any settings. Chat receives only a status.
+
+```sh
+ob-secret providers
+ob-secret request --session SESSION --operation provider.store --target voice/openai-tts
+```
+
+Choose one target from the list. **Save voice settings** configures just transcription or speech playback. Switching providers uses the new provider’s defaults. This keeps the key out of the desktop API Keys list.
+
+**Save to API Keys** stores a reusable credential, such as `keys/anthropic` for chat or `keys/replicate` for media. Desktop tools and the agent can read it. Services and authorized plugins can use it. A saved key does not select a chat model, override an OAuth login or verify the provider account. Cloudflare account IDs go in the card. Use `keys/cloudflare/gatewayToken` for a separate gateway token.
+
+Team administrators manage shared keys in Admin → Team. For providers absent from the list, use the service’s settings.
+
 ## ob-api-key — provider keys for API calls
 
 ```sh
