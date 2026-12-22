@@ -27,6 +27,24 @@ test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
 })
 
+test("each dialog command in the ui skill has its tested starter in the desktop", () => {
+  const skill = readFileSync(join(seedDir, "skills/ui/SKILL.md"), "utf8")
+  const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")
+  const shipped = dockerfile
+    .split("\n")
+    .filter((line) => line.endsWith(" /opt/open-bot/seed/skills/ui/examples/"))
+    .flatMap((line) => line.split(" ").slice(1, -1))
+  const commands = Array.from(
+    skill.matchAll(/^ob-ask ui --session SESSION --(json|react|html) (\S+)/gm),
+  )
+  expect(commands.map(([, engine]) => engine).sort()).toEqual(["html", "json", "react"])
+  for (const [, , name] of commands) {
+    const source = `examples/agent-dialogs/${name}`
+    expect(shipped).toContain(source)
+    expect(readFileSync(join(import.meta.dir, "../..", source)).length).toBeGreaterThan(0)
+  }
+})
+
 test("Team mode advertises the team skill on boot and live switches only", () => {
   const home = mkdtempSync(join(tmpdir(), "ob-agent-mode-"))
   const dir = join(home, ".config/opencode")
@@ -45,9 +63,12 @@ test("Team mode advertises the team skill on boot and live switches only", () =>
     expect(personal).not.toContain("- `team` —")
     expect(personal).toContain("- `council` —")
     expect(personal).toContain("- `viking` —")
+    expect(personal).toContain("- `ui` —")
+    expect(personal).toContain("- `ui-control` —")
     const team = render("team", "boot")
     expect(team).toContain("- `team` — Team mode is enabled. Load")
     expect(team).toContain("Team Packs")
+    expect(team).toContain("- `ui` —")
     appendFileSync(path, "\nExtra instructions\n")
     expect(render("personal")).toBe(personal + "\nExtra instructions\n")
     expect(render("team")).toBe(team + "\nExtra instructions\n")

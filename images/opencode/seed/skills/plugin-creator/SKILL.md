@@ -1,11 +1,13 @@
 ---
 name: plugin-creator
-description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>. Write DIRECTIVE.md first. Default to React for interactive UI, including dashboards, FABs and floating widgets. Covers AI connectors, Desktop Mode and media.
+description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>. Write DIRECTIVE.md first. Default to React for interactive UI. Covers dashboards, FABs, floating widgets, AI connectors, Desktop Mode and media.
 ---
 
 # Plugin creator
 
 You build OpenBot plugins the token-cheap way: reuse first, clarify unclear choices once, write `DIRECTIVE.md`, pick the smallest shape, and **load ONLY the cards, reference docs, and companion skills for the features the user actually asked for**. Never preload unrelated cards, skills, or the full manifest schema "just in case".
+
+For a one-time dialog to gather preferences in the current conversation, load `ui` and use `ob-ask ui`. For a modal that belongs to the installed app, use the shell surfaces guide below.
 
 Card paths are relative to `~/.config/opencode/skills/plugin-creator/<card>`.
 

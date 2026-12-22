@@ -2,6 +2,8 @@
 
 An agent can collect related inputs in a single dialog without installing a plugin. The dashboard opens a new request when it claims it in the focused conversation. The user can also open the card in chat or the request center. **Later** and Escape leave it pending. **Decline** ends the request without sending a prompt.
 
+The desktop ships the [ui skill](../images/opencode/seed/skills/ui/SKILL.md) and tested starters under `~/.config/opencode/skills/ui/examples/`. The skill covers when to use a dialog, which renderer to choose and how to handle the response. Use `ui-control` for operating existing dashboard controls and `plugin-creator` for modals inside reusable apps.
+
 ## Choose a renderer
 
 Use [the native form](../examples/agent-dialogs/design.json) for structured input. For custom interactive views, start with [the React component](../examples/agent-dialogs/preview.tsx). [Self-contained HTML](../examples/agent-dialogs/preview.html) is also supported. Run these separately in active turns with the session ID from the thread instructions.
