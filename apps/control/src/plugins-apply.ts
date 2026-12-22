@@ -1,3 +1,11 @@
+import { recoverReactFiles } from "./plugin-react-recovery"
+import {
+  checkDesktopRuntime,
+  reactFiles,
+  reactName,
+  reactServerName,
+  reactReceipt,
+} from "./plugin-react"
 import type {
   CronJob,
   Db,
@@ -720,6 +728,25 @@ async function replacePluginPayload(
       }
     }
 
+    if (manifest.dashboard?.pages?.uiRuntime) {
+      if (localPath && !applied.review)
+        throw new HttpError(
+          409,
+          "Review the React checkout before installing",
+          "review_missing",
+        )
+      await checkDesktopRuntime(user.id)
+      applied.reactUi = reactReceipt(
+        manifest,
+        payloadFiles,
+        applied.review?.revision,
+      )
+      payloadFiles = reactFiles(
+        payloadFiles,
+        applied.reactUi,
+        manifest.dashboard.pages.entry,
+      )
+    }
     if (manifest.services?.exports) {
       applied.serviceWorkers = freezeWorkers(db, manifest, payloadFiles)
       payloadFiles = []
@@ -1053,11 +1080,12 @@ async function replacePluginPayload(
     ]
     // Prune runs even when the new manifest declares no files: a renamed or
     // dropped files[] entry must not leave the old binary behind.
-    await prunePluginTools(
-      user.id,
-      manifest.id,
-      toolFiles.map((file) => file.name),
-    )
+    await prunePluginTools(user.id, manifest.id, [
+      ...toolFiles.map((file) => file.name),
+      ...(previous?.reactUi
+        ? [reactName(previous.reactUi), reactServerName(previous.reactUi)]
+        : []),
+    ])
     if (toolFiles.length > 0) {
       const synced = await syncPluginTools(user.id, manifest.id, toolFiles)
       // A marketplace install can legitimately run while the desktop sleeps
@@ -2089,8 +2117,14 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
       try {
         const ref = managedPlugin(db, userId, row.pluginId)?.snapshot
         let files: PluginToolFile[]
-        if (ref) {
-          files = frozenPlugin(db, ref, row.pluginId, row.version).files
+        const frozen = ref
+          ? frozenPlugin(db, ref, row.pluginId, row.version).files
+          : undefined
+        const react = manifest.dashboard?.pages?.uiRuntime
+        if (react && row.source === "local") {
+          files = await recoverReactFiles(row, manifest, frozen)
+        } else if (frozen) {
+          files = frozen
         } else if (row.source === "local" && row.localPath) {
           files = await readLocalPluginFiles(
             userId,
@@ -2115,6 +2149,8 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
             bootConfigGuide = resolved.configGuide ?? null
           }
         }
+        if (react && row.source !== "local")
+          files = await recoverReactFiles(row, manifest, files)
         await syncPluginTools(userId, row.pluginId, files)
       } catch (error) {
         console.error(
@@ -2128,12 +2164,17 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
       await prunePluginTools(userId, row.pluginId, [
         ...inlineToolFiles(manifest).map((file) => file.name),
         ...(manifest.services?.exports ? [] : (manifest.files ?? []).map((file) => file.name)),
-        // The built dashboard UI is synced above for marketplace installs;
-        // local checkouts import the HTML live and sync no ui.html (keeping
-        // the name would be harmless, but pruning it is cleaner on flip).
-        ...((!row.localPath || managedPlugin(db, userId, row.pluginId)?.snapshot) && manifest.dashboard?.pages?.ui
-          ? [PLUGIN_UI_FILE_NAME]
-          : []),
+        // React keeps the verified pair. Legacy local checkouts use live HTML.
+        ...(row.applied.reactUi
+          ? [
+              reactName(row.applied.reactUi),
+              reactServerName(row.applied.reactUi),
+            ]
+          : (!row.localPath ||
+                managedPlugin(db, userId, row.pluginId)?.snapshot) &&
+              manifest.dashboard?.pages?.ui
+            ? [PLUGIN_UI_FILE_NAME]
+            : []),
       ])
     } catch (error) {
       console.error(

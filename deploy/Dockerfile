@@ -28,6 +28,9 @@ COPY apps/workers/review-worker/package.json apps/workers/review-worker/package.
 COPY packages/ai/package.json packages/ai/package.json
 COPY packages/db/package.json packages/db/package.json
 COPY packages/nav-dom/package.json packages/nav-dom/package.json
+COPY packages/plugin-react/package.json packages/plugin-react/package.json
+COPY packages/plugin-ui/package.json packages/plugin-ui/package.json
+COPY packages/plugin-build/package.json packages/plugin-build/package.json
 COPY packages/plugin-kit/package.json packages/plugin-kit/package.json
 COPY packages/plugin-server/package.json packages/plugin-server/package.json
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install

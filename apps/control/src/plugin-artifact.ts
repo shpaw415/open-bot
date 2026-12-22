@@ -1,3 +1,4 @@
+import { buildReact, prepareReact } from "../../../packages/plugin-build/src"
 import { createHash, randomUUID } from "node:crypto"
 import {
   createReadStream,
@@ -1415,8 +1416,7 @@ export function forbiddenPageBuildSource(source: string): string | null {
 
 // The installed name of the built dashboard UI (manifest dashboard.pages.ui):
 // one self-contained HTML file the frozen page server serves via
-// OPEN_BOT_PAGE_UI. Local installs never build it — the checkout imports the
-// HTML live under bun --hot.
+// OPEN_BOT_PAGE_UI. Legacy local checkouts import HTML under bun --hot.
 export const PLUGIN_UI_FILE_NAME = "ui.html"
 
 const MAX_UI_BUNDLE_BYTES = 32 * 1024 * 1024
@@ -1792,7 +1792,43 @@ export async function extractPluginFilesAsync(
       : {}),
   }))
 
-  if (uiSource) {
+  if (
+    uiSource &&
+    options?.expectedManifest?.dashboard?.pages?.uiRuntime === "react-v1"
+  ) {
+    try {
+      const job = prepareReact(
+        staged,
+        uiSource,
+        options.expectedManifest.dashboard.database,
+      )
+      try {
+        const result = await spawnBounded(job.cmd, UI_BUILD_TIMEOUT_MS, {
+          cwd: job.cwd,
+          env: { HOME: job.cwd },
+        })
+        if (result.timedOut || result.exitCode !== 0)
+          throw Error(
+            result.timedOut
+              ? "React build timed out"
+              : result.stderr.slice(0, 500),
+          )
+        resolved.push({
+          name: PLUGIN_UI_FILE_NAME,
+          content: job.finish(),
+          exec: false,
+        })
+      } finally {
+        job.cleanup()
+      }
+    } catch (error) {
+      throw new HttpError(
+        400,
+        "React UI build failed: " + String(error).slice(0, 500),
+        "ui_build_failed",
+      )
+    }
+  } else if (uiSource) {
     const dir = mkdtempSync(join(tmpdir(), "ob-artifact-"))
     try {
       const tar = await spawnBounded(
@@ -2001,7 +2037,28 @@ export function extractPluginFiles(
         ? { usesPluginServer: true }
         : {}),
     }))
-    if (uiSource) resolved.push(buildPluginUi(root, uiSource))
+    if (
+      uiSource &&
+      options?.expectedManifest?.dashboard?.pages?.uiRuntime === "react-v1"
+    ) {
+      try {
+        resolved.push({
+          name: PLUGIN_UI_FILE_NAME,
+          content: buildReact(
+            staged,
+            uiSource,
+            options.expectedManifest.dashboard.database,
+          ),
+          exec: false,
+        })
+      } catch (error) {
+        throw new HttpError(
+          400,
+          "React UI build failed: " + String(error).slice(0, 500),
+          "ui_build_failed",
+        )
+      }
+    } else if (uiSource) resolved.push(buildPluginUi(root, uiSource))
     return resolved
   } finally {
     rmSync(dir, { recursive: true, force: true })

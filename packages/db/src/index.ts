@@ -955,6 +955,13 @@ export type PluginCompatTestReceipt = {
 }
 
 export type PluginAppliedLog = {
+  reactUi?: {
+    runtime: "react-v1"
+    runtimeDigest: string
+    html: string
+    server: string
+    revision: string
+  }
   worker?: {
     digest: string
     revision: string

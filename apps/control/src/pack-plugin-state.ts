@@ -1,3 +1,4 @@
+import { reactReceipt, verifyReceipt } from "./plugin-react"
 import type { Db } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import type { PluginToolFile } from "./docker"
@@ -5,6 +6,7 @@ import { HttpError } from "./http-error"
 import { sha256 } from "./passwords"
 
 export type FrozenPlugin = {
+  reactUi?: import("@open-bot/db").PluginAppliedLog["reactUi"]
   manifest: PluginManifest
   files: PluginToolFile[]
   guide: string | null
@@ -27,6 +29,8 @@ export function frozenPlugin(
       `Missing or mismatched plugin snapshot: ${id}@${version}`,
       "pack_snapshot",
     )
+  if (data.manifest.dashboard?.pages?.uiRuntime)
+    verifyReceipt(data.reactUi, reactReceipt(data.manifest, data.files))
   return data
 }
 

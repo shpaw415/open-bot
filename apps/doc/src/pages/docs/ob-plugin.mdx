@@ -12,6 +12,7 @@ Full plugin lifecycle from the desktop (`scripts/ob-plugin.sh`, seed skill `plug
 ```sh
 # Authoring
 ob-plugin new NAME                    # scaffold in ~/plugins-create/NAME (manifest, README, CONFIG.md template)
+ob-plugin new NAME --template react-dashboard  # also react-fab, react-floating, react-full
 ob-plugin council start DIR --from SESSION
 ob-plugin council finish DIR          # after all reviewers approve
 ob-thread council close NAME          # use the returned council name

@@ -1564,7 +1564,9 @@ async function installLocalPlugin(
   }
   progress?.("reading_local_files")
   const reviewed =
-    agent || (previous?.applied.review && !previous.applied.review.ownerSelected)
+    agent ||
+    loaded.manifest.dashboard?.pages?.uiRuntime === "react-v1" ||
+    (previous?.applied.review && !previous.applied.review.ownerSelected)
       ? await approvedSource(db, user.id, loaded.path, true)
       : null
   const source =

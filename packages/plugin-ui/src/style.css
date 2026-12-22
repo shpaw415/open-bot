@@ -1,0 +1,90 @@
+:root {
+  color-scheme: light dark;
+}
+body {
+  margin: 0;
+}
+.ob-app[data-mode="dark"] {
+  color-scheme: dark;
+}
+.ob-app[data-mode="light"] {
+  color-scheme: light;
+}
+.ob-app {
+  font:
+    1rem / 1.5 system-ui,
+    sans-serif;
+  background: var(--ob-background, Canvas);
+  color: var(--ob-text, CanvasText);
+  min-height: 100dvh;
+  overflow-wrap: anywhere;
+}
+.ob-app * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.ob-app main {
+  max-width: 64rem;
+  margin: auto;
+  padding: clamp(0.75rem, 4vw, 2rem);
+}
+.ob-stack {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.ob-app h1 {
+  font-size: clamp(1.4rem, 5vw, 2rem);
+  margin: 0;
+}
+.ob-app :is(input, button, .ob-stat, .ob-table) {
+  border: 1px solid var(--ob-border, GrayText);
+  padding: 0.65rem 0.9rem;
+  border-radius: 0.75rem;
+  background: var(--ob-surface, Canvas);
+  color: inherit;
+  font: inherit;
+}
+.ob-app label {
+  display: grid;
+  gap: 0.25rem;
+}
+.ob-app button {
+  cursor: pointer;
+  min-height: 44px;
+  font-weight: 600;
+}
+.ob-app button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.ob-app button:hover:not(:disabled) {
+  border-color: var(--ob-accent, Highlight);
+}
+.ob-app :focus-visible {
+  outline: 3px solid var(--ob-primary, Highlight);
+  outline-offset: 2px;
+}
+.ob-table {
+  overflow: auto;
+}
+.ob-table table {
+  width: 100%;
+  text-align: start;
+  border-collapse: collapse;
+}
+.ob-table :is(th, td) {
+  text-align: start;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--ob-border, GrayText);
+}
+.ob-stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.ob-stat strong {
+  font-size: 1.5rem;
+}

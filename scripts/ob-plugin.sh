@@ -11,6 +11,7 @@ MANIFEST_FILE="open-bot.plugin.json"
 usage() {
   cat >&2 <<'EOF'
 Usage:
+  ob-plugin new NAME --template react-dashboard|react-floating|react-fab|react-full
   ob-plugin new NAME --template provider-http|provider-adapter|provider-agent
   ob-plugin provider validate|discover|test|simulate DIR
                                       inspect declared models or test approved fixtures offline
@@ -443,6 +444,17 @@ REVIEW_TAR_PATH_MAX=99
 # and refuses a bundle past this many bytes (MAX_UI_BUNDLE_BYTES in
 # apps/control/src/plugin-artifact.ts; the plugin-kit drift test pins both).
 UI_BUNDLE_CAP_BYTES=33554432
+
+dashboard_ui_check() {
+  dashboard_dir=$(cd "$dir" && pwd -P) || return 1
+  if jq -e '.dashboard.pages.uiRuntime == "react-v1"' "$dir/$MANIFEST_FILE" >/dev/null; then
+    bun --install=disable --no-env-file --config=/opt/open-bot/empty-bunfig.toml /opt/open-bot/react-build.js "$dir" > "$work/build/ui.html"
+  else
+    : > "$work/empty-bunfig.toml"
+    printf '{}\n' > "$work/empty-tsconfig.json"
+    (cd "$work/build" && HOME="$work/build" bun build --compile --target=browser --no-install --no-macros --no-env-file --config="$work/empty-bunfig.toml" --tsconfig-override="$work/empty-tsconfig.json" "$dashboard_dir/$ui_entry" --outdir "$work/build")
+  fi
+}
 # A payload this close to a window still publishes; the headroom warning says
 # so before the next edit tips it over.
 REVIEW_HEADROOM_PERCENT=80
@@ -1231,7 +1243,7 @@ case "$cmd" in
   init|new)
     template=""
     if [ $# -eq 3 ] && [ "$2" = --template ]; then
-      case "$3" in provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
+      case "$3" in react-dashboard|react-floating|react-fab|react-full|provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
     elif [ $# -ne 1 ]; then usage; exit 2; fi
     name="$1"
     if ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{1,62}$'; then
@@ -1260,7 +1272,9 @@ case "$cmd" in
     schema="/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json"
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
-    if [ -n "$template" ]; then
+    if [ "${template#react-}" != "$template" ]; then
+      bun --no-env-file --install=disable --config=/opt/open-bot/empty-bunfig.toml /opt/open-bot/react-new.js "$stage" "$template" "$name" "$author_hint" "$repo_hint" "$schema"
+    elif [ -n "$template" ]; then
       cp -R "/opt/open-bot/templates/$template/." "$stage/"
       jq --arg id "$name" --arg author "$author_hint" --arg repo "$repo_hint" --arg schema "$schema" '
         .id=$id | .name=$id | .version="0.1.0" | .author=$author | .repo=$repo | ."$schema"=$schema | .category="ai-connectors"
@@ -1625,7 +1639,7 @@ Manifest quick reference:
 - cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars; everySeconds is 60-31536000; a script is bash in ~/workspace; the scheduler waits 2 minutes then records a timeout without stopping the script (longer work is an ob-process job), output clipped at 12,000 chars; run=script posts to the job thread on every fire, an empty run included — a job that is usually quiet wants run=auto)
 - tools[]: {name, content, exec} — scripts installed as \`ob-plugin-<id>-<name>\` (the name a skill calls)
 - files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted); payloads past either window publish as unreviewed (users see a risk warning and install manually from the dashboard at their own risk) — split a file or vendor an npm asset to earn a full pass review; ob-plugin validate prints the measured budget before any build. An unmodified file of a published npm package version may declare vendored: {name, version, path} — the npm package, one exact version at least 14 days old, the file inside it, on an entry with exec: false. A file proven against the npm registry leaves both windows after shared review approval of that exact digest. For one the registry does not vouch for, remove the declaration to submit it as an ordinary payload under the windows (plugin-creator skill, payloads.md).
-- dashboard.pages: {entry, ui, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
+- dashboard.pages: {entry, ui, uiRuntime?, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
 - hooks[]: {event: session.idle|thread.created, message} — a root field, not under dashboard; up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
 - dashboard.commands: up to 16 {id, title, action OR tab, shortcut?, keywords?}; dashboard.contributions: up to 32 {slot, command} for thread.contextMenu, chat.toolbar, message.actions or selection.actions. Shortcuts use Alt+Shift+N or another letter/digit.
@@ -1863,7 +1877,7 @@ EOF
         add_error "dashboard.pages.ui \"$ui_entry\" is not in the plugin directory"
       else
         mkdir -p "$work/build"
-        if bun build --compile --target=browser "$dir/$ui_entry" --outdir "$work/build" > "$work/build.log" 2>&1; then
+        if dashboard_ui_check > "$work/build.log" 2>&1; then
           # The installer requires exactly one HTML file from this build.
           built=$(find "$work/build" -maxdepth 1 -name '*.html' | head -n 1)
           built_count=$(find "$work/build" -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')
@@ -2639,7 +2653,7 @@ EOF
       mkdir -p "$work/build"
       : > "$work/empty-bunfig.toml"
       printf '{}\n' > "$work/empty-tsconfig.json"
-      if (cd "$work/build" && HOME="$work/build" bun build --compile --target=browser --no-install --no-macros --no-env-file --config="$work/empty-bunfig.toml" --tsconfig-override="$work/empty-tsconfig.json" "$dir/$ui_entry" --outdir "$work/build") >/dev/null 2>&1; then
+      if dashboard_ui_check >"$work/ui-check.log" 2>&1; then
         built=$(find "$work/build" -maxdepth 1 -name '*.html' | head -n 1)
         if [ -n "$built" ]; then
           bundle_bytes=$(wc -c < "$built" | tr -d ' ')
@@ -2653,7 +2667,8 @@ EOF
           problems=1
         fi
       else
-        echo "ui build: FAILED for $ui_entry — run: bun build --compile --target=browser $dir/$ui_entry --outdir /tmp/ui-check"
+        head -c 800 "$work/ui-check.log" >&2
+        echo "ui build: FAILED for $ui_entry — run: ob-plugin validate $dir"
         problems=1
       fi
     elif [ -n "$ui_entry" ]; then

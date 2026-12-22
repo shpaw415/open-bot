@@ -1,3 +1,5 @@
+import { checkReactSnapshot } from "./plugin-react-recovery"
+import { reactName, reactServerName, verifyReactLaunch } from "./plugin-react"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
@@ -113,13 +115,26 @@ export function pluginPageBin(pluginId: string, entry: string) {
 }
 
 // The bundled dashboard UI (manifest dashboard.pages.ui) is installed as
-// PLUGIN_UI_FILE_NAME next to the tools. Only frozen installs get the env —
-// local checkouts import the HTML live under bun --hot and ship no ui.html.
+// a frozen file next to the tools. React uses a digest-specific filename
+// even for local snapshots. Legacy checkouts continue to import live HTML.
 export function pageUiEnv(
   pluginId: string,
   manifest: PluginManifest,
   checkoutEntry: string | null,
+  receipt?: InstalledPlugin["applied"]["reactUi"],
 ): string[] {
+  if (manifest.dashboard?.pages?.uiRuntime) {
+    if (!receipt)
+      throw new HttpError(
+        409,
+        "React UI receipt missing",
+        "plugin_react_revision",
+      )
+    return [
+      "-e",
+      "OPEN_BOT_PAGE_UI=" + pluginPageBin(pluginId, reactName(receipt)),
+    ]
+  }
   if (checkoutEntry) return []
   if (!manifest.dashboard?.pages?.ui) return []
   return [
@@ -1282,7 +1297,12 @@ async function launchPageServerLocked(
   const reviewedCheckout = row.applied?.review
     ? pageCheckoutEntry(row, manifest, entry)
     : null
+  if (manifest.dashboard?.pages?.uiRuntime) {
+    if (row.localPath) await checkReactSnapshot(row)
+    await verifyReactLaunch(row, reviewedCheckout)
+  }
   const adoptable =
+    !manifest.dashboard?.pages?.uiRuntime &&
     // The last stop did not run: these files may be a live server's, and
     // adopting it would undo that stop (a restart that restarts nothing, a
     // rotation that revokes nothing). It is killed below instead.
@@ -1336,7 +1356,10 @@ async function launchPageServerLocked(
   }
 
   const port = await pickPort(userId, pluginId)
-  const bin = pluginPageBin(pluginId, entry)
+  const bin = pluginPageBin(
+    pluginId,
+    row.applied?.reactUi ? reactServerName(row.applied?.reactUi) : entry,
+  )
   // Only legacy/manual checkouts run with --hot. Never fall back from a
   // reviewed snapshot to mutable source or a potentially stale installed bin.
   let checkoutEntry = pageCheckoutEntry(row, manifest, entry)
@@ -1418,7 +1441,7 @@ async function launchPageServerLocked(
         `OPEN_BOT_PAGE_OWNER_TOKEN=${ownerToken}`,
         "-e",
         `OPEN_BOT_PLUGIN_ID=${pluginId}`,
-        ...pageUiEnv(pluginId, manifest, checkoutEntry),
+        ...pageUiEnv(pluginId, manifest, checkoutEntry, row.applied?.reactUi),
         n.opencode,
         "sh",
         "-c",
