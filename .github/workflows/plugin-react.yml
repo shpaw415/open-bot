@@ -6,6 +6,15 @@ on:
       - 'scripts/*plugin*'
       - 'apps/control/src/*plugin*'
       - 'apps/web/src/plugin-react*'
+      - 'apps/web/src/*ppearance*'
+      - 'apps/web/src/*theme*'
+      - 'apps/web/src/tool-colors*'
+      - 'apps/web/src/chat-renderer*'
+      - 'apps/web/scripts/appearance-*'
+      - 'apps/web/src/notify-sound.ts'
+      - 'scripts/verify-desktop.cjs'
+      - 'scripts/verify-appearance-*.cjs'
+      - 'examples/appearance/**'
       - 'examples/*-react/**'
       - 'images/opencode/Dockerfile'
       - 'images/opencode/seed/skills/plugin-creator/react.md'
@@ -32,5 +41,14 @@ jobs:
           for target in packages/plugin-kit packages/plugin-server packages/plugin-build scripts/plugin-react-cli.test.ts scripts/plugin-react-score.test.ts apps/control/src/plugin-react.test.ts apps/control/src/plugin-artifact.test.ts apps/web/src/plugin-react.render.test.tsx scripts/plugin-dev.test.ts; do
             bun test "$target"
           done
+      - run: |
+          set -eu
+          for target in scripts/plugin-theme-cli.test.ts apps/control/src/{plugin-appearance,plugin-frame-bridge}.test.ts apps/web/src/{notices.render.test.tsx,appearance.test.ts,appearance-stage.render.test.tsx,plugin-theme.render.test.tsx,tool-colors.render.test.tsx,chat-renderer-frame.test.ts}; do
+            bun test "$target"
+          done
       - run: npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts playwright@1.58.2
       - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" node scripts/verify-plugin-react.cjs
+      - run: |
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules" CHROME_PATH="$(command -v google-chrome)"
+          node scripts/verify-appearance-stage.cjs
+          node scripts/verify-appearance-settings.cjs

@@ -1,5 +1,6 @@
-export type ChartTheme = {
-  text: string
+import type { ChartColors } from "./tool-colors"
+
+export type ChartTheme = ChartColors & {
   split: string
 }
 
@@ -99,7 +100,8 @@ export function fleetOption(daily: UsageDay[], theme: ChartTheme) {
           }),
         }))
   return {
-    color: seriesPalette,
+    color: theme.palette ?? seriesPalette,
+    backgroundColor: theme.background,
     textStyle: { color: theme.text, fontSize: 12 },
     tooltip: { trigger: "axis" },
     legend: { type: "scroll", textStyle: { color: theme.text }, top: 0 },
@@ -117,7 +119,8 @@ export function kindAreaOption(
 ) {
   const labels = daily.map((point) => point.day.slice(5))
   return {
-    color: seriesPalette,
+    color: theme.palette ?? seriesPalette,
+    backgroundColor: theme.background,
     textStyle: { color: theme.text, fontSize: 12 },
     tooltip: { trigger: "axis" },
     legend: { textStyle: { color: theme.text }, top: 0 },
@@ -158,7 +161,8 @@ export function kindBarOption(
     }
   }
   return {
-    color: ["#6750a4", "#006a6a"],
+    color: theme.palette ?? ["#6750a4", "#006a6a"],
+    backgroundColor: theme.background,
     textStyle: { color: theme.text, fontSize: 12 },
     tooltip: { trigger: "axis" },
     legend: { textStyle: { color: theme.text }, top: 0 },

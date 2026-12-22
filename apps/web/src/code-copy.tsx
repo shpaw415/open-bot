@@ -1,10 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { useAppearance } from "./appearance-context"
 import { CheckIcon, ContentCopyIcon } from "./icons"
 import { CODE_COPY } from "./texts"
 
 type HastNode = {
   type?: string
   value?: string
+  properties?: { className?: string[] }
   children?: HastNode[]
 }
 
@@ -61,11 +63,41 @@ export function CodeCopyButton({ text }: { text: string }) {
 }
 
 export function MarkdownCodeBlock({ node, children }: MarkdownPreProps) {
-  const text = nodeText(node).replace(/\n$/, "")
+  const source = nodeText(node)
+  const text = source.replace(/\n$/, "")
+  const { chat } = useAppearance()
+  const language = (node as HastNode | undefined)?.children?.[0]?.properties
+    ?.className
+  const tint =
+    chat?.code === "tinted" &&
+    source.length <= 65536 &&
+    language?.some((c) => c === "language-diff" || c === "language-patch")
   return (
     <div className="ob-code-wrap">
       <CodeCopyButton text={text} />
-      <pre>{children}</pre>
+      <pre>
+        {tint ? (
+          <code className={language?.join(" ")}>
+            {source.split(/(?<=\n)/).map((line, index) => {
+              const tone = line.startsWith("+")
+                ? "ob-diff-add"
+                : line.startsWith("-")
+                  ? "ob-diff-remove"
+                  : ""
+              return tone ? (
+                // biome-ignore lint/suspicious/noArrayIndexKey: immutable line positions in a code block
+                <span key={index} className={tone}>
+                  {line}
+                </span>
+              ) : (
+                line
+              )
+            })}
+          </code>
+        ) : (
+          children
+        )}
+      </pre>
     </div>
   )
 }

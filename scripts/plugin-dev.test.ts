@@ -322,6 +322,15 @@ describe("fullstack framed simulator (examples/stock-dashboard)", () => {
       true,
     )
 
+    for (const [palette, expected] of [["forest", "forest"], ["missing", "forest"], ["", ""]]) {
+      const change = await fetch(report.controlUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ palette }),
+      })
+      expect(await change.json()).toMatchObject({ state: { palette: expected }, reloaded: false })
+    }
+
     const closedPromise = new Promise<number>((resolve) => {
       ws.onclose = (e) => resolve(e.code)
     })

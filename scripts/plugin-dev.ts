@@ -2187,6 +2187,7 @@ async function runFullstackServer(
               framePrefix,
               routes,
               initialState: renderState,
+              themes: current.manifest.dashboard?.themes,
               eventsUrl: "./events",
               bridgeEventUrl: "./bridge-event",
               controlUrl: "./control",
@@ -2470,6 +2471,10 @@ async function runFullstackServer(
           if (typeof patch.thread === "string") state.thread = patch.thread
           if (patch.theme === "light" || patch.theme === "dark")
             state.theme = patch.theme
+          if (typeof patch.palette === "string" && (
+            patch.palette === "" ||
+            current.manifest.dashboard?.themes?.some(theme => theme.id === patch.palette)
+          )) state.palette = patch.palette
           if (typeof patch.viewport === "string")
             state.viewport = patch.viewport
           if (typeof patch.stageOnly === "boolean")
@@ -3574,7 +3579,7 @@ async function main() {
         }
         if (path === prefix + "frame")
           return htmlResponse(uiCurrent.frame, true)
-        return htmlResponse(devShell({ ...uiCurrent.report, frozen }), false)
+        return htmlResponse(devShell({ ...uiCurrent.report, themes: uiCurrent.manifest.dashboard?.themes, frozen }), false)
       } catch (err) {
         return new Response(String(err), {
           status: 400,

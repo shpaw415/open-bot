@@ -2,6 +2,8 @@
 // from the control plane's parseStatusTable) into echarts options and table
 // shapes. No React, no fetch — fully unit-testable.
 
+import type { ChartColors } from "./tool-colors"
+
 export type VikingComponentHealth = {
   name: string
   healthy: boolean
@@ -11,7 +13,7 @@ export type VikingComponentHealth = {
   rows: string[][]
 }
 
-export type ChartTheme = { text: string }
+export type ChartTheme = ChartColors
 
 const PALETTE = ["#6750a4", "#006a6a", "#8b5000", "#b3261e"]
 
@@ -65,8 +67,8 @@ export function numericColumnIndexes(
 
 const AXIS_BASE = (theme: ChartTheme) => ({
   axisLabel: { color: theme.text, fontSize: 11 },
-  axisLine: { lineStyle: { color: "rgba(127,127,127,0.4)" } },
-  splitLine: { lineStyle: { color: "rgba(127,127,127,0.22)" } },
+  axisLine: { lineStyle: { color: theme.split ?? "rgba(127,127,127,0.4)" } },
+  splitLine: { lineStyle: { color: theme.split ?? "rgba(127,127,127,0.22)" } },
 })
 
 // VikingDB: one horizontal bar per collection sized by its vector count
@@ -104,7 +106,8 @@ export function vikingdbChartOption(
     })
   }
   return {
-    color: PALETTE,
+    color: theme.palette ?? PALETTE,
+    backgroundColor: theme.background,
     textStyle: { color: theme.text, fontSize: 12 },
     tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
     legend: { textStyle: { color: theme.text, fontSize: 11 }, top: 0 },
@@ -113,7 +116,10 @@ export function vikingdbChartOption(
       type: "value",
       minInterval: 1,
       ...AXIS_BASE(theme),
-      splitLine: { show: true, lineStyle: { color: "rgba(127,127,127,0.22)" } },
+      splitLine: {
+        show: true,
+        lineStyle: { color: theme.split ?? "rgba(127,127,127,0.22)" },
+      },
     },
     yAxis: {
       type: "category",
@@ -140,7 +146,8 @@ export function queueChartOption(
   const rows = component.rows.filter((row) => !isTotalRow(row))
   const source = rows.length ? rows : component.rows
   return {
-    color: PALETTE,
+    color: theme.palette ?? PALETTE,
+    backgroundColor: theme.background,
     textStyle: { color: theme.text, fontSize: 12 },
     tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
     legend: { textStyle: { color: theme.text, fontSize: 11 }, top: 0 },

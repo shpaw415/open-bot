@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { resolveTheme } from "../../../packages/plugin-kit/src/theme"
 import { connectRenderer } from "./chat-renderer-frame"
 
 const registeredHere = !GlobalRegistrator.isRegistered
@@ -56,6 +57,7 @@ function fixture() {
     send,
     draws,
     changes,
+    theme: client.sendTheme,
     dispose: client.dispose,
     failed: () => failed,
     closed: () => closed,
@@ -116,6 +118,48 @@ test("drawing is serialized, updates coalesce, heights are bounded and errors re
     f.reply("error")
     expect(f.failed()).toBe(true)
     expect(f.closed()).toBe(true)
+  } finally {
+    f.dispose()
+  }
+})
+
+test("only public colors arrive before the first draw, independently during a draw and never after revocation", () => {
+  const f = fixture()
+  const { tokens } = resolveTheme("dark")
+  const first = { mode: "dark" as const, tokens }
+  try {
+    f.theme({ mode: "light", tokens: resolveTheme("light").tokens })
+    f.send("a")
+    f.hello()
+    const privateTheme = {
+      ...first,
+      provider: "private",
+      tokens: { ...tokens, secret: "private" },
+    }
+    f.theme(privateTheme)
+    expect(f.draws).toHaveLength(0)
+    f.reply("ready")
+    expect(f.draws).toEqual([
+      { type: "theme", ...first },
+      { language: "diagram", source: "a", streaming: true },
+    ])
+    f.send("latest", false)
+    f.theme(first)
+    f.theme({ ...first, tokens: { ...tokens, message: "url(invalid)" } })
+    const changed = { ...first, tokens: { ...tokens, message: "#121212" } }
+    f.theme(changed)
+    expect(f.draws).toHaveLength(3)
+    expect(f.draws[2]).toEqual({ type: "theme", ...changed })
+    expect(f.changes).toEqual([])
+    f.reply("done")
+    expect(f.draws[3]).toEqual({
+      language: "diagram",
+      source: "latest",
+      streaming: false,
+    })
+    f.dispose()
+    f.theme(first)
+    expect(f.draws).toHaveLength(4)
   } finally {
     f.dispose()
   }

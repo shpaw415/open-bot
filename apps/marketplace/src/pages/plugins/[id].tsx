@@ -1275,6 +1275,7 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     const shell = manifest.dashboard as {
       commands?: unknown[]
       themes?: unknown[]
+      appearance?: Record<string, unknown[]>
       fileHandlers?: { mode: string; extensions: string[] }[]
       resources?: string[]
     }
@@ -1295,6 +1296,10 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
       parts.push("shares files with apps you select")
     if (shell.commands?.length)
       parts.push(`${shell.commands.length} app command(s)`)
+    if (shell.appearance) {
+      parts.push("Optional appearance · " + Object.keys(shell.appearance).join(", "))
+      if (shell.appearance.sounds?.length) parts.push("sound cues require separate opt-in")
+    }
     if (shell.themes?.length)
       parts.push(`${shell.themes.length} optional theme(s)`)
     const tables = (manifest.dashboard as { database?: { tables?: unknown[] } })

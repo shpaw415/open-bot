@@ -35,6 +35,7 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import AgentOrb from "./AgentOrb"
+import { ThinkingIndicator } from "./AppearanceStage"
 import {
   ThreadQuestionCards,
   ThreadQuestions,
@@ -2954,6 +2955,7 @@ function Composer({
       <Stack
         spacing={1}
         aria-busy={sendingActive || undefined}
+        data-ob-recording={recording || undefined}
         className={[
           "ob-input-row",
           "ob-composer",
@@ -3061,7 +3063,7 @@ function Composer({
         >
           {inlineOrb ? (
             <>
-              <AgentOrb
+              <ThinkingIndicator
                 state={inlineOrb}
                 size={orbSizePx(mobile, true)}
                 className="ob-composer-inline-orb"
@@ -9471,6 +9473,7 @@ export function Workspace({
                     still land — no status row above the log. */}
                   <Box
                     className="ob-chat-log"
+                    data-ob-speaking={!!speakingKey || undefined}
                     ref={outputRef}
                     onScroll={() => {
                       const el = outputRef.current
@@ -9638,7 +9641,7 @@ export function Workspace({
                       </div>
                     ) : centerOrb && orb ? (
                       <div className="ob-welcome ob-welcome-sending">
-                        <AgentOrb
+                        <ThinkingIndicator
                           state={orb}
                           size={orbSizePx(chatMobile, false)}
                         />
@@ -9964,7 +9967,7 @@ export function Workspace({
                           shrinks instead of one orb popping out and another
                           popping in. While leaving, the pill's own status
                           owns the live announcement. */}
-                      <AgentOrb
+                      <ThinkingIndicator
                         state={orb}
                         size={orbSizePx(chatMobile, readingMode)}
                       />

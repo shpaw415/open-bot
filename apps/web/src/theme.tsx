@@ -11,11 +11,18 @@ import {
   useState,
 } from "react"
 import "@shpaw415/mui-lite/style.css"
-import type {
-  ShellPalette,
-  ShellTheme,
-} from "../../../packages/plugin-kit/src/shell"
-import { applyShellColors, FrameTheme, SetShellTheme } from "./plugin-theme"
+import type { ShellTheme } from "../../../packages/plugin-kit/src/shell"
+import {
+  type ResolvedTheme,
+  resolveTheme,
+} from "../../../packages/plugin-kit/src/theme"
+import {
+  applyShellColors,
+  FrameTheme,
+  SetShellTheme,
+  SetThemeOverrides,
+  type ShellThemeOverrides,
+} from "./plugin-theme"
 
 export type ThemeMode = "light" | "dark"
 
@@ -32,14 +39,14 @@ function systemTheme(): ThemeMode {
   return "light"
 }
 
-function initialTheme(): ThemeMode {
+function storedTheme(): ThemeMode | null {
   try {
     const stored = localStorage.getItem(STORAGE_KEY)
     if (stored === "light" || stored === "dark") return stored
   } catch {
     // private mode / SSR — fall through to system
   }
-  return systemTheme()
+  return null
 }
 
 type ThemeModeContextValue = {
@@ -48,34 +55,8 @@ type ThemeModeContextValue = {
   setMode: (mode: ThemeMode) => void
 }
 
-/*
- * Anthracite workspace palette.
- *
- * Dark is the primary direction: near-black app ground, close surfaces, thin
- * borders, and a single blue accent reserved for primary actions and links.
- * The same hue scale is kept for light mode so both modes stay recognizable.
- * Every pair below is contrast-checked (see app.css comments and the
- * redesign report); semantic colors stay distinct from the accent.
- */
-const PALETTE = {
-  // App ground behind everything.
-  "bg-main": {
-    light: "#eef0f4",
-    dark: "#0e1014",
-    main: "#0e1014",
-  },
-  // Cards, panels, lists.
-  "bg-surface": {
-    light: "#ffffff",
-    dark: "#181b22",
-    main: "#181b22",
-  },
-  // Action accent: fills primary buttons. White text on #3565d4 ≈ 4.9:1.
-  "bg-primary": {
-    light: "#2f5fd0",
-    dark: "#3565d4",
-    main: "#3565d4",
-  },
+// Additional mui-lite roles outside the public palette.
+const muiRoles = {
   // Secondary accent (teal) kept from the previous theme; sits next to the
   // blue primary and the IDE's VSCode-style blues without competing.
   "bg-secondary": {
@@ -98,38 +79,6 @@ const PALETTE = {
     dark: "#b98036",
     main: "#b98036",
   },
-  // Accent as text/links: #5d8cff on the dark ground ≈ 5.9:1.
-  "text-primary": {
-    light: "#2b55b8",
-    dark: "#5d8cff",
-    main: "#3565d4",
-  },
-  "text-main": {
-    light: "#171a20",
-    dark: "#f3f4f6",
-    main: "#333",
-  },
-  // Secondary text: #b6bdc9 ≈ 9.2:1 on #0e1014, 8.0:1 on surface.
-  "text-secondary": {
-    light: "#454e5e",
-    dark: "#b6bdc9",
-    main: "#009688",
-  },
-  "text-error": {
-    light: "#c62828",
-    dark: "#f0857d",
-    main: "#f44336",
-  },
-  "text-success": {
-    light: "#2e7d32",
-    dark: "#7fd39a",
-    main: "#66bb6a",
-  },
-  "text-warning": {
-    light: "#9a5b04",
-    dark: "#e5b56f",
-    main: "#db6809",
-  },
   "text-info": {
     light: "#0277bd",
     dark: "#7cc7ff",
@@ -148,51 +97,36 @@ export function useThemeMode(): ThemeModeContextValue {
 }
 
 export function ThemeModeProvider({ children }: { children: ReactNode }) {
-  const [mode, setModeState] = useState<ThemeMode>(() =>
-    typeof window === "undefined" ? "dark" : initialTheme(),
+  const [choice, setChoice] = useState(storedTheme)
+  const [system, setSystem] = useState<ThemeMode>(() =>
+    typeof window === "undefined" ? "dark" : systemTheme(),
   )
-
+  const mode = choice ?? system
   const setMode = useCallback((next: ThemeMode) => {
-    setModeState(next)
+    setChoice(next)
     try {
       localStorage.setItem(STORAGE_KEY, next)
     } catch {
-      // storage unavailable — theme still applies for the session
+      // Storage unavailable. The explicit choice still wins this session.
     }
   }, [])
-
   const toggle = useCallback(() => {
-    setModeState((prev) => {
-      const next: ThemeMode = prev === "dark" ? "light" : "dark"
-      try {
-        localStorage.setItem(STORAGE_KEY, next)
-      } catch {
-        // ignore
-      }
-      return next
-    })
-  }, [])
+    setMode(mode === "dark" ? "light" : "dark")
+  }, [mode, setMode])
 
-  // Follow the OS while the user has no explicit choice stored.
   useEffect(() => {
-    let stored: string | null = null
-    try {
-      stored = localStorage.getItem(STORAGE_KEY)
-    } catch {
-      stored = null
-    }
-    if (stored === "light" || stored === "dark") return
+    if (choice || typeof window.matchMedia !== "function") return
     const query = window.matchMedia("(prefers-color-scheme: dark)")
-    const update = (event: MediaQueryListEvent) =>
-      setModeState(event.matches ? "dark" : "light")
+    const update = () => setSystem(query.matches ? "dark" : "light")
     query.addEventListener("change", update)
+    update()
     return () => query.removeEventListener("change", update)
-  }, [])
+  }, [choice])
 
   // Keep <meta name="color-scheme"> and <html> in sync for native controls.
   // The pre-React bootstrap in index.html already set data-theme + background;
   // this keeps them authoritative after hydration.
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = mode
     document.documentElement.style.colorScheme = mode
     let meta = document.querySelector<HTMLMetaElement>(
@@ -207,46 +141,49 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
   }, [mode])
 
   const [selected, setSelected] = useState<ShellTheme | null>(null)
-  const palette = selected?.[mode]
+  const [overrides, setOverrides] = useState<ShellThemeOverrides | null>(null)
+  const customColors = !!(selected || overrides)
   useLayoutEffect(() => {
-    if (palette)
-      return applyShellColors(document.documentElement.style, palette)
-  }, [palette])
-  const frameTheme = useMemo(
+    const root = document.documentElement
+    root.toggleAttribute("data-ob-custom-colors", customColors)
+    return () => root.removeAttribute("data-ob-custom-colors")
+  }, [customColors])
+  const palettes = useMemo(
     () => ({
-      mode,
-      tokens: palette ?? {
-        background: PALETTE["bg-main"][mode],
-        surface: PALETTE["bg-surface"][mode],
-        text: PALETTE["text-main"][mode],
-        muted: mode === "light" ? "#5c6675" : "#8d96a5",
-        border: mode === "light" ? "#d4d9e2" : "#2b303b",
-        primary: PALETTE["bg-primary"][mode],
-        accent: PALETTE["text-primary"][mode],
-      },
+      light: resolveTheme("light", selected?.light, overrides?.light).tokens,
+      dark: resolveTheme("dark", selected?.dark, overrides?.dark).tokens,
     }),
-    [mode, palette],
+    [selected, overrides],
+  )
+  const frameTheme = useMemo(
+    () => ({ mode, tokens: palettes[mode] }),
+    [mode, palettes],
+  )
+  useLayoutEffect(
+    () => applyShellColors(document.documentElement.style, frameTheme.tokens),
+    [frameTheme],
   )
   const theme = useMemo(() => {
-    const token = (key: keyof ShellPalette) => ({
-      light: selected?.light[key],
-      dark: selected?.dark[key],
-      main: selected?.[mode][key],
+    const token = (key: keyof ResolvedTheme) => ({
+      light: palettes.light[key],
+      dark: palettes.dark[key],
+      main: palettes[mode][key],
     })
     return {
       ...DefaultTheme,
-      ...PALETTE,
-      ...(selected && {
-        "bg-main": token("background"),
-        "bg-surface": token("surface"),
-        "bg-primary": token("primary"),
-        "text-main": token("text"),
-        "text-secondary": token("muted"),
-        "text-primary": token("accent"),
-      }),
+      ...muiRoles,
+      "bg-main": token("background"),
+      "bg-surface": token("surface"),
+      "bg-primary": token("primary"),
+      "text-main": token("text"),
+      "text-secondary": token("secondary"),
+      "text-primary": token("accent"),
+      "text-success": token("success"),
+      "text-warning": token("warning"),
+      "text-error": token("danger"),
       theme: mode,
     } as typeof DefaultTheme
-  }, [mode, selected])
+  }, [mode, palettes])
   const value = useMemo(
     () => ({ mode, toggle, setMode }),
     [mode, toggle, setMode],
@@ -266,9 +203,11 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
       >
         <CssBaseline />
         <SetShellTheme.Provider value={setSelected}>
-          <FrameTheme.Provider value={frameTheme}>
-            {children}
-          </FrameTheme.Provider>
+          <SetThemeOverrides.Provider value={setOverrides}>
+            <FrameTheme.Provider value={frameTheme}>
+              {children}
+            </FrameTheme.Provider>
+          </SetThemeOverrides.Provider>
         </SetShellTheme.Provider>
       </ThemeProvider>
     </ThemeModeContext.Provider>

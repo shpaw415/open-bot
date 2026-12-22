@@ -19,6 +19,7 @@ import { createHandoff, Handoff } from "./plugin-handoff"
 import { offeredFile } from "./plugin-resources"
 import { AppTab, type AppTabSurface, PluginAppsView, type PluginTab } from "./plugin-tabs"
 import { FrameTheme } from "./plugin-theme"
+import { resolveTheme } from "../../../packages/plugin-kit/src/theme"
 import { type InstalledPluginInfo, PluginsProvider } from "./plugin-ui"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import { APPS_UI } from "./texts"
@@ -225,7 +226,7 @@ function mount(
           <FrameTheme.Provider
             value={{
               mode,
-              tokens: {
+              tokens: resolveTheme(mode, {
                 background: "#101010",
                 surface: "#000000",
                 text: "#ffffff",
@@ -233,7 +234,7 @@ function mount(
                 accent: "#eeeeee",
                 border: "#333333",
                 primary: "#0000cc",
-              },
+              }).tokens,
             }}
           >
             <Handoff.Provider value={options.handoff ?? null}>

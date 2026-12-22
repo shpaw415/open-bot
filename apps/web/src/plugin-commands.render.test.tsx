@@ -18,6 +18,7 @@ import {
 } from "./plugin-handoff"
 import { pluginTabs } from "./plugin-tabs"
 import { applyShellColors, pluginThemes } from "./plugin-theme"
+import { resolveTheme } from "../../../packages/plugin-kit/src/theme"
 import { trustedClick } from "./test-trusted"
 import { type InstalledPluginInfo, PluginsProvider } from "./plugin-ui"
 import {
@@ -425,7 +426,10 @@ test("only the resolved key opens the current thread, ignoring edits and unmount
 test("theme removal restores the stock shell CSS", () => {
   const themes = pluginThemes([plugin])
   const style = document.createElement("div").style
-  const restore = applyShellColors(style, themes[0].theme.dark)
+  const palette = resolveTheme("dark", themes[0].theme.dark).tokens
+  const restore = applyShellColors(style, palette)
+  for (const [key, color] of Object.entries(palette))
+    expect(style.getPropertyValue("--ob-" + key)).toBe(color)
   expect(style.getPropertyValue("--ob-app-bg")).toBe(
     themes[0].theme.dark.background,
   )

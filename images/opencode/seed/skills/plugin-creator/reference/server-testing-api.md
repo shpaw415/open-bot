@@ -24,4 +24,4 @@ Read when you need extra `@open-bot/plugin-server` exports, harness options, run
 
 - CLI flag: `ob-plugin dev DIR [--port N]`.
 - `GET <base>state`: returns `{ state, routes }`.
-- `POST <controlUrl>`: accepts `tab`, `path`, `actionId`, `reload`, `authMode` (`"owner"|"public"|"expired"`), `language`, `theme` (`"light"|"dark"`), `thread`, `viewport`, `stageOnly`, and `permissions` (`storage`, `database`, `modal`, `floating`, `vault`, `resources`, `media`, `presence` as `"allow"|"cancel"|"deny"`, plus `agent: "sent"|"queued"|"deny"`).
+- `POST <controlUrl>`: accepts `tab`, `path`, `actionId`, `reload`, `authMode` (`"owner"|"public"|"expired"`), `language`, `theme` (`"light"|"dark"`), `palette` (declared theme ID or `""` for the built-in palette), `thread`, `viewport`, `stageOnly`, and `permissions` (`storage`, `database`, `modal`, `floating`, `vault`, `resources`, `media`, `presence` as `"allow"|"cancel"|"deny"`, plus `agent: "sent"|"queued"|"deny"`).

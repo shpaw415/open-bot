@@ -21,6 +21,7 @@ import {
 import { HandoffProvider } from "./plugin-handoff"
 import { AppTab, pluginTabs, type PluginTab } from "./plugin-tabs"
 import { FrameTheme } from "./plugin-theme"
+import { resolveTheme } from "../../../packages/plugin-kit/src/theme"
 import { type InstalledPluginInfo, PluginsProvider } from "./plugin-ui"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import { trustedClick } from "./test-trusted"
@@ -579,7 +580,7 @@ describe("usePluginAppBridge host RPCs", () => {
             <FrameTheme.Provider
               value={{
                 mode: "dark",
-                tokens: {
+                tokens: resolveTheme("dark", {
                   background: "#111111",
                   surface: "#222222",
                   text: "#eeeeee",
@@ -587,7 +588,7 @@ describe("usePluginAppBridge host RPCs", () => {
                   border: "#333333",
                   accent: "#60a5fa",
                   primary: "#2563eb",
-                },
+                }).tokens,
               }}
             >
               <PluginsProvider active identity="u1">

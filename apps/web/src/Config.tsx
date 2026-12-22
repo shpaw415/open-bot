@@ -1,3 +1,4 @@
+import { AppearanceSettings } from "./AppearanceSettings"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -99,6 +100,7 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   packs: <PersonIcon />,
   "team-projects": <FolderIcon />,
   skills: <ExtensionIcon />,
+  appearance: <ImageIcon />,
   plugins: <ExtensionIcon />,
   mcp: <HubIcon />,
   workers: <BoltIcon />,
@@ -143,6 +145,7 @@ const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
   "team-projects": "Créer des projets partagés et gérer les membres et leurs accès.",
   packs: "Assistants, extensions et ressources partagés par votre équipe.",
   skills: "Packs d’instructions supplémentaires pour l’assistant.",
+  appearance: "Thèmes, couleurs, typographie, bureau et sons des extensions.",
   plugins: "Extensions installées, marketplace et politique d’installation.",
   mcp: "Serveurs MCP auxquels l’assistant se connecte.",
   workers: "Déployer et surveiller les Workers, gérer les accès, les webhooks et les salons.",
@@ -725,8 +728,10 @@ function renderSection(
       return <CustomSkills />
     case "backup":
       return <Backup me={me} />
+    case "appearance":
+      return <AppearanceSettings fr={me.language === "fr"} />
     case "plugins":
-      return <Plugins isAdmin={me.role === "admin"} language={me.language} onWorkers={openWorkers} />
+      return <Plugins onAppearance={() => onTab("appearance")} isAdmin={me.role === "admin"} language={me.language} onWorkers={openWorkers} />
     case "workers":
       return me.role === "admin" ? (
         <Workers key={me.id} fr={me.language === "fr"} onSites={() => onTab("endpoints")} />
@@ -771,6 +776,7 @@ const aliases: Record<AnyConfigTab, string> = {
   media: "images videos 3d generation",
   voice: "speech voice microphone stt tts audio",
   nav: "system1 clef jev browser navigation",
+  appearance: "theme thème couleurs styles apparence appearance bureau chat sounds",
   plugins: "plugins marketplace update mises à jour",
   workers: "supabase edge bindings sqlite rooms websockets secrets déploiements",
   endpoints: "webhook url endpoints sites hosting hébergement",

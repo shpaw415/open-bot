@@ -164,6 +164,7 @@ export const webSearchKeywords = [
 
 /** fr-CA (accent-free) words that should reach each settings section. */
 const CONFIG_TAB_KEYWORDS: Record<string, string[]> = {
+  appearance: ["appearance", "theme", "themes", "colors", "couleurs", "palette", "mascot", "mascotte"],
   providers: ["services ia", "fournisseurs", "modeles", "providers", ...webSearchKeywords],
   keys: ["cles", "api", "secrets", "coffre", "vault"],
   chat: ["modele", "reflexion", "effort", "model", "thinking"],

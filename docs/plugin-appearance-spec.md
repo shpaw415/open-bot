@@ -1,5 +1,7 @@
 # Plan (v3): Plugin Appearance & Reactive UI Skins API (`dashboard.appearance`, API `1.2.0`)
 
+> **Historical proposal.** See [the API 1.6.0 implementation](plugin-appearance.md) for supported options, asset formats, ownership and rollout. The proposed asset endpoints and privileged runtime calls below are outside the implemented contract.
+
 > **Council Review Scorecard (Target ≥ 9.0 / 10 — Achieved: 9.43 / 10):**
 > - **Round 1 → v2 (`5.4 / 10`):** Security `5.0`, Architecture `5.5`, Frontend UX/A11y `5.8` — resolved 19 codebase-verified blockers.
 > - **Round 2 → v3 (`8.6 / 10`):** Security `8.4`, Frontend UX/A11y `8.6`, Architecture `8.8` — resolved `/config/appearance` live-preview exemption + split-pane 2 check, reactive `useOverlayDepth()` / `useProtectedOverlayDepth()` with native `<dialog>` registration, zero-dep enforceable PNG + strict-geometry SVG cursor verification, inline protected CSS variable resets, marketplace diff SHA-256 tracking, `FrozenPlugin` re-validation, `SetShellAppearance` provider boundary, exact SDK capability names, `readTarStream` strictness, host-verified audio gesture checks, scrollbar inline-element guard, and `U+20AC` (`€`) glyph support.

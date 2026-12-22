@@ -1,3 +1,5 @@
+import type { NoticeKind } from "./notices"
+
 const KEY = "ob-notify-sound"
 
 export function readNotifySound(): boolean {
@@ -30,8 +32,27 @@ function note(ac: AudioContext, at: number, freq: number) {
   osc.stop(at + 0.32)
 }
 
-export function playNotifySound() {
+// A host-only substitution at the existing delivery point. Never subscribe to
+// notice events separately: nativeAllowed and the cross-tab claim run first.
+let notifyCue: (() => boolean) | undefined
+export function registerNotifyCue(cue: () => boolean) {
+  notifyCue = cue
+  return () => {
+    if (notifyCue === cue) notifyCue = undefined
+  }
+}
+
+export function playNotifySound(kind?: NoticeKind) {
   if (!readNotifySound()) return
+  // Approvals, security alerts and system previews keep the built-in chime.
+  if (
+    (kind === "reply" ||
+      kind === "plugin" ||
+      kind === "hardware" ||
+      kind === "subscription") &&
+    notifyCue?.()
+  )
+    return
   try {
     const Ctor =
       window.AudioContext ??

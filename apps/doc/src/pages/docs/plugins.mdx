@@ -140,6 +140,14 @@ Choose **Config → Plugins → Dashboard theme** or ask the agent to apply an i
 
 App frames receive live colors as `--ob-background`, `--ob-surface`, `--ob-border`, `--ob-text`, `--ob-muted`, `--ob-accent`, `--ob-primary`. Use CSS fallbacks until the first update. For drawing code read `openbot.theme.mode` (initially null) and `openbot.theme.tokens`; `openbot.theme.onChange(listener)` returns an unsubscribe function.
 
+## Appearance packs (API 1.6.0)
+
+Run `ob-plugin new evening-star --template theme` to create a plugin that needs no page server or permissions. Use `dashboard.appearance` for typography, spacing, navigation, Desktop windows, chat, branding, pointer effects, sound cues, editor, terminal and chart choices. A pack references local presets and can include an existing palette. See the [Night Garden example](https://github.com/shpaw415/open-bot/blob/main/examples/appearance/open-bot.plugin.json) and [author guide](https://github.com/shpaw415/open-bot/blob/main/docs/plugin-appearance.md).
+
+Open **Config → Appearance** to preview both modes, combine choices from different plugins, apply, undo or reset. Installing a pack leaves the current look unchanged. Enable sound separately. Load `/config/appearance?safe-ui=1` for recovery.
+
+Apps receive nine more colors through the existing bridge. Use `--ob-nav`, `--ob-elevated`, `--ob-message`, `--ob-secondary`, `--ob-on-primary`, `--ob-focus`, `--ob-success`, `--ob-warning` and `--ob-danger`. Keep fallbacks for older hosts. Inline renderers can subscribe through `window.openbotRenderer.onTheme` without replaying the message.
+
 <h2 id="workspace" className="scroll-mt-24">Workspace, Home widgets and progress</h2>
 
 Open **Workspace** at the bottom of the dashboard to put an app next to the current page. **Pin** makes its command the default for the split-screen button. Choose the left or right side and 30%, 40% or 50% of the available width, or ask the assistant: “Keep Stock notes on the left and leave more room for chat.” The preference applies when you next open the panel. On phones the pane switcher shows one side at a time. **Undo** restores the previous choice.
