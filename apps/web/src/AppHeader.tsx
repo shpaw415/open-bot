@@ -1,3 +1,4 @@
+import { isBlockedDashboardRoute } from "@open-bot/nav-dom/routes"
 import Avatar from "@shpaw415/mui-lite/Avatar"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -773,6 +774,7 @@ function SearchResults({
                 type="button"
                 id={`${listboxId}-opt-${index}`}
                 role="option"
+                data-ob-ui-protected={entry.path && isBlockedDashboardRoute(entry.path) ? "true" : undefined}
                 aria-selected={active}
                 className={`ob-search-row${active ? " ob-search-active" : ""}`}
                 onMouseEnter={() => onHoverIndex(index)}
@@ -947,6 +949,10 @@ function SearchControl({
   )
   const flat = useMemo(() => flattenSearchGroups(groups), [groups])
 
+  const selected = activeIndex >= 0 ? activeIndex : 0
+  const destination = flat[selected]?.path
+  const protectedResult = !!destination && isBlockedDashboardRoute(destination)
+
   const pick = useCallback(
     (index: number) => {
       const entry = flat[index]
@@ -976,7 +982,7 @@ function SearchControl({
       setActiveIndex((index) => moveSearchSelection(index, -1, flat.length))
     } else if (event.key === "Enter") {
       event.preventDefault()
-      pick(activeIndex >= 0 ? activeIndex : 0)
+      if (!protectedResult || event.isTrusted) pick(selected)
     } else if (event.key === "Escape") {
       if (!isOpen) return
       event.preventDefault()
@@ -996,6 +1002,7 @@ function SearchControl({
       <SearchIcon width={16} height={16} />
       <input
         ref={inputRef}
+        data-ob-ui-protected={protectedResult ? "true" : undefined}
         autoComplete="off"
         value={query}
         onChange={(event) => {
@@ -1099,6 +1106,7 @@ function SearchControl({
           <SearchIcon width={16} height={16} />
           <input
             ref={inputRef}
+            data-ob-ui-protected={protectedResult ? "true" : undefined}
             autoComplete="off"
             value={query}
             onChange={(event) => {

@@ -1,4 +1,4 @@
-import { WorkerPanel } from "./WorkerPanel"
+import { WorkersShortcut } from "./Workers"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -1667,7 +1667,9 @@ function parsePageIndex(raw: string): number {
 export function Plugins({
   isAdmin,
   language,
+  onWorkers,
 }: {
+  onWorkers?: () => void
   isAdmin: boolean
   language?: string
 }) {
@@ -1676,6 +1678,7 @@ export function Plugins({
     <PluginManager
       key={identityKey}
       account={identityKey}
+      onWorkers={onWorkers}
       isAdmin={isAdmin}
       language={language}
     />
@@ -1686,7 +1689,9 @@ function PluginManager({
   account,
   isAdmin,
   language,
+  onWorkers,
 }: {
+  onWorkers?: () => void
   account: string
   isAdmin: boolean
   language?: string
@@ -2417,7 +2422,7 @@ function PluginManager({
         idPrefix={tabsId}
         section={section}
         onSelect={selectSection}
-        installedCount={allPlugins.length}
+        installedCount={plugins.length}
         updatesCount={available.length}
         countsReady={pluginsStatus === "ready"}
         fr={fr}
@@ -2604,7 +2609,7 @@ function PluginManager({
 
           {section === "installed" || updates ? (
             <>
-              {!updates && isAdmin && <WorkerPanel fr={fr} plugins onInstalled={refresh} />}
+              {!updates && isAdmin && onWorkers && <WorkersShortcut fr={fr} onClick={onWorkers} />}
               {!updates && (
                 <FloatingPreferences account={account} plugins={plugins} />
               )}

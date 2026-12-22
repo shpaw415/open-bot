@@ -136,6 +136,7 @@ export function searchNavEntries(role: "admin" | "user", canCreateShared = false
     },
   ]
   for (const tab of CONFIG_TABS) {
+    if (tab === "workers" && role !== "admin") continue
     if (tab === "team-projects" && (role !== "admin" || !canCreateShared)) continue
     entries.push({
       id: `nav:config:${tab}`,
@@ -172,6 +173,7 @@ const CONFIG_TAB_KEYWORDS: Record<string, string[]> = {
   skills: ["competences", "skills"],
   plugins: ["applications", "extensions", "marketplace", "boutique"],
   mcp: ["mcp", "serveurs", "connexions avancees"],
+  workers: ["supabase", "edge", "webhooks", "bindings", "sqlite", "rooms", "salons", "websockets", "déploiements"],
   endpoints: ["webhooks", "publics", "endpoints", "url"],
   backup: ["sauvegarde", "restauration", "backup"],
   hardware: ["disque", "memoire vive", "cpu", "materiel"],

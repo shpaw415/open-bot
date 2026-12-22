@@ -41,6 +41,16 @@ The agent can prepare files and explain the checks. You control promotion, audie
 3. Open **Config → Public access & webhooks → Hosting → Sites**. Upload the archive, check the inventory and open the private preview. Choose an audience and confirm **Promote**.
 4. Invite [private viewers](/docs/standalone-sites#private-viewers) or [connect a custom domain](/docs/standalone-sites#custom-domains). For repeat deployments, a [CLI upload token](/docs/standalone-sites#upload-from-a-cli-or-ci-job) lets CI stage a revision. The owner still decides when to publish.
 
+## Manage Workers
+
+Administrators can open **Config → Workers** (`/config/workers`) or search for **Workers**. The **Manage Workers** shortcuts in Installed plugins and Public access lead to the same page. Only the designated owner on the isolated pilot can see deployments or perform actions. If management is unavailable, check the account and pilot address with the operator. A successful startup readiness check alone leaves management closed.
+
+- Compare enabled and paused Workers with the bundles ready for activation. **Jump to a Worker** selects an installation by ID and role. Press **Go** to focus its controls.
+- Use **Refresh** for a new snapshot. The call totals include sites on this controller. Expand **Worker operations** for memory, queue, quota, storage and WebSocket details. Save any one-time secret privately before refreshing.
+- Review the revision before approving placement, changing a service grant, rotating a webhook secret or authorizing a room. Use **View receipts** to confirm delivery without sending another event.
+
+Standalone sites remain under **Public access & webhooks**. The **Hosted sites and public pages** link works even when Worker management is unavailable.
+
 ## Try the isolated Worker pilot
 
 A Worker is a small JavaScript or TypeScript handler. The self-hosted Supabase Edge Runtime runs the code. Open Bot checks the active revision and grants, holds secrets, and validates proposed changes before applying them. Dedicated processes are the default. An operator can explicitly group trusted workloads under one owner. Site and plugin groups stay separate.

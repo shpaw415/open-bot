@@ -9,6 +9,7 @@ export const BLOCKED_CONFIG_TABS = new Set([
   "mcp",
   "sandbox",
   "backup",
+  "workers",
   "endpoints",
 ])
 

@@ -8,6 +8,6 @@ const root = document.getElementById("root")
 if (!root) throw Error("Missing Worker panel mount")
 createRoot(root).render(
   <ThemeModeProvider>
-    <WorkerPanel plugins />
+    <WorkerPanel />
   </ThemeModeProvider>,
 )

@@ -155,7 +155,7 @@ describe("config tab helpers", () => {
       for (const entry of group.tabs) expect(isConfigTab(entry)).toBe(true)
     }
   })
-  test("the six groups cover the 23 sections and one shortcut once", () => {
+  test("the six groups cover the 24 sections and one shortcut once", () => {
     expect(CONFIG_GROUPS.map((group) => group.key)).toEqual([
       "account",
       "assistant",
@@ -167,8 +167,11 @@ describe("config tab helpers", () => {
     const flat = CONFIG_GROUPS.flatMap((group) =>
       group.tabs.filter((entry): entry is ConfigTab => entry !== "cron"),
     )
-    expect(new Set(flat).size).toBe(23)
-    expect(flat).toHaveLength(23)
+    expect(new Set(flat).size).toBe(24)
+    expect(flat).toHaveLength(24)
+    const extensions = flat.indexOf("plugins")
+    expect(flat.slice(extensions, extensions + 3)).toEqual(["plugins", "workers", "endpoints"])
+    expect(parseRoute("/config/workers", tabs).route).toEqual({ view: "config", tab: "workers" })
     expect(flat).toContain("packs")
     expect(flat[flat.indexOf("packs") + 1]).toBe("team-projects")
     expect(parseRoute(configPath("team-projects"), tabs).route).toEqual({

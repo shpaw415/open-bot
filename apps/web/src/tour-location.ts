@@ -92,6 +92,7 @@ const EN_CONFIG_TABS: Record<ConfigTab, string> = {
   skills: "Skills",
   plugins: "Plugins",
   mcp: "Advanced connections",
+  workers: "Workers",
   endpoints: "Public access & webhooks",
   backup: "Backup",
   hardware: "Resource usage",
