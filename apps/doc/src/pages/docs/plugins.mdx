@@ -144,7 +144,7 @@ App frames receive live colors as `--ob-background`, `--ob-surface`, `--ob-borde
 
 Run `ob-plugin new evening-star --template theme` to create a plugin that needs no page server or permissions. Use `dashboard.appearance` for typography, spacing, navigation, Desktop windows, chat, branding, pointer effects, sound cues, editor, terminal and chart choices. A pack references local presets and can include an existing palette. See the [Night Garden example](https://github.com/shpaw415/open-bot/blob/main/examples/appearance/open-bot.plugin.json) and [author guide](https://github.com/shpaw415/open-bot/blob/main/docs/plugin-appearance.md).
 
-Open **Config → Appearance** to preview both modes, combine choices from different plugins, apply, undo or reset. Installing a pack leaves the current look unchanged. Enable sound separately. Load `/config/appearance?safe-ui=1` for recovery.
+After council approval, run `ob-plugin dev DIR --theme` to test a theme in the local component studio before installation. Open **Config → Appearance** to preview both modes, combine choices from different plugins, apply, undo or reset. Installing a pack leaves the current look unchanged. Enable sound separately. Load `/config/appearance?safe-ui=1` for recovery.
 
 Apps receive nine more colors through the existing bridge. Use `--ob-nav`, `--ob-elevated`, `--ob-message`, `--ob-secondary`, `--ob-on-primary`, `--ob-focus`, `--ob-success`, `--ob-warning` and `--ob-danger`. Keep fallbacks for older hosts. Inline renderers can subscribe through `window.openbotRenderer.onTheme` without replaying the message.
 

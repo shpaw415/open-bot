@@ -50,7 +50,8 @@ Usage:
    ob-plugin council history DIR      per-role verdicts, then recent review rounds
    ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
-   ob-plugin dev DIR [--port N]       preview the approved revision (requires a UI or page server)
+   ob-plugin dev DIR [--port N]       preview the approved app, server or theme
+   ob-plugin dev DIR --theme [--port N]  inspect theme components without running the plugin
    ob-plugin status ID                read installed status and Worker grant requirements without credentials
    ob-plugin test DIR                 static build report on the frozen, council-approved revision
                                       without running server.ts; no UI or page server returns
@@ -1135,6 +1136,11 @@ case "$cmd" in
     [ -d "${1:-}" ] || { usage; exit 2; }
     dir=$1
     shift
+    studio=
+    if [ "$cmd" = dev ] && [ "${1:-}" = --theme ]; then
+      studio=--theme
+      shift
+    fi
     if [ "$#" -ne 0 ]; then
       [ "$cmd" = dev ] && [ "$#" -eq 2 ] && [ "$1" = --port ] || { usage; exit 2; }
       case "$2" in ''|*[!0-9]*) usage; exit 2 ;; esac
@@ -1150,6 +1156,8 @@ case "$cmd" in
         --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json \
         /opt/open-bot/plugin-dev.js test "$review_path" --frozen --revision "$revision"
     fi
+    if [ -n "$studio" ]; then set -- "$studio" "$@"; fi
+    cd /
     exec bun /opt/open-bot/plugin-dev.js "$cmd" "$review_path" "$@" --frozen --revision "$revision"
     ;;
   conflicts|overrides)
@@ -1401,7 +1409,8 @@ references an ID in this manifest. There is no page server or executable.
 Follow the plugin council review process. After approval, run
 ob-plugin validate ~/plugins-create/$name and ob-plugin test ~/plugins-create/$name.
 A successful test reports mode "none" because there is no app to build.
-Install the reviewed checkout and follow CONFIG.md to check both modes.
+Run ob-plugin dev ~/plugins-create/$name to inspect the theme studio before
+installation. Check both modes and mobile layout, then follow CONFIG.md.
 EOF
       cat > "$stage/CONFIG.md" <<'EOF'
 # Nightfall
