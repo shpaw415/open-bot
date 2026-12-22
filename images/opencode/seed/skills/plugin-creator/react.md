@@ -4,7 +4,7 @@ React is opt-in. Use this card when the user chooses React or the plugin already
 
 ## Choose one starter before scaffolding
 
-For a new plugin, replace the example name with the slug and run only the matching command. For an existing React plugin, edit its checkout in place.
+For a new plugin, replace the example name with the slug and run only the matching command. For an existing React plugin, edit its checkout in place. Follow `dashboard.pages.ui` to the HTML mount and its sibling `main.tsx`. The paths below describe the starters.
 
 | Requested surface | Command | Generated routes |
 | --- | --- | --- |

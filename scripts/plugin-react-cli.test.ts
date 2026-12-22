@@ -36,11 +36,16 @@ test("the installed CLI selects all four React templates and rejects unknown nam
       "utf8",
     )
     const commands = Array.from(
-      guide.matchAll(/`ob-plugin (new [^`\n]+)`/g),
-      ([, command = ""]) => command.split(" "),
+      guide.matchAll(/`ob-plugin (new [^`\n]+)`([^\n]*)/g),
+      ([, command = "", cells = ""]) => ({
+        args: command.split(" "),
+        routes: Array.from(cells.matchAll(/`(\/[^`]*?)`/g), ([, path]) => path),
+      }),
     )
-    expect(commands.map((args) => args[3]).sort()).toEqual(templates.toSorted())
-    for (const args of commands) {
+    expect(commands.map(({ args }) => args[3]).sort()).toEqual(
+      templates.toSorted(),
+    )
+    for (const { args, routes } of commands) {
       const [, slug, , template] = args
       if (!slug || !template) throw Error("Incomplete React starter command")
       const result = run(...args)
@@ -50,6 +55,15 @@ test("the installed CLI selects all four React templates and rejects unknown nam
         readFileSync(join(dir, "open-bot.plugin.json"), "utf8"),
       )
       expect(manifest.compatibility.minApiVersion).toBe("1.5.0")
+      const { tabs, actions, modals, floating } = manifest.dashboard
+      // The app tab defaults to /. A command-only FAB has no frame path.
+      const paths = [
+        ...tabs.map((tab: { path?: string }) => tab.path ?? "/"),
+        ...[...(actions ?? []), ...(modals ?? []), ...(floating ?? [])]
+          .map((item) => item.path)
+          .filter(Boolean),
+      ]
+      expect(routes.sort()).toEqual(paths.sort())
       expect(manifest.dashboard.pages.uiRuntime).toBe("react-v1")
       expect(!!manifest.permissions?.modals).toBe(
         ["react-full", "react-fab"].includes(template),

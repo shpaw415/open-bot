@@ -6,7 +6,7 @@ Read this whenever your plugin has a `dashboard.pages.entry` server (API routes,
 
 - **Exact bare import only:** `import { definePluginServer, servePlugin, HttpError, PluginDbError } from "@open-bot/plugin-server"`. Never use a relative path or subpath (`@open-bot/plugin-server/*` is hard-blocked at build and runtime).
 - **Manifest floor:** set `compatibility.minApiVersion` to at least `1.1.0`. Keep the higher floor required by other features, including `1.5.0` for [React apps](react.md). `ob-plugin doctor` fails if a server imports `@open-bot/plugin-server` with a lower or missing `minApiVersion`.
-- **Anti-shadowing & strict TypeScript:** use strict TypeScript for `server/server.ts`, root `smoke.test.ts` and the client (`server/app.ts` or React `ui/main.tsx`). Keep the scaffold's repo-root `tsconfig.json` in git for `tsc --noEmit` — **never** declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules/**` in `files[]`.
+- **Anti-shadowing & strict TypeScript:** use strict TypeScript for `server/server.ts`, root `smoke.test.ts` and client code (starter examples include `server/app.ts` and React `ui/main.tsx`). Keep the scaffold's repo-root `tsconfig.json` in git for `tsc --noEmit` — **never** declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules/**` in `files[]`.
 - **Single listener, clean export:** export `app` and guard `servePlugin` with `import.meta.main` so `smoke.test.ts` and `ob-plugin compat-test` can inspect `app` zero-port without binding a socket:
   ```ts
   export const app = definePluginServer({ /* ... */ })
@@ -58,7 +58,7 @@ Every `runtime` (and every `ctx`) exposes:
 
 ## Compact end-to-end example for a plain app
 
-For [React](react.md), keep the generated route list and `import("../ui/index.html")` in `server/server.ts`.
+[React starters](react.md) use `import("../ui/index.html")` in `server/server.ts`. In an existing plugin, resolve the import relative to the server entry so it reaches `dashboard.pages.ui`. Keep every declared UI route.
 
 ```ts
 import {
