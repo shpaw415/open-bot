@@ -184,6 +184,7 @@ COPY --chmod=755 scripts/ob-db.sh /usr/local/bin/ob-db
 COPY --chmod=755 scripts/ob-stack.sh /usr/local/bin/ob-stack
 COPY scripts/ob-skill.sh /usr/local/bin/ob-skill
 COPY --chmod=755 scripts/ob-viking.sh /usr/local/bin/ob-viking
+COPY --chmod=755 scripts/ob-web-search.sh /usr/local/bin/ob-web-search
 COPY scripts/ob-report.sh /usr/local/bin/ob-report
 COPY scripts/ob-thread.sh /usr/local/bin/ob-thread
 COPY --chmod=755 scripts/ob-ask.sh /usr/local/bin/ob-ask

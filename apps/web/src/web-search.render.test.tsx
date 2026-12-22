@@ -1,0 +1,124 @@
+import { afterAll, expect, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+
+const ownsDom = !GlobalRegistrator.isRegistered
+if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
+afterAll(async () => {
+  if (ownsDom) await GlobalRegistrator.unregister()
+})
+
+async function render(locked = false) {
+  const { act } = await import("react")
+  const { createRoot } = await import("react-dom/client")
+  const { WebSearchProvider } = await import("./WebSearchProvider")
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const original = globalThis.fetch
+  const globals = globalThis as typeof globalThis & {
+    IS_REACT_ACT_ENVIRONMENT?: boolean
+  }
+  const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  const writes: object[] = []
+  globalThis.fetch = (async (url, init) => {
+    if (String(url) !== "/api/web-search/settings") throw Error()
+    const body = JSON.parse(String(init?.body ?? "{}"))
+    if (init?.method === "PUT") writes.push(body)
+    return Response.json({
+      provider: body.provider ?? "brave",
+      editable: !locked,
+      team: locked,
+      hasKey: true,
+      accountId: body.accountId,
+      gatewayId: body.gatewayId,
+    })
+  }) as typeof fetch
+  await act(async () => root.render(<WebSearchProvider fr={locked} />))
+  return {
+    host,
+    writes,
+    async select(value: string) {
+      const el = host.querySelector("select")
+      if (!el) throw Error("Missing provider picker")
+      el.value = value
+      await act(async () => {
+        el.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+    },
+    async fill(index: number, value: string) {
+      const el = host.querySelectorAll("input")[index]
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(el, value)
+      await act(async () => {
+        el.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    },
+    async save() {
+      await act(async () => host.querySelector("button")?.click())
+    },
+    async close() {
+      await act(async () => root.unmount())
+      host.remove()
+      globalThis.fetch = original
+      globals.IS_REACT_ACT_ENVIRONMENT = previous
+    },
+  }
+}
+
+test("search picker clears secrets across providers, validates Cloudflare fields, saves and resets", async () => {
+  const view = await render()
+  const { host } = view
+  try {
+    expect([...host.querySelectorAll("option")].map((o) => o.value)).toEqual([
+      "open-bot-ai",
+      "brave",
+      "cloudflare",
+      "tavily",
+      "exa",
+      "off",
+    ])
+    expect(host.querySelector("input")?.type).toBe("password")
+    await view.fill(0, "old-key")
+    await view.select("cloudflare")
+    expect(host.querySelectorAll("input")).toHaveLength(3)
+    expect(host.querySelectorAll("input")[2].value).toBe("")
+    expect(host.querySelector("button")?.disabled).toBeTrue()
+    const accountId = "a".repeat(32)
+    await view.fill(0, accountId)
+    await view.fill(1, "search")
+    await view.fill(2, "token")
+    await view.save()
+    expect(view.writes).toEqual([
+      {
+        team: false,
+        provider: "cloudflare",
+        apiKey: "token",
+        accountId,
+        gatewayId: "search",
+      },
+    ])
+    expect(host.querySelectorAll("input")[2].value).toBe("")
+    expect(host.textContent).toContain("Search provider saved")
+    await view.select("open-bot-ai")
+    expect(host.querySelector("input")).toBeNull()
+    await view.save()
+    expect(view.writes[1]).toEqual({ team: false, provider: "open-bot-ai" })
+  } finally {
+    await view.close()
+  }
+})
+
+test("team members see the shared selection in French without edit controls", async () => {
+  const view = await render(true)
+  try {
+    expect(view.host.textContent).toContain(
+      "Brave Search · Géré par votre équipe",
+    )
+    expect(view.host.querySelector("input,button,select")).toBeNull()
+  } finally {
+    await view.close()
+  }
+})

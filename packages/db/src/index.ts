@@ -5791,6 +5791,7 @@ export function openDatabase(path: string) {
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
         workers.pause(userId)
+        tx.delete(appSettings).where(eq(appSettings.key, `web_search:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
           .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
@@ -5858,6 +5859,7 @@ export function openDatabase(path: string) {
     },
     deleteUser(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(appSettings).where(eq(appSettings.key, `web_search:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
           .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))

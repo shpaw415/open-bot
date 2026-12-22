@@ -71,6 +71,10 @@ async function fetchCapabilities(key: string): Promise<CapabilitiesPayload> {
   return data
 }
 
+export async function managedSearchAvailable(key: string) {
+  return (await fetchCapabilities(key)).webSearch === true
+}
+
 async function capabilities(key: string) {
   const data = await fetchCapabilities(key)
   return {

@@ -80,6 +80,7 @@ import { VideoProvider } from "./VideoProvider"
 import { VikingHealth } from "./VikingHealth"
 import { VikingModels } from "./VikingModels"
 import { VoiceProvider } from "./VoiceProvider"
+import { WebSearchProvider } from "./WebSearchProvider"
 import { Watchdog } from "./Watchdog"
 
 const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
@@ -651,6 +652,7 @@ function renderSection(
         <a href="/setup">{me.language === "fr" ? "Relancer la configuration guidée" : "Run guided setup"}</a>
         <ManagedAI fr={me.language === "fr"} onChanged={onChanged} />
         <div data-ob-ui-protected="true">
+        <WebSearchProvider fr={me.language === "fr"} />
         <ConnectorAccess fr={me.language === "fr"} />
         <PluginProviders fr={me.language === "fr"} onChanged={onChanged} />
         </div>
