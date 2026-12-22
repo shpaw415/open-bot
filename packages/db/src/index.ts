@@ -1290,6 +1290,32 @@ function asMediaItem(row: {
   return { ...row, kind }
 }
 
+// Account deletion and desktop reset must clear the same per-user preferences.
+function desktopSettingKeys(userId: string) {
+  return [
+    `message_middleware:${userId}`,
+    `plugin_interactions:${userId}`,
+    `plugin_names:${userId}`,
+    `plugin_appearance:${userId}`,
+    `plugin_stacks:${userId}`,
+    `plugin_stack_installs:${userId}`,
+    `plugin_stack_receipts:${userId}`,
+    `plugin_dependencies:${userId}`,
+    `plugin_services:${userId}`,
+    `plugin_install_receipts:${userId}`,
+    `tour:${userId}`,
+    `tour_custom:${userId}`,
+    `tour_laya:${userId}`,
+    `setup_state:${userId}`,
+    `setup_laya:${userId}`,
+    `companion_tasks:${userId}`,
+    `guard-active:${userId}`,
+    `notify_policy:${userId}`,
+    `question_history:${userId}`,
+    `ai_grants:${userId}`,
+  ]
+}
+
 export function openDatabase(path: string) {
   mkdirSync(dirname(path), { recursive: true })
   const sqlite = new Database(path)
@@ -5797,7 +5823,7 @@ export function openDatabase(path: string) {
         tx.delete(appSettings).where(eq(appSettings.key, `web_search:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, desktopSettingKeys(userId)))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()
@@ -5865,7 +5891,7 @@ export function openDatabase(path: string) {
         tx.delete(appSettings).where(eq(appSettings.key, `web_search:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, desktopSettingKeys(userId)))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()

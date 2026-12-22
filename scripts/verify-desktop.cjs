@@ -241,6 +241,25 @@ let count = 0,
       .waitFor()
     await save(windows.nth(1), "two")
     assert.equal(await windows.count(), 2)
+    // Both private ports must receive palette changes without a new frame,
+    // lost filter text or a switch to the foreground window.
+    for (const colorScheme of ["dark", "light"]) {
+      await page.emulateMedia({ colorScheme })
+      for (const [index, label] of ["one", "two"].entries()) {
+        const frame = windows.nth(index).frameLocator("iframe")
+        const root = frame.locator(`html[data-ob-theme="${colorScheme}"]`)
+        await root.waitFor({ state: "attached" })
+        assert.equal(
+          await root.evaluate((el) => el.style.getPropertyValue("--ob-focus")),
+          colorScheme === "dark" ? "#5d8cff" : "#2b55b8",
+        )
+        assert.equal(
+          await frame.locator('input[type="search"]').inputValue(),
+          label,
+        )
+      }
+      assert.equal(count, 2)
+    }
     const id = await windows.nth(1).getAttribute("data-desk-id")
     await windows.nth(1).getByRole("button", { name: "Snap" }).click()
     await page.getByText("Right half", { exact: true }).click()

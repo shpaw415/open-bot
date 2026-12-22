@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react"
+import type { ResolvedTheme } from "../../../../packages/plugin-kit/src/theme"
 import type { ThemeMode } from "../theme"
 
 export type VscodePalette = {
@@ -126,7 +127,48 @@ export const vscodeLight: VscodePalette = {
   watermarkFg: "#b0b0b0",
 }
 
-export function vscodeTheme(mode: ThemeMode): VscodePalette {
+export function vscodeTheme(mode: ThemeMode, t?: ResolvedTheme): VscodePalette {
+  if (t)
+    return {
+      editorBg: t.surface,
+      editorFg: t.text,
+      sidebarBg: t.nav,
+      sidebarFg: t.text,
+      sectionHeaderFg: t.secondary,
+      sectionBorder: t.border,
+      activityBarBg: t.background,
+      activityBarFg: t.secondary,
+      activityBarActiveFg: t.accent,
+      titleBarBg: t.nav,
+      titleBarFg: t.text,
+      tabBarBg: t.background,
+      tabActiveBg: t.surface,
+      tabInactiveBg: t.nav,
+      tabFg: t.secondary,
+      tabActiveFg: t.text,
+      tabBorder: t.border,
+      border: t.border,
+      indentGuide: t.border,
+      listHover: t.elevated,
+      listActive: t.message,
+      listInactive: t.nav,
+      inputBg: t.surface,
+      inputBorder: t.border,
+      widgetBg: t.elevated,
+      widgetBorder: t.border,
+      quickActiveBg: t.message,
+      breadcrumbFg: t.secondary,
+      statusBg: t.primary,
+      statusFg: t["on-primary"],
+      statusOffBg: t.primary,
+      muted: t.muted,
+      scrollbar: t.muted,
+      errorBg: t.message,
+      errorBorder: t.danger,
+      hoverOverlay: t.elevated,
+      focusBorder: t.focus,
+      watermarkFg: t.muted,
+    }
   return mode === "dark" ? vscodeDark : vscodeLight
 }
 

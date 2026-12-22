@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { resolveTheme } from "../../../packages/plugin-kit/src/theme"
 import type { OpenBot } from "../../../packages/plugin-kit/src/sdk"
 import {
   applyResolvedThreadProjectHeaders,
@@ -103,6 +104,7 @@ function run(
       dataset: {},
       style: {
         setProperty: (key: string, value: string) => css.set(key, value),
+        removeProperty: (key: string) => css.delete(key),
       },
     },
   })
@@ -236,6 +238,34 @@ test("live host colors update the app without reloading; subscriptions detach", 
   expect(updates).toBe(1)
 })
 
+test("a mode hint is not a snapshot and a legacy update clears optional roles", () => {
+  const { api, answer, css } = run("?obembed=1&obtheme=dark", false, true)
+  expect(api.theme.mode).toBe("dark")
+  expect(api.theme.tokens).toEqual({})
+  const message = { source: "open-bot-shell", type: "ob-theme", mode: "dark" }
+  const { tokens } = resolveTheme("dark")
+  let changes = 0
+  api.theme.onChange(() => { changes++ })
+  for (const invalid of [{ focus: "url(unsafe)" }, { primary: null }, { text: "#123" }])
+    answer({ ...message, tokens: { ...tokens, ...invalid } })
+  expect(changes).toBe(0)
+  answer({ ...message, tokens: { ...tokens, privateName: "Forest" } })
+  expect(api.theme.tokens).toEqual(tokens)
+  expect(Object.isFrozen(api.theme.tokens)).toBe(true)
+  expect(css.size).toBe(16)
+  const changed = { ...tokens, message: "#212121" }
+  answer({ ...message, tokens: changed })
+  answer({ ...message, tokens: changed })
+  expect(css.get("--ob-message")).toBe("#212121")
+  expect(changes).toBe(2)
+  const { background, surface, text, muted, border, accent, primary } = tokens
+  answer({ ...message, tokens: { background, surface, text, muted, border, accent, primary } })
+  expect(css.size).toBe(7)
+  expect(css.has("--ob-message")).toBe(false)
+  expect(api.theme.tokens.message).toBeUndefined()
+  expect(changes).toBe(3)
+})
+
 type ThreadContext = {
   id: string
   title: string
@@ -293,7 +323,7 @@ type Api = {
   onInput(listener: (input: unknown) => void): () => void
   agent: OpenBot["agent"]
   apps: OpenBot["apps"]
-  theme: { mode: string | null; onChange: (callback: () => void) => () => void }
+  theme: OpenBot["theme"]
   context: {
     plugin: { id: string | null }
     action: { id: string | null }
@@ -461,7 +491,7 @@ describe("the plugin frame bridge (window.openbot)", () => {
 
   test("info waits for the shell; supports tracks exact names and boot database", async () => {
     const { api, answer } = run("?lang=en", false)
-    expect(api.apiVersion).toBe("1.5.0")
+    expect(api.apiVersion).toBe("1.6.0")
     for (const name of ["system.info", "theme.onChange", "lifecycle.on", "window.state"]) {
       expect(api.supports(name)).toBe(true)
     }
@@ -1596,6 +1626,19 @@ describe("thread context headers", () => {
     )
     expect(childPosted.some((m) => m.type === "ob-theme" && m.mode === "dark")).toBe(true)
 
+    const liveTheme = {
+      source: "open-bot-shell",
+      type: "ob-theme",
+      mode: "dark",
+      tokens: resolveTheme("dark").tokens,
+    }
+    host.answer(liveTheme)
+    expect(childPosted.at(-1)).toEqual(liveTheme)
+    const beforeLoad = childPosted.length
+    iframeListeners.get("load")?.forEach(listener => { listener() })
+    expect(childPosted).toHaveLength(beforeLoad + 1)
+    expect(childPosted.at(-1)).toEqual(liveTheme)
+
     // Updating only params pushes ob-params without re-minting or reloading iframe
     const beforeUpdatePosts = host.posted.length
     await handle.update({ params: { file: "/b.pdf", page: 7 } })
@@ -1637,6 +1680,10 @@ describe("thread context headers", () => {
 
     // Destroy clears iframe src and blocks subsequent updates
     handle.destroy()
+    const afterDestroy = childPosted.length
+    host.answer({ ...liveTheme, mode: "light" })
+    iframeListeners.get("load")?.forEach(listener => { listener() })
+    expect(childPosted).toHaveLength(afterDestroy)
     expect(fakeIframe.src).toBe("about:blank")
     await expect(handle.update({ params: { file: "/c.pdf" } })).rejects.toThrow()
 

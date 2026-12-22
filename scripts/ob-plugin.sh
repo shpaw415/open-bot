@@ -12,11 +12,13 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-plugin new NAME --template react-dashboard|react-floating|react-fab|react-full|plain
+  ob-plugin new NAME --template theme  # manifest-only appearance pack (also accepts init)
   ob-plugin new NAME --template provider-http|provider-adapter|provider-agent
   ob-plugin provider validate|discover|test|simulate DIR
                                       inspect declared models or test approved fixtures offline
   ob-plugin new NAME                 create a React dashboard in ~/plugins-create/NAME (use --template plain for plain TypeScript)
                                      (also adds it to the dashboard project list, plugins group)
+  ob-plugin project DIR              verify or add a plugin checkout in the dashboard Projects list
   ob-plugin validate DIR [--json]    validate DIR/open-bot.plugin.json; the last line is the
                                        one outcome: valid | valid with warnings (exit 0) |
                                        rejected for publish: <reason> | unverified: <reason>
@@ -151,6 +153,71 @@ Local development (no publish):
   Re-install from this command or the Plugins page re-reads that directory.
 EOF
 }
+
+# A lost create response is ambiguous. Check the canonical folder before
+# retrying a write, and never rename or repoint a user's existing project.
+project_api() {
+  curl -sS --connect-timeout 2 -m 5 -H "Authorization: Bearer $TOKEN" \
+    "$@" "$BASE/api/projects" 2>/dev/null
+}
+
+ensure_plugin_project() (
+  folder=$(realpath -e -- "$1") || exit 1
+  slug=${folder##*/}
+  if [ "${folder%/*}" != "$CREATE_ROOT" ] || [ ! -f "$folder/$MANIFEST_FILE" ] ||
+     ! printf '%s' "$slug" | jq -Res 'test("^[A-Za-z0-9][A-Za-z0-9._-]{0,62}\\z")' >/dev/null; then
+    echo "ob-plugin: expected a plugin checkout directly under ~/plugins-create/<slug>" >&2
+    exit 1
+  fi
+
+  # A fresh scaffold can try the normal name immediately. For other
+  # checkouts, read first so repeat installs normally make no writes.
+  candidate=$slug
+  writes=0
+  reason="could not reach the control plane"
+  while :; do
+    if [ "$writes" -gt 0 ] || [ "$2" != new ]; then
+      projects=$(project_api -X GET) || break
+      if ! state=$(printf '%s' "$projects" | jq -er --arg path "$folder" --arg name "$slug" '
+        if (.projects | type) != "array" then empty
+        elif any(.projects[]; .id and .path == $path and .shared != true) then "linked"
+        elif all(.projects[]; .name != $name) then "available"
+        elif all(.projects[]; .name != ($name + " (plugin)")) then "alternate"
+        else "conflict" end' 2>/dev/null); then
+        detail=$(printf '%s' "$projects" | jq -c '.error | strings | .[:200]' 2>/dev/null) || detail=""
+        reason=${detail:-"invalid project list"}
+        break
+      fi
+      case "$state" in
+        linked)
+          echo "verified in the project list (plugins): $folder"
+          exit 0 ;;
+        available) candidate=$slug ;;
+        alternate) candidate="$slug (plugin)" ;;
+        conflict)
+          echo "ob-plugin: both project names are in use. Choose another with ob-project add --path $folder --name NAME" >&2
+          exit 1 ;;
+        *) break ;;
+      esac
+      [ "$writes" -lt 2 ] || break
+    fi
+
+    body=$(jq -nc --arg path "$folder" --arg name "$candidate" '{path: $path, name: $name}')
+    writes=$((writes + 1))
+    reason="could not reach the control plane"
+    if reply=$(project_api -X POST -H "content-type: application/json" -d "$body"); then
+      if printf '%s' "$reply" | jq -e --arg path "$folder" \
+        '.project.id and .project.path == $path' >/dev/null 2>&1; then
+        echo "added to the project list (plugins): $candidate"
+        exit 0
+      fi
+      error=$(printf '%s' "$reply" | jq -c '.error | strings | .[:200]' 2>/dev/null) || error=""
+      reason=${error:-"unexpected project response"}
+    fi
+  done
+  echo "ob-plugin: project entry not verified ($reason). Retry: ob-plugin project $folder" >&2
+  exit 1
+)
 
 request() {
   method="$1"
@@ -1240,10 +1307,14 @@ case "$cmd" in
       printf '%s\n' "$out" | jq -e --arg action "$caction" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))'
     fi
     ;;
+  project)
+    [ $# -eq 1 ] || { usage; exit 2; }
+    ensure_plugin_project "$1" existing
+    ;;
   init|new)
     template=react-dashboard
     if [ $# -eq 3 ] && [ "$2" = --template ]; then
-      case "$3" in plain|react-dashboard|react-floating|react-fab|react-full|provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
+      case "$3" in plain|theme|react-dashboard|react-floating|react-fab|react-full|provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
     elif [ $# -ne 1 ]; then usage; exit 2; fi
     name="$1"
     if ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{1,62}$'; then
@@ -1274,6 +1345,72 @@ case "$cmd" in
     trap 'rm -rf "$stage"' EXIT
     if [ "${template#react-}" != "$template" ]; then
       bun --no-env-file --install=disable --config=/opt/open-bot/empty-bunfig.toml /opt/open-bot/react-new.js "$stage" "$template" "$name" "$author_hint" "$repo_hint" "$schema"
+    elif [ "$template" = theme ]; then
+      jq -n --arg id "$name" --arg author "$author_hint" --arg repo "$repo_hint" --arg schema "$schema" '
+        {
+          "$schema": $schema, id: $id, name: $id, version: "0.1.0",
+          description: "Twilight pairs indigo panels with a pixel star and a chat companion.",
+          author: $author, repo: $repo, category: "themes", tags: ["theme", "appearance"],
+          compatibility: { minApiVersion: "1.6.0" },
+          dashboard: {
+            themes: [{
+              id: "twilight", name: "Twilight",
+              light: {
+                background: "#f2f2fc", surface: "#ffffff", border: "#c3c4df",
+                text: "#1e203b", muted: "#505374", accent: "#4837a7", primary: "#5640bc"
+              },
+              dark: {
+                background: "#141329", surface: "#201f39", border: "#474565",
+                text: "#f7f4ff", muted: "#c2bddf", accent: "#c3b8ff", primary: "#614ac1"
+              }
+            }],
+            appearance: {
+              tokens: [{
+                id: "moonlight", name: "Moonlight", radius: "rounded", shadowStyle: "soft",
+                colors: {
+                  light: { nav: "#e9eafa", elevated: "#f9f9ff", message: "#eeebff" },
+                  dark: { nav: "#191830", elevated: "#2a2946", message: "#302b50" }
+                }
+              }],
+              chromes: [{ id: "rail", name: "Indigo rail", surface: "bordered", indicator: "bar" }],
+              chats: [{ id: "starlight", name: "Starlight", bubble: "card", thinking: "dots", mascot: "star" }],
+              brands: [{
+                id: "spark", name: "Pixel star",
+                art: (["...aa...", "...pp...", "..appa..", "appssppa",
+                       "appssppa", "..appa..", "...pp...", "...aa..."] | join(""))
+              }],
+              packs: [{
+                id: "nightfall", name: "Nightfall", theme: "twilight", tokens: "moonlight",
+                chrome: "rail", chat: "starlight", brand: "spark"
+              }]
+            }
+          }
+        }' > "$stage/$MANIFEST_FILE"
+      cat > "$stage/README.md" <<EOF
+# $name
+
+Edit open-bot.plugin.json to customize the Nightfall pack. Keep all seven
+colors in each mode. Text, muted and accent must contrast at least 4.5 to 1
+against both main surfaces, and white against primary. The host checks
+optional surface tints again when someone combines styles from other plugins.
+
+The pixel star is an 8 by 8 grid in row order. Use a dot for transparency,
+a for accent, p for primary, s for surface and t for text. Each pack field
+references an ID in this manifest. There is no page server or executable.
+
+Follow the plugin council review process. After approval, run
+ob-plugin validate ~/plugins-create/$name and ob-plugin test ~/plugins-create/$name.
+A successful test reports mode "none" because there is no app to build.
+Install the reviewed checkout and follow CONFIG.md to check both modes.
+EOF
+      cat > "$stage/CONFIG.md" <<'EOF'
+# Nightfall
+
+No credentials or services are required. Installation leaves the current
+appearance unchanged. Open Config → Appearance, preview Nightfall in light
+and dark modes and apply it when ready. Check the navigation indicator,
+pixel star and chat mascot. Use Undo to restore the previous choices.
+EOF
     elif [ "$template" != plain ]; then
       cp -R "/opt/open-bot/templates/$template/." "$stage/"
       jq --arg id "$name" --arg author "$author_hint" --arg repo "$repo_hint" --arg schema "$schema" '
@@ -1510,34 +1647,30 @@ EOF
    plus prefers-color-scheme overrides — never ship your own theme toggle.
    Every color goes through a variable; a raw hex outside :root is a bug. */
 :root {
-  --bg: #eef0f4;
-  --surface: #ffffff;
-  --text: #171a20;
-  --muted: #5b6472;
-  --border: #d8dde6;
-  --accent: #2563eb;
-  --accent-text: #ffffff;
-  --danger: #b42318;
+  --bg: var(--ob-background, #eef0f4);
+  --surface: var(--ob-surface, #ffffff);
+  --text: var(--ob-text, #171a20);
+  --muted: var(--ob-muted, #5b6472);
+  --border: var(--ob-border, #d8dde6);
+  --accent: var(--ob-primary, #2563eb);
+  --accent-text: var(--ob-on-primary, #ffffff);
+  --danger: var(--ob-danger, #b42318);
   --radius: 8px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e1014;
-    --surface: #171b21;
-    --text: #f3f4f6;
-    --muted: #9aa4b2;
-    --border: #2a2f38;
-    --accent: #4a6cf7;
-    --danger: #f97066;
+    --bg: var(--ob-background, #0e1014);
+    --surface: var(--ob-surface, #171b21);
+    --text: var(--ob-text, #f3f4f6);
+    --muted: var(--ob-muted, #9aa4b2);
+    --border: var(--ob-border, #2a2f38);
+    --accent: var(--ob-primary, #3565d4);
+    --danger: var(--ob-danger, #f97066);
   }
 }
-:root[data-ob-theme] {
-  --bg: var(--ob-background);
-  --surface: var(--ob-surface);
-  --text: var(--ob-text);
-  --muted: var(--ob-muted);
-  --border: var(--ob-border);
-  --accent: var(--ob-primary);
+:focus-visible {
+  outline: 3px solid var(--ob-focus, var(--ob-accent, Highlight));
+  outline-offset: 2px;
 }
 body {
   font-family: system-ui, sans-serif;
@@ -1756,23 +1889,14 @@ EOF
     # The budget up front (#294): the review windows used to surface only
     # after a vendor bundle had been inlined. Numbers come from the same
     # constants validate measures against.
-    echo "size budget: files[] payloads are security-reviewed up to $REVIEW_PAYLOAD_FILE_CHARS chars per file and $REVIEW_PAYLOAD_TOTAL_CHARS chars in total (CONFIG.md excepted); the dashboard UI bundle caps at $UI_BUNDLE_CAP_BYTES bytes at install"
-    echo "  ob-plugin validate $dir prints the measured budget before any build — check it before inlining a vendor bundle; a renderer that does not fit goes in a second files[] payload the page loads lazily (plugin-creator skill, payloads.md)"
-    # Register the scaffold in the dashboard project list (grouped under the
-    # "plugins" sub-category). Best effort, single attempt: a 409 means it is
-    # already registered; any failure just prints a note and keeps the exit
-    # code at 0 so the scaffold never fails because of this.
-    out=$(curl -sS -m 10 -X POST -H "Authorization: Bearer $TOKEN" \
-      -H "content-type: application/json" \
-      -d "$(jq -nc --arg path "$dir" --arg name "$name" '{path: $path, name: $name}')" \
-      "$BASE/api/projects" 2>/dev/null) && ok=1 || ok=0
-    if [ "$ok" -eq 1 ] && printf '%s' "$out" | jq -e '.project.id' >/dev/null 2>&1; then
-      echo "added to the project list (plugins)"
-    elif [ "$ok" -eq 1 ] && printf '%s' "$out" | jq -re '.error' >/dev/null 2>&1; then
-      echo "note: project entry not added ($(printf '%s' "$out" | jq -r '.error'))"
+    if [ "$template" = theme ]; then
+      echo "  Edit $dir/$MANIFEST_FILE, then review and validate it. Preview the installed pack in Config → Appearance."
     else
-      echo "note: could not reach the control plane to add the project entry"
+      echo "size budget: files[] payloads are security-reviewed up to $REVIEW_PAYLOAD_FILE_CHARS chars per file and $REVIEW_PAYLOAD_TOTAL_CHARS chars in total (CONFIG.md excepted); the dashboard UI bundle caps at $UI_BUNDLE_CAP_BYTES bytes at install"
+      echo "  ob-plugin validate $dir prints the measured budget before any build — check it before inlining a vendor bundle; a renderer that does not fit goes in a second files[] payload the page loads lazily (plugin-creator skill, payloads.md)"
     fi
+    # Keep the scaffold usable offline. The explicit project command is strict.
+    ensure_plugin_project "$dir" new || :
     ;;
   validate)
     dir=""
@@ -2972,6 +3096,12 @@ EOF
     init_warn "$out"
     mcp_warn "$out"
     warnings_warn "$out"
+    # Preserve the install receipt on stdout and never register preview,
+    # marketplace, temporary or nested checkouts.
+    if [ -n "$path" ] && [ "$plan_preview" = false ] && [ "${abs%/*}" = "$CREATE_ROOT" ] &&
+       printf '%s' "$out" | jq -e '.plugin.pluginId and .plugin.source == "local"' >/dev/null; then
+      ensure_plugin_project "$abs" existing >&2 || :
+    fi
     printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, name: .plugin.name, source: (.plugin.source // "marketplace"), page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null), shortcuts: [.plugin.shortcuts[]? | select(.name != .declared)]}'
     ;;
   install-status)

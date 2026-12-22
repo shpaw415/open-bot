@@ -1,3 +1,6 @@
+import type { ShellTheme } from "../packages/plugin-kit/src/shell"
+import { resolveTheme, type ResolvedTheme } from "../packages/plugin-kit/src/theme"
+
 export type AuthMode = "owner" | "public" | "expired"
 
 export type DevPermissions = {
@@ -25,6 +28,7 @@ export type DevSimState = {
   language: "en" | "fr"
   thread: string
   theme: "light" | "dark"
+  palette: string
   viewport: string
   stageOnly: boolean
   permissions: DevPermissions
@@ -37,6 +41,7 @@ export type Options = {
   frozen: boolean
   framePrefix?: string
   routes?: DevRouteOption[]
+  themes?: ShellTheme[]
   initialState?: Partial<DevSimState>
   eventsUrl?: string
   bridgeEventUrl?: string
@@ -67,6 +72,7 @@ export function defaultSimState(opts: {
     language: "en",
     thread: "dev-a",
     theme: "light",
+    palette: "",
     viewport: "100%",
     stageOnly: false,
     permissions: { ...DEFAULT_PERMISSIONS },
@@ -82,6 +88,7 @@ function host(cfg: {
   framePrefix: string
   routes: DevRouteOption[]
   state: DevSimState
+  palettes: { id: string; light: ResolvedTheme; dark: ResolvedTheme }[]
   eventsUrl: string
   bridgeEventUrl: string
   controlUrl: string
@@ -98,10 +105,14 @@ function host(cfg: {
     tabContextId,
   } = cfg
   const state = cfg.state
+  // A theme update carries the simulator's shared state. Keep this tab's
+  // explicit stage URL so the preview doesn't resize and lose its scroll.
+  const stage = new URLSearchParams(window.location?.search).get("stage")
   const el = (id: string) => document.getElementById(id)
   const select = (id: string) => el(id) as HTMLSelectElement | null
   const thread = select("thread")!
   const theme = select("theme")!
+  const palette = select("palette")!
   const viewport = select("viewport")!
   const agent = select("agent")!
   const storageSel = select("storage")!
@@ -162,6 +173,7 @@ function host(cfg: {
     Object.assign(state.permissions, next.permissions)
     if (thread && thread.value !== next.thread) thread.value = next.thread
     if (theme && theme.value !== next.theme) theme.value = next.theme
+    palette.value = next.palette ?? ""
     if (viewport && viewport.value !== next.viewport) viewport.value = next.viewport
     if (authSel && authSel.value !== next.authMode) authSel.value = next.authMode
     if (langSel && langSel.value !== next.language) langSel.value = next.language
@@ -180,12 +192,13 @@ function host(cfg: {
       const targetKey = currentPath + "|" + currentActionId
       if (routeSel.value !== targetKey) routeSel.value = targetKey
     }
+    const stageOnly = stage === null ? next.stageOnly : stage === "1"
     if (document.body) {
-      if (next.stageOnly) document.body.dataset.stage = "1"
+      if (stageOnly) document.body.dataset.stage = "1"
       else delete document.body.dataset.stage
     }
     if (frame.style) {
-      frame.style.width = next.stageOnly ? "100%" : next.viewport || "100%"
+      frame.style.width = stageOnly ? "100%" : next.viewport || "100%"
     }
     const idEl = el("identity")
     if (idEl) idEl.textContent = [pluginId, currentActionId].filter(Boolean).join(" / ")
@@ -278,26 +291,8 @@ function host(cfg: {
 
   function colors() {
     const mode = theme.value === "dark" ? "dark" : "light"
-    const tokens =
-      mode === "dark"
-        ? {
-            background: "#111827",
-            surface: "#1f2937",
-            text: "#f9fafb",
-            muted: "#bac6d6",
-            border: "#475569",
-            accent: "#5eead4",
-            primary: "#93c5fd",
-          }
-        : {
-            background: "#f8fafc",
-            surface: "#ffffff",
-            text: "#111827",
-            muted: "#475569",
-            border: "#cbd5e1",
-            accent: "#047857",
-            primary: "#1d4ed8",
-          }
+    const selected = cfg.palettes.find(item => item.id === palette.value)
+    const tokens = (selected ?? cfg.palettes[0]!)[mode]
     send("ob-theme", { type: "ob-theme", mode, tokens })
   }
 
@@ -916,6 +911,10 @@ function host(cfg: {
     colors()
     pushControl({ theme: theme.value })
   }
+  palette.onchange = () => {
+    colors()
+    pushControl({ palette: palette.value })
+  }
   agent.onchange = () => {
     capabilities()
     pushControl({ permissions: { agent: agent.value } })
@@ -1074,7 +1073,14 @@ export function devShell(options: Options): string {
       ...(options.initialState?.permissions ?? {}),
     },
   }
+  const themes = options.themes ?? []
+  const palettes = [undefined, ...themes].map(theme => ({
+    id: theme?.id ?? "",
+    light: resolveTheme("light", theme?.light).tokens,
+    dark: resolveTheme("dark", theme?.dark).tokens,
+  }))
   const config = JSON.stringify({
+    palettes,
     pluginId,
     actionId,
     hasDatabase,
@@ -1132,6 +1138,9 @@ body[data-stage="1"] iframe{width:100%;height:100%;border-radius:0}
 <label>Language<select id="language"><option value="en">English</option><option value="fr">Français</option></select></label>
 <label>Mock thread<select id="thread"><option value="dev-a" data-persona="assistant">Launch plan</option><option value="dev-b" data-persona="designer">Design review</option><option value="">No thread</option></select></label>
 <label>Plugin theme<select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
+<label>Palette<select id="palette"><option value="">Built-in</option>${themes
+    .map(theme => `<option value="${escapeHtml(theme.id)}">${escapeHtml(theme.name)}</option>`)
+    .join("")}</select></label>
 <label>Viewport<select id="viewport"><option value="100%">Fit available</option><option value="390px">Phone · 390 px</option><option value="400px">Split · 400 px</option><option value="768px">Tablet · 768 px</option><option value="1280px">Desktop · 1280 px</option><option value="pane" disabled>Plugin width</option></select></label>
 <small role="status" id="state"></small><button id="pause">Suspend</button><button id="reload">Reload frame</button></section>
 <article aria-label="Sandbox preview"><iframe sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer" allow="microphone 'src'; camera 'src'; autoplay 'src'; geolocation 'src'; midi 'src'; display-capture 'src'" title="Local plugin preview"></iframe></article>

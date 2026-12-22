@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import stock from "../examples/stock-dashboard/open-bot.plugin.json"
+import { resolveTheme } from "../packages/plugin-kit/src/theme"
 import { devShell } from "./plugin-dev-shell"
 
 function simulate(html: string) {
@@ -245,6 +247,7 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
     },
   }
   const document = {
+    body: { dataset: { stage: "" } },
     getElementById: el,
     querySelector: () => frame,
     createElement: el,
@@ -252,6 +255,7 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
   }
   let receive!: (event: object) => Promise<void>
   const window = {
+    location: { search: "?stage=1" },
     addEventListener(_: string, listener: typeof receive) {
       receive = listener
     },
@@ -318,6 +322,16 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
   })
   expect(replies.at(-1)).toMatchObject({ id: "p-deny", ok: false, error: { code: "permission_denied" } })
 
+  // Live mode/palette updates keep an explicit stage preview full size.
+  sseHandler!({
+    data: JSON.stringify({
+      type: "control-update",
+      state: { ...baseState, theme: "dark", viewport: "390px" },
+    }),
+  })
+  expect(document.body.dataset.stage).toBe("1")
+  expect(reloads).toBe(1)
+
   // Language select change triggers local reload once; echoed SSE control-update with matching clientEventId must NOT double-reload.
   const before = reloads
   el("language").value = "fr"
@@ -372,4 +386,23 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
     }),
   })
   expect(reloads).toBe(beforeExternal + 1)
+})
+
+test("changing the simulated palette sends the same live colors as the dashboard", async () => {
+  const themes = stock.dashboard.themes
+  const { replies, send, frame, el } = simulate(devShell({ ...options, themes }))
+  const initial = frame.src
+  await send({ type: "ob-ready" })
+  const last = () => replies.findLast(r => (r as { type?: string }).type === "ob-theme")
+  expect(last()).toMatchObject({ mode: "light", tokens: resolveTheme("light").tokens })
+  el("theme").value = "dark"
+  el("theme").onchange()
+  expect(last()).toMatchObject({ mode: "dark", tokens: resolveTheme("dark").tokens })
+  el("palette").value = "forest"
+  el("palette").onchange()
+  expect(last()).toMatchObject({ mode: "dark", tokens: resolveTheme("dark", themes[0]!.dark).tokens })
+  el("palette").value = ""
+  el("palette").onchange()
+  expect(last()).toMatchObject({ mode: "dark", tokens: resolveTheme("dark").tokens })
+  expect(frame.src).toBe(initial)
 })

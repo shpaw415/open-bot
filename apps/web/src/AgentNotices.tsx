@@ -276,7 +276,7 @@ function deliver(
         opts?.claimTtlMs,
       ))
   ) {
-    playNotifySound()
+    playNotifySound(notice.kind)
     showNative(stored, onOpenNotice)
   }
   return {

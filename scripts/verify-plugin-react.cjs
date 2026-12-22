@@ -42,7 +42,32 @@ async function check(browser, fixture) {
     const text = async () => frame.locator("body").innerText()
     if (fixture === "stock-dashboard-react") {
       await frame.getByText("Widget", { exact: true }).waitFor()
-      await frame.locator("#name-input").fill("Tea")
+      const field = frame.locator("#name-input")
+      await field.fill("Tea")
+      const initial = await field.elementHandle()
+      for (const [palette, focus] of [
+        ["", "#5d8cff"],
+        ["forest", "#71e3af"],
+      ]) {
+        const change = await fetch(report.controlUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ theme: "dark", palette }),
+        })
+        assert.equal((await change.json()).reloaded, false)
+        const current = await initial.ownerFrame()
+        await current.waitForFunction(
+          (color) => document.querySelector(".ob-app")?.style.getPropertyValue("--ob-focus") === color,
+          focus,
+        )
+        assert.equal(await page.locator("body").getAttribute("data-stage"), "1")
+        assert.equal(await initial.inputValue(), "Tea")
+        assert.ok(await initial.evaluate((el) => document.activeElement === el))
+        assert.equal(
+          await initial.evaluate((el) => getComputedStyle(el).outlineColor),
+          palette ? "rgb(113, 227, 175)" : "rgb(93, 140, 255)",
+        )
+      }
       await frame.locator("#add-button").click()
       await frame.getByText("Tea", { exact: true }).waitFor()
       await frame.locator("input").last().fill("Tea")

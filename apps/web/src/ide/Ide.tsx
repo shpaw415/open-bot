@@ -34,6 +34,7 @@ import {
 import Editor from "../MonacoEditor"
 import { PARAM_FILE } from "../routes"
 import { useThemeMode } from "../theme"
+import { useToolPalette } from "../use-tool-palette"
 import {
   baseName,
   decodeContent,
@@ -289,7 +290,11 @@ export function Ide({
   const paneNav = usePaneNav()
   const { pushSearch } = paneNav
   const { mode } = useThemeMode()
-  const vscode = useMemo(() => vscodeTheme(mode), [mode])
+  const editorColors = useToolPalette("editor")
+  const vscode = useMemo(
+    () => vscodeTheme(mode, editorColors),
+    [mode, editorColors],
+  )
   const [root, setRoot] = useState<TreeEntry[] | null>(null)
   const [treeError, setTreeError] = useState("")
   const [quickError, setQuickError] = useState("")
