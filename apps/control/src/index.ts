@@ -2,6 +2,8 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { type AiConfigInput, defineAi } from "@open-bot/ai"
 import { openDatabase } from "@open-bot/db"
+import { configuredSites, type SiteService } from "./sites"
+import { workerSupervisor } from "./workers/supervisor"
 import { applyPendingRestore, startBackupScheduler } from "./backup"
 import { startCronScheduler } from "./cron"
 import {
@@ -97,6 +99,7 @@ import {
 import { resolveWatchdogConfig, watchdogContainerPayload } from "./watchdog"
 import { onUpstreamEvent } from "./workspace-snapshots"
 
+const workers = workerSupervisor(dataDir)
 applyPendingRestore()
 
 const loaded = await import(pathToFileURL(aiConfigPath).href)
@@ -106,6 +109,35 @@ if (!loaded.default) {
 const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+let sites: SiteService | undefined
+let servers: ReturnType<typeof createServer>[] = []
+let exiting: Promise<never> | undefined
+async function shutdown(): Promise<never> {
+  // Allow a pending Docker create and its removal to finish under the lease.
+  setTimeout(() => process.exit(1), 135_000)
+  const results = await Promise.allSettled([
+    ...servers.map(async (server) => server.stop(true)),
+    Promise.resolve().then(() => sites?.close()),
+    workers.shutdown(),
+  ])
+  if (results.some((result) => result.status === "rejected")) {
+    console.warn("Control shutdown incomplete")
+    process.exit(1)
+  }
+  process.exit(0)
+}
+function stop() {
+  exiting ??= shutdown()
+}
+process.on("SIGTERM", stop)
+process.on("SIGINT", stop)
+
+const workerStatus = await workers.start(db)
+if (exiting) await exiting
+if (workerStatus === "ready")
+  console.log("Worker supervisor ready. Production ingress remains closed.")
+else if (workerStatus !== "disabled")
+  console.warn(`Worker supervisor unavailable during ${workerStatus}. Ingress closed.`)
 // A first sign-in may happen long after an invitation was accepted.
 if (!db.getSetting('guided_tours_since')) db.setSetting('guided_tours_since',String(Date.now()))
 ensureTeamVikingOverlay(db)
@@ -291,9 +323,11 @@ void sweepPageServers(hub).catch(() => {})
 setFileWatchSink((userId, files) => {
   hub.emit(userId, { type: "project.files", properties: { files } })
 })
-const servers = bindHosts.flatMap((host) => {
+sites = await configuredSites(db)
+if (exiting) await exiting
+servers = bindHosts.flatMap((host) => {
   try {
-    const server = createServer(db, ai, host, hub)
+    const server = createServer(db, ai, host, hub, { sites })
     console.log(`open-bot listening on http://${host}:${server.port ?? port}`)
     return [server]
   } catch (error) {
@@ -304,6 +338,8 @@ const servers = bindHosts.flatMap((host) => {
   }
 })
 if (servers.length === 0) {
+  sites?.close()
+  await workers.shutdown()
   throw new Error("open-bot failed to bind any address")
 }
 

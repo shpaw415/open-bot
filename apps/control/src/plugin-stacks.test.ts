@@ -4,7 +4,7 @@ import type { PluginManifest, PluginStackManifest } from "@open-bot/plugin-kit"
 import { HttpError } from "./http-error"
 import { type MarketDetail, validateDashboardLayout } from "./plugins"
 import { handlePluginStacks } from "./plugin-stacks"
-import { ensureLayoutFolder, type StackDeps } from "./plugin-stack-install"
+import { ensureLayoutFolder, installedStackTours, readInstalledStacks, stackDriftStatus, type StackDeps } from "./plugin-stack-install"
 import { handleTours } from "./tours"
 
 function makeMarketDetail(
@@ -259,6 +259,31 @@ function makeFixture(catalog: Record<string, MarketDetail>, failPlugin?: string)
 }
 
 describe("Control plane plugin stacks", () => {
+  test("an installed Worker blocks a same-version stack member before other installs", async () => {
+    const { db, user, call } = makeFixture({
+      alpha: makeMarketDetail("alpha", "1.0.0"),
+      beta: makeMarketDetail("beta", "2.0.0"),
+    })
+    db.createInstalledPlugin({
+      id: crypto.randomUUID(), userId: user.id, pluginId: "beta", version: "2.0.0",
+      enabled: true, readme: null, source: "local", localPath: null,
+      manifest: JSON.stringify({ id: "beta", version: "2.0.0", worker: { entry: "worker.ts" } }),
+      applied: JSON.stringify({}), createdAt: 1, updatedAt: 1,
+    })
+    await call("POST", "/api/plugin-stacks", sampleStack)
+    const stackId = "research-flow"
+    const response = await call("POST", "/api/plugin-stacks/preview", { stackId })
+    const { preview } = await response!.json()
+    expect(preview.members).toContainEqual(expect.objectContaining({
+      pluginId: "beta", status: "blocked", error: "A Worker occupies this plugin ID",
+    }))
+    const install = await call("POST", "/api/plugin-stacks/install", {
+      stackId, stackReviewDigest: preview.stackReviewDigest, confirm: true,
+    })
+    expect(install?.status).toBe(409)
+    expect(db.installedPlugin(user.id, "alpha")).toBeFalsy()
+  })
+
   test("create, preview, install, tour serving, trigger suppression, and reference-counted uninstall", async () => {
     const { db, user, uninstalled, call } = makeFixture({
       alpha: makeMarketDetail("alpha", "1.0.0"),
@@ -355,6 +380,17 @@ describe("Control plane plugin stacks", () => {
     expect(stackTour?.group).toBe("stack")
     expect(stackTour?.stack).toBe("research-flow")
     expect(stackTour?.missingPlugins).toBeUndefined()
+
+    // A Worker reusing a former member's ID cannot restore a stack or its tour.
+    const previous = db.installedPlugin(user.id, "alpha")!.applied
+    db.setInstalledPluginApplied(user.id, "alpha", {
+      ...previous, worker: { digest: "d", revision: "r" },
+    })
+    const stack = readInstalledStacks(db, user.id)[0]!
+    expect(stackDriftStatus(db, user.id, stack).missingPlugins).toEqual(["alpha"])
+    const tours = installedStackTours(db, user.id, db.installedPlugins(user.id))
+    expect(tours.find(t => t.id === stackTour?.id)?.missingPlugins).toEqual(["alpha"])
+    db.setInstalledPluginApplied(user.id, "alpha", previous)
 
     // Disabling alpha annotates missingPlugins instead of hiding the tour
     db.setInstalledPluginEnabled(user.id, "alpha", false)

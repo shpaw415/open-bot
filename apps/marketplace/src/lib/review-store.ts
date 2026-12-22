@@ -1,4 +1,8 @@
-import { isDevVersion, type PluginManifest } from "@open-bot/plugin-kit"
+import {
+  declaresWorker,
+  isDevVersion,
+  type PluginManifest,
+} from "@open-bot/plugin-kit"
 import {
   addComment,
   getPluginRow,
@@ -126,6 +130,7 @@ async function latestApprovedRelease(
   if (!row) return null
   try {
     const manifest = JSON.parse(row.manifest) as PluginManifest
+    if (declaresWorker(manifest)) return null
     return {
       version: row.version,
       manifest,
@@ -407,6 +412,8 @@ export async function enqueueSecurityReview(
   plugin: PluginRow | null
   review: ReviewView
 }> {
+  if (declaresWorker(manifest))
+    throw Error("Marketplace Worker distribution is disabled")
   const db = env.DB
   const enqueuedAt = Date.now()
   const existing = await getPluginRow(db, manifest.id)
@@ -454,11 +461,15 @@ export async function applySecurityReview(
   attemptId: string | null = null,
 ): Promise<boolean> {
   const db = env.DB
+  // A pre-existing queue row or a late verdict cannot publish Worker bytes.
+  const blocked = declaresWorker(manifest)
+  if (blocked)
+    review = errorReview("Marketplace Worker distribution is disabled")
   // A terminal version is skipped on redelivery. Resolve the display
   // name while the attempt is still retryable. The conditional update
   // below remains the only authority to promote the listing.
   let author = manifest.author
-  if (isPlaceholderAuthor(author)) {
+  if (!blocked && isPlaceholderAuthor(author)) {
     const version = await getVersionRow(db, manifest.id, manifest.version)
     if (!version || version.review_enqueued_at !== enqueuedAt) return false
     const requester =
@@ -480,6 +491,7 @@ export async function applySecurityReview(
          issue_url = ?9
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?10
          AND security_status IN ('queued','running') AND review_attempt IS ?11
+         AND (?3 = 'error' OR CASE WHEN json_valid(manifest) THEN json_type(manifest,'$.worker') IS NULL ELSE 0 END)
        RETURNING 1 AS settled`,
     )
     .bind(
@@ -502,6 +514,7 @@ export async function applySecurityReview(
     )
     .first<{ settled: number }>()
   if (!written) return false
+  if (blocked) return true
 
   const plugin = await getPluginRow(db, manifest.id)
   if (!plugin) return true
@@ -645,7 +658,7 @@ export async function failSecurityReview(
   if (version.vendor_wait) return
   const written = await applySecurityReview(
     env,
-    manifest,
+    { ...manifest, id: message.pluginId, version: message.version },
     errorReview(error),
     message.enqueuedAt,
     null,
@@ -760,6 +773,15 @@ async function runReviewAttempt(
       env,
       message,
       "stored manifest is not json",
+      attemptId,
+    )
+    return
+  }
+  if (declaresWorker(manifest)) {
+    await failSecurityReview(
+      env,
+      message,
+      "Marketplace Worker distribution is disabled",
       attemptId,
     )
     return

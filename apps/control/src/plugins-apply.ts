@@ -51,6 +51,7 @@ import {
   type Edge,
   dependencyOrder,
   installedGraph,
+  isWorkerInstall,
   saveDependencies,
 } from "./plugin-dependencies"
 import {
@@ -60,8 +61,8 @@ import {
   packSync,
   saveManagedPlugin,
 } from "./pack-plugin-state"
-import { revokePluginServices } from "./workers/grants"
-import { freezeWorkers } from "./workers/policy"
+import { revokePluginServices } from "./plugin-services/grants"
+import { freezeWorkers } from "./plugin-services/policy"
 import { personalMutation } from "./pack-state"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
@@ -567,10 +568,14 @@ function inlineToolFiles(manifest: PluginManifest): PluginToolFile[] {
   }))
 }
 
-// Creates personas, cron jobs, skills, vault entries, desktop tools, and
-// OpenCode extensions declared by the manifest, and records what it created
-// so uninstall can reverse every piece.
+function assertDesktopPlugin(manifest: PluginManifest) {
+  // A marketplace detail may bypass local parsing, even without a version floor.
+  if (Object.hasOwn(manifest, "worker"))
+    throw new HttpError(400, "Worker installation is disabled", "worker_disabled")
+}
+
 export function assertPluginCompatible(manifest: PluginManifest) {
+  assertDesktopPlugin(manifest)
   const issue = pluginCompatibilityIssue(manifest.compatibility)
   if (issue) throw new HttpError(400, issue.message, "plugin_api_incompatible")
   if (manifest.services !== undefined || manifest.dependencies !== undefined || manifest.optionalDependencies !== undefined) {
@@ -579,6 +584,9 @@ export function assertPluginCompatible(manifest: PluginManifest) {
   }
 }
 
+// Creates personas, cron jobs, skills, vault entries, desktop tools, and
+// OpenCode extensions declared by the manifest, and records what it created
+// so uninstall can reverse every piece.
 export async function applyPluginInstall(
   db: Db,
   user: User,
@@ -591,6 +599,8 @@ export async function applyPluginInstall(
   const id = entry.manifest.id
   const run = async () => {
     const previous = db.installedPlugin(user.id, id)
+    if (previous && isWorkerInstall(previous))
+      throw new HttpError(409, "A Worker occupies this plugin ID", "worker_conflict")
     const plan = options[dependencyInstall]
     if (
       options.automaticFrom &&
@@ -638,6 +648,7 @@ async function replacePluginPayload(
   const { manifest } = entry
   const progress = options.progress
   const existing = db.installedPlugin(user.id, manifest.id)
+  if (existing) assertDesktopPlugin(existing.manifest as PluginManifest)
   const previous = existing?.applied
   const rendererFiles = new Map<string, string>()
   const reusedPersonaIds: string[] = []
@@ -1425,6 +1436,9 @@ export async function applyPluginUninstall(
 }
 
 async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promise<PluginRevertResult> {
+  assertDesktopPlugin(row.manifest as PluginManifest)
+  const current = db.installedPlugin(user.id, row.pluginId)
+  if (current) assertDesktopPlugin(current.manifest as PluginManifest)
   // Best-effort environment cleanup before the managed artifacts disappear.
   await stopPluginPageServer(user.id, row.pluginId).catch(() => {})
   await removePluginPageLog(user.id, row.pluginId).catch(() => {})
@@ -1487,6 +1501,7 @@ export async function retryPluginSetup(
   row: InstalledPlugin,
 ): Promise<PluginAppliedLog["init"]> {
   const manifest = row.manifest as PluginManifest
+  assertDesktopPlugin(manifest)
   const commands = manifest.setup?.commands ?? []
   if (commands.length === 0) {
     throw new Error("this plugin declares no setup commands")
@@ -1543,6 +1558,7 @@ export async function setPluginEnabled(
   enable: boolean,
   authority?: typeof packSync | typeof dependencyInstall,
 ): Promise<InstalledPlugin> {
+  assertDesktopPlugin(row.manifest as PluginManifest)
   const run = async () => {
     const current = db.installedPlugin(user.id, row.pluginId)
     if (
@@ -1551,6 +1567,7 @@ export async function setPluginEnabled(
       current.frameRevision !== row.frameRevision
     )
       throw new HttpError(409, "Plugin changed before toggle", "plugin_changed")
+    assertDesktopPlugin(current.manifest as PluginManifest)
     if (authority !== packSync)
       assertChange(db, user.id, row.pluginId, {
         manifest: current.manifest as PluginManifest,
@@ -1566,6 +1583,8 @@ export async function setPluginEnabled(
 }
 
 async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: boolean): Promise<InstalledPlugin> {
+  const current = db.installedPlugin(user.id, row.pluginId)
+  if (current) assertDesktopPlugin(current.manifest as PluginManifest)
   const manifest = row.manifest as PluginManifest
   const pluginId = row.pluginId
 
@@ -1821,6 +1840,7 @@ export async function reapplyPluginConfig(
   row: InstalledPlugin,
 ) {
   const manifest = row.manifest as PluginManifest
+  if (Object.hasOwn(manifest, "worker")) return
   const saved: Record<string, string> = {}
   for (const setting of db.pluginSettings(user.id, row.pluginId)) {
     saved[setting.key] = setting.value
@@ -2027,6 +2047,7 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
     const row = byId.get(id)
     if (!row?.enabled) continue
     const manifest = row.manifest as PluginManifest
+    if (Object.hasOwn(manifest, "worker")) continue
     const commands = manifest.setup?.commands ?? []
     if (commands.length > 0) {
       try {

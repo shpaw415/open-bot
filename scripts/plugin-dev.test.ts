@@ -463,7 +463,10 @@ Bun.serve({
   development: false,
   fetch(req) {
     const url = new URL(req.url)
-    if (url.pathname === "/healthz") return new Response("ok")
+    if (url.pathname === "/healthz") {
+      if (req.headers.has("x-open-bot-page-token") || req.headers.has("x-open-bot-owner-token")) process.exit(2)
+      return new Response("ok")
+    }
     if (req.headers.get("x-open-bot-page-token") !== tok) return new Response("unauth", { status: 401 })
     if (url.pathname === "/") return new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI), { headers: { "content-type": "text/html" } })
     if (url.pathname === "/vendor.js") return existsSync(vendorUrl) ? new Response(Bun.file(vendorUrl)) : new Response("missing", { status: 404 })
@@ -1178,3 +1181,82 @@ describe("#398 SSE idleTimeout and heartbeats", () => {
     }
   }, { timeout: 25_000 })
 })
+
+test("Worker test validates frozen source and service bindings without executing the module", () => {
+  const dir = join(cwd, "worker")
+  cpSync(join(import.meta.dir, "../examples/workers/intake"), dir, {
+    recursive: true,
+  })
+  const entry = join(dir, "worker.ts")
+  const ran = join(cwd, "worker-ran")
+  function check(ok: boolean, cmd = "test") {
+    const result = Bun.spawnSync([process.execPath, cli, cmd, dir], { cwd })
+    expect(result.exitCode, result.stdout.toString()).toBe(ok ? 0 : 1)
+    expect(existsSync(ran)).toBe(false)
+    return JSON.parse(result.stdout.toString())
+  }
+  const marker = `await Bun.write(${JSON.stringify(ran)},"ran");`
+  writeFileSync(entry, marker + "export default function handler(){}")
+  expect(check(true)).toMatchObject({
+    mode: "worker",
+    deployment: "disabled",
+    descriptor: { routes: [{ path: "/orders", target: { name: "record" } }] },
+  })
+  expect(check(false, "dev").error).toContain("disabled")
+  for (const code of [
+    "export default ;",
+    "export default 1",
+    "export default class {}",
+    "export const a = 1",
+    'import "./other.ts"; export default function run(){}',
+    "export default ()=>import(path)",
+    'export default ()=>require("x")',
+  ]) {
+    writeFileSync(entry, marker + code)
+    check(false)
+  }
+  rmSync(entry)
+  expect(check(false).error).toContain("worker.entry")
+  cpSync(join(import.meta.dir, "../examples/workers/ledger"), dir, {
+    recursive: true,
+  })
+  expect(check(true).descriptor.services[0].effect).toBe("database.receipt")
+  for (const [kind, grants] of [
+    ["sensor-hook", ["SENSOR_TOKEN.verify", "LOG.observe"]],
+    ["occupancy", ["ROOMS.membership", "ROOMS.increment", "ROOMS.decrement", "ROOMS.alarm"]],
+    ["station-log", ["telemetry.v1.observe → database.receipt (observations)"]],
+  ] as const) {
+    cpSync(join(import.meta.dir, "../examples/workers", kind), dir, {
+      recursive: true,
+    })
+    expect(check(true).requiresOwnerGrant).toEqual(grants)
+  }
+  cpSync(join(import.meta.dir, "../examples/workers/room-counter"), dir, {
+    recursive: true,
+  })
+  expect(check(true)).toMatchObject({
+    execution: "static",
+    deployment: "disabled",
+    descriptor: { objects: [{ namespace: "rooms", version: 1 }] },
+    requiresOwnerGrant: ["ROOMS.membership", "ROOMS.increment", "ROOMS.alarm"],
+  })
+  expect(check(false, "dev").error).toContain("disabled")
+  cpSync(join(import.meta.dir, "../examples/workers/live-room"), dir, {
+    recursive: true,
+  })
+  expect(check(true)).toMatchObject({
+    execution: "static",
+    deployment: "disabled",
+    descriptor: {
+      socket: {
+        path: "/rooms",
+        protocol: "openbot.rooms.v1",
+        binding: "ROOMS",
+        commands: { increment: { amount: "integer" } },
+        events: { count: { value: "integer" } },
+      },
+    },
+    requiresOwnerGrant: ["ROOMS.membership", "ROOMS.increment", "ROOMS.alarm"],
+  })
+  expect(check(false, "dev").error).toContain("disabled")
+}, 20000)

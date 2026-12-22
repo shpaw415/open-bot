@@ -9,7 +9,7 @@ Every knob in one place.
 
 ## deploy/.env
 
-Written by the setup wizard (`bun run setup`):
+The setup wizard (`bun run setup`) writes these settings and preserves a manually supplied Worker image pin.
 
 | Var | Default | Meaning |
 | --- | --- | --- |
@@ -21,6 +21,12 @@ Written by the setup wizard (`bun run setup`):
 | `OPEN_BOT_GITHUB_TOKEN` | — | Agent GitHub identity injected into desktops |
 | `OPEN_BOT_GITHUB_REPO` | `shpaw415/open-bot` | Repo that receives open-bot product-report issues (`ob-improve`) |
 | `OPEN_BOT_PAGES_ORIGIN` | — | Optional HTTPS origin serving plugin app-tab frames |
+| `OPEN_BOT_HOSTING` | `0` | Enable the separate [standalone site listener](/docs/standalone-sites#operator-setup) |
+| `OPEN_BOT_HOSTING_DOMAIN` | unset | Bare hosting domain, separate from dashboard, sign-in and plugin origins |
+| `OPEN_BOT_WORKERS` | `0` | Request a startup readiness check |
+| `OPEN_BOT_WORKER_IMAGE` | unset | Set the full local `sha256:` image ID manually for the [supervisor](/docs/worker-runtime#supervisor-readiness) |
+| `OPEN_BOT_DURABLE_OBJECTS` | `0` | Request durable rooms, requires Workers |
+| `OPEN_BOT_WEBSOCKETS` | `0` | Request live rooms, requires Workers and Durable Objects |
 | `OPEN_BOT_PLUGIN_RUNTIMES` | — | JSON map of plugin desktop CLI/ACP runtimes |
 | `OPEN_BOT_SIGN_IN_SITES` | — | JSON array of reviewed sign-in form adapters |
 | `COOKIE_SECURE` | `0` (local HTTP) / `1` (HTTPS) | Marks session cookies `Secure` |
@@ -38,6 +44,17 @@ Read by `apps/control/src/env.ts` (host-side or container defaults):
 | `OPENCODE_IMAGE` / `COMPUTER_IMAGE` | `open-bot-opencode:local` / `open-bot-computer:local` |
 | `VIKING_IMAGE` | `ghcr.io/volcengine/openviking:latest` |
 | `COOKIE_SECURE` | unset (`"1"` = Secure cookies) |
+
+## Hosting listeners
+
+| Variable | Linux Compose value | Purpose |
+| --- | --- | --- |
+| `OPEN_BOT_HOSTING_SOCKET_DIR` | `/run/hosting/sockets` | Private directory for `management.sock` and `sites.sock` |
+| `OPEN_BOT_HOSTING_CERT_FILE` | `/run/hosting/certificates/platform.pem` | Public wildcard certificate for platform sites and previews |
+| `OPEN_BOT_HOSTING_CERT_DIR` | `/run/hosting/certificates` | Public leaf certificates for custom domains |
+| `OPEN_BOT_HOSTING_PORT` | unused in Compose | IPv4 loopback port for a [direct control process](/docs/standalone-sites#direct-control-process) without a socket directory |
+
+The proxy holds the private keys. Follow the [proxy contract](/docs/standalone-sites#proxy-contract-and-verification) before opening traffic. The [Worker supervisor](/docs/worker-runtime#supervisor-readiness) checks the pinned adapter while public routes stay closed. Enabling static hosting does not enable dynamic uploads.
 
 ## app_settings (Admin page / API)
 
@@ -72,6 +89,8 @@ Read by `apps/control/src/env.ts` (host-side or container defaults):
 ## Route index
 
 Grouped under `/api` — see [Control plane](/docs/control-plane) for the full list and auth rules. Highlights: `/auth/*`, `/me`, `/desktop*`, `/threads*` (agent-started threads), `/councils*`, `/cron*`, `/sandbox*` (profiles + live sandboxes), `/personas*`, `/projects*`, `/plugins*` (+ `/pages/*` frame proxy, `/hooks/*` public endpoints), `/media/*`, `/reports*`, `/voice`, `/stt`, `/tts`, `/keys`, `/providers*`, `/model`, `/models`, `/image`, `/video`, `/model3d`, `/system1`, `/viking*` (config + health), `/watchdog`, `/mcp*`, `/skills`, `/catalog/dirs*`, `/agent-cap`, `/language`, `/backup*`, `/reset-requests*`, `/reset-ops*`, `/factory-reset`, `/admin/*` (+ `/admin/team*`, `/admin/team/viking/restore`), `/opencode/*`, `WS /events`, `/preview/frame/<token>/`.
+
+See [hosting routes](/docs/control-plane#hosting-and-worker-routes) for the management API and the separate visitor listener.
 
 ## Migrations
 

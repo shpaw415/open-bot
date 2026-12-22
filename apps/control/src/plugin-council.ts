@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import type { ManifestPurpose, PluginManifest } from "@open-bot/plugin-kit"
 import { isCliProviderId } from "./cli-bridge/providers"
 import { createSession } from "./cron"
 import {
@@ -318,9 +318,10 @@ export async function approvedSource(
   userId: string,
   path: string,
   freeze = false,
+  purpose: ManifestPurpose = "install",
 ): Promise<PluginRevision & { creatorId?: string }> {
   if (!path) refusal("A reviewed checkout path is required")
-  const source = await pluginRevision(userId, path, freeze)
+  const source = await pluginRevision(userId, path, freeze, purpose)
   const row = reviews(db, userId).find((r) => r.path === source.path)
   if (
     !row?.approvedAt ||
@@ -1811,10 +1812,12 @@ export async function pluginCouncil(
     }
   }
   if (body.action === "check") {
-    const source = await approvedSource(db, user.id, path)
+    const source = await approvedSource(
+      db, user.id, path, false, body.purpose === "author" ? "author" : "install",
+    )
     return { approved: true, revision: source.revision }
   }
-  const source = await pluginRevision(user.id, path)
+  const source = await pluginRevision(user.id, path, false, "author")
   const daemon = await resolveDesktopDaemon(db, user)
   if (!daemon.ready)
     throw new HttpError(daemon.status, daemon.error, "review_desktop")

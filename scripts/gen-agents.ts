@@ -78,6 +78,7 @@ const ADMIN_AND_DEV_SKILLS = new Set([
   "thread",
   "viking",
   "watchdog",
+  "worker",
 ])
 
 export function buildIndex(dir = skillsDir): string {

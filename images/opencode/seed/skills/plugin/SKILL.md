@@ -18,10 +18,11 @@ Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link o
 | Disable, re-enable or uninstall and check retained data | `remove.md` |
 | Use or build inline chat renderers for Mermaid, OpenUI or other fences | `chat-renderers.md` |
 | Resolve shortcut conflicts or change a Classic dock, split layout or theme | `workspace.md` |
-| File a bug from use or testing, or post a marketplace comment | `report.md` |
+| Report a bug or comment on the marketplace | `report.md` |
 
 | Building or releasing | Path |
 | --- | --- |
+| Worker APIs, rooms or hosting | `../worker/SKILL.md` |
 | Add or use an AI connector | `../plugin-creator/ai-connectors.md` |
 | Scaffold or edit a plugin | `../plugin-creator/SKILL.md` |
 | Fit large assets into size limits with lazy loading or vendored npm files | `../plugin-creator/payloads.md` |

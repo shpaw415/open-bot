@@ -2,11 +2,27 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import sensor from "../../../../examples/workers/sensor-hook/open-bot.plugin.json"
+import station from "../../../../examples/workers/station-log/open-bot.plugin.json"
+import live from "../../../../examples/workers/live-room/open-bot.plugin.json"
+import {
+  onRequestGet as discoverWorkers,
+  onRequestPost as publish,
+} from "../actions/api/publish"
+import { onRequestGet as getDetail } from "../actions/api/plugins/[id]"
+import { onRequestGet as getReview } from "../actions/api/plugins/[id]/review"
+import { onRequestGet as artifact } from "../actions/api/plugins/[id]/artifact"
+import { workerMarketplace, type PluginManifest } from "@open-bot/plugin-kit"
 import consumer from "../../../workers/review-worker/src/review-consumer"
-import { getPluginRow, getVersionRow, type VersionRow } from "./db"
+import {
+  searchCatalog,
+  getPluginRow,
+  getVersionRow,
+  type VersionRow,
+} from "./db"
 import { REVIEW_MAX_ATTEMPTS, type SecurityReviewMessage } from "./review-state"
 import {
+  applySecurityReview,
   claimPublishQuota,
   enqueueSecurityReview,
   expireReviews,
@@ -1448,4 +1464,150 @@ describe("vendored payload files in the stored review", () => {
     await consumer.scheduled({} as ScheduledController, cronEnv as unknown as Env)
     expect(prunedStaging).toBe(true)
   })
+})
+
+test("Worker negotiation discloses capabilities without enqueuing or granting access", async () => {
+  const { env, calls } = openEnv({})
+  const discovery = await discoverWorkers().json()
+  expect(discovery.workerReview).toEqual(workerMarketplace)
+  const post = async (manifest: unknown, workerContract?: string) => {
+    const request = new Request("https://market.test/api/publish", {
+      method: "POST",
+      headers: { authorization: "Bearer publisher" },
+      body: JSON.stringify({ manifest, workerContract }),
+    })
+    return publish({
+      env: { ...env, MARKETPLACE_TOKEN: "publisher" },
+      request,
+    } as never)
+  }
+  const contract = workerMarketplace.contract
+  for (const version of [undefined, "1.3.0", "open-bot.worker-review.v2"])
+    expect((await post(sensor, version)).status).toBe(409)
+  for (const invalid of [
+    { ...sensor, worker: null },
+    { ...sensor, compatibility: undefined },
+    { ...sensor, services: {} },
+    MANIFEST,
+  ])
+    expect((await post(invalid, contract)).status).toBe(400)
+  for (const [manifest, fragment] of [
+    [sensor, "telemetry.v1.observe"],
+    [station, "database.receipt"],
+    [live, "WebSocket"],
+  ] as const) {
+    const res = await post(manifest, contract)
+    expect(res.status).toBe(403)
+    const body = await res.json()
+    expect(body.code).toBe("worker_distribution_disabled")
+    expect(body.capabilities.join(" ")).toContain(fragment)
+    expect(body.workerReview).toMatchObject({
+      placement: "dedicated",
+      distribution: "disabled",
+      grants: "separate-owner-approval",
+    })
+    expect(await getPluginRow(env.DB, manifest.id)).toBeNull()
+  }
+  expect(calls).toHaveLength(0)
+})
+
+test("a queued Worker or late pass cannot publish an update or replace a good release", async () => {
+  const { env, calls } = openEnv({})
+  const message = await queued(env)
+  const worker = {
+    ...sensor,
+    id: MANIFEST.id,
+    version: MANIFEST.version,
+  } as unknown as PluginManifest
+  const db = (env.DB as unknown as SqliteD1).raw
+  db.run(
+    "UPDATE plugins SET status='approved',latest_version='0.9.0',security_status='pass'",
+  )
+  db.run("UPDATE plugin_versions SET manifest=?", [JSON.stringify(worker)])
+  await expect(enqueueSecurityReview(env, worker, null, null)).rejects.toThrow(
+    "disabled",
+  )
+  expect(await runInlineReview(env, worker, null)).toMatchObject({
+    status: "error",
+    artifactKey: null,
+  })
+  await processSecurityReview(env, message)
+  expect(await version(env)).toMatchObject({
+    security_status: "error",
+    artifact_key: null,
+    artifact_sha256: null,
+  })
+  db.run(
+    "UPDATE plugin_versions SET security_status='queued',review_attempt=NULL",
+  )
+  const pass = {
+    status: "pass" as const,
+    artifactKey: "bad",
+    artifactSha256: "a".repeat(64),
+    findings: [],
+    notes: [],
+    severity: null,
+    issueUrl: null,
+    error: null,
+  }
+  expect(
+    await applySecurityReview(env, MANIFEST, pass, message.enqueuedAt, null),
+  ).toBeFalse()
+  await applySecurityReview(env, worker, pass, message.enqueuedAt, null)
+  expect(await version(env)).toMatchObject({
+    security_status: "error",
+    artifact_key: null,
+    artifact_sha256: null,
+  })
+  expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
+    status: "approved",
+    latest_version: "0.9.0",
+    security_status: "pass",
+  })
+  expect(calls).toHaveLength(0)
+})
+
+test("old Worker verdicts and pinned releases cannot expose a download or an installable listing", async () => {
+  const { env } = openEnv({})
+  await queued(env)
+  const db = (env.DB as unknown as SqliteD1).raw
+  const worker = { ...sensor, id: MANIFEST.id, version: MANIFEST.version }
+  db.run("UPDATE plugins SET status='approved',security_status='pass'")
+  db.run(
+    "UPDATE plugin_versions SET manifest=?,security_status='pass',artifact_sha256=?",
+    [JSON.stringify(worker), "a".repeat(64)],
+  )
+  const id = worker.id
+  const context = {
+    env: { ...env, MARKETPLACE_TOKEN: "publisher" },
+    params: { id },
+    request: new Request(
+      `https://market.test/api/plugins/${id}?version=${worker.version}`,
+      { headers: { authorization: "Bearer publisher" } },
+    ),
+  } as never
+  expect((await getDetail(context)).status).toBe(403)
+  expect((await searchCatalog(env.DB, {})).total).toBe(0)
+  for (const status of ["pass", "unreviewed", "concern"])
+    for (const locator of ["release.tar.gz", "github-release:invalid"]) {
+      db.run("UPDATE plugin_versions SET security_status=?,artifact_key=?", [
+        status,
+        locator,
+      ])
+      expect((await artifact(context)).status).toBe(403)
+      expect((await getReview(context)).status).toBe(404)
+    }
+  db.run("UPDATE plugins SET status='rejected'")
+  expect((await getDetail(context)).status).toBe(404)
+  expect((await artifact(context)).status).toBe(403)
+})
+
+test("withdrawing the listed version removes an approved listing from discovery", async () => {
+  const { env } = openEnv({})
+  await queued(env)
+  const db = (env.DB as unknown as SqliteD1).raw
+  db.run("UPDATE plugins SET status='approved',security_status='pass'")
+  expect((await searchCatalog(env.DB, {})).total).toBe(1)
+  db.run("DELETE FROM plugin_versions")
+  expect((await searchCatalog(env.DB, {})).total).toBe(0)
 })

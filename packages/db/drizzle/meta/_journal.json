@@ -337,6 +337,76 @@
       "when": 1797813892020,
       "tag": "0047_chat_renderer_files",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1797813893020,
+      "tag": "0048_worker_deployments",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1797813894020,
+      "tag": "0049_worker_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1797813895020,
+      "tag": "0050_worker_objects",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1797816101428,
+      "tag": "0051_hosted_sites",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1797817367672,
+      "tag": "0052_site_domains",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797818558836,
+      "tag": "0053_site_workers",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1797822840742,
+      "tag": "0054_worker_api_transition",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1797825192491,
+      "tag": "0055_worker_room_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1797829234061,
+      "tag": "0056_worker_ledger_contract",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1797832453797,
+      "tag": "0057_worker_room_versions",
+      "breakpoints": true
     }
   ]
 }

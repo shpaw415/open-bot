@@ -5,6 +5,8 @@ import Paper from "@shpaw415/mui-lite/Paper"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useState } from "react"
+import { SitesPanel } from "./SitesPanel"
+import { WorkerPanel } from "./WorkerPanel"
 import { api } from "./api"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
@@ -248,9 +250,10 @@ function EndpointCard({
   )
 }
 
-export function Endpoints() {
+export function Endpoints({fr=false}:{fr?:boolean}={}) {
   const {
     plugins,
+    identityKey,
     status: pluginsStatus,
     error: pluginsError,
     refresh: refreshPlugins,
@@ -276,6 +279,8 @@ export function Endpoints() {
 
   return (
     <Stack spacing={2}>
+      {identityKey && <SitesPanel key={`sites/${identityKey}`} fr={fr} />}
+      {identityKey && <WorkerPanel key={identityKey} fr={fr} onInstalled={refreshPlugins} />}
       <Stack
         direction="row"
         spacing={1}
@@ -283,7 +288,7 @@ export function Endpoints() {
         justifyContent="space-between"
       >
         <Typography variant="h6" component="h1">
-          Public endpoints
+          Public page endpoints
         </Typography>
         {status ? (
           <Chip
@@ -325,7 +330,7 @@ export function Endpoints() {
       ) : null}
       {pluginsStatus === "ready" && endpoints.length === 0 ? (
         <Alert severity="info">
-          No plugins expose a public endpoint. Plugins opt in by declaring
+          No plugins expose a public page endpoint. Plugins opt in by declaring
           dashboard.pages.public: true in their manifest.
         </Alert>
       ) : null}

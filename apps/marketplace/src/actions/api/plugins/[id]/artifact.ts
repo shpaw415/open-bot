@@ -5,7 +5,7 @@ import {
   apiKeyAuth,
   touchApiKey,
 } from "../../../../lib/auth"
-import { getPluginRow, getVersions } from "../../../../lib/db"
+import { blockedRelease, getPluginRow, getVersions } from "../../../../lib/db"
 import { hasLicense } from "../../../../lib/purchases"
 import { entitlement } from "../../../../lib/organizations"
 import {
@@ -132,8 +132,8 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }
   if (
-    match.security_status !== "pass" &&
-    match.security_status !== "unreviewed"
+    blockedRelease(match) ||
+    (match.security_status !== "pass" && match.security_status !== "unreviewed")
   ) {
     return Response.json(
       { error: "artifact is not available for this review status" },

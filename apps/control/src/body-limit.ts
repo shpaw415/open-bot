@@ -14,6 +14,7 @@ export async function readBoundedBytes(
   maxBytes = DEFAULT_JSON_BODY_MAX,
   code = "body_too_large",
   message = "request body too large",
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const lengthHeader = req.headers.get("content-length")
   if (lengthHeader !== null) {
@@ -24,11 +25,17 @@ export async function readBoundedBytes(
   }
   if (!req.body) return new Uint8Array(0)
   const reader = req.body.getReader()
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal?.addEventListener("abort", cancel, { once: true })
   const chunks: Uint8Array[] = []
   let total = 0
   try {
     for (;;) {
+      signal?.throwIfAborted()
       const { done, value } = await reader.read()
+      signal?.throwIfAborted()
       if (done) break
       if (!value || value.byteLength === 0) continue
       total += value.byteLength
@@ -39,6 +46,7 @@ export async function readBoundedBytes(
       chunks.push(value)
     }
   } finally {
+    signal?.removeEventListener("abort", cancel)
     reader.releaseLock()
   }
   if (total === 0) return new Uint8Array(0)

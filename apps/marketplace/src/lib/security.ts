@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 
 import {
   archiveManifestVerdict,
+  declaresWorker,
   type PluginFile,
   type PluginManifest,
   REVIEW_MANIFEST_CHARS,
@@ -2958,6 +2959,17 @@ export async function reviewPublish(
   manifest: PluginManifest,
   readme: string | null,
 ): Promise<SecurityReview> {
+  if (declaresWorker(manifest))
+    return {
+      status: "error",
+      findings: [],
+      notes: [],
+      severity: null,
+      artifactKey: null,
+      artifactSha256: null,
+      issueUrl: null,
+      error: "Marketplace Worker distribution is disabled",
+    }
   const repo = normalizeRepo(manifest.repo)
   const tag = `v${manifest.version}`
   const findings: SecurityFinding[] = []

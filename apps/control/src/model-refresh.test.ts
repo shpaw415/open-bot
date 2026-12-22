@@ -1,8 +1,10 @@
 import { describe, expect, mock, test } from "bun:test"
 import type { Db, Desktop } from "@open-bot/db"
+import * as docker from "./docker"
 import { catalogCommands, verboseCatalog } from "./model-refresh-probe"
 
 mock.module("./docker", () => ({
+  ...docker,
   endpoint: async () => "http://opencode:4096",
   isRunning: async () => true,
   opencodeExec: async () => ({ code: 0, stdout: "", stderr: "" }),

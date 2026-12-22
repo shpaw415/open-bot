@@ -12,6 +12,7 @@
     "@open-bot/ai": "workspace:*",
     "@open-bot/db": "workspace:*",
     "@open-bot/nav-dom": "workspace:*",
-    "@open-bot/plugin-kit": "workspace:*"
+    "@open-bot/plugin-kit": "workspace:*",
+    "tldts": "7"
   }
 }

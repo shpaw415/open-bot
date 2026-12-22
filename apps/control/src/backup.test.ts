@@ -387,7 +387,10 @@ describe("applyPendingRestore", () => {
       writeFileSync(join(dir, "open-bot.sqlite"), "old")
       writeFileSync(join(dir, "open-bot.sqlite-wal"), "wal")
       writeFileSync(join(dir, "open-bot.sqlite.pre-restore-shm"), "stale-shm")
-      writeFileSync(join(dir, "open-bot.sqlite.restore"), "new")
+      const staged = new Database(join(dir, "open-bot.sqlite.restore"))
+      staged.exec("CREATE TABLE restored(value TEXT)")
+      staged.close()
+      const expected = readFileSync(join(dir, "open-bot.sqlite.restore"))
 
       mkdirSync(join(dir, "plugin-db", "shared"), { recursive: true })
       writeFileSync(join(dir, "plugin-db", "shared", "old.txt"), "v1")
@@ -400,7 +403,7 @@ describe("applyPendingRestore", () => {
       writeFileSync(join(dir, "media-vault.restore", "item1"), "restored-blob")
 
       expect(applyPendingRestore(dir)).toBe(true)
-      expect(readFileSync(join(dir, "open-bot.sqlite"), "utf8")).toBe("new")
+      expect(readFileSync(join(dir, "open-bot.sqlite"))).toEqual(expected)
       expect(
         readFileSync(join(dir, "open-bot.sqlite.pre-restore"), "utf8"),
       ).toBe("old")

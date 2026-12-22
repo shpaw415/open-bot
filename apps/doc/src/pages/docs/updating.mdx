@@ -45,4 +45,6 @@ Manifest or DB changes (plugins, voice, media vault...) need `bun run db:generat
 
 The dashboard has a backup/restore flow (admin-configurable schedule and target) and per-desktop reset. See the [configuration reference](/docs/configuration) for the settings keys.
 
+A [restored website](/docs/standalone-sites#limits-and-recovery) starts paused. Verify the retained revision, renew domain proofs and issue fresh access before reopening traffic. Pilot operators should also follow the [Worker downgrade procedure](/docs/worker-runtime#stop-or-downgrade).
+
 </DocsShell>

@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
+import { serializePlugins } from "./pack-plugin-state"
 import {
   createBackup,
   loadBackupConfig,
@@ -207,8 +208,15 @@ export async function restoreDesktopVolumes(
     const wasRunning = (await desktopPhase(userId)) === "running"
     // Hold the desktop lifecycle lock across stop + extraction + plugin-db swap
     // so no concurrent startDesktop can boot containers mid-extraction.
-    const restored = await withDesktopStopped(userId, (stop) =>
-      restoreUserVolumes(backupId, userId, stop, passphrase),
+    const restored = await serializePlugins(userId, () =>
+      withDesktopStopped(userId, (stop) =>
+        restoreUserVolumes(backupId, userId, async () => {
+          await stop()
+          // The archive has passed preflight. Revoke before swapping any
+          // private data and stay paused even on a partial extraction.
+          db.atomic(() => db.workers.pause(userId))
+        }, passphrase),
+      ),
     )
     if (restored.length === 0) throw new Error("nothing was restored")
     invalidateVikingIndexCache(userId)

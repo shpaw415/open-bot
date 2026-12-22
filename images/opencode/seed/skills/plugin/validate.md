@@ -13,9 +13,13 @@ Run `ob-plugin validate ~/plugins-create/NAME`. Read the final line and exit cod
 
 Check `ob-plugin vendored find TEXT`, `ob-plugin vendored list --status approved` or `ob-plugin vendored info NAME@VERSION`. `ob-plugin validate` never requests approval. First publish waits for a shared review, or request one early with `ob-plugin vendored request NAME@VERSION --path FILE`. An approved file can be reused only with identical bytes, package version and path.
 
+## Worker authoring preview
+
+For a Worker checkout, follow [Worker checks](../worker/checks.md) and stop before the desktop release steps. Use the [Worker directory](../worker/SKILL.md) for contracts, room examples and owner actions.
+
 ## Doctor
 
-Doctor runs plugin code. Follow [review.md](../plugin-creator/review.md) and [testing](../plugin-creator/testing.md) first. Publishing requires the manifest to be on GitHub at the matching release tag. Plain `ob-plugin publish DIR` registers the existing tag. Only `--dev` performs the git steps for you.
+For desktop plugins, doctor runs plugin code. Follow [review.md](../plugin-creator/review.md) and [testing](../plugin-creator/testing.md) first. Publishing requires the manifest to be on GitHub at the matching release tag. Plain `ob-plugin publish DIR` registers the existing tag. Only `--dev` performs the git steps for you.
 
 Run `ob-plugin doctor ~/plugins-create/NAME`. Check its final line for `ready: …` or `not ready: N problem(s)`.
 

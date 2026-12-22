@@ -39,6 +39,10 @@ A single Bun process (`apps/control`). Owns:
 
 Details in [Control plane](/docs/control-plane).
 
+## Hosting while the desktop sleeps
+
+The optional [website gateway](/docs/standalone-sites) serves stored revisions on separate origins. In the [isolated Worker runtime](/docs/worker-runtime), control also authorizes each invocation, commits approved SQLite changes and owns live sockets. [Runtime placement](/docs/open-bot-workers-plan#shared-runtime-placement) explains which trusted handlers can share a Supabase process. See [Hosting and Workers](/docs/workers) for the current availability of each path.
+
 ## Desktop container
 
 One container per user. Runs the OpenCode server (port 4096, Basic auth), a virtual thread screen (Xvfb + openbox, VNC + CDP), and the agent's seed skills and CLIs. The agent is a **conversational bot** — the seed AGENTS.md shapes it, and plugins can inject more. Details in [Desktop containers](/docs/desktop).

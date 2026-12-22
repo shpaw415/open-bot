@@ -28,7 +28,9 @@ esac`,
       import {existsSync, readFileSync, readdirSync} from 'node:fs'
       import {backupRoot, createBackup, pruneLocalBackups, deleteBackup, withRestoreSource} from './backup'
       import {restoreDesktopVolumes, resetDesktop, startFactoryReset} from './reset'
+      let paused = 0
       const db = {
+        atomic(fn) { return fn() }, workers: {pause(id) {assert.equal(id,"test"); paused++}},
         getSetting: () => JSON.stringify({keepLocal:1}), setSetting() {},
         userById: () => ({email:'test@example.org'}), desktopUserIds: () => ['test'],
         close() {throw Error('unexpected close')}
@@ -61,6 +63,7 @@ test("keepLocal=1 retains source through extraction and releases it afterward", 
       assert.equal(deleteBackup(source),false)
     })
     await restoreDesktopVolumes(db,'test',source,{backup:true})
+    assert.equal(paused,1)
     assert.match(readFileSync(dir+'/restored','utf8'), /archive/)
     assert.equal(readdirSync(backupRoot()).length,2)
     assert.deepEqual(pruneLocalBackups(1),[source])

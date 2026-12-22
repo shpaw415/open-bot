@@ -6,6 +6,7 @@ import { NewCronResults } from "./CronResults"
 import { CronView } from "./CronView"
 import { atMsToLocalInput } from "./dashboard-data"
 import { setupReactDom } from "./test-support/react-dom"
+import { trustedClick } from "./test-trusted"
 
 const { createRoot } = await setupReactDom()
 
@@ -243,6 +244,8 @@ test("defer a decision, reopen from its thread and explicitly submit a choice", 
       ).click(),
     )
     await act(async () => button("Envoyer la réponse").click())
+    expect(answers).toEqual([])
+    await act(async () => trustedClick(button("Envoyer la réponse")))
     expect(answers).toEqual([{ action: "choice", index: 1 }])
     expect(container.querySelector('[role="dialog"]')).toBeNull()
     expect(container.textContent).not.toContain("Répondre à l’automatisation")

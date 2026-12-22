@@ -1,6 +1,7 @@
 import type { CronJob, Db, PluginAppliedLog, User } from "@open-bot/db"
 import {
   configIsSecret,
+  declaresWorker,
   type FetchLike,
   manifestIssuesText,
   PLUGIN_ID_PATTERN,
@@ -63,7 +64,7 @@ import {
   recoveryPoint,
 } from "./plugin-dependencies"
 import { deployPlugin } from "./plugin-deployment"
-import { editServiceGrant, serviceCatalog } from "./workers/broker"
+import { editServiceGrant, serviceCatalog } from "./plugin-services/broker"
 import { managedPlugin } from "./pack-plugin-state"
 import { type PackHold, packHold, packRefusal } from "./pack-state"
 import {
@@ -704,6 +705,14 @@ function publicInstalled(
   names = composerNames(db, row.userId),
 ) {
   const shortcuts = names.filter((item) => item.pluginId === row.pluginId)
+  // The desktop CLI can diagnose a missing grant without owner access.
+  // Never include the deployment, grant identity or credential digest here.
+  const trigger = row.applied?.worker?.trigger
+  const workerStatus = trigger && {
+    route: `POST ${trigger.path}`,
+    permission: `${trigger.binding}.${trigger.operation}`,
+    granted: !!db.workers.grant(row.userId, row.id, trigger.binding, trigger.operation),
+  }
   const manifest = row.manifest as PluginManifest
   const hold = packHold(db, row.userId, row.pluginId)
   const setupCommands = Array.isArray(manifest.setup?.commands)
@@ -729,7 +738,10 @@ function publicInstalled(
     // A pack provides this install now, or a removed pack left it here.
     managed: hold === "held",
     packReleased: hold === "released",
-    permissions: pluginPermissionSummary(manifest),
+    ...(workerStatus ? { workerStatus } : {}),
+    permissions: row.applied?.worker
+      ? ["Worker · owner-managed access"]
+      : pluginPermissionSummary(manifest),
     setupCommands,
     init: row.applied?.init ?? null,
     usesPluginServer: pluginUsesServerFramework(row),
@@ -1117,6 +1129,17 @@ export async function fetchDetail(
     tokenOverride,
   )
   const body = (await response.json()) as MarketDetail
+  // Older marketplaces can still return a Worker with a passing verdict.
+  // Stop before preparing consent, fetching an artifact or waking a desktop.
+  if (
+    body &&
+    (declaresWorker(body.manifest) || Object.hasOwn(body, "workerReview"))
+  )
+    throw new HttpError(
+      403,
+      "Marketplace Worker distribution is disabled",
+      "worker_distribution_disabled",
+    )
   if (!response.ok || !body?.plugin || !body.manifest) {
     throw new HttpError(404, "plugin not found", "plugin_not_found")
   }
@@ -3971,7 +3994,10 @@ export function handlePlugins(
       if (!body || typeof body !== "object" || Array.isArray(body))
         return json({ error: "invalid json" }, 400)
       const request = body as Record<string, unknown>
-      const result = parsePluginManifest(JSON.stringify(request.manifest ?? {}))
+      const result = parsePluginManifest(
+        JSON.stringify(request.manifest ?? {}),
+        request.purpose === "author" ? "author" : "install",
+      )
       if (!result.ok) {
         return json({ ok: false, issues: result.issues }, 400)
       }

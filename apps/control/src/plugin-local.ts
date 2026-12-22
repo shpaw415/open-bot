@@ -1,6 +1,7 @@
 import {
   isValidFileSource,
   manifestIssuesText,
+  type ManifestPurpose,
   type PluginManifest,
   parsePluginManifest,
 } from "@open-bot/plugin-kit"
@@ -108,7 +109,11 @@ async function agentCat(userId: string, path: string, maxBytes: number) {
   return result.stdout
 }
 
-export async function readLocalPluginManifest(userId: string, rawPath: string) {
+export async function readLocalPluginManifest(
+  userId: string,
+  rawPath: string,
+  purpose: ManifestPurpose = "install",
+) {
   const checked = checkLocalPluginPath(rawPath)
   if (!checked.ok) {
     throw new HttpError(400, checked.error, "invalid_path")
@@ -120,7 +125,7 @@ export async function readLocalPluginManifest(userId: string, rawPath: string) {
     `${path}/open-bot.plugin.json`,
     MAX_MANIFEST_BYTES,
   )
-  const parsed = parsePluginManifest(raw)
+  const parsed = parsePluginManifest(raw, purpose)
   if (!parsed.ok) {
     throw new HttpError(
       400,

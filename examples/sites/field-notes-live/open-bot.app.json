@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "field-notes",
+  "assets": "./public",
+  "spaFallback": true,
+  "worker": {
+    "entry": "./src/worker.ts",
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/notes",
+        "handler": "listNotes",
+        "access": "public"
+      },
+      {
+        "method": "POST",
+        "path": "/api/search",
+        "handler": "search",
+        "access": "member"
+      }
+    ]
+  },
+  "bindings": {
+    "DB": { "kind": "sqlite", "access": "read" },
+    "ROOMS": { "kind": "durableObject", "namespace": "rooms" }
+  },
+  "sockets": [{ "path": "/live", "binding": "ROOMS", "access": "member" }]
+}

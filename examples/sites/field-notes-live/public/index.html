@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Field notes</title>
+<style>
+  body { max-width: 38rem; margin: 12vh auto; padding: 0 1.5rem; color: #203a36; background: #faf9f1; font: 1.15rem/1.6 system-ui }
+  h1 { font: 3rem Georgia, serif }
+  button { padding: .5rem 1rem; border: 1px solid; border-radius: .5rem; color: inherit; font: inherit }
+  button:enabled { cursor: pointer; background: #dbedce }
+</style>
+<main>
+  <h1>Field notes</h1>
+  <p id="notes">Loading observations…</p>
+  <h2>Member sightings</h2>
+  <p id="status" aria-live="polite">Connecting…</p>
+  <button disabled>Record a sighting</button>
+</main>
+<script>
+  const notes = document.querySelector("#notes")
+  const label = document.querySelector("#status")
+  const button = document.querySelector("button")
+  fetch("/api/notes").then(response => response.json()).then(result => {
+    notes.textContent = result.notes.join(" · ") || "No observations yet."
+  }).catch(() => { notes.textContent = "Observations are temporarily unavailable." })
+  const room = new WebSocket("wss://" + location.host + "/live", "openbot.rooms.v1")
+  const send = frame => room.send(JSON.stringify(frame))
+  const ping = setInterval(() => {
+    if (room.readyState === WebSocket.OPEN) send({ type: "ping" })
+  }, 5000)
+  room.onmessage = event => {
+    const frame = JSON.parse(event.data)
+    if (frame.type === "hello") send({ type: "resume", cursor: null })
+    if (frame.type === "projection") label.textContent = String(frame.count)
+    if (frame.type === "batch") label.textContent = String(frame.events.at(-1).value)
+    if (frame.type === "ready" || frame.type === "receipt") button.disabled = false
+    if (frame.type === "error") label.textContent = "Unable to record. Reload for the current count."
+  }
+  button.onclick = () => {
+    button.disabled = true
+    send({type: "increment", eventId: crypto.randomUUID(), amount: 1})
+  }
+  room.onclose = () => {
+    clearInterval(ping)
+    button.disabled = true
+    label.textContent = "Live room unavailable. Members can reopen this site from Hosting."
+  }
+</script>
+</html>

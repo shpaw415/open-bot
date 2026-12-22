@@ -4624,3 +4624,142 @@ test("ob-plugin handles unreviewed plugins across search, info, review, install,
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("Worker publish stops before Git, release uploads or marketplace calls", async () => {
+  const home = mkdtempSync(join(tmpdir(), "worker-publish-"))
+  try {
+    const bin = fakeCurl(home, '{"ok":true}')
+    for (const cmd of ["git", "gh", "bun"]) {
+      writeFileSync(join(bin, cmd), '#!/bin/sh\ntouch "$HOME/ran"\nexit 1\n', {
+        mode: 0o755,
+      })
+    }
+    writeFileSync(
+      join(home, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "worker-test",
+        version: "0.1.0",
+        repo: "example/test",
+        worker: {},
+        dashboard: { pages: { ui: "index.html" } },
+      }),
+    )
+    writeFileSync(join(home, "index.html"), "<html></html>")
+    for (const flags of [[], ["--dev", "--yes"], ["--attach-asset"]]) {
+      const result = await run(home, ["publish", home, ...flags], bin)
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain("Worker publishing is disabled")
+      expect(existsSync(join(home, "curl.args"))).toBe(false)
+    }
+    await run(home, ["validate", home], bin)
+    expect(
+      JSON.parse(readFileSync(join(home, "curl.body"), "utf8")).purpose,
+    ).toBe("author")
+    expect(existsSync(join(home, "ran"))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("Worker doctor validates as an author and status discloses no credentials", async () => {
+  const home = mkdtempSync(join(tmpdir(), "worker-doctor-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        ok: true,
+        permissions: ["Authenticated POST /orders → LEDGER.record"],
+      }),
+    )
+    const dir = join(import.meta.dir, "../examples/workers/intake")
+    const result = await run(home, ["doctor", dir], bin)
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("Static Worker check only")
+    expect(result.stdout).toContain("LEDGER.record")
+    expect(
+      JSON.parse(readFileSync(join(home, "curl.body"), "utf8")).purpose,
+    ).toBe("author")
+    fakeCurl(
+      home,
+      JSON.stringify({
+        plugins: [
+          {
+            pluginId: "order-intake",
+            version: "1",
+            enabled: true,
+            manifest: { worker: { entry: "worker.ts" } },
+            workerStatus: {
+              route: "POST /orders",
+              permission: "LEDGER.record",
+              granted: false,
+            },
+            secret: "PRIVATE",
+            endpointDigest: "PRIVATE",
+          },
+          {
+            pluginId: "occupancy",
+            version: "1",
+            enabled: true,
+            manifest: {
+              worker: {
+                entry: "worker.ts",
+                objects: [{ binding: "ROOMS", version: 2 }],
+                socket: { path: "/rooms", protocol: "openbot.rooms.v2" },
+              },
+            },
+            connections: [{ id: "PRIVATE" }],
+          },
+          {
+            pluginId: "room-counter",
+            version: "1",
+            enabled: true,
+            manifest: {
+              worker: { entry: "worker.ts", objects: [{ binding: "ROOMS" }] },
+            },
+            alarm: { id: "PRIVATE" },
+          },
+          {
+            pluginId: "live-room",
+            version: "1",
+            enabled: true,
+            manifest: {
+              worker: {
+                entry: "worker.ts",
+                objects: [{ binding: "ROOMS" }],
+                socket: { path: "/rooms", protocol: "openbot.rooms.v1" },
+              },
+            },
+            connections: [{ id: "PRIVATE" }],
+          },
+        ],
+      }),
+    )
+    const status = await run(home, ["status", "order-intake"], bin)
+    expect(status.code).toBe(0)
+    expect(status.stdout).toContain(
+      "POST /orders · LEDGER.record · owner grant required",
+    )
+    expect(status.stdout).not.toContain("PRIVATE")
+    const rooms = await run(home, ["status", "room-counter"], bin)
+    expect(rooms.code).toBe(0)
+    expect(rooms.stdout).toContain(
+      "rooms.v1 · requires room membership, increment and alarm grants",
+    )
+    expect(rooms.stdout).not.toContain("PRIVATE")
+    expect(rooms.stdout).not.toContain("WebSocket")
+    const occupancy = await run(home, ["status", "occupancy"], bin)
+    expect(occupancy.code).toBe(0)
+    expect(occupancy.stdout).toContain("optional decrement and reset alarm")
+    expect(occupancy.stdout).toContain("openbot.rooms.v2")
+    expect(occupancy.stdout).not.toContain("PRIVATE")
+    const live = await run(home, ["status", "live-room"], bin)
+    expect(live.code).toBe(0)
+    expect(live.stdout).toContain("Owner-only WebSocket /rooms · openbot.rooms.v1")
+    expect(live.stdout).not.toContain("PRIVATE")
+    expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
+      "/api/plugins/installed",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

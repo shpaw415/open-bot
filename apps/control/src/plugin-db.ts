@@ -15,18 +15,21 @@ import {
   type PluginDatabase,
   validatePluginDatabase,
 } from "@open-bot/plugin-kit"
+import type { WorkerShape } from "@open-bot/plugin-kit/worker"
 import {
   createDbEventsResponse,
   parseSourceTag,
   parseTableFilter,
   publishDbChange,
 } from "./db-events"
+import { desktopRequestCheck } from "./desktop-lease"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
-import { desktopRequestCheck } from "./desktop-lease"
 import { HttpError, RetryableError } from "./http-error"
 import { packBinding } from "./pack-state"
+import type { ReceiptResult } from "./plugin-db-engine"
 import { pageServerByToken } from "./plugin-pages"
+import { auditCommit, auditFanout, queued } from "./workers/audit"
 
 /**
  * Plugin databases (`dashboard.database`): one SQLite file per owner and
@@ -249,8 +252,8 @@ function request(
     const id = child.nextId++
     const timer = setTimeout(() => {
       child.pending.delete(id)
-      // The statement is stopped, not left running: the process is killed
-      // and its file is consistent (the transaction never committed).
+      // A commit may already be durable if its answer was lost. The file
+      // stays consistent and the broker must look up the original event.
       kill(child)
       reject(
         new HttpError(
@@ -321,9 +324,11 @@ function call<T>(
 ): Promise<T> {
   const timeoutMs = pluginDbTimeoutMs()
   const previous = queues.get(key) ?? Promise.resolve()
+  const leave = method === "receipt" ? queued() : undefined
   const run = previous
     .catch(() => {})
     .then(async () => {
+      leave?.()
       check()
       const prior = idles.get(key)
       if (prior) clearTimeout(prior)
@@ -469,10 +474,46 @@ function resolveAccess(
   if (!spec) return null
   const owner = resolve(db, userId, pluginId)
   if (!owner) return null
+  const declaration = JSON.stringify(spec)
+  return bindDatabase(
+    db,
+    userId,
+    pluginId,
+    pluginId,
+    owner,
+    spec,
+    resolve,
+    () => {
+      if (
+        resolve(db, userId, pluginId) !== owner ||
+        JSON.stringify(databaseOf(db.installedPlugin(userId, pluginId))) !==
+          declaration
+      )
+        throw new HttpError(
+          403,
+          "Plugin database access changed",
+          "plugin_db_access",
+        )
+    },
+  )
+}
+
+// All callers share restore fencing, one queue per physical owner and change
+// publication. Only the host chooses storage identity and the access check.
+function bindDatabase(
+  db: Db,
+  userId: string,
+  pluginId: string,
+  storage: string,
+  owner: string,
+  spec: PluginDatabase,
+  resolve: typeof packBinding,
+  authorize: () => void,
+) {
   const shared = owner !== userId
   const key = shared
-    ? `\0shared\0${owner}\0${pluginId}`
-    : `${userId}\0${pluginId}`
+    ? `\0shared\0${owner}\0${storage}`
+    : `${userId}\0${storage}`
   const dir = shared ? sharedPluginDbDir() : pluginDbDir(userId)
   const epoch = generation(dir)
   const path = shared
@@ -481,12 +522,11 @@ function resolveAccess(
         createHash("sha256").update(owner).digest("hex"),
         `${pluginId}.sqlite`,
       )
-    : pluginDatabasePath(userId, pluginId)
+    : pluginDatabasePath(userId, storage)
   // A precondition, never a selector. Also pin the account if the cookie changes.
   const binding = createHash("sha256")
     .update(JSON.stringify(epoch ? [userId, key, epoch] : [userId, key]))
     .digest("hex")
-  const declaration = JSON.stringify(spec)
   function check() {
     if (!shared && restoring.has(userId)) {
       throw dbError("plugin_db_unavailable", "Database restore in progress")
@@ -497,16 +537,7 @@ function resolveAccess(
         "Database changed; reopen the app",
         "plugin_db_binding",
       )
-    if (
-      resolve(db, userId, pluginId) !== owner ||
-      JSON.stringify(databaseOf(db.installedPlugin(userId, pluginId))) !==
-        declaration
-    )
-      throw new HttpError(
-        403,
-        "Plugin database access changed",
-        "plugin_db_access",
-      )
+    authorize()
   }
   function changed(
     hub: Pick<EventHub, "emit">,
@@ -534,6 +565,105 @@ function resolveAccess(
     }
   }
   return { key, path, spec, check, shared, binding, changed }
+}
+
+export function workerLedgerId(installation: string) {
+  return `worker_${createHash("sha256").update(installation).digest("hex")}`
+}
+
+export async function reapWorkerLedgers(db: Db) {
+  // Include processes still opening a file. Wait outside the SQL transaction,
+  // then recheck retirement and refuse to release storage that is still busy.
+  const keys = new Set(
+    db.workers
+      .retiredLedgers()
+      .map((l) => `${l.user_id}\0${workerLedgerId(l.installation)}`),
+  )
+  const exits = []
+  for (const [child, key] of workers) {
+    if (!keys.has(key)) continue
+    kill(child)
+    exits.push(child.proc.exited)
+  }
+  await Promise.all([
+    ...exits,
+    ...Array.from(keys, (key) => queues.get(key)?.catch(() => {})),
+  ])
+  const busy = new Set(workers.values())
+  return db.workers.reapLedgers((user, id) => {
+    const storage = workerLedgerId(id)
+    const key = `${user}\0${storage}`
+    if (
+      !keys.has(key) ||
+      restoring.has(user) ||
+      queues.has(key) ||
+      busy.has(key)
+    )
+      throw Error("Worker ledger busy")
+    deletePluginDatabase(user, storage)
+  })
+}
+
+// Narrow internal adapter. The broker supplies an already-authorized provider,
+// never a request token. Callers cannot select a file, opId or SQL statement.
+export function workerLedger(
+  db: Db,
+  hub: Pick<EventHub, "emit">,
+  user: string,
+  provider: {
+    plugin: string
+    installation: string
+    spec: PluginDatabase
+    table: string
+    fields?: WorkerShape
+  },
+  check: () => void,
+) {
+  check()
+  const { plugin, installation, spec, table } = provider
+  const access = bindDatabase(
+    db,
+    user,
+    plugin,
+    workerLedgerId(installation),
+    user,
+    spec,
+    packBinding,
+    check,
+  )
+  return {
+    deliveries(source: string) {
+      access.check()
+      return call<{ receipt: string; at: number }[]>(access, "deliveries", {
+        source,
+      })
+    },
+    async store(
+      source: string,
+      receipt: string,
+      fingerprint: string,
+      row?: unknown,
+    ) {
+      access.check()
+      const { commitMs, ...result } = await call<
+        ReceiptResult & { commitMs?: number }
+      >(access, "receipt", {
+        source,
+        table,
+        receipt,
+        fingerprint,
+        fields: provider.fields,
+        row,
+      })
+      if (result.status === "inserted") {
+        if (commitMs !== undefined) auditCommit(commitMs)
+        const began = performance.now()
+        access.changed(hub, result.seq, [table], "worker")
+        auditFanout(performance.now() - began)
+      }
+      return result
+    },
+  }
 }
 
 const SESSION_ROUTE =

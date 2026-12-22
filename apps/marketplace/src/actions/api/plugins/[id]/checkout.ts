@@ -1,7 +1,7 @@
 "no action"
 
 import { getSessionUser } from "../../../../lib/auth"
-import { getPluginRow } from "../../../../lib/db"
+import { blockedListing, getPluginRow } from "../../../../lib/db"
 import {
   listingOffer,
   organizationAdmin,
@@ -38,6 +38,11 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
   if (!plugin || plugin.status !== "approved") {
     return Response.json({ error: "plugin not found" }, { status: 404 })
   }
+  if (await blockedListing(DB, plugin))
+    return Response.json(
+      { error: "This release cannot be distributed" },
+      { status: 403 },
+    )
   let priceCents = plugin.price_cents ?? 0
   if (priceCents <= 0) {
     return Response.json({ error: "this plugin is free" }, { status: 400 })

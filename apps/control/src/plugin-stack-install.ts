@@ -23,6 +23,7 @@ import {
   conflicts,
   dependencyOrder,
   installedGraph,
+  isWorkerInstall,
   refusal,
 } from "./plugin-dependencies"
 import { packHold, packRefusal } from "./pack-state"
@@ -343,9 +344,7 @@ export function getStackReceipt(
 }
 
 export function stackDriftStatus(db: Db, userId: string, stack: InstalledStack) {
-  const installed = new Map(
-    db.installedPlugins(userId).map((p) => [p.pluginId, p]),
-  )
+  const installed = installedGraph(db.installedPlugins(userId))
   const missingPlugins: string[] = []
   const disabledPlugins: string[] = []
   for (const pid of stack.selectedPlugins) {
@@ -560,7 +559,10 @@ export async function previewStackInstall(
       }
     }
 
-    if (hold === "held") {
+    if (installed && isWorkerInstall(installed)) {
+      status = "blocked"
+      error = "A Worker occupies this plugin ID"
+    } else if (hold === "held") {
       status = "team_managed"
       error = undefined
     } else if (hold === "released") {
@@ -1554,7 +1556,7 @@ export async function discoverStackTourTargets(
     const installed = db.installedPlugin(userId, pid)
     let manifest: PluginManifest | null = null
     let source: "installed" | "marketplace" = "installed"
-    if (installed) {
+    if (installed && !isWorkerInstall(installed)) {
       manifest = installed.manifest as PluginManifest
     } else {
       try {
@@ -1622,9 +1624,7 @@ export function installedStackTours(
   installedPlugins: InstalledPlugin[],
   hostTargetAllowed?: (page: string, name: string) => boolean,
 ): Tour[] {
-  const enabledById = new Map(
-    installedPlugins.filter((p) => p.enabled).map((p) => [p.pluginId, p]),
-  )
+  const installed = installedGraph(installedPlugins)
   const out: Tour[] = []
   for (const stack of readInstalledStacks(db, userId)) {
     for (const tour of stack.parsedTours ?? []) {
@@ -1644,7 +1644,7 @@ export function installedStackTours(
       }
       if (hostBlocked) continue
       const missingPlugins = [...referenced].filter(
-        (pid) => !enabledById.has(pid),
+        (pid) => !installed.get(pid)?.enabled,
       )
       out.push({
         ...tour,

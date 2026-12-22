@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -134,6 +134,17 @@ describe("control plane recreate decision", () => {
     expect(parseComposeHash("other abc\n", "open-bot")).toBeNull()
   })
 
+  test("the control image remains the only Compose image for the updater", () => {
+    const compose = Bun.YAML.parse(
+      readFileSync(join(import.meta.dir, "../deploy/compose.yml"), "utf8"),
+    ) as { services: Record<string, { build: unknown }> }
+    expect(Object.keys(compose.services)).toEqual(["open-bot"])
+    expect(compose.services["open-bot"].build).toEqual({
+      context: "..",
+      dockerfile: "deploy/Dockerfile",
+    })
+  })
+
   test("the image reference is certain only for a single-image answer", () => {
     expect(parseComposeImages("deploy-open-bot\n")).toBe("deploy-open-bot")
     expect(parseComposeImages("\n")).toBeNull()
@@ -223,7 +234,12 @@ describe("control state from docker's answers", () => {
       Config: { Labels: { "com.docker.compose.config-hash": "abc123" } },
       ...extra,
     })
-  const identity = (id: string) => ({ id, layers: ["l1"], config: { A: 1 } })
+  const identity = (id: string) => ({
+    id,
+    manifest: null,
+    layers: ["l1"],
+    config: { A: 1 },
+  })
   const answers = {
     container: container({ Running: true }),
     images: "deploy-open-bot\n",
@@ -409,3 +425,54 @@ describe("control state from docker's answers", () => {
     )
   })
 })
+
+test.skipIf(process.platform === "win32")(
+  "the separate Worker build returns only a pinned image ID",
+  () => {
+    const root = join(import.meta.dir, "..")
+    const temp = mkdtempSync(join(tmpdir(), "ob-worker-build-"))
+    try {
+      const context = join(root, "images/worker")
+      writeFileSync(
+        join(temp, "docker"),
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$BUILD_LOG"\necho "$FAKE_IMAGE"\n',
+        { mode: 0o755 },
+      )
+      const log = join(temp, "args")
+      const build = (image: string) =>
+        Bun.spawnSync(
+          [process.execPath, "scripts/build-images.ts", "--worker"],
+          {
+            cwd: root,
+            env: {
+              PATH: temp,
+              BUILD_LOG: log,
+              FAKE_IMAGE: image,
+            },
+          },
+        )
+      const image = `sha256:${"a".repeat(64)}`
+      const result = build(image)
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout.toString().trim()).toBe(image)
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+        "build",
+        "--platform",
+        "linux/amd64",
+        "--network",
+        "none",
+        "--quiet",
+        context,
+      ])
+      expect(build("open-bot-worker:latest").exitCode).toBe(1)
+      const bases = readFileSync(join(context, "Dockerfile"), "utf8")
+        .split("\n")
+        .filter((line) => line.startsWith("FROM "))
+      expect(bases).toHaveLength(2)
+      for (const base of bases)
+        expect(base).toMatch(/@sha256:[0-9a-f]{64}( |$)/)
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+  },
+)

@@ -1,0 +1,46 @@
+name: Worker and binding end-to-end tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/control/**'
+      - 'apps/web/**'
+      - 'images/worker/**'
+      - 'packages/db/**'
+      - 'packages/plugin-kit/**'
+      - 'packages/hosting/**'
+      - 'examples/workers/**'
+      - 'examples/sites/**'
+      - 'scripts/*worker*'
+      - 'scripts/worker-e2e/**'
+      - 'scripts/plugin-dev.ts'
+      - 'bun.lock'
+      - '.github/workflows/worker-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bindings:
+    # The verifier starts containers. Only trusted main may use this disposable host.
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, open-bot-worker-e2e]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bun install --frozen-lockfile
+      - name: Verify isolated deployments and bindings
+        env:
+          TEST_WORKER_IMAGE: ${{ vars.TEST_WORKER_IMAGE }}
+        run: |
+          set -euo pipefail
+          bun --no-env-file scripts/verify-workers.ts --e2e | tee "$RUNNER_TEMP/worker-e2e.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-e2e-${{ github.sha }}
+          path: ${{ runner.temp }}/worker-e2e.json
+          if-no-files-found: error

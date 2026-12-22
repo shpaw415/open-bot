@@ -42,7 +42,7 @@ A persona can carry a **skill allowlist** and an **MCP server allowlist** — a 
 - Scopes are enforced per session via OpenCode permission rules — no restarts, no config rewrites; they survive opencode restarts.
 - Scope curation is organization, **not a security boundary** — the agent can still read any skill file on disk. For untrusted prompts, use a [sandbox thread](/docs/sandbox).
 
-The dashboard persona dialog renders filterable chip pickers (grouped, with locked plugin bases); the CLI mirrors them (`--skills`/`--mcp` and their append/remove/clear variants — see [Other CLIs](/docs/ob-misc#ob-persona---personalities)).
+The dashboard persona dialog renders filterable chip pickers (grouped, with locked plugin bases); the CLI mirrors them (`--skills`/`--mcp` and their append/remove/clear variants — see [Other CLIs](/docs/ob-misc#ob-persona--personalities)).
 
 ## Autonomy-first login and human checks
 
@@ -60,6 +60,8 @@ The agent finishes tasks start-to-end itself and hands the screen over only when
 ## Skills
 
 Seed skills are copied into the image at build time (`images/opencode/seed/skills/*`): apps, media, plugin, preview, project, report, system1, thread, persona, council, catalog, and more. **Existing desktops only get new seeds after `bun run images && bun run update`.**
+
+The [worker skill](/docs/workers#ask-an-agent) covers standalone sites, Worker APIs and live rooms. Its single directory lets the agent load individual feature guides and starter files on demand.
 
 The agent also **authors its own skills** with `ob-skill save/get/rename/delete --group` against the OpenViking-backed store — the same store the Skills tab edits, so agent-written skills appear live on the dashboard and can be grouped into directories with `ob-group`. See [Other CLIs](/docs/ob-misc).
 

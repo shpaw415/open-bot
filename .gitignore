@@ -6,6 +6,7 @@ data
 config/ai.ts
 config/ai.ts.bak.*
 deploy/.env
+deploy/hosting/
 apps/web/public/monaco
 apps/web/public/message-db
 apps/web/public/first-login
