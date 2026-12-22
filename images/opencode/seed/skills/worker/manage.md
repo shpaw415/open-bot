@@ -2,6 +2,8 @@
 
 Use `ob-plugin status ID` for installed status and grant requirements. Report only non-sensitive status, revision, route and missing permissions. A checkout alone has no installed status. The normal control service keeps Worker ingress closed even when setup requests Workers, Durable Objects and WebSockets.
 
+For a new integration, check the [caller and provider](integration.md). For capacity or rollout decisions, see [production readiness](production.md).
+
 ## Isolated pilot handoff
 
 1. Give the admin owner the closed council ID, approved revision and [static report](checks.md). Stop there. Never upload, stage, probe, approve, deploy, rotate, roll back or delete on the owner’s behalf.
