@@ -2,7 +2,7 @@
    content scrolls inside panels, desktop/code iframes stay full-bleed. */
 
 /* Semantic design tokens (single source for the custom shell chrome).
-   Values mirror the mui-lite palette in theme.tsx; adjust both together.
+   Initial values mirror packages/plugin-kit/src/theme.ts before hydration.
    Contrast notes (computed WCAG ratios, see redesign report):
    - text on app ground 17.3:1, secondary 10.1:1, muted 6.4:1 — all pass.
    - accent #5d8cff as text: 6.0:1 on ground, 5.5:1 on surface.
@@ -49,8 +49,8 @@ html[data-theme="light"] {
   --ob-accent-btn-text: #ffffff;
   --ob-logo-body: #2f5fd0;
   --ob-logo-eyes: #ffffff;
-  --ob-success: #2e7d32;
-  --ob-warning: #9a5b04;
+  --ob-success: #287332;
+  --ob-warning: #915504;
   --ob-danger: #c62828;
   --ob-message: #e7ebf2;
 }

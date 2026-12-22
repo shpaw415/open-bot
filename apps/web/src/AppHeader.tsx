@@ -20,6 +20,7 @@ import {
 import { NoticeDialog, noticeIcon } from "./AgentNotices"
 import { questionListLabel, QuestionsDialog, useQuestions } from "./AgentQuestions"
 import { api, ensureDesktopReady, type Me } from "./api"
+import { AppearanceBrand } from "./AppearanceStage"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
 import {
@@ -1305,8 +1306,7 @@ export function AppHeader({
               go(HOME_PATH)
             }}
           >
-            <img src="/logo-mark.png" alt="" width={30} height={30} />
-            <span className="ob-header-name">open-bot</span>
+            <AppearanceBrand />
           </a>
           {pageContext ? (
             <Typography

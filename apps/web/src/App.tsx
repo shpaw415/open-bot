@@ -9,9 +9,7 @@ import {
   lazy,
   Suspense,
   useCallback,
-  useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -88,7 +86,7 @@ import {
   type PluginsViewStatus,
   pluginTabs,
 } from "./plugin-tabs"
-import { pluginThemes, SetShellTheme } from "./plugin-theme"
+import { AppearanceProvider } from "./AppearanceProvider"
 import { PluginsProvider, pluginsAwaitingRoute, usePlugins } from "./plugin-ui"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import {
@@ -913,18 +911,6 @@ function Shell({
   themeMode: "dark" | "light"
 }) {
   const pluginsState = usePlugins()
-  const setShellTheme = useContext(SetShellTheme)
-  const selectedTheme = useMemo(
-    () =>
-      pluginThemes(pluginsState.plugins).find(
-        (t) => t.key === pluginsState.theme?.name,
-      )?.theme,
-    [pluginsState.plugins, pluginsState.theme?.name],
-  )
-  useLayoutEffect(() => {
-    setShellTheme(selectedTheme ?? null)
-    return () => setShellTheme(null)
-  }, [selectedTheme, setShellTheme])
   const [navOpen, setNavOpen] = useState(false)
   useEffect(() => {
     function navigation(e: Event) {
@@ -1960,6 +1946,7 @@ function Shell({
   )
 
   return (
+    <AppearanceProvider primary={path + locationSearch} secondary={secondaryUrl}>
     <ResourceProvider commands={registry.commands} open={openPluginPane}>
       <Box className="ob-shell">
         {layoutsOpen && splitOpen && (
@@ -2248,5 +2235,6 @@ function Shell({
         />
       </Box>
     </ResourceProvider>
+    </AppearanceProvider>
   )
 }

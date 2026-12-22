@@ -1,0 +1,162 @@
+.ob-look {
+  color: var(--ob-text);
+  max-width: 960px;
+  min-width: 0;
+}
+.ob-look h2 {
+  font-size: 20px;
+  margin: 0;
+}
+.ob-look p,
+.ob-look output {
+  display: block;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ob-text-2);
+  margin: 10px 0 18px;
+}
+.ob-look-previews,
+.ob-look-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 16px;
+}
+.ob-look-preview {
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--ob-app-bg);
+  color: var(--ob-text);
+  border: 1px solid var(--ob-border);
+  min-width: 0;
+}
+.ob-look-top,
+.ob-look-demo,
+.ob-look-preview .ob-look-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 14px;
+  font-size: 13px;
+  background: var(--ob-nav-bg);
+}
+.ob-look-top strong {
+  margin-left: auto;
+  color: var(--ob-text-2);
+}
+.ob-look-preview .ob-look-stage {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  padding: 20px;
+  inset: auto;
+  height: auto;
+}
+.ob-look-preview .ob-look-window {
+  position: relative;
+  display: block;
+  inset: auto;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: var(--skin-corner, 10px);
+  box-shadow: var(--skin-shadow, 0 4px 16px #0002);
+  overflow: hidden;
+}
+.ob-look-preview .ob-look-title {
+  justify-content: space-between;
+  height: auto;
+  padding: 8px;
+  pointer-events: none;
+}
+.ob-look-title .ob-nav-label {
+  padding: 6px 10px;
+}
+.ob-look-status {
+  color: var(--ob-success);
+}
+.ob-look-preview .ob-bubble {
+  margin: 12px 12px 4px auto;
+  width: fit-content;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.ob-look-demo {
+  justify-content: space-between;
+  background: transparent;
+  color: var(--ob-accent);
+}
+.ob-look-preview small {
+  display: block;
+  padding: 12px;
+  color: var(--ob-warning);
+}
+.ob-look-options {
+  padding: 0;
+  margin: 22px 0;
+  border: 0;
+  min-width: 0;
+}
+.ob-look-options label {
+  font-size: 14px;
+  font-weight: 500;
+  min-width: 0;
+}
+.ob-look-pack,
+.ob-look-audio {
+  grid-column: 1 / -1;
+}
+.ob-look-audio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ob-look-options select,
+.ob-look-actions button,
+.ob-look-demo button {
+  border: 1px solid var(--ob-border);
+  border-radius: 9px;
+  background: var(--ob-surface);
+  min-height: 44px;
+  padding: 8px 14px;
+  font: inherit;
+  color: var(--ob-text);
+  cursor: pointer;
+}
+.ob-look-options select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+.ob-look-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.ob-look-actions button:first-child,
+.ob-look-demo button {
+  color: var(--ob-on-primary);
+  background: var(--ob-primary);
+  border-color: transparent;
+}
+.ob-look-demo button {
+  border-radius: var(--skin-control, 8px);
+}
+.ob-look-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ob-look :focus-visible {
+  outline: 3px solid var(--ob-focus);
+  outline-offset: 2px;
+}
+/* The active window title can be a primary fill. Keep both labels on its
+   validated foreground, including the nested navigation example. */
+.ob-look-preview[data-ob-skin-title="accent"] .ob-look-title
+  :is(.ob-look-status, .ob-nav-label) {
+  color: var(--ob-on-primary);
+  background: transparent;
+}

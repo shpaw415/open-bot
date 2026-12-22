@@ -22,6 +22,7 @@ import {
   searchParam,
   splitUrl,
 } from "../back-nav"
+import { AppearanceWallpaper } from "../AppearanceStage"
 import { dirtyForms } from "../dirty-form"
 import { AppTileIcon } from "../icons"
 import { pluginActionsOf } from "../plugin-actions"
@@ -898,6 +899,7 @@ export default function Desktop({
         </output>
       )}
       <div className="desk-stage" ref={stage}>
+        <AppearanceWallpaper />
         {(!active || !d.items.length) && (
           <div className="desk-start">
             <div className="desk-intro">

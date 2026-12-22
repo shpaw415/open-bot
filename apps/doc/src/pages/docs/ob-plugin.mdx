@@ -12,6 +12,7 @@ Full plugin lifecycle from the desktop (`scripts/ob-plugin.sh`, seed skill `plug
 ```sh
 # Authoring
 ob-plugin new NAME                    # React dashboard in ~/plugins-create/NAME
+ob-plugin new NAME --template theme    # theme and appearance pack, no page server
 ob-plugin new NAME --template plain    # plain TypeScript starter
 ob-plugin new NAME --template react-dashboard  # also react-fab, react-floating, react-full
 ob-plugin project DIR                 # verify or add this checkout in Projects → Plugins
@@ -63,6 +64,12 @@ For a manual checkout, a clone or a registration warning, run `ob-plugin project
 
 The project command returns a nonzero status if it cannot verify the link. A registration failure during creation or installation prints a warning and preserves the files and installation result. Retry only the project command when control is reachable.
 
+## Create a theme
+
+Run `ob-plugin new evening-star --template theme` or `ob-plugin init evening-star --template theme` on a desktop with plugin API 1.6.0 or newer. Open `~/plugins-create/evening-star/open-bot.plugin.json`. The starter provides a light and dark palette, surface colors, a navigation indicator, a chat mascot and an 8×8 star. The Nightfall pack groups those choices by ID. The other two files are the author and installation guides.
+
+Edit the palette in `dashboard.themes` and the presets in `dashboard.appearance`. Keep the pack references in sync when you rename an ID. After source review, run `ob-plugin validate DIR` and `ob-plugin test DIR`. A successful test returns `mode: "none"` because there is no page or server to build. After installation, open **Config → Appearance** to preview both modes, apply the pack and try Undo. Installation alone leaves the current appearance unchanged.
+
 ## Preferred file viewers
 
 Run `ob-plugin conflicts --all` to see active `file:` keys, their current `name` and available `choices`. For example, if `file:.csv` is currently `default` and Stock Dashboard is listed:
@@ -80,7 +87,7 @@ Every plugin ships a repo-root `CONFIG.md` (`ob-plugin new` scaffolds the templa
 
 ## Worker authoring preview
 
-For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor DIR` to check the Worker contract pinned to 1.3.0. The desktop plugin host supports API 1.4.0. Both checks are static for Workers. Desktop plugins can execute code during `doctor`, so follow the normal review process for those.
+For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor DIR` to check the Worker contract pinned to 1.3.0. The desktop plugin host supports API 1.6.0. Both checks are static for Workers. Desktop plugins can execute code during `doctor`, so follow the normal review process for those.
 
 After council approval, run `ob-plugin council check DIR` and `ob-plugin test DIR` on the reviewed revision. Expect `mode: "worker"` and `deployment: "disabled"`. Review the declared routes and `requiresOwnerGrant`. For an installed ID, `ob-plugin status ID` reports status without credentials.
 

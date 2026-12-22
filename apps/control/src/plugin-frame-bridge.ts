@@ -36,7 +36,9 @@ import {
   INTENT_MIME_FORMATS,
   INTENT_MIME_PATTERN,
   INTENT_OFFERS_MAX,
+  PALETTE_KEYS,
   PLUGIN_API_VERSION,
+  THEME_KEYS,
 } from "@open-bot/plugin-kit"
 import { DESKTOP_DEVICE_SHIM } from "./plugin-frame-proxy"
 import type { ResolvedThreadContext } from "./viking-projects"
@@ -796,19 +798,28 @@ function storageCall(verb, scope, key, value) {
   if (data.type === "ob-theme") {
     if (!data.tokens || (data.mode !== "light" && data.mode !== "dark")) return;
     var colors = {};
-    var keys = ["background", "surface", "text", "muted", "border", "accent", "primary"];
+    var keys = ${JSON.stringify(THEME_KEYS)};
+    var required = ${JSON.stringify(PALETTE_KEYS)};
     for (var key of keys) {
+      if (!Object.hasOwn(data.tokens, key)) {
+        if (required.includes(key)) return;
+        continue;
+      }
       var color = data.tokens[key];
       if (typeof color !== "string" || !/^#[a-f0-9]{6}$/i.test(color)) return;
       colors[key] = color;
     }
     if (themeMode === data.mode && keys.every(function (k) { return colors[k] === themeTokens[k]; })) return;
     themeMode = data.mode;
+    var previousColors = themeTokens;
     themeTokens = Object.freeze(colors);
     var root = document.documentElement;
     root.style.colorScheme = themeMode;
     root.dataset.obTheme = themeMode;
-    for (var token of keys) root.style.setProperty("--ob-" + token, colors[token]);
+    for (var token of keys) {
+      if (colors[token]) root.style.setProperty("--ob-" + token, colors[token]);
+      else if (previousColors[token]) root.style.removeProperty("--ob-" + token);
+    }
     themeListeners.forEach(function (listener) { try { listener(api.theme); } catch (_) {} });
     return;
   }
@@ -2004,7 +2015,10 @@ export function pluginFrameBridge(options: {
     .replace(/&/g, "\\u0026")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029")
-  const boot = `<script data-cfasync="false">window.__openBotBoot=${bootJson};</script>`
+  // react-v1's pinned sheet uses the primary fill for outlines. Offset the
+  // ring onto the surrounding surface and use the validated accent instead.
+  const boot = `<script data-cfasync="false">window.__openBotBoot=${bootJson};</script>
+<style>:root[data-ob-theme] .ob-app :focus-visible{outline:3px solid var(--ob-focus,var(--ob-accent,Highlight));outline-offset:2px}</style>`
   // Never inject the nav-dom frame agent into an embedded child app: it posts
   // a MessageChannel port to window.parent, which for an embedded app is an
   // untrusted embedding plugin rather than the dashboard shell.

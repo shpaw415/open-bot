@@ -1,7 +1,9 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { useThemeMode } from "../theme"
 import { ensureDesktopReady } from "../api"
-import { monoFont, terminalTheme, useVscode } from "./theme"
+import { terminalColors } from "../tool-colors"
+import { useToolPalette } from "../use-tool-palette"
+import { monoFont, terminalTheme } from "./theme"
 import type { ProjectInfo } from "./types"
 
 /**
@@ -15,15 +17,19 @@ export function ProjectTerminal({
   project: ProjectInfo
   active?: boolean
 }) {
-  const vscode = useVscode()
+  const tokens = useToolPalette("terminal")
   const { mode } = useThemeMode()
   const hostRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef(active)
   activeRef.current = active
   const fitRef = useRef<(() => void) | null>(null)
   const termRef = useRef<import("@xterm/xterm").Terminal | null>(null)
-  const modeRef = useRef(mode)
-  modeRef.current = mode
+  const theme = useMemo(
+    () => (tokens ? terminalColors(tokens) : terminalTheme(mode)),
+    [tokens, mode],
+  )
+  const themeRef = useRef(theme)
+  themeRef.current = theme
 
   useEffect(() => {
     if (active) fitRef.current?.()
@@ -31,8 +37,8 @@ export function ProjectTerminal({
 
   useEffect(() => {
     const term = termRef.current
-    if (term) term.options.theme = terminalTheme(mode)
-  }, [mode])
+    if (term) term.options.theme = theme
+  }, [theme])
 
   useEffect(() => {
     const host = hostRef.current
@@ -65,7 +71,7 @@ export function ProjectTerminal({
         fontSize: 13,
         fontFamily: monoFont,
         scrollback: 4000,
-        theme: terminalTheme(modeRef.current),
+        theme: themeRef.current,
       })
       const addon = new FitAddon()
       fit = addon
@@ -149,7 +155,7 @@ export function ProjectTerminal({
         flex: 1,
         minHeight: 0,
         padding: "4px 8px 8px 8px",
-        backgroundColor: vscode.editorBg,
+        backgroundColor: theme.background,
       }}
     />
   )
