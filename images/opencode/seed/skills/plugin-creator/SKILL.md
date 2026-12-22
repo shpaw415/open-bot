@@ -67,6 +67,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 
 ## Hard rules & token discipline
 
+- **Preserve the user's place.** Leaving a dashboard page, chat pane or floating widget and returning can recreate the UI from scratch. For any stateful plugin surface, plan what survives, save it as it changes and test leaving and returning. See [Restoring UI state](pages-theme.md#restoring-ui-state).
 - **Read narrowly:** extract single manifest fields with `jq '.properties.dashboard' ~/.config/opencode/skills/plugin/open-bot.plugin.schema.json` — never print the whole file. Write once; batch independent edits; keep files small (~300 lines max per concern).
 - **Deterministic work in code:** loops, paging, retries, and diffing belong in scripts/tools — never as repeated agent steps.
 - **Paths & safety:** plugin repos live in `~/plugins-create/<slug>/` (never hand-edit installed payloads). Zero secrets or real PII in any file (placeholders only). Never restart OpenCode to activate MCP/pages. Helper sessions use `worker:` titles.
