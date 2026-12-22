@@ -1,3 +1,4 @@
+import { desktopReact } from "./plugin-react"
 import {
   isValidFileSource,
   manifestIssuesText,
@@ -202,5 +203,7 @@ export async function readLocalPluginFiles(
       exec: file.exec !== false,
     })
   }
+  if (manifest.dashboard?.pages?.uiRuntime === "react-v1")
+    files.push(await desktopReact(userId, base))
   return files
 }

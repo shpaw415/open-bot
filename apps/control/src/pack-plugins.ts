@@ -1,3 +1,4 @@
+import { reactReceipt, verifyReceipt } from "./plugin-react"
 import { isDeepStrictEqual } from "node:util"
 import type { Db, InstalledPlugin } from "@open-bot/db"
 import {
@@ -180,6 +181,8 @@ export function importSnapshot(db: Db, p: PackPlugin, raw: string) {
     )
       throw invalid
   }
+  if (manifest.dashboard?.pages?.uiRuntime)
+    verifyReceipt(data.reactUi, reactReceipt(manifest, data.files))
   db.setSetting(`pack_snapshot:${p.snapshot}`, raw)
 }
 
@@ -444,8 +447,14 @@ async function buildCheckoutPayload(
     }
   }
   const ui = manifest.dashboard?.pages?.ui
-  if (ui) files.push(await buildUi(userId, frozenPath, ui))
-  const raw = JSON.stringify({ manifest, files, guide })
+  const react = manifest.dashboard?.pages?.uiRuntime === "react-v1"
+  if (ui && !react) files.push(await buildUi(userId, frozenPath, ui))
+  const raw = JSON.stringify({
+    manifest,
+    files,
+    guide,
+    ...(react ? { reactUi: reactReceipt(manifest, files) } : {}),
+  })
   if (Buffer.byteLength(raw) > MAX_PACK_SNAPSHOT_BYTES)
     throw new HttpError(413, "Plugin snapshot exceeds 1 GiB", "pack_size")
   return raw

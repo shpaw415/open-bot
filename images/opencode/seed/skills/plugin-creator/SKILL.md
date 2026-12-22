@@ -23,6 +23,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **External MCP servers & OpenCode extensions** (`opencode.mcp`, `plugin[]`, `agents`, `agentTools`) | `tools-cron.md` (+ `reference/manifest-advanced.md` for `plugin[]`/`agents`/`agentTools`) |
 | **Custom AI / media / embedding providers** (`providers[]` — HTTP, adapter, ACP/CLI) | `reference/manifest-advanced.md` |
 | **Read-only dashboard cards & external embeds** (`kind: "page"` cards, `kind: "iframe"`) | `pages-theme.md` |
+| **React UI pilot** (dashboard, FAB, floating, full) | `react.md` + `pages-theme.md` |
 | **Interactive dashboard app & page server** (`kind: "app"`, `@open-bot/plugin-server`, WS/SSE, theme) | `server.md` + `pages-theme.md` (+ `reference/server-testing-api.md` for extra exports/env/harness) |
 | **Webcam, microphone, camera + audio or screen sharing** in an app tab | `media-capture.md` for working `navigator.mediaDevices` examples (+ `server.md` and `pages-theme.md` for a new app) |
 | **Desktop Mode** (`/desk`), multiple app windows, `openbot.window`, snap, minimize, dirty edits, titles and recovery | `desktop-mode.md` (+ `apps-handoff.md` for choosing a receiver) |

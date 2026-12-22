@@ -1,0 +1,293 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "stock-dashboard-react",
+  "name": "Stock Dashboard React",
+  "version": "1.0.0",
+  "description": "Example plugin dashboard: a live stock list with its own API for adds, removes, and live updates, a chat action that opens per-conversation notes beside the chat, and the plugin's synced database.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "tags": ["example", "dashboard", "stock"],
+  "compatibility": {
+    "minApiVersion": "1.5.0"
+  },
+  "permissions": {
+    "notifications": true
+  },
+  "files": [
+    {
+      "name": "tour.json",
+      "source": "tour.json",
+      "exec": false
+    },
+    {
+      "name": "server.ts",
+      "source": "server/server.ts",
+      "exec": true
+    },
+    {
+      "name": "index.html",
+      "source": "server/index.html",
+      "exec": false
+    },
+    {
+      "name": "csv.ts",
+      "source": "server/csv.ts",
+      "exec": false
+    },
+    {
+      "name": "main.tsx",
+      "source": "server/main.tsx",
+      "exec": false
+    },
+    {
+      "name": "notes.tsx",
+      "source": "server/notes.tsx",
+      "exec": false
+    },
+    {
+      "name": "strings.ts",
+      "source": "server/strings.ts",
+      "exec": false
+    }
+  ],
+  "textbox": {
+    "renderers": [
+      {
+        "type": "stock-note",
+        "title": "Suggested stock note",
+        "spec": [
+          {
+            "kind": "markdown",
+            "text": "$.note"
+          }
+        ],
+        "commands": ["notes"]
+      }
+    ]
+  },
+  "dashboard": {
+    "tours": [
+      {
+        "id": "inventory",
+        "title": "Inventory · Inventaire",
+        "source": "tour.json",
+        "trigger": "first-open"
+      }
+    ],
+    "tourTargets": [
+      {
+        "page": "app:stock",
+        "target": "stock.name",
+        "action": "input",
+        "risk": "none",
+        "purpose": "Name a new inventory item.",
+        "behavior": "Typing changes the draft. Submitting the form saves the item.",
+        "keywords": ["product", "article"],
+        "example": "Café"
+      },
+      {
+        "page": "app:stock",
+        "target": "stock.quantity",
+        "action": "input",
+        "risk": "none",
+        "purpose": "Set the quantity on hand.",
+        "behavior": "Enter a whole number of zero or more before submitting the form.",
+        "keywords": ["qty", "quantité"],
+        "example": "12"
+      },
+      {
+        "page": "app:stock",
+        "target": "stock.add",
+        "action": "click",
+        "risk": "write",
+        "purpose": "Add an item to inventory.",
+        "behavior": "Add saves a real item with the entered name and quantity. Review both before submitting.",
+        "requires": ["stock.name", "stock.quantity"],
+        "keywords": ["save", "ajouter"]
+      },
+      {
+        "page": "app:stock",
+        "target": "stock.list",
+        "action": "observe",
+        "risk": "none",
+        "purpose": "Check current inventory.",
+        "behavior": "The table shows each saved item and its quantity and updates as stock changes.",
+        "keywords": ["inventory", "inventaire"]
+      }
+    ],
+    "pages": {
+      "entry": "server.ts",
+      "ui": "server/index.html",
+      "uiRuntime": "react-v1"
+    },
+    "resources": ["pickFile", "share"],
+    "fileHandlers": [
+      {
+        "command": "inventory",
+        "extensions": [".csv"],
+        "mode": "open"
+      },
+      {
+        "command": "inventory",
+        "extensions": [".csv"],
+        "mode": "send"
+      }
+    ],
+    "mentions": [
+      {
+        "section": "stock",
+        "label": "Stock",
+        "path": "/mentions"
+      }
+    ],
+    "commands": [
+      {
+        "id": "notes",
+        "title": "Stock notes",
+        "action": "open-notes",
+        "shortcut": "Alt+Shift+N",
+        "keywords": ["inventory", "inventaire"]
+      },
+      {
+        "id": "inventory",
+        "title": "Open inventory",
+        "tab": "stock"
+      }
+    ],
+    "contributions": [
+      {
+        "slot": "thread.contextMenu",
+        "command": "notes"
+      },
+      {
+        "slot": "home.widget",
+        "command": "inventory"
+      },
+      {
+        "slot": "status.tray",
+        "command": "inventory"
+      },
+      {
+        "slot": "workspace.dock",
+        "command": "inventory"
+      },
+      {
+        "slot": "workspace.dock",
+        "command": "notes"
+      },
+      {
+        "slot": "message.actions",
+        "command": "notes"
+      },
+      {
+        "slot": "selection.actions",
+        "command": "notes"
+      },
+      {
+        "slot": "chat.toolbar",
+        "command": "inventory"
+      }
+    ],
+    "themes": [
+      {
+        "id": "forest",
+        "name": "Forest",
+        "light": {
+          "background": "#edf5ef",
+          "surface": "#ffffff",
+          "text": "#11251d",
+          "muted": "#405f52",
+          "border": "#c6dace",
+          "accent": "#146443",
+          "primary": "#136644"
+        },
+        "dark": {
+          "background": "#0d1d19",
+          "surface": "#162d25",
+          "text": "#effff8",
+          "muted": "#aac6bc",
+          "border": "#39534a",
+          "accent": "#71e3af",
+          "primary": "#136644"
+        }
+      }
+    ],
+    "tabs": [
+      {
+        "id": "stock",
+        "title": "Stock",
+        "icon": "store",
+        "kind": "app"
+      },
+      {
+        "id": "summary",
+        "title": "Summary",
+        "icon": "chart",
+        "kind": "page",
+        "dataUrl": "/api/summary",
+        "pollSeconds": 10,
+        "cards": [
+          {
+            "kind": "stat",
+            "label": "Items in stock",
+            "value": "$.count"
+          },
+          {
+            "kind": "table",
+            "columns": ["Item", "Qty"],
+            "rows": "$.rows"
+          }
+        ]
+      }
+    ],
+    "actions": [
+      {
+        "id": "open-notes",
+        "label": "Notes",
+        "icon": "📝",
+        "tab": "stock",
+        "path": "/notes",
+        "context": ["thread"],
+        "agentRequests": true,
+        "badge": true,
+        "width": 0.4
+      }
+    ],
+    "database": {
+      "tables": [
+        {
+          "name": "notes",
+          "columns": [
+            {
+              "name": "id",
+              "type": "text",
+              "primaryKey": true
+            },
+            {
+              "name": "thread_id",
+              "type": "text",
+              "notNull": true
+            },
+            {
+              "name": "body",
+              "type": "text",
+              "notNull": true,
+              "default": ""
+            },
+            {
+              "name": "updated_at",
+              "type": "integer"
+            }
+          ],
+          "indexes": [
+            {
+              "name": "notes_thread",
+              "columns": ["thread_id"]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

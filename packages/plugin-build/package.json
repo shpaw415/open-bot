@@ -1,0 +1,17 @@
+{
+  "name": "@open-bot/plugin-build",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "@types/react": "19.1.12",
+    "@types/react-dom": "19.1.9",
+    "scheduler": "0.26.0"
+  }
+}

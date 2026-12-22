@@ -1,3 +1,4 @@
+import { buildReact } from "../packages/plugin-build/src"
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import {
   chmodSync,
@@ -464,6 +465,18 @@ function buildPlugin(
     }
   }
   const ui = dashboard?.pages?.ui
+  const compile = (path: string) =>
+    dashboard?.pages?.uiRuntime === "react-v1"
+      ? buildReact(
+          (manifest.files ?? []).map((f) => {
+            const content = files.get(f.source)
+            if (!content) throw Error("Missing React input: " + f.source)
+            return { ...f, content: content.toString() }
+          }),
+          path,
+          dashboard.database,
+        )
+      : compileUi(files, path)
   const entry = dashboard?.pages?.entry
   if (!ui && !entry)
     return {
@@ -502,7 +515,7 @@ function buildPlugin(
 
   if (ui && entry && !opts.noServer) {
     validatedDb?.close()
-    const uiHtml = compileUi(files, ui)
+    const uiHtml = compile(ui)
     const bundled = compileServer(files, manifest.files ?? [], entry)
     const actionId = dashboard?.actions?.[0]?.id ?? ""
     const tabs = (dashboard?.tabs ?? []).map((t) => ({
@@ -546,7 +559,7 @@ function buildPlugin(
   }
 
   if (ui) {
-    const html = compileUi(files, ui)
+    const html = compile(ui)
     const bridge = pluginFrameBridge({ db: Boolean(dbSpec) })
     const frame = html.replace(
       /^(\s*<!doctype[^>]*>)?/i,

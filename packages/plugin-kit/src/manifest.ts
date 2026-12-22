@@ -43,7 +43,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.4.0"
+export const PLUGIN_API_VERSION = "1.5.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -599,6 +599,7 @@ export type PluginDashboardPages = {
   // skip the build — the checkout server imports the HTML live (Bun HTML
   // imports) under bun --hot.
   ui?: string
+  uiRuntime?: "react-v1"
   // Always-on lifecycle. Default (absent/false) is lazy: the server starts on
   // the first request and stops after five idle minutes, so every visit after
   // a quiet spell pays its cold start. alwaysOn keeps it running for as long
@@ -1190,6 +1191,8 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   }
   if (manifest.dashboard?.themes?.length)
     summary.push("Offers optional dashboard color themes")
+  if (manifest.dashboard?.pages?.uiRuntime)
+    summary.push("Uses the bundled React UI runtime in the sandboxed app frame")
   if (manifest.dashboard?.pages)
     summary.push(
       "Serves a live dashboard page (API + UI) from the desktop to the dashboard",
@@ -2334,6 +2337,37 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
                 }
               }
             }
+          }
+          if (pages.uiRuntime !== undefined) {
+            const min =
+              isRecord(input.compatibility) && input.compatibility.minApiVersion
+            if (
+              [
+                ...(Array.isArray(files) ? files : []),
+                ...(Array.isArray(tools) ? tools : []),
+              ].some(
+                (item) =>
+                  isRecord(item) &&
+                  typeof item.name === "string" &&
+                  (item.name === "ui.html" || item.name.startsWith("react-")),
+              )
+            )
+              issues.push({
+                path: "files",
+                message:
+                  "React reserves ui.html and names beginning with react-",
+              })
+            if (pages.uiRuntime !== "react-v1" || !pages.ui || !pages.entry)
+              issues.push({
+                path: "dashboard.pages.uiRuntime",
+                message:
+                  "Expected react-v1 with a declared server entry and HTML ui",
+              })
+            if (typeof min !== "string" || compareApiVersion(min, "1.5.0") < 0)
+              issues.push({
+                path: "compatibility.minApiVersion",
+                message: "React UI requires plugin API 1.5.0 or later",
+              })
           }
           if (pages.ui !== undefined) {
             const ui = str(pages.ui)

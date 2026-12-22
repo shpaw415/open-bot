@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "noEmit": false,
+    "outDir": "dist/authoring"
+  },
+  "files": [
+    "../plugin-react/src/index.tsx",
+    "../plugin-ui/src/index.tsx",
+    "../plugin-kit/src/sdk.ts"
+  ]
+}

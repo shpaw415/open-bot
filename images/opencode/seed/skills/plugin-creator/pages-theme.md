@@ -2,6 +2,8 @@
 
 Read this before writing any `dashboard` section. If the user only needs to *see* data, stop at cards — an app page is the most expensive shape to build and test.
 
+For opt-in React 1.5.0 apps read [the React starter card](react.md). Its frozen browser build replaces the plain app.ts setup below.
+
 ## Pick the tab kind
 
 - `kind: "page"` + `dataUrl` + `pollSeconds` (`5–3600`, requires `dataUrl`) — the dashboard polls your JSON route and renders declarative `cards` (`stat` / `table` with up to 32 `columns` / `list` / `markdown` / `link` / `iframe` with `http(s)://` `url`, `$.path` bindings, optional `height`/`hint`). No HTML at all. Consecutive stats lay out in responsive columns; `span: 1-4` widens a card; `emptyText` shows (muted) when data resolves empty. **Default for simple read-only views.**

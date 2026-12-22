@@ -1,0 +1,35 @@
+name: React plugin authoring
+on:
+  pull_request:
+    paths:
+      - 'packages/plugin-*/**'
+      - 'scripts/*plugin*'
+      - 'apps/control/src/*plugin*'
+      - 'apps/web/src/plugin-react*'
+      - 'examples/*-react/**'
+      - 'images/opencode/Dockerfile'
+      - '.github/workflows/plugin-react.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun scripts/typecheck-plugin-react.ts
+      - run: |
+          set -eu
+          for target in packages/plugin-kit packages/plugin-server packages/plugin-build scripts/plugin-react-cli.test.ts scripts/plugin-react-score.test.ts apps/control/src/plugin-react.test.ts apps/control/src/plugin-artifact.test.ts apps/web/src/plugin-react.render.test.tsx scripts/plugin-dev.test.ts; do
+            bun test "$target"
+          done
+      - run: npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts playwright@1.58.2
+      - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" node scripts/verify-plugin-react.cjs
