@@ -5,25 +5,29 @@ description: Build and manage Open Bot Workers, webhook APIs, SQLite receipts, D
 
 # Hosting and Workers
 
-Open only the matching guide below, relative to `~/.config/opencode/skills/worker/`. Read another only when the task crosses features. The bundled `examples/` are for copying into new projects.
+Read only the matching guide under `~/.config/opencode/skills/worker/`. Copy starters from `examples/`. Dynamic features are isolated pilots. Agents prepare and check files. Owners deploy. Never request secrets or probe live endpoints.
 
-Static hosting needs operator setup. Supabase Workers, dynamic site APIs and rooms are isolated pilots. Agents prepare files and static checks. Owners import, stage and deploy reviewed Workers and sites. Operators approve dynamic site builds. Never request secrets or probe live endpoints.
+## Plugin Workers
 
-## Plugin Workers · open-bot.plugin.json
+- [Architecture](architecture.md) — choose a Worker, page, service or site.
+- [Create](create.md) — starter, manifest and handler.
+- [Bindings](bindings.md) — inputs, effects and grants.
+- [Plugin integration](integration.md) — connect plugins and dashboard pages.
+- [Webhooks](webhook.md) — typed POST, verification and retries.
+- [SQLite](ledger.md) — provider tables and receipts.
+- [Durable Objects](rooms.md) — counters, migration and alarms.
+- [WebSockets](socket.md) — room replay and revocation.
+- [Checks](checks.md) — review and validate a revision.
+- [Automation](automation.md) — prepare the owner handoff.
+- [Manage](manage.md) — stage, grant, drain and recover.
+- [Debug](debug.md) — diagnose failed calls and upgrades.
+- [Production](production.md) — readiness, monitoring and shutdown.
 
-- [Create a Worker](create.md) — choose a starter, define the manifest and handler.
-- [Webhook API](webhook.md) — map typed POST events to a private call, name a verifier and retry safely.
-- [SQLite provider](ledger.md) — match typed services to private tables and commit receipts.
-- [Durable Objects](rooms.md) — migrate a counter, track occupancy and peak, schedule resets.
-- [Plugin WebSockets](socket.md) — declare live rooms, reconnect and revoke sessions.
-- [Review and test](checks.md) — validate source, review grants and interpret static reports.
-- [Manage a deployment](manage.md) — handoff, grants, incident alerts, drain, rollback and restore.
+## Standalone sites
 
-## Standalone sites · open-bot.app.json
-
-- [Static site](static.md) — package assets, configure SPA fallback and fix rejected archives.
-- [Site API](api.md) — author GET/POST handlers and read site data.
-- [Site WebSockets](live.md) — add a member counter and handle replay at `/live`.
-- [Release](release.md) — upload, preview, promote or roll back a site.
-- [Access](access.md) — configure DNS, custom domains and private viewers.
-- [Operations](operations.md) — diagnose quotas, cold starts and restore failures.
+- [Static](static.md) — assets, archives and SPA fallback.
+- [Site API](api.md) — GET, POST and read-only data.
+- [Live site](live.md) — member sockets and replay.
+- [Release](release.md) — preview, promote or roll back.
+- [Access](access.md) — DNS, domains and viewers.
+- [Operations](operations.md) — quotas, cold starts and restore.

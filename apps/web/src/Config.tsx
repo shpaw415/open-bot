@@ -29,6 +29,7 @@ import { Experiences } from "./Experiences"
 import { ImageProvider } from "./ImageProvider"
 import {
   BackupIcon,
+  BoltIcon,
   BugReportIcon,
   ChatIcon,
   ComputerIcon,
@@ -62,6 +63,7 @@ import { NotificationSettings } from "./NotificationSettings"
 import { Personalities } from "./Personalities"
 import { ConnectorAccess } from "./ConnectorAccess"
 import { PluginProviders } from "./PluginProviders"
+import { Workers } from "./Workers"
 import { Plugins } from "./Plugins"
 import { Processes } from "./Processes"
 import { Providers } from "./Providers"
@@ -98,6 +100,7 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   skills: <ExtensionIcon />,
   plugins: <ExtensionIcon />,
   mcp: <HubIcon />,
+  workers: <BoltIcon />,
   endpoints: <PublicIcon />,
   backup: <BackupIcon />,
   hardware: <ComputerIcon />,
@@ -141,7 +144,8 @@ const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
   skills: "Packs d’instructions supplémentaires pour l’assistant.",
   plugins: "Extensions installées, marketplace et politique d’installation.",
   mcp: "Serveurs MCP auxquels l’assistant se connecte.",
-  endpoints: "Points d’accès des Workers et pages publiques des extensions.",
+  workers: "Déployer et surveiller les Workers, gérer les accès, les webhooks et les salons.",
+  endpoints: "Sites hébergés et pages publiques des extensions.",
   backup: "Instantanés et restauration de cette instance.",
   hardware: "Disque, mémoire et processeur de l’environnement.",
   processes: "Processus de fond lancés par l’assistant — suivi et arrêt.",
@@ -642,8 +646,10 @@ function renderSection(
   onChanged: (profile?: Me) => void,
   readOnly: boolean,
   lockedModel: boolean,
+  onTab: (next: AnyConfigTab | "") => void,
   onChat?: () => void,
 ) {
+  const openWorkers = me.role === "admin" ? () => onTab("workers") : undefined
   switch (tab) {
     case "providers":
       return (
@@ -718,11 +724,19 @@ function renderSection(
     case "backup":
       return <Backup me={me} />
     case "plugins":
-      return <Plugins isAdmin={me.role === "admin"} language={me.language} />
+      return <Plugins isAdmin={me.role === "admin"} language={me.language} onWorkers={openWorkers} />
+    case "workers":
+      return me.role === "admin" ? (
+        <Workers key={me.id} fr={me.language === "fr"} onSites={() => onTab("endpoints")} />
+      ) : (
+        <Alert severity="info">
+          {me.language === "fr" ? "Accès réservé aux administrateurs." : "Administrator access required."}
+        </Alert>
+      )
     case "mcp":
       return <McpView />
     case "endpoints":
-      return <Endpoints fr={me.language === "fr"} />
+      return <Endpoints fr={me.language === "fr"} onWorkers={openWorkers} />
     case "hardware":
       return <Hardware />
     case "processes":
@@ -756,7 +770,8 @@ const aliases: Record<AnyConfigTab, string> = {
   voice: "speech voice microphone stt tts audio",
   nav: "system1 clef jev browser navigation",
   plugins: "plugins marketplace update mises à jour",
-  endpoints: "webhook url endpoints worker supabase",
+  workers: "supabase edge bindings sqlite rooms websockets secrets déploiements",
+  endpoints: "webhook url endpoints sites hosting hébergement",
   hardware: "hardware cpu ram disk storage",
   processes: "processes tasks logs",
   security: "watchdog security protection",
@@ -851,6 +866,7 @@ export function Config({
           <input
             type="search"
             autoComplete="off"
+            data-ob-ui-protected={results[0] && BLOCKED_CONFIG_TABS.has(results[0]) ? "true" : undefined}
             aria-label="Rechercher un paramètre"
             placeholder="Rechercher un paramètre…"
             value={query}
@@ -860,8 +876,10 @@ export function Config({
                 e.stopPropagation()
                 setQuery("")
               }
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && results[0])
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && results[0]) {
+                if (BLOCKED_CONFIG_TABS.has(results[0]) && !e.isTrusted) return
                 onTab(results[0])
+              }
             }}
           />
           <output>
@@ -989,7 +1007,7 @@ export function Config({
             <Button onClick={resetTeamModeCache}>Réessayer</Button>
           </Alert>
         )}
-        {renderSection(activeTab, me, onChanged, readOnly, locked, onChat)}
+        {renderSection(activeTab, me, onChanged, readOnly, locked, onTab, onChat)}
       </Stack>
     </div>
   )
