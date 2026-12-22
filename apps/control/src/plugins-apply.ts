@@ -226,6 +226,7 @@ export type PluginInstallOptions = {
   }
   automaticFrom?: string
   [packSync]?: ManagedPlugin
+  reactPin?: string
   guide?: string | null
   // Pinned dashboard release. null denotes a manifest-only release.
   archive?: string | null
@@ -422,6 +423,7 @@ async function resolvePluginFiles(
   configGuideSha256?: string | null,
   artifactPin?: PluginAppliedLog["artifact"],
   includeConfigGuide = false,
+  reactPin?: string,
 ): Promise<ResolvedArchivePayload> {
   const declared = manifest.files ?? []
   const ui = manifest.dashboard?.pages?.ui ?? null
@@ -474,6 +476,7 @@ async function resolvePluginFiles(
   }
   const extracted = await extractPluginFilesAsync(path, declared, ui, pageEntry, {
     expectedManifest: manifest,
+    reactPin,
     requireManifestMatch: mustMatchManifest,
     includeConfigGuide,
     ...(guideSha !== undefined ? { configGuideSha256: guideSha } : {}),
@@ -735,11 +738,12 @@ async function replacePluginPayload(
           "Review the React checkout before installing",
           "review_missing",
         )
-      await checkDesktopRuntime(user.id)
+      await checkDesktopRuntime(user.id, options.reactPin)
       applied.reactUi = reactReceipt(
         manifest,
         payloadFiles,
         applied.review?.revision,
+        options.reactPin,
       )
       payloadFiles = reactFiles(
         payloadFiles,
@@ -2143,6 +2147,7 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
             row.applied.artifact?.configGuideSha256,
             row.applied.artifact,
             Boolean(row.applied.configGuide),
+            row.applied.reactUi?.runtimeDigest,
           )
           files = resolved.files
           if (row.applied.configGuide) {

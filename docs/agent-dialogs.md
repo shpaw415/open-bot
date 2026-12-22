@@ -49,7 +49,7 @@ Control retains the request and answer. The dashboard history receives a receipt
 
 ## Verification and rollout
 
-Use Bun 1.4.5 and run the following suites separately. The Chrome check bundles the real dialog in a local fixture with intercepted requests. Set NODE_PATH for Playwright and CHROME_PATH if Chrome is outside /usr/bin/google-chrome.
+Use Bun 1.5.0 and run the following suites separately. The Chrome check bundles the real dialog in a local fixture with intercepted requests. Set NODE_PATH for Playwright and CHROME_PATH if Chrome is outside /usr/bin/google-chrome.
 
 ```sh
 bun test packages/agent-ui

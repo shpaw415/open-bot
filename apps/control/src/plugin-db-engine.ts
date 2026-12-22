@@ -314,7 +314,7 @@ export class PluginDbEngine {
 
   close() {
     try {
-      this.db.close()
+      this.db.close(true)
     } catch {
       // already closed
     }

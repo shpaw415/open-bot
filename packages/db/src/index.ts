@@ -6114,7 +6114,8 @@ export function openDatabase(path: string) {
       return this.improvementById(id)
     },
     close() {
-      sqlite.close()
+      // Finalize Drizzle statements before snapshot recovery switches journal mode.
+      sqlite.close(true)
     },
   }
 }

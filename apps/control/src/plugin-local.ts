@@ -169,6 +169,7 @@ export async function readLocalPluginFiles(
   userId: string,
   root: string,
   manifest: PluginManifest,
+  reactPin?: string,
 ): Promise<PluginToolFile[]> {
   const declared = manifest.files ?? []
   if (declared.length === 0) return []
@@ -204,6 +205,6 @@ export async function readLocalPluginFiles(
     })
   }
   if (manifest.dashboard?.pages?.uiRuntime === "react-v1")
-    files.push(await desktopReact(userId, base))
+    files.push(await desktopReact(userId, base, reactPin))
   return files
 }
