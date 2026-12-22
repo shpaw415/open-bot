@@ -6,15 +6,15 @@ React is opt-in for interactive plugins on API 1.5.0. Read the [starter guide](.
 
 The browser builder accepts the generated HTML mount, local TypeScript, TSX and plain CSS. Use a static module graph and non-executable manifest sources. Keep the Bun page server in its separate server entry. The four starters share inventory components. Only the selected template declares modal and floating routes, actions and settings. The two larger examples are [Stock Dashboard](../examples/stock-dashboard-react/) and [Floating Voice](../examples/floating-voice-react/). Install them separately from the originals because their command, file and mention surfaces overlap. Stock keeps the example server's in-memory stock list and its durable notes database. Simulation in Floating Voice requires no live account.
 
-The platform supplies one copy of React per frame. The compiler verifies a content digest covering the production libraries, JSX runtime, notices, SDK sources, style sheet, compiler source and Bun 1.4.5. The image stage uses the matching [frozen lock](../images/opencode/react-runtime/bun.lock). The platform stages a generated schema module from the reviewed manifest. The descriptor hook supports tables with one primary key. For composite keys, filtered queries or remote data use the typed bridge or page server. No installed files, permissions or package-manager actions are inferred from TSX.
+The platform supplies one copy of React per frame. The compiler verifies a content digest covering the production libraries, JSX runtime, notices, SDK sources, style sheet, compiler source and Bun 1.5.0. The image stage uses the matching [frozen lock](../images/opencode/react-runtime/bun.lock). The platform stages a generated schema module from the reviewed manifest. The descriptor hook supports tables with one primary key. For composite keys, filtered queries or remote data use the typed bridge or page server. No installed files, permissions or package-manager actions are inferred from TSX.
 
-Release the current catalog entry as immutable. Future compiler, toolchain or SDK changes require a new runtime ID and retention of older compilers. Do not update a published digest in place. Host permissions and consent remain authoritative. The SDK exposes capability-checked helpers for the existing bridge. It grants no access to vault data, private ports or host React. Inline renderers retain their own contract.
+The manifest still declares the `react-v1` SDK. New builds use the `react-v2.json` compiler catalog. The control and desktop images also retain the original compiler outside PATH for receipts pinned to `react-v1.json`. Recovery selects the compiler by the stored digest and verifies the rebuilt HTML, server and revision. Ship both images together. Future compiler, toolchain or SDK changes require a new catalog entry and retention of older compilers. Do not update a published digest in place. Host permissions and consent remain authoritative. The SDK exposes capability-checked helpers for the existing bridge. It grants no access to vault data, private ports or host React. Inline renderers retain their own contract.
 
 For local React installs use a council-approved snapshot. The desktop compiler builds the HTML there and verifies its runtime. The server uses the reviewed checkout and the verified document. Legacy checkout behavior is unchanged. Marketplace installs and private pack snapshots use the frozen server. Content-addressed filenames keep the previous pair usable through an interrupted upgrade. The applied JSON and frozen pack metadata carry the receipt. No database migration is required.
 
 ## Verification
 
-Use Bun 1.4.5 and the root frozen lock. Run each suite in its own process. The [workflow](../.github/workflows/plugin-react.yml) runs the core checks. For real Chrome checks set NODE_PATH to the directory containing Playwright and CHROMIUM_EXECUTABLE_PATH to Chrome. Run from the repository root.
+Use Bun 1.5.0 and the root frozen lock. Run each suite in its own process. The [workflow](../.github/workflows/plugin-react.yml) runs the core checks. For real Chrome checks set NODE_PATH to the directory containing Playwright and CHROMIUM_EXECUTABLE_PATH to Chrome. Run from the repository root.
 
 ```sh
 bun install --frozen-lockfile
@@ -39,7 +39,7 @@ The cost benchmark uses isolated Chrome contexts with intercepted requests, one 
 
 ### Local browser measurements
 
-On 2026-12-22, Chrome 154.0.8037.97 and Bun 1.4.5 ran 160 cold launches with the checked-in pilots. Each cell below gives the original and React values, in that order. All differences were within the [browser budgets](plugin-react-plan.md#6-decide-whether-agents-should-default-to-react).
+On 2026-12-22, Chrome 154.0.8037.97 and the original React builder ran 160 cold launches with the checked-in pilots. Each cell below gives the original and React values, in that order. All differences were within the [browser budgets](plugin-react-plan.md#6-decide-whether-agents-should-default-to-react).
 
 | Pilot | Copies | HTML bytes | Gzip bytes | Median ms to action | Idle JS bytes per copy |
 | --- | ---: | ---: | ---: | ---: | ---: |

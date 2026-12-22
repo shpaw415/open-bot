@@ -182,7 +182,10 @@ export function importSnapshot(db: Db, p: PackPlugin, raw: string) {
       throw invalid
   }
   if (manifest.dashboard?.pages?.uiRuntime)
-    verifyReceipt(data.reactUi, reactReceipt(manifest, data.files))
+    verifyReceipt(
+      data.reactUi,
+      reactReceipt(manifest, data.files, undefined, data.reactUi?.runtimeDigest),
+    )
   db.setSetting(`pack_snapshot:${p.snapshot}`, raw)
 }
 
@@ -848,6 +851,7 @@ export async function syncPackPlugins(
             Object.assign(options, {
               source: "local",
               files: frozen.files,
+              reactPin: frozen.reactUi?.runtimeDigest,
               guide: frozen.guide,
             })
           else if (pin.artifact) {

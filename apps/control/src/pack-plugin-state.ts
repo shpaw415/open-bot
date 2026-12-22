@@ -30,7 +30,10 @@ export function frozenPlugin(
       "pack_snapshot",
     )
   if (data.manifest.dashboard?.pages?.uiRuntime)
-    verifyReceipt(data.reactUi, reactReceipt(data.manifest, data.files))
+    verifyReceipt(
+      data.reactUi,
+      reactReceipt(data.manifest, data.files, undefined, data.reactUi?.runtimeDigest),
+    )
   return data
 }
 

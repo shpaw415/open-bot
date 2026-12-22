@@ -66,7 +66,7 @@ describe("desktop image layer order", () => {
     expect(syncLine).toContain("--delete")
   })
   test("the pinned npm installs sit with the downloads, not behind the copies", () => {
-    const typescript = first("typescript@5.9.2 @types/bun@1.4.5")
+    const typescript = first("typescript@5.9.2 @types/bun@1.5.0")
     const viking = first("@openviking/opencode-plugin@")
     expect(typescript).toBeGreaterThan(-1)
     expect(viking).toBeGreaterThan(-1)
