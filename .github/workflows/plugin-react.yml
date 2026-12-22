@@ -18,7 +18,9 @@ on:
       - 'examples/appearance/**'
       - 'examples/*-react/**'
       - 'images/opencode/Dockerfile'
-      - 'images/opencode/seed/skills/plugin-creator/react.md'
+      - 'images/opencode/seed/skills/plugin-creator/**'
+      - 'images/opencode/plugin-creator-skill.test.ts'
+      - 'docs/plugin-appearance.md'
       - '.github/workflows/plugin-react.yml'
   workflow_dispatch:
 permissions:
@@ -44,7 +46,7 @@ jobs:
           done
       - run: |
           set -eu
-          for target in scripts/ob-plugin-dev.test.ts scripts/plugin-theme-cli.test.ts apps/control/src/{plugin-appearance,plugin-frame-bridge}.test.ts apps/web/src/{notices.render.test.tsx,appearance.test.ts,appearance-stage.render.test.tsx,plugin-theme.render.test.tsx,tool-colors.render.test.tsx,chat-renderer-frame.test.ts}; do
+          for target in images/opencode/plugin-creator-skill.test.ts scripts/ob-plugin-dev.test.ts scripts/plugin-theme-cli.test.ts apps/control/src/{plugin-appearance,plugin-frame-bridge}.test.ts apps/web/src/{notices.render.test.tsx,appearance.test.ts,appearance-stage.render.test.tsx,plugin-theme.render.test.tsx,tool-colors.render.test.tsx,chat-renderer-frame.test.ts}; do
             bun test "$target"
           done
       - run: npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts playwright@1.58.2

@@ -63,17 +63,25 @@ export async function runThemeStudio(
     "cache-control": "no-store",
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
-    "content-security-policy":
-      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
   }
-  const subscribers = new Set<ReadableStreamDefaultController<Uint8Array>>()
-  const event = () =>
-    new TextEncoder().encode(`data: ${JSON.stringify(state)}\n\n`)
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
     development: false,
     maxRequestBodySize: 8192,
+    // Keep HTTP connections free for controls even with several inspector
+    // and stage tabs. The socket only broadcasts validated settings.
+    websocket: {
+      maxPayloadLength: 1024,
+      closeOnBackpressureLimit: true,
+      open(socket) {
+        socket.subscribe("studio")
+        socket.send(JSON.stringify(state))
+      },
+      message(socket) {
+        socket.close(1008, "Read only")
+      },
+    },
     async fetch(req, listener) {
       const host = `127.0.0.1:${listener.port}`
       const path = new URL(req.url).pathname
@@ -100,8 +108,7 @@ export async function runThemeStudio(
             { status: 400, headers },
           )
         }
-        const payload = event()
-        for (const sink of subscribers) sink.enqueue(payload)
+        listener.publish("studio", JSON.stringify(state))
         return Response.json(state, { headers })
       }
       if (req.method !== "GET") return new Response(null, { status: 405 })
@@ -113,6 +120,7 @@ export async function runThemeStudio(
               headers: {
                 ...headers,
                 "content-type": "text/html; charset=utf-8",
+                "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://${host}; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'`,
               },
             },
           )
@@ -136,23 +144,11 @@ export async function runThemeStudio(
             { headers },
           )
         }
-        case "events": {
-          listener.timeout(req, 0)
-          let controller: ReadableStreamDefaultController<Uint8Array>
-          const stream = new ReadableStream<Uint8Array>({
-            start(sink) {
-              controller = sink
-              subscribers.add(sink)
-              sink.enqueue(event())
-            },
-            cancel() {
-              subscribers.delete(controller)
-            },
-          })
-          return new Response(stream, {
-            headers: { ...headers, "content-type": "text/event-stream" },
-          })
-        }
+        case "events":
+          if (origin !== `http://${host}`)
+            return new Response(null, { status: 403 })
+          if (listener.upgrade(req)) return
+          return new Response(null, { status: 400 })
         default:
           return new Response(null, { status: 404 })
       }

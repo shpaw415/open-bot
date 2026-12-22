@@ -8,21 +8,42 @@ After council approval, launch `ob-plugin dev DIR` for a theme-only checkout. Fo
 
 Read the single JSON line with `mode: "theme"`. Keep its loopback URLs private. Open `url` on the desktop to change presets, try both modes, or select Fit, Mobile (390 px) or Split (400 px). Width is capped by the available space. Open `stageUrl` to give the preview the entire browser viewport. Both pages follow the same simulator settings. Each page keeps its own sample messages, notes and sound opt-in in memory. The studio never runs the plugin, installs a pack or saves to the account.
 
-For an agent session, start the simulator with `ob-process start --name review-theme --session SESSION -- ob-plugin dev DIR --theme`. Use the URLs from its receipt in the following commands. Replace `SESSION`, `ID` and `FILE` with the session, process ID and a temporary PNG path.
+For an agent session, replace `SESSION`, `DIR` and `FILE` with the screen ID, approved directory and a temporary PNG path. The launcher returns a registry ID in `.id`. Use it for logs and cleanup. The simulator writes the preview URLs to its job log. This example captures one view and stops the job on exit. Add further checks before the subshell ends to keep using the same preview.
 
 ```sh
-ob-chrome --session SESSION navigate "$stageUrl"
-curl -fsS -H 'Content-Type: application/json' -d '{"theme":"dark","view":"chat"}' "$controlUrl"
-ob-page --session SESSION read
-ob-vnc --session SESSION capture FILE 2
-curl -fsS "$diagnosticsUrl"
+(
+  set -eu
+  job=$(ob-process start --name review-theme --session SESSION -- ob-plugin dev DIR --theme)
+  id=$(printf '%s\n' "$job" | jq -er '.id')
+  trap 'ob-process stop "$id"' EXIT
+  for attempt in $(seq 1 20); do
+    receipt=$(ob-process log "$id" | jq -Rc 'fromjson? | select(.ok and .mode == "theme")' | head -n 1)
+    [ -z "$receipt" ] || break
+    sleep 1
+  done
+  [ -n "$receipt" ] || { echo "No theme receipt for $id" >&2; exit 1; }
+  stageUrl=$(printf '%s\n' "$receipt" | jq -er '.stageUrl')
+  controlUrl=$(printf '%s\n' "$receipt" | jq -er '.controlUrl')
+  diagnosticsUrl=$(printf '%s\n' "$receipt" | jq -er '.diagnosticsUrl')
+  ob-chrome --session SESSION navigate "$stageUrl"
+  curl -fsS -H 'Content-Type: application/json' -d '{"theme":"dark","view":"chat"}' "$controlUrl"
+  for attempt in $(seq 1 10); do
+    ready=$(ob-chrome --session SESSION eval '!!document.querySelector(".sample[data-view=chat][data-mode=dark][data-overflow=false][data-forced-colors=false]")' --raw)
+    [ "$ready" != true ] || break
+    sleep 1
+  done
+  [ "$ready" = true ] || { echo "Check layout, forced colors and the browser console" >&2; exit 1; }
+  ob-page --session SESSION read
+  ob-vnc --session SESSION capture FILE 2
+  curl -fsS "$diagnosticsUrl"
+)
 ```
 
-- Use `ob-page` directly on `stageUrl`. From the studio's `url`, use `--frame` for component interactions. Wait for the requested `data-view`, `data-mode` and `data-overflow="false"` on `.sample`. Read the captures at desktop and mobile widths in both modes. Check keyboard focus and the browser console.
+- Use `ob-page` directly on `stageUrl`. From the studio's `url`, use `--frame` for component interactions. Wait for the requested `data-view`, `data-mode` and `data-overflow="false"` on `.sample`. When `data-forced-colors="true"`, the system overrides the theme. Check accessibility separately and repeat the palette check with forced colors off. Read the captures at desktop and mobile widths in both modes. Check keyboard focus and the browser console.
 - In Chat, type a draft, change modes and confirm it survives. Send it locally. In Desktop, type in Notes, minimize, check a task and return to Notes. In Controls, try a field, save the sample and inspect the protected dialog. Check Tools with and without an editor, terminal or chart preset. These are color samples using the dashboard mappings. Colors lists the 16 public tokens.
 - `GET stateUrl` returns the current settings. Send JSON to `controlUrl` to change `theme` (light or dark), `view` (chat, desktop, controls, tools or colors), `viewport` (fit, mobile or split), `pack` (local ID), or `selection` (slot to local ID, empty string for built-in). For Night Garden try `{"pack":"garden","selection":{"tools":"forest"}}`. A pack changes its named slots. Individual choices apply last. `{"reset":true}` clears styles. Audio always requires a separate local choice.
 - `GET diagnosticsUrl` reports both palettes, minimum text and focus contrast ratios and any replaced tints. Check `ok` and inspect both the fallback and the intended tint. Layout and behavior require a browser check. No active account, page server or plugin permissions are needed in the preview.
-- Stop with `ob-process stop ID`. Edits require a fresh review and launch. Keep installed checks separate, including mixing providers and undo.
+- For manual sessions stop with `ob-process stop "$id"`. Edits require a fresh review and launch. Keep installed checks separate, including mixing providers and undo.
 
 ## Try a pack
 
