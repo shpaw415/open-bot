@@ -68,7 +68,11 @@ The project command returns a nonzero status if it cannot verify the link. A reg
 
 Run `ob-plugin new evening-star --template theme` or `ob-plugin init evening-star --template theme` on a desktop with plugin API 1.6.0 or newer. Open `~/plugins-create/evening-star/open-bot.plugin.json`. The starter provides a light and dark palette, surface colors, a navigation indicator, a chat mascot and an 8×8 star. The Nightfall pack groups those choices by ID. The other two files are the author and installation guides.
 
-Edit the palette in `dashboard.themes` and the presets in `dashboard.appearance`. Keep the pack references in sync when you rename an ID. After source review, run `ob-plugin validate DIR` and `ob-plugin test DIR`. A successful test returns `mode: "none"` because there is no page or server to build. After installation, open **Config → Appearance** to preview both modes, apply the pack and try Undo. Installation alone leaves the current appearance unchanged.
+Edit the palette in `dashboard.themes` and the presets in `dashboard.appearance`. Keep the pack references in sync when you rename an ID. After source review, run `ob-plugin validate DIR` and `ob-plugin test DIR`. A successful test returns `mode: "none"` because there is no page or server to build.
+
+Run `ob-plugin dev DIR` to open Theme studio after council approval. If the plugin has an app or page server too, use `ob-plugin dev DIR --theme`. Open the printed `url` for the inspector or `stageUrl` to fill the browser. Try Chat, Desktop, Controls, Tools and Colors. The studio uses sample data and reports contrast in both modes. See the [agent walkthrough](https://github.com/shpaw415/open-bot/blob/main/docs/plugin-appearance.md#test-a-theme-before-installation) for automation and screenshots.
+
+After installation, open **Config → Appearance** to preview both modes, apply the pack and try Undo. Installation alone leaves the current appearance unchanged.
 
 ## Preferred file viewers
 

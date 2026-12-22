@@ -45,7 +45,7 @@ for (const cmd of ["dev", "test"]) {
   })
 
   test(`${cmd} checks the exact directory then passes frozen argv and propagates exit status`, () => {
-    for (const args of cmd === "dev" ? [[], ["--port", "8123"]] : [[]]) {
+    for (const args of cmd === "dev" ? [[], ["--port", "8123"], ["--theme"], ["--theme", "--port", "8123"]] : [[]]) {
       const { dir, calls, code } = run(cmd, args)
       expect(code).toBe(17)
       expect(calls).toHaveLength(2)
@@ -59,8 +59,9 @@ for (const cmd of ["dev", "test"]) {
 }
 
 test("rejects hot reload, invalid ports and test options before dispatch", () => {
-  for (const args of [["--hot"], ["--port"], ["--port", "0"], ["--port", "65536"], ["--port", "1x"]]) {
+  for (const args of [["--hot"], ["--theme", "--hot"], ["--theme", "--theme"], ["--port"], ["--port", "0"], ["--port", "65536"], ["--port", "1x"]]) {
     expect(run("dev", args)).toMatchObject({ code: 2, calls: [] })
   }
+  expect(run("test", ["--theme"])).toMatchObject({ code: 2, calls: [] })
   expect(run("test", ["--port", "8123"])).toMatchObject({ code: 2, calls: [] })
 })

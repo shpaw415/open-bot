@@ -67,6 +67,7 @@ import {
   defaultSimState,
   devShell,
 } from "./plugin-dev-shell"
+import { runThemeStudio } from "./plugin-theme-studio"
 
 const BUILD_TIMEOUT_MS = 120_000
 const LISTENER_BODY_MAX = 32 * 1024 * 1024
@@ -419,10 +420,7 @@ type WorkerBuild = {
 
 type AnyBuild = FullstackBuild | UiBuild | ApiBuild | NoneBuild | WorkerBuild
 
-function buildPlugin(
-  { files, revision }: ReturnType<typeof snapshot>,
-  opts: { noServer?: boolean; previousUiDb?: PluginDbEngine } = {},
-): AnyBuild {
+function readManifest(files: Map<string, Buffer>) {
   const raw = files.get("open-bot.plugin.json")
   if (!raw || raw.length > 1048576)
     throw new Error("Missing or oversized open-bot.plugin.json")
@@ -431,7 +429,14 @@ function buildPlugin(
     throw new Error(
       parsed.issues.map((i) => `${i.path}: ${i.message}`).join("; "),
     )
-  const manifest = parsed.manifest
+  return parsed.manifest
+}
+
+function buildPlugin(
+  { files, revision }: ReturnType<typeof snapshot>,
+  opts: { noServer?: boolean; previousUiDb?: PluginDbEngine } = {},
+): AnyBuild {
+  const manifest = readManifest(files)
   const { id: pluginId, dashboard } = manifest
   if (manifest.worker) {
     const file = manifest.files?.find(f => f.name === manifest.worker?.entry)
@@ -3167,12 +3172,13 @@ async function main() {
       port: { type: "string" },
       revision: { type: "string" },
       frozen: { type: "boolean", default: false },
+      theme: { type: "boolean" },
       "no-server": { type: "boolean", default: false },
     },
   })
   if (!dir || extra.length || !["dev", "test"].includes(command))
     throw new Error(
-      "Usage: plugin-dev dev DIR [--port N] [--frozen] | test DIR",
+      "Usage: plugin-dev dev DIR [--theme] [--port N] [--frozen] | test DIR",
     )
   const port = Number(values.port ?? 0)
   if (!/^\d+$/.test(values.port ?? "0") || port > 65535)
@@ -3189,6 +3195,15 @@ async function main() {
       "Plugin source changed after council approval; review the new revision",
     )
 
+  if (values.theme) {
+    if (command !== "dev" || noServer) throw Error("Use dev DIR --theme")
+    return runThemeStudio(
+      readManifest(initial.files),
+      initial.revision,
+      port,
+      csrfCheckOk,
+    )
+  }
   const current = buildPlugin(initial, { noServer })
   if (command === "test") {
     if (current.kind === "ui") current.db?.close()
@@ -3230,6 +3245,11 @@ async function main() {
   }
   if (current.kind === "worker")
     throw new Error("Worker preview is disabled. Use ob-plugin test for static validation.")
+  if (
+    current.kind === "none" &&
+    (current.manifest.dashboard?.themes?.length || current.manifest.dashboard?.appearance)
+  )
+    return runThemeStudio(current.manifest, initial.revision, port, csrfCheckOk)
   if (current.kind === "none")
     throw new Error(
       `Nothing to preview: ${current.report.pluginId} declares neither dashboard.pages.ui nor dashboard.pages.entry`,
