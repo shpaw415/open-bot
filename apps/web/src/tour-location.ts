@@ -90,6 +90,7 @@ const EN_CONFIG_TABS: Record<ConfigTab, string> = {
   packs: "Team packs",
   "team-projects": "Team projects",
   skills: "Skills",
+  appearance: "Appearance",
   plugins: "Plugins",
   mcp: "Advanced connections",
   workers: "Workers",

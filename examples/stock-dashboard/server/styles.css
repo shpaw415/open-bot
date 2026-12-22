@@ -2,38 +2,33 @@
    plus prefers-color-scheme overrides — never ship your own theme toggle.
    Every color goes through a variable; a raw hex outside :root is a bug. */
 :root {
-  --bg: #eef0f4;
-  --surface: #ffffff;
-  --text: #171a20;
-  --muted: #5b6472;
-  --border: #d8dde6;
-  --accent: #2563eb;
-  --accent-text: #ffffff;
-  --danger: #b42318;
+  --bg: var(--ob-background, #eef0f4);
+  --surface: var(--ob-surface, #ffffff);
+  --text: var(--ob-text, #171a20);
+  --muted: var(--ob-muted, #5b6472);
+  --border: var(--ob-border, #d8dde6);
+  --accent: var(--ob-primary, #2563eb);
+  --accent-text: var(--ob-on-primary, #ffffff);
+  --danger: var(--ob-danger, #b42318);
   --radius: 8px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e1014;
-    --surface: #171b21;
-    --text: #f3f4f6;
-    --muted: #9aa4b2;
-    --border: #2a2f38;
-    --accent: #4a6cf7;
-    --danger: #f97066;
+    --bg: var(--ob-background, #0e1014);
+    --surface: var(--ob-surface, #171b21);
+    --text: var(--ob-text, #f3f4f6);
+    --muted: var(--ob-muted, #9aa4b2);
+    --border: var(--ob-border, #2a2f38);
+    --accent: var(--ob-primary, #3565d4);
+    --danger: var(--ob-danger, #f97066);
   }
 }
 
-:root[data-ob-theme] {
-  --bg: var(--ob-background);
-  --surface: var(--ob-surface);
-  --text: var(--ob-text);
-  --muted: var(--ob-muted);
-  --border: var(--ob-border);
-  --accent: var(--ob-primary);
+:focus-visible {
+  outline: 3px solid var(--ob-focus, var(--ob-accent, Highlight));
+  outline-offset: 2px;
 }
-
 body {
   font-family: system-ui, sans-serif;
   margin: 0;

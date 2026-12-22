@@ -101,6 +101,12 @@ function luminance(hex: string) {
   return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
 }
 
+export function contrastRatio(a: string, b: string) {
+  const x = luminance(a) + 0.05
+  const y = luminance(b) + 0.05
+  return Math.max(x, y) / Math.min(x, y)
+}
+
 export function readablePalette(value: unknown): value is ShellPalette {
   if (!record(value)) return false
   for (const key of PALETTE_KEYS) {
@@ -109,16 +115,11 @@ export function readablePalette(value: unknown): value is ShellPalette {
       return false
   }
   const palette = value as ShellPalette
-  function readable(a: string, b: string) {
-    const x = luminance(a) + 0.05
-    const y = luminance(b) + 0.05
-    return Math.max(x, y) / Math.min(x, y) >= 4.5
-  }
   return (
-    readable(palette.primary, "#ffffff") &&
+    contrastRatio(palette.primary, "#ffffff") >= 4.5 &&
     [palette.background, palette.surface].every((bg) =>
       [palette.text, palette.muted, palette.accent].every((fg) =>
-        readable(fg, bg),
+        contrastRatio(fg, bg) >= 4.5,
       ),
     )
   )

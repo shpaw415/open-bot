@@ -1,0 +1,87 @@
+/* Host-only surfaces keep the built-in roles even when shown over a themed conversation. */
+html[data-theme="dark"]
+:is(
+  [data-ob-ui-protected="true"]:not(.desk-root),
+  dialog,
+  [role="dialog"],
+  [role="alertdialog"],
+  [aria-modal="true"]
+) {
+  --ob-background: #0e1014;
+  --ob-surface: #181b22;
+  --ob-text: #f3f4f6;
+  --ob-muted: #8d96a5;
+  --ob-border: #2b303b;
+  --ob-accent: #5d8cff;
+  --ob-primary: #3565d4;
+  --ob-nav: #111318;
+  --ob-elevated: #20242d;
+  --ob-message: #232833;
+  --ob-secondary: #b6bdc9;
+  --ob-on-primary: #ffffff;
+  --ob-focus: #5d8cff;
+  --ob-success: #7fd39a;
+  --ob-warning: #e5b56f;
+  --ob-danger: #f0857d;
+  --ob-app-bg: #0e1014;
+  --ob-nav-bg: #111318;
+  --ob-text-2: #b6bdc9;
+  --ob-accent-btn: #3565d4;
+  --ob-accent-btn-text: #ffffff;
+  --bg-main: 14, 16, 20;
+  --bg-surface: 24, 27, 34;
+  --bg-primary: 53, 101, 212;
+  --text-primary: 93, 140, 255;
+  --text-main: 243, 244, 246;
+  --text-secondary: 182, 189, 201;
+  --text-success: 127, 211, 154;
+  --text-warning: 229, 181, 111;
+  --text-error: 240, 133, 125;
+  color: var(--ob-text);
+  font-family: system-ui, sans-serif;
+  letter-spacing: normal;
+  cursor: auto;
+}
+html[data-theme="light"]
+  :is(
+    [data-ob-ui-protected="true"]:not(.desk-root),
+    dialog,
+    [role="dialog"],
+    [role="alertdialog"],
+    [aria-modal="true"]
+  ) {
+  --ob-background: #eef0f4;
+  --ob-surface: #ffffff;
+  --ob-text: #171a20;
+  --ob-muted: #5c6675;
+  --ob-border: #d4d9e2;
+  --ob-accent: #2b55b8;
+  --ob-primary: #2f5fd0;
+  --ob-nav: #e4e7ed;
+  --ob-elevated: #f2f4f8;
+  --ob-message: #e7ebf2;
+  --ob-secondary: #454e5e;
+  --ob-on-primary: #ffffff;
+  --ob-focus: #2b55b8;
+  --ob-success: #287332;
+  --ob-warning: #915504;
+  --ob-danger: #c62828;
+  --ob-app-bg: #eef0f4;
+  --ob-nav-bg: #e4e7ed;
+  --ob-text-2: #454e5e;
+  --ob-accent-btn: #2f5fd0;
+  --ob-accent-btn-text: #ffffff;
+  --bg-main: 238, 240, 244;
+  --bg-surface: 255, 255, 255;
+  --bg-primary: 47, 95, 208;
+  --text-primary: 43, 85, 184;
+  --text-main: 23, 26, 32;
+  --text-secondary: 69, 78, 94;
+  --text-success: 40, 115, 50;
+  --text-warning: 145, 85, 4;
+  --text-error: 198, 40, 40;
+  color: var(--ob-text);
+  font-family: system-ui, sans-serif;
+  letter-spacing: normal;
+  cursor: auto;
+}

@@ -9,6 +9,8 @@ import { api } from "./api"
 import { ChartView } from "./ChartView"
 import { MemoryIcon, RefreshIcon } from "./icons"
 import Stack from "./stack"
+import type { ChartColors } from "./tool-colors"
+import { useChartColors } from "./use-tool-palette"
 
 type DesktopSample = {
   at: number
@@ -95,12 +97,14 @@ function Meter({
   )
 }
 
-function historyOption(history: DesktopSample[], theme: { text: string }) {
+function historyOption(history: DesktopSample[], theme: ChartColors) {
   const labels = history.map((sample) => formatClock(sample.at))
   const axis = {
     axisLabel: { color: theme.text },
-    axisLine: { lineStyle: { color: "rgba(127,127,127,0.28)" } },
-    splitLine: { lineStyle: { color: "rgba(127,127,127,0.28)" } },
+    axisLine: { lineStyle: { color: theme.split ?? "rgba(127,127,127,0.28)" } },
+    splitLine: {
+      lineStyle: { color: theme.split ?? "rgba(127,127,127,0.28)" },
+    },
   }
   const series = (name: string, pick: (sample: DesktopSample) => number) => ({
     name,
@@ -111,7 +115,8 @@ function historyOption(history: DesktopSample[], theme: { text: string }) {
     data: history.map(pick),
   })
   return {
-    color: ["#6750a4", "#006a6a", "#8b5000"],
+    color: theme.palette ?? ["#6750a4", "#006a6a", "#8b5000"],
+    backgroundColor: theme.background,
     textStyle: { color: theme.text, fontSize: 12 },
     tooltip: { trigger: "axis" },
     legend: { textStyle: { color: theme.text }, top: 0 },
@@ -139,9 +144,10 @@ export function Hardware() {
   const [stats, setStats] = useState<HardwareStats | null>(null)
   const [error, setError] = useState("")
   const themeRef = useRef<HTMLDivElement>(null)
-  const [theme, setTheme] = useState<{ text: string }>({
+  const [defaultTheme, setTheme] = useState<{ text: string }>({
     text: "#1c1b1f",
   })
+  const theme = useChartColors(defaultTheme)
 
   const refreshing = useRef(false)
   const load = useCallback((passive = false) => {

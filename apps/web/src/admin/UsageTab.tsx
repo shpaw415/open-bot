@@ -6,8 +6,8 @@ import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
 import { useElementWidth } from "../hooks"
 import { hasProviderLogo, ProviderLogo } from "../provider-logos"
-import Stack from "../stack"
 import { SubscriptionUsageMeters } from "../SubscriptionUsage"
+import Stack from "../stack"
 import {
   DEFAULT_ALERT_THRESHOLD,
   formatRelativeAgo,
@@ -24,6 +24,7 @@ import {
   tokensFor,
   type UsageDay,
 } from "../usage-charts"
+import { useChartColors } from "../use-tool-palette"
 import type { AdminUser, UsageBody } from "./types"
 
 // An error boundary cannot catch a rejected chart chunk or async init.
@@ -105,10 +106,11 @@ export function UsageTab({
   onSelect: (id: string) => void
 }) {
   const [themeRef, width] = useElementWidth<HTMLDivElement>()
-  const [theme, setTheme] = useState<ChartTheme>({
+  const [defaultTheme, setTheme] = useState<ChartTheme>({
     text: "#1c1b1f",
     split: "rgba(127,127,127,0.28)",
   })
+  const theme = useChartColors(defaultTheme)
 
   useEffect(() => {
     const el = themeRef.current

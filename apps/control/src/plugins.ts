@@ -35,6 +35,7 @@ import { HttpError, httpErrorResponse, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import { effectiveProto } from "./origin-guard"
 import { sha256 } from "./passwords"
+import { editAppearance, installedAppearance } from "./plugin-appearance"
 import { fetchPluginArtifact } from "./plugin-artifact"
 import {
   pluginUsesServerFramework,
@@ -1863,6 +1864,23 @@ export function handlePlugins(
   if (path === "/api/plugins/conflicts" && req.method === "GET") {
     return json(inspectPluginNames(db, user.id))
   }
+  if (path === "/api/plugins/appearance" && req.method === "POST") {
+    if (agent || req.headers.has("authorization") || !req.headers.has("cookie") ||
+        user.disabled || user.mustChangePassword)
+      return json({ error: "Dashboard session required" }, 403)
+    const csrf = csrfErrorForCookieMutation(req, url, expectedDashboardOrigin(req, url, db))
+    if (csrf) return json({ error: csrf, code: "csrf_rejected" }, 403)
+    return readBoundedJson(req, 8192).then(body => {
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        return json({ error: "Expected an appearance change" }, 400)
+      const result = editAppearance(db, user.id, body)
+      if (result.ok) hub.emit(user.id, { type: "plugins.changed" })
+      return result
+    }, err => {
+      if (err instanceof HttpError) throw err
+      return json({ error: "Invalid JSON" }, 400)
+    })
+  }
   if (path === "/api/plugins/overrides" && req.method === "POST") {
     return readBoundedJson(req, DEFAULT_JSON_BODY_MAX).then(
       (body) => {
@@ -1910,8 +1928,10 @@ export function handlePlugins(
     const rows = db.installedPlugins(user.id)
     const names = composerNames(db, user.id, rows)
     const report = dependencyReport(db, user.id)
+    const theme = names.find((item) => item.kind === "theme")
     return json({
-      theme: names.find((item) => item.kind === "theme"),
+      appearance: installedAppearance(db, user.id, rows, theme),
+      theme,
       dock: names.find((item) => item.kind === "dock"),
       layout: names.find((item) => item.kind === "layout"),
       fileDefaults: names.filter((item) => item.kind === "file"),

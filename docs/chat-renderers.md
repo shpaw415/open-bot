@@ -6,9 +6,22 @@ Plugin API 1.2.0 lets a plugin display an assistant's fenced code block in the c
 
 The dashboard initially shows the ordinary code block with a choice of enabled plugins that declare its language. Clicking a plugin shares matching assistant blocks in the open conversation, including matching history as it comes into view and subsequent replies. If two plugins claim the same language, the user chooses one. **Stop sharing** removes that language's previews. Switching conversations, leaving the page, losing the event socket or replacing the installation clears the choice. No grant is stored on disk.
 
-The renderer receives the language, the full source of one block and a streaming flag. It gets no thread identifier, surrounding messages, credentials or dashboard bridge. User messages, promoted cron results, mixed-role bubbles, files and separate transcript views are excluded. Existing `plugin-card` blocks still use `textbox.renderers`.
+The renderer receives the language, the full source of one block and a streaming flag. A separate message carries the current public color palette and mode. It gets no thread identifier, surrounding messages, credentials or dashboard bridge. User messages, promoted cron results, mixed-role bubbles, files and separate transcript views are excluded. Existing `plugin-card` blocks still use `textbox.renderers`.
 
 Only share blocks with plugins you trust. Each renderer executes its own JavaScript in a sandboxed frame. The content security policy blocks external scripts, network requests via fetch and remote subresources. A sandboxed frame can still attempt to navigate itself, so treat the selected plugin as a recipient of the block. The host sends updates over a private message port bound to the original document and retires the preview on a second load.
+
+## Follow the dashboard palette
+
+The host delivers the current palette on the existing private port before the first draw. CSS variables, the root `data-ob-theme` attribute and the native color scheme update in place. A palette switch preserves local input and never replays a block or acknowledges a pending draw. Provide fallbacks for older dashboards.
+
+```css
+body {
+  color: var(--ob-text, CanvasText);
+  background: var(--ob-message, Canvas);
+}
+```
+
+For a canvas, register `window.openbotRenderer.onTheme?.(({ mode, tokens }) => { ... })` before `DOMContentLoaded`. It returns an unsubscribe function. Keep the latest snapshot for subsequent draws and repaint any existing canvas from local state. A change may arrive while an asynchronous draw is pending. The callback receives only the mode and public colors, without the theme provider, conversation or source. This renderer API remains separate from the ordinary app SDK.
 
 ## Add a renderer
 

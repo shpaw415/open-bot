@@ -94,6 +94,20 @@ async function run() {
     await controls.nth(1).click()
     const checklist = page.frameLocator('iframe[title$="openui"]')
     await checklist.getByText("Ship").click()
+    const doc = diagram.locator("html")
+    const svg = await diagram.locator("svg").first().elementHandle()
+    await doc.evaluate((el) => {
+      if (el.dataset.obTheme !== "light") throw Error("Missing initial theme")
+      window.openbotRenderer.onTheme(({ mode, tokens }) => {
+        el.dataset.themeChange = mode + tokens.surface
+      })
+    })
+    await show(blocks, true, "chat", "dark")
+    await diagram.locator('html[data-theme-change^="dark"]').waitFor()
+    await checklist.locator('html[data-ob-theme="dark"]').waitFor()
+    assert.equal(await svg.evaluate((el) => el.isConnected), true)
+    assert(await checklist.getByRole("checkbox").last().isChecked())
+    assert.equal(requests, 2)
     await show(
       blocks.replace("A-->B", "A-->C").replace("Launch", "Release"),
       false,

@@ -1668,8 +1668,10 @@ export function Plugins({
   isAdmin,
   language,
   onWorkers,
+  onAppearance,
 }: {
   onWorkers?: () => void
+  onAppearance?: () => void
   isAdmin: boolean
   language?: string
 }) {
@@ -1679,6 +1681,7 @@ export function Plugins({
       key={identityKey}
       account={identityKey}
       onWorkers={onWorkers}
+      onAppearance={onAppearance}
       isAdmin={isAdmin}
       language={language}
     />
@@ -1690,8 +1693,10 @@ function PluginManager({
   isAdmin,
   language,
   onWorkers,
+  onAppearance,
 }: {
   onWorkers?: () => void
+  onAppearance?: () => void
   account: string
   isAdmin: boolean
   language?: string
@@ -2609,6 +2614,7 @@ function PluginManager({
 
           {section === "installed" || updates ? (
             <>
+              {!updates && onAppearance && <Button onClick={onAppearance}>{fr ? "Personnaliser l’apparence" : "Customize appearance"}</Button>}
               {!updates && isAdmin && onWorkers && <WorkersShortcut fr={fr} onClick={onWorkers} />}
               {!updates && (
                 <FloatingPreferences account={account} plugins={plugins} />

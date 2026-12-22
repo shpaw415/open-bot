@@ -20,6 +20,7 @@ export type ConfigTab =
   | "team-projects"
   | "skills"
   | "backup"
+  | "appearance"
   | "plugins"
   | "mcp"
   | "workers"
@@ -93,6 +94,7 @@ export const CONFIG_TABS: ConfigTab[] = [
   "packs",
   "team-projects",
   "skills",
+  "appearance",
   "plugins",
   "mcp",
   "workers",
@@ -120,6 +122,7 @@ export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
   packs: "Packs d’équipe",
   "team-projects": "Projets d’équipe",
   skills: "Compétences",
+  appearance: "Apparence",
   plugins: "Extensions",
   mcp: "Connexions avancées (MCP)",
   workers: "Workers",
@@ -146,7 +149,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     key: "account",
     label: "Compte et préférences",
-    tabs: ["account", "notifications", "language"],
+    tabs: ["account", "notifications", "language", "appearance"],
   },
   {
     key: "assistant",

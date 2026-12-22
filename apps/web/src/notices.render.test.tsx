@@ -31,6 +31,7 @@ import {
   readNotices,
 } from "./notices"
 import { resetNotifyPolicyStore } from "./notify-policy"
+import { registerNotifyCue } from "./notify-sound"
 
 const origWebSocket = globalThis.WebSocket
 const origNotification = globalThis.Notification
@@ -442,6 +443,11 @@ describe("non-thread dashboard notifications modal", () => {
     // Unfocused, so the two native-only alerts are not replaced by an in-page surface.
     const origHasFocus = document.hasFocus
     document.hasFocus = () => false
+    let cues = 0
+    const release = registerNotifyCue(() => {
+      cues++
+      return true
+    })
 
     function Harness() {
       const [active, setActive] = useState<NoticeItem | null>(null)
@@ -487,6 +493,7 @@ describe("non-thread dashboard notifications modal", () => {
       await emit(pluginNotice("Build finished"))
       expect(createdNative).toEqual(["CI: Build finished"])
       expect(claims()).toContain("plugin-notice:ci:Build finished")
+      expect(cues).toBe(1)
 
       // The user mutes plugins on another device: the hub's echo arrives here.
       await emit({
@@ -539,7 +546,9 @@ describe("non-thread dashboard notifications modal", () => {
       })
       expect(createdNative).toHaveLength(4)
       expect(createdNative[3]).toBe("Évaluer Demo ?")
+      expect(cues).toBe(1)
     } finally {
+      release()
       document.hasFocus = origHasFocus
     }
   })

@@ -1,3 +1,4 @@
+import { validateAppearance, type PluginAppearance } from "./appearance"
 import {
   PLUGIN_ACTION_CONTEXTS,
   PLUGIN_DB_TABLES_MAX,
@@ -43,7 +44,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.5.0"
+export const PLUGIN_API_VERSION = "1.6.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -964,6 +965,7 @@ export type PluginManifest = {
     resources?: ("pickFile" | "pickFolder" | "share")[]
     contributions?: ShellContribution[]
     themes?: ShellTheme[]
+    appearance?: PluginAppearance
     database?: PluginDatabase
   }
   textbox?: PluginTextbox
@@ -1189,6 +1191,8 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
     if (manifest.dashboard.commands.some((cmd) => cmd.shortcut))
       summary.push("Adds keyboard shortcuts for opening app panels")
   }
+  if (manifest.dashboard?.appearance)
+    summary.push("Offers optional appearance styles · " + Object.keys(manifest.dashboard.appearance).join(", "))
   if (manifest.dashboard?.themes?.length)
     summary.push("Offers optional dashboard color themes")
   if (manifest.dashboard?.pages?.uiRuntime)
@@ -2807,6 +2811,12 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
   }
 
   if (input.textbox !== undefined) validateTextbox(input.textbox, issues)
+  if (isRecord(input.dashboard) && input.dashboard.appearance !== undefined) {
+    const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
+    if (typeof min !== "string" || compareApiVersion(min, "1.6.0") < 0)
+      issues.push({ path: "compatibility.minApiVersion", message: "Appearance presets require plugin API 1.6.0 or later" })
+    issues.push(...validateAppearance(input.dashboard.appearance, input.dashboard.themes))
+  }
   validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox, modals, configs)
 
   if (input.opencode !== undefined) {
@@ -3040,6 +3050,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
           fileHandlers: input.dashboard.fileHandlers as FileHandler[] | undefined,
           resources: input.dashboard.resources as ("pickFile" | "pickFolder" | "share")[] | undefined,
           contributions: input.dashboard.contributions as ShellContribution[] | undefined,
+          ...(input.dashboard.appearance ? { appearance: input.dashboard.appearance as PluginAppearance } : {}),
           themes: input.dashboard.themes as ShellTheme[] | undefined,
           database: isRecord(input.dashboard.database)
             ? (input.dashboard.database as PluginDatabase)

@@ -530,10 +530,20 @@ export type ThemeToken =
   | "border"
   | "accent"
   | "primary"
+  | "nav"
+  | "elevated"
+  | "message"
+  | "secondary"
+  | "on-primary"
+  | "focus"
+  | "success"
+  | "warning"
+  | "danger"
 
 export interface OpenBotTheme {
-  /** Null mode and empty tokens until the first dashboard theme arrives. */
+  /** Embedded frames may get a mode hint before any colors arrive. */
   readonly mode: "light" | "dark" | null
+  /** Empty until the first snapshot. Older hosts supply the seven base keys. */
   readonly tokens: Readonly<Partial<Record<ThemeToken, string>>>
   onChange(listener: (theme: OpenBotTheme) => void): Unsubscribe
 }
@@ -1000,6 +1010,12 @@ export type ChatRenderInput = {
   streaming: boolean
 }
 export type ChatRendererApi = {
+  /** Register before DOMContentLoaded for the initial snapshot. Older hosts
+   * may omit onTheme. Changes do not replay content through onRender. */
+  onTheme?(listener: (snapshot: {
+    readonly mode: "light" | "dark"
+    readonly tokens: Readonly<Partial<Record<ThemeToken, string>>>
+  }) => void): Unsubscribe
   onRender(draw: (input: ChatRenderInput) => void | Promise<void>): void
 }
 declare global {

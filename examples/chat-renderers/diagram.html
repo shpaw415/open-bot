@@ -1,10 +1,16 @@
 <style>
-  body { background: white; color: #25324b; border-radius: 8px; }
+  body { background: var(--ob-surface, white); color: var(--ob-text, #25324b); border-radius: 8px; }
   #diagram { padding: 12px; text-align: center; }
+  :root[data-ob-theme] #diagram .edgePaths path { stroke: var(--ob-secondary) !important; }
+  :root[data-ob-theme] #diagram marker path { stroke: var(--ob-secondary) !important; fill: var(--ob-secondary) !important; }
 </style>
 <div id="diagram"></div>
 <script>
   mermaid.initialize({ startOnLoad: false, securityLevel: "strict", maxTextSize: 32000 })
+  // Keep the diagram nodes and labels in place while the host changes colors.
+  window.openbotRenderer.onTheme?.(({ tokens }) => {
+    document.getElementById("diagram").style.border = "1px solid " + tokens.border
+  })
   window.openbotRenderer.onRender(async ({ source }) => {
     // Keep model output out of Mermaid configuration and link directives.
     if (/^\s*---|%%\{|^\s*click\s/im.test(source)) throw Error("Unsupported directive")
