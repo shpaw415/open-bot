@@ -169,7 +169,10 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
       setPair(undefined)
       setState(await response.json())
       setKey("")
-      if (method !== "GET") onChanged?.()
+      if (method !== "GET") {
+        window.dispatchEvent(new Event("ob-managed-ai-change"))
+        onChanged?.()
+      }
     } catch {
       setFailed(true)
     } finally {
@@ -185,8 +188,8 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
       {state.connected && <Button disabled={busy} onClick={() => update("PUT", "services")}>
         {state.suite ? (fr ? "Désactiver les services supplémentaires" : "Disable additional services") :
           (fr ? "Activer tous les services" : "Enable all services")}</Button>}
-      <small>{fr ? "Les autres fournisseurs configurés gardent la priorité. Ces services utilisent des crédits et peuvent envoyer des enregistrements, des images, des captures d’écran, des extraits d’activité et de la mémoire aux fournisseurs d’IA. Redémarrez le bureau après un changement." :
-        "Your configured providers take priority. These services spend credits and can send recordings, images, screenshots, activity excerpts and memory to AI providers. Restart the desktop after changes."}</small>
+      <small>{fr ? "Les autres fournisseurs configurés gardent la priorité. Ces services utilisent des crédits et peuvent envoyer des enregistrements, des images, des captures d’écran, des extraits d’activité, des requêtes de recherche et de la mémoire aux fournisseurs d’IA. Redémarrez le bureau après un changement." :
+        "Your configured providers take priority. These services spend credits and can send recordings, images, screenshots, activity excerpts, search queries and memory to AI providers. Restart the desktop after changes."}</small>
       {state.connected && state.suite && state.features?.includes("model3d") && <small>{fr ?
         "Crédits par création · retouche 5, masque 6,25, vidéo 18,75, 3D (GLB) 100." :
         "Credits per result · edit 5, inpaint 6.25, video 18.75, 3D (GLB) 100."}</small>}
@@ -198,7 +201,7 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
       </details>}
       {state.connected && state.suite && state.features && <span>{fr ? "Services disponibles" : "Available services"} · {[
         ["stt","Transcription","Transcription"],["tts","Speech","Synthèse vocale"],["realtime","Live voice","Voix en direct"],
-        ["embeddings","Memory","Mémoire"],["system1","Navigation","Navigation"],["watchdog","Watchdog","Surveillance"],
+        ["webSearch","Web search","Recherche Web"],["embeddings","Memory","Mémoire"],["system1","Navigation","Navigation"],["watchdog","Watchdog","Surveillance"],
         ["image","Images","Images"],["imageEdit","Image editing","Retouche"],["video","Video","Vidéo"],["model3d","3D","3D"],
       ].filter(([key]) => state.features?.includes(key)).map(row => row[fr ? 2 : 1]).join(", ")}</span>}
     </>}

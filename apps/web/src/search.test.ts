@@ -27,6 +27,13 @@ describe("search — sources", () => {
     expect(admin.some((entry) => entry.path === "/admin")).toBe(true)
   })
 
+  test("web search and its providers lead to provider settings", () => {
+    const providers = searchNavEntries("user").find((entry) => entry.path === "/config/providers")
+    if (!providers) throw new Error("Missing provider settings")
+    for (const query of ["Web search", "recherche web", "ob-web-search", "Tavily", "Exa", "Cloudflare"])
+      expect(scoreSearchEntry(query, providers)).not.toBeNull()
+  })
+
   test("team project management follows shared project creation access", () => {
     const manager = (entry: SearchEntry) => entry.path === "/config/team-projects"
     expect(searchNavEntries("user", true).some(manager)).toBe(false)
