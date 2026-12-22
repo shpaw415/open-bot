@@ -1,8 +1,8 @@
-import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, expect, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { useTheme } from "@shpaw415/mui-lite/theme"
 import { act, useContext } from "react"
 import { createRoot } from "react-dom/client"
-import { useTheme } from "@shpaw415/mui-lite/theme"
 import stock from "../../../examples/stock-dashboard/open-bot.plugin.json"
 import { resolveTheme } from "../../../packages/plugin-kit/src/theme"
 import { FrameTheme, SetShellTheme, SetThemeOverrides } from "./plugin-theme"
@@ -34,7 +34,9 @@ test("explicit mode survives OS changes and shell, mui-lite and frames share liv
     controls = useThemeMode()
     setTheme = useContext(SetShellTheme)
     override = useContext(SetThemeOverrides)
-    snapshot = useContext(FrameTheme)!
+    const frame = useContext(FrameTheme)
+    if (!frame) throw Error("Missing frame theme")
+    snapshot = frame
     colors = useTheme()
     return null
   }
@@ -59,7 +61,8 @@ test("explicit mode survives OS changes and shell, mui-lite and frames share liv
     await system(false)
     await system(true)
     expect(snapshot.mode).toBe("light")
-    const forest = stock.dashboard.themes[0]!
+    const forest = stock.dashboard.themes[0]
+    if (!forest) throw Error("Missing Forest theme")
     await act(async () => setTheme(forest))
     await act(async () => override({ light: { elevated: "#fafffa" } }))
     expect(snapshot.tokens.elevated).toBe("#fafffa")

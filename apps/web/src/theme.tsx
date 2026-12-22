@@ -13,8 +13,8 @@ import {
 import "@shpaw415/mui-lite/style.css"
 import type { ShellTheme } from "../../../packages/plugin-kit/src/shell"
 import {
-  resolveTheme,
   type ResolvedTheme,
+  resolveTheme,
 } from "../../../packages/plugin-kit/src/theme"
 import {
   applyShellColors,

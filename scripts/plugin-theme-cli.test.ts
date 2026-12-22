@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test"
 import {
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
-  PLUGIN_API_VERSION,
   applyAppearancePack,
+  PLUGIN_API_VERSION,
   resolveTheme,
   validatePluginManifest,
 } from "../packages/plugin-kit/src"
@@ -23,9 +23,7 @@ test("the desktop creator guide advertises the running plugin API", () => {
     ),
     "utf8",
   )
-  expect(guide).toContain(
-    "Current platform API is `" + PLUGIN_API_VERSION + "`",
-  )
+  expect(guide).toContain(`Current platform API is \`${PLUGIN_API_VERSION}\``)
   expect(guide).toContain("`dashboard.appearance`")
 })
 
@@ -48,7 +46,7 @@ for (const verb of ["new", "init"]) {
           ],
           {
             env: {
-              PATH: home + ":" + process.env.PATH,
+              PATH: `${home}:${process.env.PATH}`,
               HOME: home,
               OPEN_BOT_LLM_TOKEN: "fixture",
             },
@@ -83,17 +81,20 @@ for (const verb of ["new", "init"]) {
       const validated = validatePluginManifest(raw)
       if (!validated.ok) throw new Error(JSON.stringify(validated.issues))
       expect(validated.manifest.compatibility?.minApiVersion).toBe("1.6.0")
-      const { appearance, themes } = validated.manifest.dashboard!
-      const pack = appearance!.packs![0]!
+      const { appearance, themes } = validated.manifest.dashboard ?? {}
+      const pack = appearance?.packs?.[0]
+      const theme = themes?.[0]
+      if (!appearance || !pack || !theme) throw Error("Missing theme or pack")
       const selection = applyAppearancePack({}, slug, pack)
-      expect(selection.theme).toBe(slug + ":" + themes![0]!.id)
-      expect(appearance!.brands![0]!.art).toMatch(/^[.apst]{64}$/)
-      expect(appearance!.chats![0]!.mascot).toBe("star")
+      expect(selection.theme).toBe(`${slug}:${theme.id}`)
+      expect(appearance.brands?.[0]?.art).toMatch(/^[.apst]{64}$/)
+      expect(appearance.chats?.[0]?.mascot).toBe("star")
       for (const mode of ["light", "dark"] as const) {
-        const colors = appearance!.tokens![0]!.colors![mode]
-        const resolved = resolveTheme(mode, themes![0]![mode], colors)
+        const colors = appearance.tokens?.[0]?.colors?.[mode]
+        if (!colors) throw Error(`Missing ${mode} tints`)
+        const resolved = resolveTheme(mode, theme[mode], colors)
         expect(resolved.rejected).toEqual([])
-        expect(resolved.tokens).toMatchObject(colors!)
+        expect(resolved.tokens).toMatchObject(colors)
       }
       const check = Bun.spawnSync([
         process.execPath,

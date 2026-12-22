@@ -182,7 +182,7 @@ async function verify(page) {
   await packSelect.selectOption(prefix + pack.id)
   const previews = page.locator(".ob-look-preview")
   const tokens = page.getByRole("combobox", { name: "Typography and spacing" })
-  await tokens.selectOption(prefix + "still")
+  await tokens.selectOption(`${prefix}still`)
   assert.equal(
     await previews.locator(".ob-skin-thinking[data-static]").count(),
     2,
@@ -329,22 +329,22 @@ async function verify(page) {
   const tools = page.getByRole("combobox", {
     name: "Editor, terminal and charts",
   })
-  await tools.selectOption(prefix + "forest")
+  await tools.selectOption(`${prefix}forest`)
   await audio.uncheck()
   await packSelect.selectOption(prefix + pack.id)
-  assert.equal(await tools.inputValue(), prefix + "forest")
+  assert.equal(await tools.inputValue(), `${prefix}forest`)
   assert.equal(await audio.isChecked(), false)
   await packSelect.selectOption("")
-  assert.equal(await tools.inputValue(), prefix + "forest")
+  assert.equal(await tools.inputValue(), `${prefix}forest`)
   await button("Cancel").click()
   assert.equal(await tools.inputValue(), "")
   assert.equal(await audio.isChecked(), true)
-  await tools.selectOption(prefix + "forest")
+  await tools.selectOption(`${prefix}forest`)
   await audio.uncheck()
   await packSelect.selectOption(prefix + pack.id)
   await save("Apply", {
     action: "set",
-    selection: { ...choices, tools: prefix + "forest" },
+    selection: { ...choices, tools: `${prefix}forest` },
     audioEnabled: false,
   })
   await page.waitForFunction(() => !window.hasDirty())

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
 import stock from "../../../examples/stock-dashboard/open-bot.plugin.json"
 import { contrastRatio, readablePalette } from "./shell"
-import { resolveTheme, THEME_KEYS, type ResolvedTheme } from "./theme"
+import { type ResolvedTheme, resolveTheme, THEME_KEYS } from "./theme"
 
-const forest = stock.dashboard.themes[0]!
+const forest = stock.dashboard.themes[0]
+if (!forest) throw Error("Missing Forest theme")
 
 function checkColors(colors: ResolvedTheme) {
   expect(THEME_KEYS).toHaveLength(16)
