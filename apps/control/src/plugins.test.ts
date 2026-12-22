@@ -20,6 +20,7 @@ import type { User } from "@open-bot/db"
 import { type Db, emptyAppliedLog, openDatabase } from "@open-bot/db"
 import {
   type FetchLike,
+  PLUGIN_API_VERSION,
   type PluginManifest,
   sha256Hex,
 } from "@open-bot/plugin-kit"
@@ -1876,15 +1877,21 @@ describe("plugin remove/reinstall orphans", () => {
   })
 
   test("incompatible marketplace and local installs stop before the first apply phase", async () => {
+    const [major, minor, patch] = PLUGIN_API_VERSION.split(".")
+    const next = `${major}.${minor}.${Number(patch) + 1}`
     for (const source of ["marketplace", "local"] as const) {
       const entry = skillEntry()
-      entry.manifest.compatibility = { minApiVersion: "1.4.1" }
+      entry.manifest.compatibility = { minApiVersion: next }
       const phases: string[] = []
-      await expect(applyPluginInstall(db, user(), entry, {
-        source,
-        localPath: "/home/agent/plugins-create/weather-pro",
-        progress: (phase) => phases.push(phase),
-      })).rejects.toThrow(/1\.4\.1.*1\.4\.0/)
+      await expect(
+        applyPluginInstall(db, user(), entry, {
+          source,
+          localPath: "/home/agent/plugins-create/weather-pro",
+          progress: (phase) => phases.push(phase),
+        }),
+      ).rejects.toThrow(
+        `${next} or newer; this host supports ${PLUGIN_API_VERSION}`,
+      )
       expect(phases).toEqual([])
       expect(db.installedPlugins("a")).toHaveLength(0)
     }

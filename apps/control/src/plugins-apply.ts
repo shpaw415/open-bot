@@ -423,7 +423,7 @@ async function resolvePluginFiles(
   configGuideSha256?: string | null,
   artifactPin?: PluginAppliedLog["artifact"],
   includeConfigGuide = false,
-  reactPin?: string,
+  recovery?: { reactPin?: string; marketplace: boolean },
 ): Promise<ResolvedArchivePayload> {
   const declared = manifest.files ?? []
   const ui = manifest.dashboard?.pages?.ui ?? null
@@ -476,7 +476,8 @@ async function resolvePluginFiles(
   }
   const extracted = await extractPluginFilesAsync(path, declared, ui, pageEntry, {
     expectedManifest: manifest,
-    reactPin,
+    reactPin: recovery?.reactPin,
+    restoreMarketplacePayload: recovery?.marketplace,
     requireManifestMatch: mustMatchManifest,
     includeConfigGuide,
     ...(guideSha !== undefined ? { configGuideSha256: guideSha } : {}),
@@ -2147,7 +2148,10 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
             row.applied.artifact?.configGuideSha256,
             row.applied.artifact,
             Boolean(row.applied.configGuide),
-            row.applied.reactUi?.runtimeDigest,
+            {
+              reactPin: row.applied.reactUi?.runtimeDigest,
+              marketplace: row.source === "marketplace",
+            },
           )
           files = resolved.files
           if (row.applied.configGuide) {

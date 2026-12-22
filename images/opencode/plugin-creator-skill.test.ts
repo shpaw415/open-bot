@@ -117,6 +117,7 @@ describe("plugin-creator seed skill", () => {
     // Host tokens with system fallbacks, theme preview and guarded frame APIs
     expect(read("pages-theme.md")).toContain("var(--ob-surface, Canvas)")
     expect(read("pages-theme.md")).toContain("color-scheme: light dark")
+    expect(read("pages-theme.md")).toContain("openbot.theme.onChange(listener)")
     expect(read("pages-theme.md")).toContain("testing.md#test-a-theme-before-installation")
     expect(read("testing.md")).toContain('mode: "theme"')
     expect(read("pages-theme.md")).toContain("x-open-bot-page-token")

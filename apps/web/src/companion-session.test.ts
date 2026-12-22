@@ -142,17 +142,12 @@ test("voice agent delegates tour_create, batch-polls via agent_list, notifies on
     expect(h.events.filter(([t]) => t === "task")).toHaveLength(1)
 
     // First poll still running -> no duplicate task emit and no completion notice.
-    jest.advanceTimersByTime(3000)
-    await Promise.resolve()
-    await Promise.resolve()
+    await jest.advanceTimersByTimeAsync(3000)
     expect(h.notices).toHaveLength(0)
     expect(h.events.filter(([t]) => t === "task")).toHaveLength(1)
 
     // Second poll sees transition to done -> fetches agent_result once and notifies voice agent.
-    jest.advanceTimersByTime(3000)
-    await Promise.resolve()
-    await Promise.resolve()
-    await Promise.resolve()
+    await jest.advanceTimersByTimeAsync(3000)
     expect(h.notices).toHaveLength(1)
     expect(h.notices[0]).toContain("personal.automation-button")
     expect(h.events.some(([t, d]) => t === "task" && (d as { status: string; threadId?: string }).status === "done" && (d as { threadId?: string }).threadId === "ses_comp")).toBe(true)
