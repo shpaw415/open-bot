@@ -23,7 +23,7 @@ Use a `components` array with 1 to 48 entries. A field needs a unique `id` start
 | Type | Response | Options |
 | --- | --- | --- |
 | text, textarea | String | Up to 2,000 characters |
-| select, radio | String | 1 to 50 unique strings in `options` |
+| select, radio | String | 1 to 50 strings in `options` that remain distinct after whitespace normalization |
 | date, color | String | YYYY-MM-DD or #RRGGBB |
 | number, slider | Number | Optional `min` and `max`. Sliders default to 0–100 |
 | checkbox, switch | Boolean | A required box must be checked |
@@ -45,7 +45,7 @@ Only open a generated document you trust. The user explicitly starts its code. A
 - `submit(object)` opens a dashboard review of the proposed JSON. Only the owner's Send button posts the answer. Going back reloads the view with its last draft.
 - `cancel()` closes the view and leaves the request available.
 
-The dashboard stores the request and answer in the existing question history. Only the title, message and response go into the continuation. No generated dialog can authorize an action. The one-use approval and protected sign-in paths remain separate.
+Control retains the request and answer. The dashboard history receives a receipt without the generated document or field definitions. Dismissing a display-only view records a dismissal and sends no answer. Only the title, message and response go into the continuation. No generated dialog can authorize an action. The one-use approval and protected sign-in paths remain separate.
 
 ## Verification and rollout
 

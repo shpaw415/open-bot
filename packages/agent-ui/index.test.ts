@@ -21,6 +21,7 @@ test("only known fields, constraints and unique safe IDs can be rendered", () =>
     { id: "constructor" },
     { id: "__proto__" },
     { options: ["S", "S"] },
+    { options: ["New York", "New  York"] },
     { default: "XL" },
     { required: 1 },
     { onChange: "fetch()" },
@@ -38,6 +39,19 @@ test("only known fields, constraints and unique safe IDs can be rendered", () =>
   expect(
     isAgentUI({ ...form, engine: "html", components: undefined, html: "x" }),
   ).toBe(false)
+})
+test("reject defaults that browser controls would silently change or hide", () => {
+  for (const [type, value] of [
+    ["text", "a\nb"],
+    ["date", "0000-01-01"],
+  ]) {
+    expect(
+      isAgentUI({
+        ...form,
+        components: [{ id: "item", label: "Item", type, default: value }],
+      }),
+    ).toBe(false)
+  }
 })
 test("validate typed fields beyond browser constraints", () => {
   const ui = {

@@ -67,8 +67,12 @@ async function verify() {
     )
     const click = (name) =>
       page.getByRole("button", { name, exact: true }).click()
+    native.components
+      .find((field) => field.id === "style")
+      .options.push("New  York")
     await show("json", native)
     await page.getByLabel("Site name").fill("Garden")
+    await page.getByLabel("Style").selectOption({ index: 4 })
     await click("Later")
     await page.waitForSelector("[role=dialog]", { state: "detached" })
     await show("json", native)
@@ -81,7 +85,7 @@ async function verify() {
         data: {
           name: "Garden",
           brand: "#6366f1",
-          style: "Editorial",
+          style: "New  York",
           dark: true,
         },
       },
@@ -142,13 +146,35 @@ async function verify() {
       },
     )
     await show("react", { html: bundle })
-    await click("Open interactive view")
-    await frame.getByLabel("Heading size").press("ArrowRight")
-    await frame.getByText("Review selection").click()
-    await page.getByText("Review what will be sent").waitFor()
+    const press = (key) => page.keyboard.press(key)
+    const focused = (locator) =>
+      locator.evaluate((el) => el === el.ownerDocument.activeElement)
+    const open = page.getByRole("button", { name: "Open interactive view" })
+    await page.waitForSelector("button:focus")
+    assert.ok(await focused(open))
+    await press("Enter")
+    const slider = frame.getByLabel("Heading size")
+    await slider.waitFor()
+    await press("Tab")
+    assert.ok(await focused(slider))
+    await press("ArrowRight")
+    await press("Tab")
+    await press("Enter")
+    const heading = page.getByText("Review what will be sent")
+    await heading.waitFor()
+    assert.ok(await focused(heading))
     assert.equal(answers.length, 3)
-    await click("Back to view")
-    assert.equal(await frame.getByLabel("Heading size").inputValue(), "37")
+    await press("Tab")
+    await press("Enter")
+    assert.equal(await slider.inputValue(), "37")
+    await press("Tab")
+    assert.ok(await focused(slider))
+    await press("Escape")
+    await page.waitForSelector("[role=dialog]", { state: "detached" })
+    assert.equal(answers.length, 3)
+    await show("react", { html: bundle })
+    await click("Open interactive view")
+    assert.equal(await slider.inputValue(), "37")
     await frame.getByText("Review selection").click()
     await click("Send response")
     await page.waitForSelector("[role=dialog]", { state: "detached" })

@@ -22,7 +22,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { useQuestions } from "./AgentQuestions"
+import { questionListLabel, useQuestions } from "./AgentQuestions"
 import { api, type DesktopStatus, type Me } from "./api"
 import { patchSearch, usePaneNav } from "./back-nav"
 import { PluginBadge } from "./ConfigList"
@@ -1450,7 +1450,8 @@ export function CronView({
         <Box className="ob-cron-list">
           {questions.pending.length > 0 && (
             <Button variant="outlined" onClick={() => questions.open()}>
-              En attente de votre réponse ({questions.pending.length})
+              {questionListLabel(questions.pending, "En attente de votre réponse")}{" "}
+              ({questions.pending.length})
             </Button>
           )}
           {historyRows.length ? (

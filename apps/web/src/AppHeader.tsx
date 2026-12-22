@@ -17,7 +17,7 @@ import {
   useSyncExternalStore,
 } from "react"
 import { NoticeDialog, noticeIcon } from "./AgentNotices"
-import { QuestionsDialog, useQuestions } from "./AgentQuestions"
+import { questionListLabel, QuestionsDialog, useQuestions } from "./AgentQuestions"
 import { api, ensureDesktopReady, type Me } from "./api"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
@@ -363,6 +363,7 @@ function NoticeBellButton({
   const items = useNoticesSnapshot()
   const unread = useUnreadNoticeCount()
   const questions = useQuestions()
+  const hasViews = questions.pending.some((q) => q.source === "display")
   const pluginInbox = usePluginInbox()
   const total = unread + questions.pending.length + pluginInbox.length
   const [open, setOpen] = useState(false)
@@ -403,7 +404,7 @@ function NoticeBellButton({
         ref={bellRef}
         size="medium"
         aria-label={
-          pluginInbox.length
+          pluginInbox.length || hasViews
             ? `Notifications, ${total}`
             : questions.pending.length
               ? `Notifications, ${questions.pending.length} en attente de réponse`
@@ -518,7 +519,8 @@ function NoticeBellButton({
               ))}
               {questions.pending.length > 0 && (
                 <Button onClick={() => openRequests("pending")}>
-                  À traiter ({questions.pending.length})
+                  {questionListLabel(questions.pending, "À traiter")}{" "}
+                  ({questions.pending.length})
                 </Button>
               )}
               <Button onClick={() => openRequests("history")}>

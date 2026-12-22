@@ -1184,3 +1184,37 @@ test("foreground claim opens the active conversation dialog, later and reopen pr
     net.restore()
   }
 })
+
+test("display-only views have no waiting mark or request for an answer and show a dismissal receipt", async () => {
+  const item = question({
+    source: "display",
+    spec: {
+      ...spec,
+      kind: "information",
+      ui: { engine: "html", html: "<p>Preview</p>", displayOnly: true, size: "small" },
+    },
+  })
+  const net = install([item], {
+    items: [{ ...item, spec, state: "rejected", answer: null, answeredAt: now }],
+  })
+  const view = await mount(
+    <QuestionsProvider>
+      <ThreadWaitingMark threadId="ses_a" />
+      <ThreadQuestions threadId="ses_a" />
+      <QuestionsDialog open tab="pending" onClose={() => {}} />
+    </QuestionsProvider>,
+  )
+  try {
+    expect(view.container.querySelector(".ob-waiting-dot")).toBeNull()
+    expect(view.container.textContent).toContain("Voir la demande")
+    expect(document.body.textContent).toContain("Vue de l’agent (1)")
+    expect(document.body.textContent).not.toContain("À traiter")
+    await act(async () => button(document.body, "Historique").click())
+    await flush()
+    expect(document.body.textContent).toContain("Fermée")
+    expect(document.body.textContent).not.toContain("Refusée")
+  } finally {
+    await view.close()
+    net.restore()
+  }
+})

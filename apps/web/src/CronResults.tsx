@@ -6,7 +6,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { QuestionCard, useQuestions } from "./AgentQuestions"
+import { QuestionCard, questionListLabel, useQuestions } from "./AgentQuestions"
 import { api } from "./api"
 import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
@@ -51,7 +51,7 @@ export function CronResultsDialog({
     >
       <DialogTitle id={titleId}>
         {questions.length
-          ? "Votre réponse est nécessaire"
+          ? questionListLabel(questions, "Votre réponse est nécessaire")
           : latest
             ? "Nouveaux résultats des automatisations"
             : "Résultat"}
@@ -117,7 +117,7 @@ export function CronResultsDialog({
           disabled={inbox.inFlight > 0}
           onClick={handleClose}
         >
-          {questions.length ? "Décider plus tard" : "Fermer"}
+          {questions.some((q) => q.source !== "display") ? "Décider plus tard" : "Fermer"}
         </Button>
       </DialogActions>
     </AccessibleDialog>

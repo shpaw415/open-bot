@@ -99,7 +99,9 @@ function NativeField({
         <select {...common} onChange={(e) => change(e.currentTarget.value)}>
           <option value="">—</option>
           {f.options?.map((o) => (
-            <option key={o}>{o}</option>
+            <option key={o} value={o}>
+              {o}
+            </option>
           ))}
         </select>
       ) : (
@@ -135,6 +137,10 @@ function frameDocument(html: string, draft: Data, en: boolean) {
 (()=>{
   const {port1,port2}=new MessageChannel()
   const send=(op,data)=>port1.postMessage({op,data})
+  // Keyboard events inside the sandbox do not bubble to the host overlay.
+  addEventListener('keydown',event=>{
+    if(event.isTrusted && event.key==='Escape' && !event.isComposing) send('cancel')
+  },true)
   const draft=${json}
   window.openbot=Object.freeze({dialog:Object.freeze({
     getData:()=>structuredClone(draft),
@@ -209,6 +215,7 @@ function DialogFrame({
     window.addEventListener("message", ready)
     frame.onload = () => {
       if (loaded) fail()
+      else if (document.activeElement === document.body) frame.focus()
       loaded = true
     }
     frame.srcdoc = src
@@ -232,6 +239,7 @@ function DialogFrame({
     <iframe
       title={title}
       ref={ref}
+      tabIndex={0}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       allow="camera 'none'; microphone 'none'; geolocation 'none'; display-capture 'none'; clipboard-read 'none'; clipboard-write 'none'"
@@ -252,6 +260,10 @@ export function AgentDialog({ item, ui, en, onClose, answered }: Props) {
   })
   const [started, start] = useState(false)
   const [review, setReview] = useState<Data | null>(null)
+  const reviewTitle = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (review) reviewTitle.current?.focus()
+  }, [review])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const name = useId()
@@ -395,7 +407,7 @@ export function AgentDialog({ item, ui, en, onClose, answered }: Props) {
             </div>
           ) : review ? (
             <div>
-              <h3>
+              <h3 ref={reviewTitle} tabIndex={-1}>
                 {t(
                   "Review what will be sent",
                   "Vérifiez les données à envoyer",

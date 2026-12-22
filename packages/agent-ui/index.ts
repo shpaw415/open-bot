@@ -66,6 +66,7 @@ function valueOK(f: Field, v: unknown, initial = false): boolean {
       return (
         typeof v === "string" &&
         /^\d{4}-\d\d-\d\d$/.test(v) &&
+        !v.startsWith("0000-") &&
         Number.isFinite(Date.parse(v)) &&
         new Date(v).toISOString().slice(0, 10) === v
       )
@@ -81,7 +82,12 @@ function valueOK(f: Field, v: unknown, initial = false): boolean {
       return typeof v === "string" && !!f.options?.includes(v)
     default:
       return (
-        typeof v === "string" && v.length <= 2000 && (!f.required || !!v.trim())
+        typeof v === "string" &&
+        v.length <= 2000 &&
+        // A single-line input strips line breaks, so the user would see a
+        // different value from the one submitted from React state.
+        (f.type !== "text" || !/[\r\n]/.test(v)) &&
+        (!f.required || !!v.trim())
       )
   }
 }
@@ -109,7 +115,8 @@ function component(x: unknown, ids: Set<string>): x is Component {
         !x.options.length ||
         x.options.length > 50 ||
         !x.options.every((o) => label(o, 200)) ||
-        new Set(x.options).size !== x.options.length
+        new Set(x.options.map((o) => o.trim().replace(/\s+/g, " "))).size !==
+          x.options.length
       )
         return false
       break

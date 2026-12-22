@@ -49,8 +49,7 @@ export type Question = {
   threadId: string
   createdAt: number
   expiresAt: number
-  /** `cron` (an automation's run) or `thread` (a conversation's or a
-   * managed thread's own agent). */
+  /** An automation (`cron`), conversation (`thread`) or informational view (`display`). */
   source: string
   /** The conversation coordinating this thread (a council member's): the
    * request is shown there too, since that is where the user already is. */
@@ -80,6 +79,14 @@ export type Question = {
  * a member of one of its councils. */
 export function askedOf(question: Question, threadId: string): boolean {
   return question.threadId === threadId || question.coordinator === threadId
+}
+
+/** Informational views share the inbox but never require an answer. */
+export function questionListLabel(items: Question[], fallback: string) {
+  const views = items.filter((item) => item.source === "display").length
+  if (!views) return fallback
+  if (views < items.length) return "Demandes et vues"
+  return views === 1 ? "Vue de l’agent" : "Vues des agents"
 }
 
 /** A request no longer waiting: what became of the user's answer. */
@@ -114,9 +121,10 @@ function formatQuestionWhen(value: number, en: boolean) {
     : formatFrWhen(value)
 }
 
-function settledSummary(q: SettledQuestion): string {
+function settledSummary(q: SettledQuestion, en: boolean): string {
   const help = q.spec.helpMode
-  const en = help === "en"
+  if (q.source === "display" && q.state === "rejected")
+    return en ? "Dismissed" : "Fermée"
   if (q.state === "failed" || q.state === "sending" || !q.answer) {
     if (help && q.state === "rejected") return en ? "Cancelled" : "Annulée"
     if (en) return SETTLED_LABEL_EN[q.state] ?? "Unknown status"
@@ -1020,7 +1028,7 @@ export function QuestionsDialog({
             aria-pressed={view === "pending"}
             onClick={() => setView("pending")}
           >
-            À traiter ({inbox.pending.length})
+            {questionListLabel(inbox.pending, "À traiter")} ({inbox.pending.length})
           </button>
           <button
             type="button"
@@ -1113,7 +1121,7 @@ function QuestionHistory({
         </Button>
       </div>
       {rows.map((q) => {
-        const en = q.spec.helpMode === "en"
+        const en = (q.spec.helpMode ?? lang) === "en"
         return (
           <article
             className="ob-question ob-question-receipt"
@@ -1125,7 +1133,7 @@ function QuestionHistory({
             </div>
             <h3>{q.spec.title}</h3>
             <p>{q.spec.question}</p>
-            <p>{settledSummary(q)}</p>
+            <p>{settledSummary(q, en)}</p>
             {onOpenThread && (
               <Button
                 variant="text"

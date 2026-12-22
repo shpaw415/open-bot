@@ -1949,6 +1949,19 @@ for (const engine of ["json", "html", "react"] as const) {
       expect(prompt).not.toContain("<script>")
       expect(prompt).not.toContain("components")
       expect(send).toHaveBeenCalledTimes(1)
+      const history = await fetch(`${w.base}/api/questions/history`, {
+        headers: w.cookie("phone"),
+      })
+      const { items } = await history.json()
+      expect(items).toHaveLength(2)
+      expect(items.map((item: { source: string }) => item.source).sort()).toEqual([
+        "display", "thread",
+      ])
+      for (const item of items) {
+        expect(item.spec.title).toBe(q.spec.title)
+        expect(item.spec).not.toHaveProperty("ui")
+      }
+      expect(row.spec.ui?.engine).toBe(engine)
     } finally {
       rmSync(tmp, { recursive: true, force: true })
       await w.close()
