@@ -306,6 +306,108 @@ describe("#384 frozen multi-file page server bundling", () => {
     }
   })
 
+  test("legacy marketplace recovery keeps engine metadata outside both page builds", async () => {
+    const manifest = {
+      id: "video-studio",
+      name: "Video Studio",
+      version: "0.1.4",
+      description: "Editor",
+      author: "maker",
+      repo: "maker/video-studio",
+      category: "media",
+      tags: [],
+      files: [
+        { name: "server.ts", source: "server/server.ts" },
+        { name: "index.html", source: "server/index.html" },
+        { name: "engine-package.json", source: "remotion/package.json" },
+        { name: "engine-tsconfig.json", source: "remotion/tsconfig.json" },
+      ],
+      dashboard: { pages: { entry: "server.ts", ui: "server/index.html" } },
+    } satisfies PluginManifest
+    const payload: Record<string, string> = {
+      ...FRONTEND,
+      "remotion/package.json": '{"name":"render-engine"}',
+      "remotion/tsconfig.json": '{"extends":"./private.json"}',
+    }
+    const restore = (path: string, enabled = true) =>
+      extractPluginFilesAsync(
+        path,
+        manifest.files,
+        "server/index.html",
+        "server.ts",
+        {
+          expectedManifest: manifest,
+          restoreMarketplacePayload: enabled,
+        },
+      )
+    for (const source of [
+      "package.json",
+      "server/package.json",
+      "node_modules/package.json",
+    ]) {
+      const files = [
+        ...manifest.files.slice(0, 2),
+        { name: "engine-package.json", source },
+      ]
+      const expectedManifest = { ...manifest, files }
+      const path = packTree({
+        ...FRONTEND,
+        "open-bot.plugin.json": JSON.stringify(expectedManifest),
+        [source]: "{}",
+      })
+      try {
+        await expect(
+          extractPluginFilesAsync(
+            path,
+            files,
+            "server/index.html",
+            "server.ts",
+            {
+              expectedManifest,
+              restoreMarketplacePayload: true,
+            },
+          ),
+        ).rejects.toThrow(/forbidden|node_modules/)
+      } finally {
+        rmSync(join(path, ".."), { recursive: true, force: true })
+      }
+    }
+    const archive = {
+      ...payload,
+      "open-bot.plugin.json": JSON.stringify(manifest),
+    }
+    const original = packTree(archive)
+    const missing = packTree(payload)
+    const imported = packTree({
+      ...archive,
+      "server/server.ts":
+        'import config from "../remotion/package.json"; console.log(config)',
+    })
+    const uiImport = packTree({
+      ...archive,
+      "server/app.ts":
+        'import config from "../remotion/package.json"; console.log(config)',
+    })
+    try {
+      const { files } = await restore(original)
+      for (const file of manifest.files.slice(2)) {
+        expect(files.find((item) => item.name === file.name)?.content).toBe(
+          payload[file.source],
+        )
+      }
+      expect(
+        files.find((item) => item.name === PLUGIN_UI_FILE_NAME)?.content,
+      ).toContain("hi")
+      await expect(restore(original, false)).rejects.toThrow(/forbidden/)
+      await expect(restore(missing)).rejects.toThrow(/forbidden/)
+      await expect(restore(imported)).rejects.toThrow(/could not bundle/)
+      await expect(restore(uiImport)).rejects.toThrow(/could not build/)
+    } finally {
+      for (const path of [original, missing, imported, uiImport])
+        rmSync(join(path, ".."), { recursive: true, force: true })
+    }
+  })
+
   test("rejects tsconfig.json, .bunfig.toml, package.json, and @open-bot/plugin-server/* subpaths; tracks usesPluginServer", () => {
     for (const badFile of ["tsconfig.json", ".bunfig.toml", "bunfig.toml", "package.json"]) {
       const tarball = packTree({

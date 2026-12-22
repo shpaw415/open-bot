@@ -1423,6 +1423,45 @@ export const PLUGIN_UI_FILE_NAME = "ui.html"
 const MAX_UI_BUNDLE_BYTES = 32 * 1024 * 1024
 const UI_BUILD_TIMEOUT_MS = 120_000
 
+// Some legacy plugins ship a second project for a rendering engine. Its
+// renamed metadata belongs in the installed payload, never in a build tree.
+// Limit this to sibling projects of a verified, pre-versioning dashboard.
+function legacyEngineMetadata(
+  manifest: PluginManifest | undefined,
+  files: PluginFile[],
+  pageEntry?: string | null,
+  uiSource?: string | null,
+) {
+  const sources = new Set<string>()
+  const pages = manifest?.dashboard?.pages
+  if (
+    !pages ||
+    manifest?.compatibility ||
+    pages.uiRuntime ||
+    !pageEntry ||
+    pages.entry !== pageEntry ||
+    !uiSource ||
+    pages.ui !== uiSource
+  )
+    return sources
+  const server = files.find((file) => file.name === pageEntry)
+  if (!server) return sources
+  for (const file of files) {
+    const match = /^([a-zA-Z0-9_-]+)\/(package\.json|tsconfig\.json)$/.exec(
+      file.source,
+    )
+    if (!match || match[1]?.toLowerCase() === "node_modules") continue
+    const directory = match[1] + "/"
+    if (
+      file.name.endsWith("-" + match[2]) &&
+      !server.source.startsWith(directory) &&
+      !uiSource.startsWith(directory)
+    )
+      sources.add(file.source)
+  }
+  return sources
+}
+
 // Extracts the manifest-declared files from the unpacked release tarball.
 // The tarball has a single GitHub root directory; sources are repo-relative
 // below it. Payload files must be text (scripts, configs, small assets).
@@ -1431,6 +1470,7 @@ const UI_BUILD_TIMEOUT_MS = 120_000
 // the single-file HTML bundle as PLUGIN_UI_FILE_NAME — the frozen install
 // then needs no relative file structure at all.
 export type ExtractPluginOptions = {
+  restoreMarketplacePayload?: boolean
   reactPin?: string
   expectedManifest?: PluginManifest
   requireManifestMatch?: boolean
@@ -1777,11 +1817,25 @@ export async function extractPluginFilesAsync(
     }
   })
 
+  const payloadOnly =
+    options?.restoreMarketplacePayload &&
+    streamResult.entries.has("open-bot.plugin.json")
+      ? legacyEngineMetadata(
+          options.expectedManifest,
+          files,
+          pageEntry,
+          uiSource,
+        )
+      : new Set<string>()
   // Recovery must reproduce both halves of the receipt. The SDK and
   // compiler sources are identical across these two pinned Bun builds.
   const compiler = reactBuilder(options?.reactPin).binary ?? process.execPath
   const bundledServer = pageEntry
-    ? await buildPluginPageServerAsync(staged, pageEntry, compiler)
+    ? await buildPluginPageServerAsync(
+        staged.filter((file) => !payloadOnly.has(file.source)),
+        pageEntry,
+        compiler,
+      )
     : null
   const resolved: PluginArtifactFile[] = staged.map((item) => ({
     name: item.name,
@@ -1874,6 +1928,17 @@ export async function extractPluginFilesAsync(
           "plugin artifact has an unexpected layout",
           "artifact_layout",
         )
+      }
+      for (const source of payloadOnly) {
+        const path = join(root, source)
+        if (realpathSync(path) !== join(realpathSync(root), source)) {
+          throw new HttpError(
+            400,
+            "Invalid engine metadata path",
+            "artifact_layout",
+          )
+        }
+        rmSync(path)
       }
       resolved.push(await buildPluginUiAsync(root, uiSource))
     } finally {
