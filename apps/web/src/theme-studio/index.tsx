@@ -34,7 +34,10 @@ function Inspector({ catalog: c, state: s, change }: Props) {
   const result = resolveStudio(c, s)
   const frame = useRef<HTMLIFrameElement>(null)
   const [width, setWidth] = useState(0)
-  const [overflow, setOverflow] = useState<boolean>()
+  const [preview, setPreview] = useState<{
+    overflow: boolean
+    forced: boolean
+  }>()
   useLayoutEffect(() => {
     const node = frame.current
     if (!node) return
@@ -46,7 +49,10 @@ function Inspector({ catalog: c, state: s, change }: Props) {
         e.source === node?.contentWindow &&
         e.data?.type === "studio-size"
       )
-        setOverflow(e.data.overflow === true)
+        setPreview({
+          overflow: e.data.overflow === true,
+          forced: e.data.forced === true,
+        })
     }
     window.addEventListener("message", receive)
     return () => {
@@ -191,27 +197,32 @@ function Inspector({ catalog: c, state: s, change }: Props) {
         </div>
         <output
           className="studio-report"
-          data-ok={result.ok && overflow === false}
+          data-ok={
+            result.ok && !!preview && !preview.overflow && !preview.forced
+          }
         >
           <strong>
-            {overflow === undefined
+            {!preview
               ? "Loading preview…"
-              : overflow
-                ? "Horizontal overflow"
-                : result.ok
-                  ? "✓ Contrast checks passed"
-                  : "Check palette"}
+              : preview.forced
+                ? "Forced colors active · theme bypassed"
+                : preview.overflow
+                  ? "Horizontal overflow"
+                  : result.ok
+                    ? "✓ Contrast checks passed"
+                    : "Check palette"}
           </strong>
-          {(["light", "dark"] as const).map((mode) => {
-            const { text, focus, rejected } = result[mode]
-            return (
-              <span key={mode}>
-                {mode === "light" ? "Light" : "Dark"} · text {text.toFixed(2)} ·
-                focus {focus.toFixed(2)}
-                {rejected.length > 0 && ` · replaced ${rejected.join(", ")}`}
-              </span>
-            )
-          })}
+          {!preview?.forced &&
+            (["light", "dark"] as const).map((mode) => {
+              const { text, focus, rejected } = result[mode]
+              return (
+                <span key={mode}>
+                  {mode === "light" ? "Light" : "Dark"} · text {text.toFixed(2)}{" "}
+                  · focus {focus.toFixed(2)}
+                  {rejected.length > 0 && ` · replaced ${rejected.join(", ")}`}
+                </span>
+              )
+            })}
         </output>
       </main>
     </div>
@@ -222,13 +233,30 @@ function Studio({ catalog }: { catalog: Catalog }) {
   const [state, setState] = useState<State>()
   const [error, setError] = useState("")
   useEffect(() => {
-    const events = new EventSource("events")
-    events.onmessage = (e) => {
-      setState(JSON.parse(e.data))
-      setError("")
+    let socket: WebSocket
+    let retry: number | undefined
+    let delay = 500
+    function connect() {
+      const url = new URL("events", location.href)
+      url.protocol = "ws:"
+      socket = new WebSocket(url)
+      socket.onmessage = (e) => {
+        setState(JSON.parse(e.data))
+        setError("")
+        delay = 500
+      }
+      socket.onclose = () => {
+        setError("Studio disconnected. Reconnecting…")
+        retry = window.setTimeout(connect, delay)
+        delay = Math.min(delay * 2, 10000)
+      }
     }
-    events.onerror = () => setError("Studio disconnected. Reconnecting…")
-    return () => events.close()
+    connect()
+    return () => {
+      window.clearTimeout(retry)
+      socket.onclose = null
+      socket.close()
+    }
   }, [])
   async function change(patch: Change) {
     try {

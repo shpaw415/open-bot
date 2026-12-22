@@ -332,7 +332,10 @@ export function Stage({
       )
       stage.dataset.overflow = String(overflow)
       if (parent !== window)
-        parent.postMessage({ type: "studio-size", overflow }, location.origin)
+        parent.postMessage(
+          { type: "studio-size", overflow, forced },
+          location.origin,
+        )
     }
     const observer = new ResizeObserver(report)
     observer.observe(stage)
@@ -342,7 +345,14 @@ export function Stage({
   return (
     <AppearanceContext.Provider value={{ ...styles, audioEnabled: sound }}>
       <AppearanceStage />
-      <div ref={root} className="sample" data-view={view} data-mode={theme}>
+      <div
+        ref={root}
+        className="sample"
+        data-view={view}
+        data-mode={theme}
+        data-forced-colors={forced}
+      >
+        {forced && <output>Forced colors active · theme bypassed</output>}
         <header className="ob-header">
           <div className="ob-header-brand">
             <AppearanceBrand />

@@ -1293,6 +1293,11 @@ test("theme-only dev previews the frozen catalog and rejects invalid or cross-or
     403,
   )
   expect((await fetch(new URL("open-bot.plugin.json", url))).status).toBe(404)
+  const events = new URL("events", url)
+  expect((await fetch(events)).status).toBe(403)
+  expect(
+    (await fetch(events, { headers: { origin: "https://other.test" } })).status,
+  ).toBe(403)
   const stage = await fetch(report.stageUrl)
   expect(stage.headers.get("content-security-policy")).toContain(
     "script-src 'self'",

@@ -87,6 +87,19 @@ describe("plugin-creator seed skill", () => {
     expect(personas).toContain("plugin-creator skill's guide")
   })
 
+  test("the studio walkthrough gets preview URLs from the registered job and waits for the stage", () => {
+    const guide = (file: string) => readFileSync(join(skillDir, file), "utf8")
+      .split("## Test a theme before installation")[1]?.split("\n## ")[0]?.trim()
+    const preview = guide("testing.md")
+    expect(preview).toEqual(guide("../../../../../docs/plugin-appearance.md"))
+    expect(preview).toContain("ob-plugin dev DIR --theme")
+    expect(preview).toContain('ob-process log "$id"')
+    expect(preview).toContain('.mode == "theme"')
+    expect(preview).toContain('ob-process stop "$id"')
+    expect(preview).toContain("data-forced-colors=false")
+    expect(preview).toContain("data-overflow=false")
+  })
+
   test("the cards carry the load-bearing conventions", () => {
     const read = (card: string) => readFileSync(join(skillDir, card), "utf8")
     // smallest-shape ladder and runtime token rules
@@ -105,7 +118,6 @@ describe("plugin-creator seed skill", () => {
     expect(read("pages-theme.md")).toContain("var(--ob-surface, Canvas)")
     expect(read("pages-theme.md")).toContain("color-scheme: light dark")
     expect(read("pages-theme.md")).toContain("testing.md#test-a-theme-before-installation")
-    expect(read("testing.md")).toContain("ob-plugin dev DIR --theme")
     expect(read("testing.md")).toContain('mode: "theme"')
     expect(read("pages-theme.md")).toContain("x-open-bot-page-token")
     // review council: security, good practices, conditional UI/UX before using or publishing

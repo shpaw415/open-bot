@@ -27,10 +27,11 @@ async function verify() {
     assert.equal(receipt.mode, "theme", receipt.error)
     const { url, stageUrl, controlUrl, diagnosticsUrl, views } = receipt
     browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
-    const page = await browser.newPage({
+    const context = await browser.newContext({
       viewport: { width: 1280, height: 860 },
     })
-    page.setDefaultTimeout(6500)
+    context.setDefaultTimeout(6500)
+    const page = await context.newPage()
     const errors = []
     page.on("pageerror", (err) => errors.push(err.message))
     page.on("console", (msg) => {
@@ -39,7 +40,7 @@ async function verify() {
     page.on("response", (res) => {
       if (res.status() >= 400) errors.push(res.url())
     })
-    await page.route("**/*", (route) => {
+    await context.route("**/*", (route) => {
       if (new URL(route.request().url()).origin === new URL(url).origin)
         return route.continue()
       errors.push("External request")
@@ -69,13 +70,55 @@ async function verify() {
     await draft.waitFor()
     await capture("studio")
     await draft.fill("Retain this draft")
+    // Three inspectors used to consume all six HTTP/1.1 connections
+    // and leave the next browser control POST queued indefinitely.
+    const peers = await Promise.all([context.newPage(), context.newPage()])
+    await Promise.all(
+      peers.map(async (peer) => {
+        await peer.goto(url)
+        const input = peer.frameLocator("iframe").getByLabel("Sample message")
+        await input.waitFor()
+        assert.equal(await input.inputValue(), "")
+      }),
+    )
     await button(page, "Dark").click()
-    await frame.locator('[data-mode="dark"]').waitFor()
+    for (const viewer of [page, ...peers]) {
+      await viewer
+        .frameLocator("iframe")
+        .locator('.sample[data-mode="dark"]')
+        .waitFor()
+    }
+    await Promise.all(peers.map((peer) => peer.close()))
+    // The event socket is read-only, even from the inspector itself.
+    const closeCode = await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const socket = new WebSocket(new URL("events", location.href))
+          const timeout = setTimeout(
+            () => reject(Error("Write was not refused")),
+            3000,
+          )
+          socket.onopen = () => socket.send(JSON.stringify({ theme: "light" }))
+          socket.onclose = (event) => {
+            clearTimeout(timeout)
+            resolve(event.code)
+          }
+        }),
+    )
+    assert.equal(closeCode, 1008)
+    assert.equal((await (await fetch(receipt.stateUrl)).json()).theme, "dark")
     await button(page, "Mobile").click()
     await page.getByText("390 px").waitFor()
     await capture("mobile")
     await button(frame, "Desktop").click()
+    await page.setViewportSize({ width: 810, height: 375 })
     await frame.getByLabel("Notes").fill("Window draft")
+    assert.ok(
+      await frame
+        .locator(".desk-window")
+        .evaluate((node) => node.clientHeight >= 180),
+    )
+    await page.setViewportSize({ width: 1280, height: 860 })
     await button(frame, "Minimize").click()
     await button(frame, "Tasks").click()
     await frame.getByLabel("Water the herbs").check()
@@ -122,7 +165,14 @@ async function verify() {
     await frame
       .locator("html:not([data-ob-skin])")
       .waitFor({ state: "attached" })
+    await frame.locator('.sample[data-forced-colors="true"]').waitFor()
+    await page
+      .locator('.studio-report[data-ok="false"]')
+      .getByText(/Forced colors active/)
+      .waitFor()
     await page.emulateMedia({ forcedColors: "none" })
+    await frame.locator('.sample[data-forced-colors="false"]').waitFor()
+    await page.locator('.studio-report[data-ok="true"]').waitFor()
     await frame
       .locator('html[data-ob-skin-bubble="bubble"]')
       .waitFor({ state: "attached" })
@@ -165,7 +215,7 @@ async function verify() {
     }
     assert.deepEqual(errors, [])
     console.log(
-      "Theme studio passed 40 view, mode and width combinations, controls, draft retention, reset and protected dialog.",
+      "Theme studio passed 40 view, mode and width combinations, multi-tab sync, landscape layout, forced colors, controls, draft retention, reset and protected dialog.",
     )
   } finally {
     clearTimeout(timeout)
