@@ -8,6 +8,7 @@ on:
       - 'apps/web/src/plugin-react*'
       - 'examples/*-react/**'
       - 'images/opencode/Dockerfile'
+      - 'images/opencode/seed/skills/plugin-creator/react.md'
       - '.github/workflows/plugin-react.yml'
   workflow_dispatch:
 permissions:

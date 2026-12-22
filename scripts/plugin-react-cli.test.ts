@@ -28,13 +28,28 @@ test("the installed CLI selects all four React templates and rejects unknown nam
           OPEN_BOT_LLM_TOKEN: "fixture",
         },
       })
-    for (const template of templates) {
-      const result = run("new", template, "--template", template)
+    const guide = readFileSync(
+      join(
+        import.meta.dir,
+        "../images/opencode/seed/skills/plugin-creator/react.md",
+      ),
+      "utf8",
+    )
+    const commands = Array.from(
+      guide.matchAll(/`ob-plugin (new [^`\n]+)`/g),
+      ([, command = ""]) => command.split(" "),
+    )
+    expect(commands.map((args) => args[3]).sort()).toEqual(templates.toSorted())
+    for (const args of commands) {
+      const [, slug, , template] = args
+      if (!slug || !template) throw Error("Incomplete React starter command")
+      const result = run(...args)
       expect(result.exitCode).toBe(0)
-      const dir = join(home, "plugins-create", template)
+      const dir = join(home, "plugins-create", slug)
       const manifest = JSON.parse(
         readFileSync(join(dir, "open-bot.plugin.json"), "utf8"),
       )
+      expect(manifest.compatibility.minApiVersion).toBe("1.5.0")
       expect(manifest.dashboard.pages.uiRuntime).toBe("react-v1")
       expect(!!manifest.permissions?.modals).toBe(
         ["react-full", "react-fab"].includes(template),

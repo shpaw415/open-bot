@@ -1,11 +1,11 @@
 # Page server framework (`@open-bot/plugin-server`)
 
-Read this whenever your plugin has a `dashboard.pages.entry` server (API routes, `kind: "app"` or `kind: "page"` tabs, WebSockets, SSE, synced DB, lifecycle hooks, message middleware, `@mentions`, or action badges). New page servers (`compatibility.minApiVersion: "1.1.0"`) use the host-provided `@open-bot/plugin-server` framework instead of raw `Bun.serve`.
+Read this whenever your plugin has a `dashboard.pages.entry` server (API routes, `kind: "app"` or `kind: "page"` tabs, WebSockets, SSE, synced DB, lifecycle hooks, message middleware, `@mentions`, or action badges). New page servers use the host-provided `@open-bot/plugin-server` framework instead of raw `Bun.serve`.
 
 ## Non-negotiable contract
 
 - **Exact bare import only:** `import { definePluginServer, servePlugin, HttpError, PluginDbError } from "@open-bot/plugin-server"`. Never use a relative path or subpath (`@open-bot/plugin-server/*` is hard-blocked at build and runtime).
-- **Manifest floor:** declare `"compatibility": { "minApiVersion": "1.1.0" }` (and optional `maxApiVersion` only if needed). `ob-plugin doctor` fails if a server imports `@open-bot/plugin-server` with a lower or missing `minApiVersion`.
+- **Manifest floor:** set `compatibility.minApiVersion` to at least `1.1.0`. Keep the higher floor required by other features, including `1.5.0` for [React apps](react.md). `ob-plugin doctor` fails if a server imports `@open-bot/plugin-server` with a lower or missing `minApiVersion`.
 - **Anti-shadowing & strict TypeScript:** write strict `.ts` (`server/server.ts`, `server/app.ts`, root `smoke.test.ts`). Keep the scaffold's repo-root `tsconfig.json` in git for `tsc --noEmit` — **never** declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules/**` in `files[]`.
 - **Single listener, clean export:** export `app` and guard `servePlugin` with `import.meta.main` so `smoke.test.ts` and `ob-plugin compat-test` can inspect `app` zero-port without binding a socket:
   ```ts

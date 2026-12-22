@@ -13,6 +13,14 @@ try {
     mkdirSync(target)
     scaffold(target, template, "inventory", "test", "test/inventory", "schema")
   }
+  // Compile the creator skill's example against the same generated model agents get.
+  const guide = await Bun.file(
+    join(root, "images/opencode/seed/skills/plugin-creator/react.md"),
+  ).text()
+  const example = guide.match(/```tsx\n([\s\S]*?)\n```/)?.[1]
+  if (!example)
+    throw Error("Missing React starter example in the creator skill")
+  await Bun.write(join(dir, "react-dashboard/ui/Summary.tsx"), example)
   const config = await Bun.file(join(dir, "react-full/tsconfig.json")).json()
   const options = config.compilerOptions
   options.typeRoots = [join(root, "node_modules/@types")]

@@ -25,7 +25,8 @@ Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link o
 | Worker APIs, rooms or hosting | `../worker/SKILL.md` |
 | Add or use an AI connector | `../plugin-creator/ai-connectors.md` |
 | Scaffold or edit a plugin | `../plugin-creator/SKILL.md` |
-| Fit large assets into size limits with lazy loading or vendored npm files | `../plugin-creator/payloads.md` |
+| React UI starters | `../plugin-creator/react.md` |
+| Lazy loading and vendored npm assets | `../plugin-creator/payloads.md` |
 | Get local council approval before running new or changed code | `../plugin-creator/review.md` |
 | Test approved code in isolation, preview the UI and verify the installed build | `../plugin-creator/testing.md` |
 | Diagnose a rejected manifest, an unverified check or a doctor failure | `validate.md` |
