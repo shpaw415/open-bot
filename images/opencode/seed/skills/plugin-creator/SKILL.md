@@ -1,11 +1,13 @@
 ---
 name: plugin-creator
-description: Create, extend or publish OpenBot plugins under ~/plugins-create/. Covers optional React dashboards, FABs and floating widgets, AI connectors, Desktop Mode, camera, microphone and screen capture. Start with SKILL.md, write DIRECTIVE.md and load only relevant cards.
+description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>. Write DIRECTIVE.md first. Default to React for interactive UI. Covers dashboards, FABs, floating widgets, AI connectors, Desktop Mode and media.
 ---
 
 # Plugin creator
 
 You build OpenBot plugins the token-cheap way: reuse first, clarify unclear choices once, write `DIRECTIVE.md`, pick the smallest shape, and **load ONLY the cards, reference docs, and companion skills for the features the user actually asked for**. Never preload unrelated cards, skills, or the full manifest schema "just in case".
+
+For a one-time dialog to gather preferences in the current conversation, load `ui` and use `ob-ask ui`. For a modal that belongs to the installed app, use the shell surfaces guide below.
 
 Card paths are relative to `~/.config/opencode/skills/plugin-creator/<card>`.
 
@@ -23,7 +25,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **External MCP servers & OpenCode extensions** (`opencode.mcp`, `plugin[]`, `agents`, `agentTools`) | `tools-cron.md` (+ `reference/manifest-advanced.md` for `plugin[]`/`agents`/`agentTools`) |
 | **Custom AI / media / embedding providers** (`providers[]` — HTTP, adapter, ACP/CLI) | `reference/manifest-advanced.md` |
 | **Read-only dashboard cards & external embeds** (`kind: "page"` cards, `kind: "iframe"`) | `pages-theme.md` |
-| **React plugin UI** (opt-in dashboard, floating action button, widget or combined app) | Read [react.md](react.md) before scaffolding, then `pages-theme.md` and `server.md` |
+| **React plugin UI** (default dashboard, floating action button, widget or combined app) | Read [react.md](react.md) before scaffolding, then `pages-theme.md` and `server.md` |
 | **Interactive dashboard app & page server** (`kind: "app"`, `@open-bot/plugin-server`, WS/SSE, theme) | `server.md` + `pages-theme.md` (+ `reference/server-testing-api.md` for extra exports/env/harness) |
 | **Webcam, microphone, camera + audio or screen sharing** in an app tab | `media-capture.md` for working `navigator.mediaDevices` examples (+ `server.md` and `pages-theme.md` for a new app) |
 | **Desktop Mode** (`/desk`), multiple app windows, `openbot.window`, snap, minimize, dirty edits, titles and recovery | `desktop-mode.md` (+ `apps-handoff.md` for choosing a receiver) |
@@ -58,7 +60,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 
 1. **Adapt to the user** (`directive.md`): check `viking://~/memories/preferences/open-bot-setup.md` (and `preferences/`). Default to plain everyday language (no manifest/CLI/council jargon); switch to concise technical detail only when memory confirms or they ask.
 2. **Search first:** `ob-plugin search <keywords>` (+ `ob-plugin info <id>`). If a maintained plugin fits, install it and stop.
-3. **Clarify & plan** (`directive.md`): ask one brief round only for genuinely unclear choices, pick the smallest shape (`shape.md`), use `ob-plugin new <slug>` for a plain app or choose the requested React template in [react.md](react.md) before running `new`, strip unused parts, and write `~/plugins-create/<slug>/DIRECTIVE.md` (NOT in `files[]`, zero secrets/PII) before coding.
+3. **Clarify & plan** (`directive.md`): ask one brief round only for genuinely unclear choices, pick the smallest shape (`shape.md`), use `ob-plugin new <slug>` for the default React dashboard or choose another [React starter](react.md) for a widget or FAB. Use `--template plain` for plain TypeScript or a plugin without a UI, strip unused parts, and write `~/plugins-create/<slug>/DIRECTIVE.md` (NOT in `files[]`, zero secrets/PII) before coding.
 4. **Implement** strictly from `DIRECTIVE.md` + only the surface card(s) from the table above. Strict TypeScript for Bun; page servers use `@open-bot/plugin-server` with `compatibility.minApiVersion` of at least `1.1.0` (React requires `1.5.0`) and a hermetic `selfTest(t)`; never declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules` in `files[]`. Every `kind: "app"` tab requires a bilingual (`en`/`fr`) guided tour unless opted out in `DIRECTIVE.md`.
 5. **Review before execution** (`review.md`): `ob-plugin council start DIR --from SESSION`. On wake inspect verdicts, run `ob-plugin council finish DIR` before closing, require unanimous approval + `ob-plugin council check DIR`. Any edit returns here.
 6. **Test & stress-test** (`testing.md` → `stress-test`): sandboxed `tsc` + `bun test`, `ob-plugin compat-test` / `test` / `validate` / `doctor`, `ob-plugin dev` (4 live browser gates for dashboards), `ob-plugin install --path`, installed checks, then stress-test.

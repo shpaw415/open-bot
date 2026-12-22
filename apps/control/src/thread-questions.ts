@@ -5,6 +5,7 @@ import {
   answerMarker,
   helpModeQuestion,
   parseQuestion,
+  uiQuestion,
   questionTtlMs,
   THREAD_QUESTION,
   threadContinuation,
@@ -151,9 +152,11 @@ export async function askThread(
     website ??
     (site
       ? signInSpec(site)
-      : body.kind === "help-mode"
-        ? helpModeQuestion(body)
-        : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`))
+      : body.kind === "ui"
+        ? uiQuestion(body)
+        : body.kind === "help-mode"
+          ? helpModeQuestion(body)
+          : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`))
   const ttlMs = spec?.signIn ? 15 * 60_000 : questionTtlMs(body.ttl)
   if (
     typeof session !== "string" ||
@@ -164,7 +167,9 @@ export async function askThread(
     return Response.json(
       {
         error:
-          "Invalid request: a session, a title and a question are required, a ttl is 5 minutes to 7 days; never include secrets.",
+          body.kind === "ui"
+            ? "Invalid dialog. Check the title, fields, size and TTL with ob-ask --help. Never include secrets."
+            : "Invalid request: a session, a title and a question are required, a ttl is 5 minutes to 7 days; never include secrets.",
         code: "invalid_question",
       },
       { status: 400 },
@@ -230,12 +235,20 @@ export async function askThread(
       { status: 409 },
     )
   const createdAt = Date.now()
-  if (site && waitingForAnswer(db.threadQuestion(userId, thread)?.state))
+  if (waitingForAnswer(db.threadQuestion(userId, thread)?.state))
     return Response.json({ error: "Already waiting" }, { status: 409 })
+  const display = spec.ui?.displayOnly
+  // Views don't reserve the next prompt. Bound accumulating views per account.
+  if (
+    spec.ui &&
+    db.questionInbox(userId, false).questions.filter((q) => q.spec.ui).length >=
+      16
+  )
+    return Response.json({ error: "Too many pending dialogs" }, { status: 429 })
   const row = db.createAgentQuestion({
     id: crypto.randomUUID(),
     userId,
-    source: THREAD_QUESTION,
+    source: display ? "display" : THREAD_QUESTION,
     runId: `${userId}:${thread}`,
     messageId: step,
     label: askerLabel(db, userId, thread, title),
@@ -257,21 +270,26 @@ export async function askThread(
   const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
   hub.emit(userId, {
     type: "questions.changed",
-    properties: {
-      created: {
-        id: row.id,
-        title: row.spec.title,
-        threadId: row.threadId,
-        ...(coordinator ? { coordinator } : {}),
-      },
-    },
+    // Views update the inbox without sending an answer-required alert.
+    properties: display
+      ? {}
+      : {
+          created: {
+            id: row.id,
+            title: row.spec.title,
+            threadId: row.threadId,
+            ...(coordinator ? { coordinator } : {}),
+          },
+        },
   })
   return Response.json(
     {
-      waiting: true,
+      waiting: !display,
       question: row.id,
       thread,
-      next: "End your turn now. The answer arrives as this thread's next prompt.",
+      next: display
+        ? "View posted. Continue without waiting."
+        : "End your turn now. The answer arrives as this thread's next prompt.",
     },
     { status: 201 },
   )

@@ -277,7 +277,10 @@ function CouncilDot({
   const waiting =
     waitingProp ||
     questions.pending.some(
-      (q) => sessionId !== undefined && q.threadId === sessionId,
+      (q) =>
+        q.source !== "display" &&
+        sessionId !== undefined &&
+        q.threadId === sessionId,
     )
   const selectedClass = selected ? " ob-council-dot-selected" : ""
   const kindClass = waiting
@@ -1295,7 +1298,9 @@ export function CouncilRail({
   }, [selectedId])
 
   const statusLabelFor = (sessionId: string, live: boolean) =>
-    questions.pending.some((q) => q.threadId === sessionId)
+    questions.pending.some(
+      (q) => q.source !== "display" && q.threadId === sessionId,
+    )
       ? t.statusWaiting
       : live
         ? t.statusWorking
@@ -1486,7 +1491,9 @@ export function CouncilStrip({
   }, [selectedId])
 
   const statusLabelFor = (sessionId: string, live: boolean) =>
-    questions.pending.some((q) => q.threadId === sessionId)
+    questions.pending.some(
+      (q) => q.source !== "display" && q.threadId === sessionId,
+    )
       ? t.statusWaiting
       : live
         ? t.statusWorking
@@ -1737,7 +1744,9 @@ function SelectedMemberBar({
 }) {
   const t = councilStrings(lang)
   const questions = useQuestions()
-  const waiting = questions.pending.some((q) => q.threadId === member.sessionId)
+  const waiting = questions.pending.some(
+    (q) => q.source !== "display" && q.threadId === member.sessionId,
+  )
   const isMember = "role" in member
   const label = isMember ? memberLabel(member) : subagentLabel(member)
   const meta = isMember ? memberMetaText(member) : ""
@@ -1919,7 +1928,8 @@ function useCouncilWaitingCount(data: CouncilData | null): number {
     for (const s of data.subagents ?? []) ids.add(s.sessionId)
     const waitingSessions = new Set<string>()
     for (const q of pending) {
-      if (ids.has(q.threadId)) waitingSessions.add(q.threadId)
+      if (q.source !== "display" && ids.has(q.threadId))
+        waitingSessions.add(q.threadId)
     }
     return waitingSessions.size
   }, [data, pending])

@@ -1,0 +1,22 @@
+<style>
+  body { margin: 1rem; background: #f6f5f2; color: #24232e; }
+  section { border-radius: 1rem; padding: 2rem; background: white; margin-bottom: 1rem; }
+  h1 { font-size: 2rem; margin: 0 0 .5rem; }
+  button { padding: .65rem 1rem; background: #24232e; color: white; border: 0; border-radius: .5rem; }
+</style>
+<section><h1>Field notes</h1>Exploring the Pacific Northwest</section>
+<label>Heading size <input type="range" min="22" max="56" value="36"></label>
+<button>Review selection</button>
+<script>
+  const dialog = openbot.dialog
+  const size = document.querySelector('input')
+  size.value = dialog.getData().size ?? 36
+  const selection = () => ({size: Number(size.value)})
+  function preview() {
+    document.querySelector('h1').style.fontSize = size.value + 'px'
+    dialog.setDraft(selection())
+  }
+  size.oninput = preview
+  preview()
+  document.querySelector('button').onclick = () => dialog.submit(selection())
+</script>

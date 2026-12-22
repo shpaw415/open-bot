@@ -28,6 +28,26 @@ test("the installed CLI selects all four React templates and rejects unknown nam
           OPEN_BOT_LLM_TOKEN: "fixture",
         },
       })
+    for (const verb of ["new", "init"]) {
+      const id = `default-${verb}`
+      const result = run(verb, id)
+      expect(result.exitCode).toBe(0)
+      const root = join(home, "plugins-create", id)
+      const manifest = JSON.parse(
+        readFileSync(join(root, "open-bot.plugin.json"), "utf8"),
+      )
+      expect(manifest.dashboard.pages).toMatchObject({
+        uiRuntime: "react-v1",
+        ui: "ui/index.html",
+      })
+      expect(manifest.compatibility.minApiVersion).toBe("1.5.0")
+      expect(manifest.dashboard.floating).toBeUndefined()
+      expect(manifest.dashboard.modals).toBeUndefined()
+      expect(readFileSync(join(root, "ui/main.tsx"), "utf8")).toContain(
+        "@open-bot/plugin-react",
+      )
+      expect(run(verb, id, "--template", "plain").exitCode).toBe(2)
+    }
     const guide = readFileSync(
       join(
         import.meta.dir,
@@ -36,7 +56,7 @@ test("the installed CLI selects all four React templates and rejects unknown nam
       "utf8",
     )
     const commands = Array.from(
-      guide.matchAll(/`ob-plugin (new [^`\n]+)`([^\n]*)/g),
+      guide.matchAll(/\| `ob-plugin (new [^`\n]+)`([^\n]*)/g),
       ([, command = "", cells = ""]) => ({
         args: command.split(" "),
         routes: Array.from(cells.matchAll(/`(\/[^`]*?)`/g), ([, path]) => path),

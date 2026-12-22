@@ -10,6 +10,8 @@ import {
   useRef,
   useState,
 } from "react"
+import type { AgentUI } from "../../../packages/agent-ui"
+import { AgentDialog } from "./AgentDialog"
 import AccessibleDialog from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { ChatMarkdown } from "./chat-markdown"
@@ -47,8 +49,7 @@ export type Question = {
   threadId: string
   createdAt: number
   expiresAt: number
-  /** `cron` (an automation's run) or `thread` (a conversation's or a
-   * managed thread's own agent). */
+  /** An automation (`cron`), conversation (`thread`) or informational view (`display`). */
   source: string
   /** The conversation coordinating this thread (a council member's): the
    * request is shown there too, since that is where the user already is. */
@@ -60,6 +61,7 @@ export type Question = {
     question: string
     options: string[]
     recommended: number | null
+    ui?: AgentUI
     helpMode?: "en" | "fr"
     /** The user's hands are needed on the asking thread's screen. */
     screen?: boolean
@@ -77,6 +79,14 @@ export type Question = {
  * a member of one of its councils. */
 export function askedOf(question: Question, threadId: string): boolean {
   return question.threadId === threadId || question.coordinator === threadId
+}
+
+/** Informational views share the inbox but never require an answer. */
+export function questionListLabel(items: Question[], fallback: string) {
+  const views = items.filter((item) => item.source === "display").length
+  if (!views) return fallback
+  if (views < items.length) return "Demandes et vues"
+  return views === 1 ? "Vue de l’agent" : "Vues des agents"
 }
 
 /** A request no longer waiting: what became of the user's answer. */
@@ -111,9 +121,10 @@ function formatQuestionWhen(value: number, en: boolean) {
     : formatFrWhen(value)
 }
 
-function settledSummary(q: SettledQuestion): string {
+function settledSummary(q: SettledQuestion, en: boolean): string {
   const help = q.spec.helpMode
-  const en = help === "en"
+  if (q.source === "display" && q.state === "rejected")
+    return en ? "Dismissed" : "Fermée"
   if (q.state === "failed" || q.state === "sending" || !q.answer) {
     if (help && q.state === "rejected") return en ? "Cancelled" : "Annulée"
     if (en) return SETTLED_LABEL_EN[q.state] ?? "Unknown status"
@@ -145,6 +156,7 @@ type InboxValue = {
   claim: () => Promise<void>
   /** The user is reading these requests where they stand: no popup. */
   markShown: (ids: string[]) => void
+  showDialog: (id: string) => void
   /** Hands the user the asking thread's screen, over everything. */
   takeScreen: (question: Question) => void
   answered: (id: string, receipt?: string) => void
@@ -163,6 +175,7 @@ const Inbox = createContext<InboxValue>({
   defer: () => {},
   claim: async () => {},
   markShown: () => {},
+  showDialog: () => {},
   takeScreen: () => {},
   answered: () => {},
 })
@@ -176,6 +189,9 @@ export function QuestionsProvider({
   lang?: "en" | "fr"
 }) {
   const [pending, setPending] = useState<Question[]>([])
+  const [dialogId, showDialog] = useState("")
+  const dialog = pending.find((q) => q.id === dialogId)
+  const closeDialog = useCallback(() => showDialog(""), [])
   const [shown, setShown] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
   const [inFlight, setInFlight] = useState(0)
@@ -203,6 +219,23 @@ export function QuestionsProvider({
       setRevision((count) => count + 1)
       if (claim && response.claimed?.length) {
         const focus = getNoticeFocus()
+        // Only foreground claims for this conversation may open a generated
+        // dialog. Other threads stay in the inbox. HTML still needs a click.
+        const active = response.questions.find(
+          (q) =>
+            q.spec.ui &&
+            !document.hidden &&
+            document.hasFocus() &&
+            response.claimed.includes(q.id) &&
+            focus.tab === "chat" &&
+            askedOf(q, focus.sessionId),
+        )
+        showDialog((id) =>
+          response.questions.some((q) => q.id === id) ? id : (active?.id ?? ""),
+        )
+        const dialogs = new Set(
+          response.questions.filter((q) => q.spec.ui).map((q) => q.id),
+        )
         const inlineIds =
           focus.tab === "chat" && focus.sessionId
             ? new Set(
@@ -214,7 +247,9 @@ export function QuestionsProvider({
                   .map((q) => q.id),
               )
             : null
-        const toAdd = response.claimed.filter((id) => !inlineIds?.has(id))
+        const toAdd = response.claimed.filter(
+          (id) => !dialogs.has(id) && !inlineIds?.has(id),
+        )
         if (toAdd.length) {
           setShown((ids) => {
             const seen = new Set(ids)
@@ -286,6 +321,7 @@ export function QuestionsProvider({
         claim,
         markShown,
         answered,
+        showDialog,
         takeScreen: (question) => setTakeover({ question }),
         open: (threadId) => {
           const items = pending.filter((q) => !threadId || askedOf(q, threadId))
@@ -302,6 +338,16 @@ export function QuestionsProvider({
       }}
     >
       {children}
+      {dialog?.spec.ui && (
+        <AgentDialog
+          key={dialog.id}
+          item={dialog}
+          ui={dialog.spec.ui}
+          en={lang === "en"}
+          answered={answered}
+          onClose={closeDialog}
+        />
+      )}
       <output className="ob-private-receipt" aria-live="polite">
         {receipt}
       </output>
@@ -331,9 +377,11 @@ export function ThreadQuestions({ threadId }: { threadId: string }) {
   if (!own.length) return null
   return (
     <Button size="small" variant="outlined" onClick={() => open(threadId)}>
-      {own.some((q) => q.source === "thread")
-        ? "Répondre à la demande"
-        : "Répondre à l’automatisation"}{" "}
+      {own.every((q) => q.source === "display")
+        ? "Voir la demande"
+        : own.some((q) => q.source === "thread")
+          ? "Répondre à la demande"
+          : "Répondre à l’automatisation"}{" "}
       ({own.length})
     </Button>
   )
@@ -353,7 +401,10 @@ export function ThreadQuestionCards({
 }) {
   const { pending, markShown } = useQuestions()
   const own = pending.filter((q) => askedOf(q, threadId))
-  const key = own.map((q) => q.id).join("\n")
+  const key = own
+    .filter((q) => !q.spec.ui)
+    .map((q) => q.id)
+    .join("\n")
   useEffect(() => {
     if (key) markShown(key.split("\n"))
   }, [key, markShown])
@@ -371,7 +422,8 @@ export function ThreadQuestionCards({
  * request, or one of its councils' members'. */
 export function ThreadWaitingMark({ threadId }: { threadId: string }) {
   const { pending } = useQuestions()
-  if (!pending.some((q) => askedOf(q, threadId))) return null
+  if (!pending.some((q) => q.source !== "display" && askedOf(q, threadId)))
+    return null
   return (
     <span
       className="ob-waiting-dot"
@@ -419,8 +471,16 @@ export function QuestionCard({
   /** The screen was handed over: a view that would cover it closes. */
   onScreen?: () => void
 }) {
-  const { answered, takeScreen, handedBack, lang, beginSubmit, endSubmit } =
-    useQuestions()
+  const {
+    answered,
+    takeScreen,
+    handedBack,
+    lang,
+    beginSubmit,
+    endSubmit,
+    showDialog,
+    defer,
+  } = useQuestions()
   const { spec } = item
   const name = useId()
   const [choice, setChoice] = useState<number | null>(null)
@@ -447,6 +507,24 @@ export function QuestionCard({
     !screen && !guardSpec && (spec.kind === "information" || choice === -1)
   const guard = item.source === "cron" && /^plugin:.+:guard$/.test(item.label)
   const gaveBack = screen && handedBack.includes(item.id)
+  if (spec.ui)
+    return (
+      <article className="ob-question" data-ob-ui-protected="true">
+        <small>{item.label}</small>
+        <h3>{spec.title}</h3>
+        {spec.question && <p>{spec.question}</p>}
+        <Button
+          variant="outlined"
+          onClick={() => {
+            onScreen?.()
+            defer()
+            showDialog(item.id)
+          }}
+        >
+          {lang === "en" ? "Open dialog" : "Ouvrir la fenêtre"}
+        </Button>
+      </article>
+    )
   if (spec.signIn?.chrome)
     return <WebsiteLogin key={item.id} item={item} answered={answered} />
   if (spec.signIn)
@@ -950,7 +1028,7 @@ export function QuestionsDialog({
             aria-pressed={view === "pending"}
             onClick={() => setView("pending")}
           >
-            À traiter ({inbox.pending.length})
+            {questionListLabel(inbox.pending, "À traiter")} ({inbox.pending.length})
           </button>
           <button
             type="button"
@@ -1043,7 +1121,7 @@ function QuestionHistory({
         </Button>
       </div>
       {rows.map((q) => {
-        const en = q.spec.helpMode === "en"
+        const en = (q.spec.helpMode ?? lang) === "en"
         return (
           <article
             className="ob-question ob-question-receipt"
@@ -1055,7 +1133,7 @@ function QuestionHistory({
             </div>
             <h3>{q.spec.title}</h3>
             <p>{q.spec.question}</p>
-            <p>{settledSummary(q)}</p>
+            <p>{settledSummary(q, en)}</p>
             {onOpenThread && (
               <Button
                 variant="text"

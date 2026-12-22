@@ -44,7 +44,11 @@ try {
         .replace("/opt/open-bot/", join(root, "packages/")),
     ]
   }
-  config.include = ["react-*/**/*", join(root, "examples/*-react/**/*")]
+  config.include = [
+    "react-*/**/*",
+    join(root, "examples/*-react/**/*"),
+    join(root, "examples/agent-dialogs/*.tsx"),
+  ]
   const path = join(dir, "tsconfig.json")
   await Bun.write(path, JSON.stringify(config))
   const result = Bun.spawnSync(

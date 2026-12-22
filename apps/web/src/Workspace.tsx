@@ -4890,7 +4890,11 @@ export function Workspace({
   // a chip, even when the thread list above no longer carries it (closed
   // elsewhere, marker scrolled out of the rendered window).
   const councilSwitcherRows = useMemo(() => {
-    const waitingSet = new Set(pendingQuestions.map((q) => q.threadId))
+    const waitingSet = new Set(
+      pendingQuestions
+        .filter((q) => q.source !== "display")
+        .map((q) => q.threadId),
+    )
     const waitingByCouncilId = new Map<string, Set<string>>()
     for (const watch of delegations) {
       if (
@@ -7431,7 +7435,9 @@ export function Workspace({
       !shareThread ||
       !running ||
       stopping ||
-      pendingQuestions.some((q) => q.threadId === shareThread)
+      pendingQuestions.some(
+        (q) => q.source !== "display" && q.threadId === shareThread,
+      )
     )
       return
     return handoff.register(shareThread, async (text) => {

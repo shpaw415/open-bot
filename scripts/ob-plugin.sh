@@ -11,11 +11,11 @@ MANIFEST_FILE="open-bot.plugin.json"
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  ob-plugin new NAME --template react-dashboard|react-floating|react-fab|react-full
+  ob-plugin new NAME --template react-dashboard|react-floating|react-fab|react-full|plain
   ob-plugin new NAME --template provider-http|provider-adapter|provider-agent
   ob-plugin provider validate|discover|test|simulate DIR
                                       inspect declared models or test approved fixtures offline
-  ob-plugin new NAME                 scaffold a plugin project in ~/plugins-create/NAME
+  ob-plugin new NAME                 create a React dashboard in ~/plugins-create/NAME (use --template plain for plain TypeScript)
                                      (also adds it to the dashboard project list, plugins group)
   ob-plugin validate DIR [--json]    validate DIR/open-bot.plugin.json; the last line is the
                                        one outcome: valid | valid with warnings (exit 0) |
@@ -1241,9 +1241,9 @@ case "$cmd" in
     fi
     ;;
   init|new)
-    template=""
+    template=react-dashboard
     if [ $# -eq 3 ] && [ "$2" = --template ]; then
-      case "$3" in react-dashboard|react-floating|react-fab|react-full|provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
+      case "$3" in plain|react-dashboard|react-floating|react-fab|react-full|provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
     elif [ $# -ne 1 ]; then usage; exit 2; fi
     name="$1"
     if ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{1,62}$'; then
@@ -1274,7 +1274,7 @@ case "$cmd" in
     trap 'rm -rf "$stage"' EXIT
     if [ "${template#react-}" != "$template" ]; then
       bun --no-env-file --install=disable --config=/opt/open-bot/empty-bunfig.toml /opt/open-bot/react-new.js "$stage" "$template" "$name" "$author_hint" "$repo_hint" "$schema"
-    elif [ -n "$template" ]; then
+    elif [ "$template" != plain ]; then
       cp -R "/opt/open-bot/templates/$template/." "$stage/"
       jq --arg id "$name" --arg author "$author_hint" --arg repo "$repo_hint" --arg schema "$schema" '
         .id=$id | .name=$id | .version="0.1.0" | .author=$author | .repo=$repo | ."$schema"=$schema | .category="ai-connectors"

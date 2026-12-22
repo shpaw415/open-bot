@@ -39,7 +39,7 @@ How the control-plane proxy maps paths (get this wrong and every route 404s):
 - Language: the dashboard's language (Config page → Langue) reaches your plugin two ways — the `language` field in `~/.config/open-bot/plugin-<id>.json` (stable, read at boot or on the config re-sync that follows a change) and `x-open-bot-language` on every proxied request (`/api/pages/*` and the app frame), injected per request so a running server picks up a switch with no restart. The app frame URL also carries `?lang=` for client-side reads via `location.search`. Localize with these and never ship your own language selector.
 - Frame tokens slide for 10 minutes per request and the dashboard remints them automatically on a 401 — never hardcode, persist, or share a frame URL, and treat a frame 401 around a deploy as normal churn, not a bug.
 
-Minimal stock-list example (the working version lives in the `ob-plugin new` scaffold):
+For the default React stock list, see `ui/Inventory.tsx` in the `ob-plugin new` scaffold. A plain TypeScript example follows.
 
 ```json
 {
@@ -67,7 +67,7 @@ const expected = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
 const authorized = (req: Request) =>
   expected !== "" && expected !== "dev-preview" &&
   req.headers.get("x-open-bot-page-token") === expected
-// Minimal CORS wrapper (ob-plugin new's scaffold adds full
+// Minimal CORS wrapper (the plain scaffold adds full
 // Access-Control-Request-Headers sanitization for custom headers like x-open-bot-thread).
 const withCors = (res: Response, req?: Request) => {
   const headers = new Headers(res.headers)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useQuestions } from "./AgentQuestions"
+import { questionListLabel, useQuestions } from "./AgentQuestions"
 import { api, type DesktopStatus, type Me, type QuotaState } from "./api"
 import {
   favoriteTabs,
@@ -281,6 +281,7 @@ export function Dashboard({
 }) {
   const { subscribe } = useEventStream(true)
   const questions = useQuestions()
+  const needsAnswer = questions.pending.some((q) => q.source !== "display")
   const threads = useSnapshot(readThreads)
   const jobs = useSnapshot(readJobs)
   const quota = useSnapshot(readQuota)
@@ -377,18 +378,22 @@ export function Dashboard({
         </header>
 
         {(alerts.length > 0 || questions.pending.length > 0) && (
-          <section aria-label="Attention requise" className="dash-list">
+          <section
+            aria-label={alerts.length || needsAnswer ? "Attention requise" : "Vues des agents"}
+            className="dash-list"
+          >
             {questions.pending.length > 0 && (
               <button
                 type="button"
                 className="dash-row"
-                data-level="warning"
+                data-level={needsAnswer ? "warning" : undefined}
                 onClick={() => questions.open()}
               >
                 <strong>
-                  Demandes en attente ({questions.pending.length})
+                  {questionListLabel(questions.pending, "Demandes en attente")}{" "}
+                  ({questions.pending.length})
                 </strong>
-                <span>À traiter →</span>
+                <span>{needsAnswer ? "À traiter" : "Voir"} →</span>
               </button>
             )}
             {alerts.map((alert) => (

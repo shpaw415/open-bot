@@ -9,6 +9,18 @@ TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
 usage() {
   cat >&2 <<'EOF'
 Usage:
+  ob-ask ui --session ID (--json FILE | --react FILE.tsx | --html FILE) [--title TITLE] [--message TEXT] [--size small|medium|large|fullscreen] [--display-only] [--ttl 30m|2h|1d]
+  JSON example: {"title":"Design","components":[{"type":"color","id":"brand","label":"Color","default":"#336699"}]}
+  Use 1-48 components. Fields need unique id and label. Optional default, required.
+  text, textarea, date, color, checkbox, switch, number/slider (min,max),
+  select/radio (options: string array), heading/paragraph (text only).
+  For custom views prefer --react FILE.tsx --title TITLE. Export a default component receiving
+  {dialog, language}. Import React and @open-bot/plugin-ui only. App and mount are supplied.
+  Example: export default function View({dialog}) { return <button onClick={()=>dialog.submit({size:36})}>Review</button> }
+  HTML needs --title. Self-contained inline JS/CSS only. Call openbot.dialog.submit({key:value})
+  to propose JSON for user review. openbot.dialog.setDraft(object), getData(), resize(px), cancel().
+  File <= 96 KB, HTML <= 65536 characters, reply <= 8192 characters. No secrets or approvals.
+  --display-only posts a view without waiting or returning data. Otherwise stop as below.
   ob-ask sign-in --session ID --origin HTTPS_ORIGIN (configured report only; no secrets)
   ob-ask help-mode --session ID --title TASK --lang en|fr
   ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
@@ -52,6 +64,7 @@ shift
 case "$kind" in
   sign-in|website) mapped=$kind ;;
   help-mode) mapped=help-mode ;;
+  ui) mapped=ui ;;
   question) mapped=information ;;
   choice) mapped=decision ;;
   confirm) mapped=approval ;;
@@ -68,6 +81,7 @@ case "$kind" in
     ;;
 esac
 
+engine="" file="" size="" display=false
 session=""
 lang=""
 origin=""
@@ -80,6 +94,18 @@ ttl=""
 extra=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --html|--json|--react)
+      [ "$kind" = ui ] && [ -z "$engine" ] && [ $# -ge 2 ] || { usage; exit 2; }
+      engine=${1#--} file=$2
+      shift 2 ;;
+    --size)
+      [ "$kind" = ui ] && [ $# -ge 2 ] || { usage; exit 2; }
+      case "$2" in small|medium|large|fullscreen) size=$2 ;; *) usage; exit 2 ;; esac
+      shift 2 ;;
+    --display-only)
+      [ "$kind" = ui ] || { usage; exit 2; }
+      display=true
+      shift ;;
     --lang)
       [ "$kind" = help-mode ] && [ $# -ge 2 ] || { usage; exit 2; }
       lang=$2
@@ -172,11 +198,14 @@ elif [ "$kind" = sign-in ] || [ "$kind" = website ]; then
   [ -n "$session" ] && [ -n "$origin" ] || { usage; exit 2; }
   body=$(jq -cn --arg session "$session" --arg origin "$origin" --arg kind "$kind" '{kind:$kind,session:$session,origin:$origin}')
 else
-[ -n "$session" ] && [ -n "$title" ] && [ -n "$message" ] || {
+if [ "$kind" = ui ]; then
+  [ -n "$session" ] && [ -f "$file" ] && [ -r "$file" ] && [ "$(wc -c < "$file")" -le 96000 ] &&
+    [ -z "$context$options$recommended$origin" ] || { usage; exit 2; }
+elif [ -z "$session" ] || [ -z "$title" ] || [ -z "$message" ]; then
   echo "ob-ask: --session, --title and --message are required" >&2
   usage
   exit 2
-}
+fi
 [ -n "$recommended" ] && recommended_json="$recommended" || recommended_json=null
 # --ttl as whole minutes: a bare number, or one followed by m, h or d.
 ttl_json=null
@@ -197,6 +226,24 @@ if [ -n "$ttl" ]; then
   esac
   ttl_json=$minutes
 fi
+if [ "$kind" = ui ]; then
+  if [ "$engine" = react ]; then
+    [ -n "$title" ] || { usage; exit 2; }
+    compiled=$(mktemp)
+    trap 'rm -f "$compiled"' EXIT
+    bun --install=disable --no-env-file --config=/opt/open-bot/empty-bunfig.toml /opt/open-bot/react-dialog.js < "$file" > "$compiled" || exit 2
+    file=$compiled
+  fi
+  body=$(jq -cne --arg session "$session" --arg engine "$engine" --arg title "$title" --arg message "$message" \
+    --arg size "$size" --argjson ttl "$ttl_json" --argjson display "$display" --rawfile input "$file" '
+    (if $engine=="json" then ($input|fromjson) else {html:$input} end) as $doc |
+    {kind:"ui",session:$session,ttl:$ttl,
+     title:(if $title!="" then $title else $doc.title end),
+     question:(if $message!="" then $message else ($doc.message // "") end),
+     ui:(($doc|del(.title,.message)) + {engine:$engine,displayOnly:$display,
+      size:(if $size!="" then $size else ($doc.size // "medium") end)})}
+    | select((.title|type)=="string" and (.title|length)>0)') || { usage; exit 2; }
+else
 screen_json=false
 [ "$kind" = attention ] && screen_json=true
 
@@ -208,14 +255,20 @@ body=$(jq -cn --arg session "$session" --arg kind "$mapped" \
     context:$context, options:$options, recommended:$recommended,
     ttl:$ttl, screen:$screen}')
 fi
+fi
 
 # One request, never replayed: a lost answer is an unknown outcome, not a
 # failure, and repeating the ask could file it twice.
 out=""
 rc=0
-out=$(curl -sS --connect-timeout 5 --max-time 35 -X POST \
+if [ "$kind" = ui ]; then
+  set -- --data-binary @-
+else
+  set -- -d "$body"
+fi
+out=$(printf '%s' "$body" | curl -sS --connect-timeout 5 --max-time 35 -X POST \
   -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
-  -d "$body" --write-out '\n%{http_code}' "$BASE/api/ask") || rc=$?
+  "$@" --write-out '\n%{http_code}' "$BASE/api/ask") || rc=$?
 transport() {
   retryable=false
   case "$1" in 6|7|18|28|52|55|56) retryable=true ;; esac

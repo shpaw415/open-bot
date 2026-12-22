@@ -3270,6 +3270,7 @@ async function api(
     if (!resolved)
       return json({ error: "Question déjà traitée ou expirée." }, 409)
     hub.emit(user.id, { type: "questions.changed" })
+    if (resolved.source === "display") return json({ ok: true }, 202)
     if (resolved.source === "cron")
       void processCronAnswer(db, resolved, hub).catch(() => {})
     // A conversation's request: an answer becomes the thread's next turn, while

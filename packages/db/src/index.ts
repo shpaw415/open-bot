@@ -4731,7 +4731,7 @@ export function openDatabase(path: string) {
         .where(
           and(
             eq(agentQuestions.userId, userId),
-            eq(agentQuestions.source, "thread"),
+            inArray(agentQuestions.source, ["thread", "display"]),
             eq(agentQuestions.threadId, threadId),
           ),
         )
@@ -4788,7 +4788,10 @@ export function openDatabase(path: string) {
           id,
           label,
           threadId,
-          spec,
+          source: agentQuestions.source,
+          // History shows receipts. Keep compiled views and field definitions
+          // in the stored request without loading them for every inbox refresh.
+          spec: sql`json_remove(${spec}, '$.ui')`.mapWith(spec),
           answer,
           state,
           createdAt,

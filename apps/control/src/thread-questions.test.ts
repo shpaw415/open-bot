@@ -1,6 +1,7 @@
 import { expect, mock, setSystemTime, spyOn, test } from "bun:test"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { reactBuilder } from "../../../packages/plugin-build/src/runtime"
 import {
   parseQuestion,
   questionTtlMs,
@@ -64,8 +65,13 @@ const step = (id: string, created: number, finish?: string) => ({
   parts: [],
 })
 
-async function cli(port: number, token: string, args: string[]) {
-  const proc = Bun.spawn(["sh", script, ...args], {
+async function cli(
+  port: number,
+  token: string,
+  args: string[],
+  executable = script,
+) {
+  const proc = Bun.spawn(["sh", executable, ...args], {
     env: {
       ...process.env,
       OPEN_BOT_CONTROL_URL: `http://127.0.0.1:${port}`,
@@ -196,7 +202,8 @@ function world() {
     emit,
     base,
     cookie,
-    ask: (args = ASK, token = "agent") => cli(port, token, args),
+    ask: (args = ASK, token = "agent", executable = script) =>
+      cli(port, token, args, executable),
     post,
     send,
     async close() {
@@ -1822,3 +1829,143 @@ test("website vault defaults on without a site catalog, requires private owner r
     rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+// Exercise the deployed Bun bundle and the frozen runtime sidecar.
+async function dialogCli(dir: string) {
+  const builder = join(import.meta.dir, "../../../packages/plugin-build/src")
+  for (const args of [
+    [join(builder, "runtime.ts"), join(dir, reactBuilder().catalog)],
+    [
+      "build",
+      join(builder, "dialog.ts"),
+      "--target=bun",
+      "--outfile",
+      join(dir, "react-dialog.js"),
+    ],
+  ]) {
+    const result = Bun.spawnSync([process.execPath, ...args])
+    if (!result.success) throw Error(result.stderr.toString())
+  }
+  const path = join(dir, "ob-ask")
+  await Bun.write(join(dir, "empty-bunfig.toml"), "")
+  await Bun.write(
+    path,
+    (await Bun.file(script).text()).replaceAll("/opt/open-bot/", dir + "/"),
+  )
+  return path
+}
+for (const engine of ["json", "html", "react"] as const) {
+  test(`agent UI ${engine} goes through the CLI, accepts only owner data and resumes once`, async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs")
+    const tmp = mkdtempSync("/tmp/ob-dialog-builder-")
+    const w = world()
+    const { daemon, db, send } = w
+    const now = Date.now()
+    const file = join(
+      import.meta.dir,
+      "../../../examples/agent-dialogs",
+      engine === "json"
+        ? "design.json"
+        : engine === "react"
+          ? "preview.tsx"
+          : "preview.html",
+    )
+    const args = [
+      "ui",
+      "--session",
+      SESSION,
+      "--" + engine,
+      file,
+      "--size",
+      "large",
+      "--ttl",
+      "30m",
+      ...(engine !== "json" ? ["--title", "Size"] : []),
+    ]
+    try {
+      daemon.tail = [said("msg_u", now - 5000), step("msg_a1", now - 1000)]
+      const executable = engine === "react" ? await dialogCli(tmp) : script
+      const view = await w.ask([...args, "--display-only"], "agent", executable)
+      expect(view.stderr).toBe("")
+      expect(JSON.parse(view.stdout).waiting).toBe(false)
+      expect(db.threadQuestion("u", SESSION)).toBeUndefined()
+      const viewPath =
+        "/api/questions/" + JSON.parse(view.stdout).question + "/answer"
+      expect(
+        (await w.post(viewPath, "phone", { action: "submit", data: {} }))
+          .status,
+      ).toBe(400)
+      expect(
+        (await w.post(viewPath, "phone", { action: "reject" })).status,
+      ).toBe(202)
+      daemon.tail = [said("msg_u", now - 5000), step("msg_a2", now - 900)]
+      const filed = await w.ask(args, "agent", executable)
+      expect(filed.stderr).toBe("")
+      expect(JSON.parse(filed.stdout).waiting).toBe(true)
+      const q = db.threadQuestion("u", SESSION)
+      if (!q) throw Error("no dialog")
+      expect(q.spec.ui).toMatchObject({
+        engine,
+        size: "large",
+        displayOnly: false,
+      })
+      expect(q.expiresAt - q.createdAt).toBe(1800000)
+      const path = "/api/questions/" + q.id + "/answer"
+      const data =
+        engine === "json"
+          ? { name: "Garden", dark: true, style: "Minimal", brand: "#abcdef" }
+          : { size: 36 }
+      for (const body of [
+        { action: "approve" },
+        { action: "reply", text: "ok" },
+        { action: "submit", data: [] },
+        { action: "submit", data: { name: "sk-" + "a".repeat(24) } },
+        ...(engine === "json"
+          ? [
+              { action: "submit", data: {} },
+              { action: "submit", data: { ...data, style: "other" } },
+              { action: "submit", data: { ...data, admin: true } },
+            ]
+          : []),
+      ]) {
+        expect((await w.post(path, "phone", body)).status).toBe(400)
+      }
+      const answer = { action: "submit", data }
+      expect((await w.post(path, "other-phone", answer)).status).toBe(404)
+      // Finish the tool turn before the owner submits. The answer route
+      // itself should resume it, without racing a second manual drain.
+      daemon.busy = false
+      daemon.tail = [
+        said("msg_u", now - 5000),
+        step("msg_a2", now - 900, "tool-calls"),
+        step("msg_a3", now + 900, "stop"),
+      ]
+      expect((await w.post(path, "phone", answer)).status).toBe(202)
+      expect((await w.post(path, "phone", answer)).status).toBe(409)
+      await until(() => db.userQuestion(q.id, "u")?.state === "resumed")
+      const row = db.userQuestion(q.id, "u")
+      if (!row) throw Error("no answer")
+      const prompt = threadContinuation(row)
+      expect(prompt).toContain('"response":' + JSON.stringify(data))
+      expect(prompt).not.toContain("<script>")
+      expect(prompt).not.toContain("components")
+      expect(send).toHaveBeenCalledTimes(1)
+      const history = await fetch(`${w.base}/api/questions/history`, {
+        headers: w.cookie("phone"),
+      })
+      const { items } = await history.json()
+      expect(items).toHaveLength(2)
+      expect(items.map((item: { source: string }) => item.source).sort()).toEqual([
+        "display", "thread",
+      ])
+      for (const item of items) {
+        expect(item.spec.title).toBe(q.spec.title)
+        expect(item.spec).not.toHaveProperty("ui")
+      }
+      expect(row.spec.ui?.engine).toBe(engine)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+      await w.close()
+    }
+  })
+}

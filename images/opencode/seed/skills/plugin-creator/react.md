@@ -1,6 +1,6 @@
 # React plugin UI
 
-React is opt-in. Use this card when the user chooses React or the plugin already uses `dashboard.pages.uiRuntime: "react-v1"`. Keep plain TypeScript as the default for new apps. Use cards for read-only summaries and a manifest command for a button that needs no custom frame. Keep the normal search, directive, review and [test ladder](testing.md).
+React is the default for new interactive apps. Running `ob-plugin new <slug>` selects `react-dashboard`. For plain TypeScript or hosts below API 1.5.0 use `--template plain`. Keep existing apps on their declared runtime unless the user requests migration. Use cards for read-only summaries and a manifest command for a button that needs no custom frame. Keep the normal search, directive, review and [test ladder](testing.md).
 
 ## Choose one starter before scaffolding
 

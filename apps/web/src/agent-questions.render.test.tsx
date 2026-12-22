@@ -12,6 +12,7 @@ import { afterAll, expect, test } from "bun:test"
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import {
+  useQuestions,
   QuestionsDialog,
   QuestionsProvider,
   ThreadQuestionCards,
@@ -20,6 +21,7 @@ import {
 } from "./AgentQuestions"
 import { CouncilRail } from "./CouncilView"
 import { noticeFromQuestionEvent } from "./notices"
+import { setNoticeFocus } from "./notify"
 import { trustedClick } from "./test-trusted"
 
 /**
@@ -70,7 +72,7 @@ type Call = { path: string; body: unknown }
 
 /** The control plane: the owed requests (an answer retires its own), the
  * history, and every write the dashboard makes. */
-function install(owed: unknown[], history?: unknown) {
+function install(owed: unknown[], history?: unknown, claimed: string[] = []) {
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
   const realFocus = document.hasFocus
@@ -97,7 +99,10 @@ function install(owed: unknown[], history?: unknown) {
       }
     }
     if (path === "/api/questions" || path === "/api/questions/claim")
-      return Response.json({ questions: owed, claimed: [] })
+      return Response.json({
+        questions: owed,
+        claimed: method === "POST" ? claimed : [],
+      })
     if (path === "/api/questions/history") return Response.json(history)
     return Response.json({ ok: true })
   }) as typeof fetch
@@ -1107,5 +1112,109 @@ test("a vault request uses the protected owner surface and requires review befor
     globalThis.fetch = realFetch
     if (secure) Object.defineProperty(window, "isSecureContext", secure)
     else Reflect.deleteProperty(window, "isSecureContext")
+  }
+})
+
+test("foreground claim opens the active conversation dialog, later and reopen preserve the request", async () => {
+  const form = {
+    ...spec,
+    kind: "information",
+    ui: {
+      size: "medium",
+      displayOnly: false,
+      engine: "json",
+      components: [
+        {
+          id: "theme",
+          type: "select",
+          label: "Theme",
+          options: ["Dark", "Light"],
+          default: "Dark",
+        },
+      ],
+    },
+  }
+  const net = install(
+    [
+      question({ spec: form }),
+      question({ id: "q2", threadId: "ses_b", spec: form }),
+    ],
+    undefined,
+    ["q1", "q2"],
+  )
+  function Claim() {
+    const { claim } = useQuestions()
+    return (
+      <button type="button" onClick={claim}>
+        Claim
+      </button>
+    )
+  }
+  setNoticeFocus({ tab: "chat", sessionId: "ses_a" })
+  const view = await mount(
+    <QuestionsProvider lang="en">
+      <ThreadQuestionCards threadId="ses_a" />
+      <Claim />
+    </QuestionsProvider>,
+  )
+  try {
+    await act(async () => trustedClick(button(view.container, "Claim")))
+    await flush()
+    expect(document.querySelectorAll(".ob-agent-dialog")).toHaveLength(1)
+    expect(
+      document
+        .querySelector(".ob-agent-dialog")
+        ?.closest("[data-ob-ui-protected]"),
+    ).toBeTruthy()
+    await act(async () => trustedClick(button(document.body, "Later")))
+    expect(net.calls.some((c) => c.path.endsWith("/answer"))).toBe(false)
+    await act(async () => trustedClick(button(view.container, "Open dialog")))
+    await act(async () => trustedClick(button(document.body, "Send response")))
+    await flush()
+    expect(net.calls.filter((c) => c.path.endsWith("/answer"))).toEqual([
+      {
+        path: "/api/questions/q1/answer",
+        body: { action: "submit", data: { theme: "Dark" } },
+      },
+    ])
+    expect(document.querySelector(".ob-agent-dialog")).toBeNull()
+  } finally {
+    setNoticeFocus({ tab: "", sessionId: "" })
+    await view.close()
+    net.restore()
+  }
+})
+
+test("display-only views have no waiting mark or request for an answer and show a dismissal receipt", async () => {
+  const item = question({
+    source: "display",
+    spec: {
+      ...spec,
+      kind: "information",
+      ui: { engine: "html", html: "<p>Preview</p>", displayOnly: true, size: "small" },
+    },
+  })
+  const net = install([item], {
+    items: [{ ...item, spec, state: "rejected", answer: null, answeredAt: now }],
+  })
+  const view = await mount(
+    <QuestionsProvider>
+      <ThreadWaitingMark threadId="ses_a" />
+      <ThreadQuestions threadId="ses_a" />
+      <QuestionsDialog open tab="pending" onClose={() => {}} />
+    </QuestionsProvider>,
+  )
+  try {
+    expect(view.container.querySelector(".ob-waiting-dot")).toBeNull()
+    expect(view.container.textContent).toContain("Voir la demande")
+    expect(document.body.textContent).toContain("Vue de l’agent (1)")
+    expect(document.body.textContent).not.toContain("À traiter")
+    await act(async () => button(document.body, "Historique").click())
+    await flush()
+    expect(document.body.textContent).toContain("Fermée")
+    expect(document.body.textContent).not.toContain("Refusée")
+  } finally {
+    await view.close()
+    net.restore()
   }
 })
