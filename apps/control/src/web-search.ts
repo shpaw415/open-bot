@@ -1,9 +1,35 @@
-import type { Db } from "@open-bot/db"
+import type { Db, User } from "@open-bot/db"
 import { readBoundedJson } from "./body-limit"
-import { managedRequest, managedSearchAvailable, suiteKey } from "./managed-ai"
+import {
+  managedKey,
+  managedRequest,
+  managedSearchAvailable,
+  suiteKey,
+} from "./managed-ai"
 import { resolveQuota, teamMode } from "./team"
 
-type Actor = { id: string; role: string }
+type Actor = Pick<User, "id" | "role" | "disabled" | "mustChangePassword">
+type Authenticate = () => Actor | null
+
+// Re-read the original credential after any wait before changing settings or spending credits.
+function active(id: string, authenticate: Authenticate) {
+  const user = authenticate()
+  return user?.id === id && !user.disabled && !user.mustChangePassword
+    ? user
+    : null
+}
+
+function checkSearchAccess(db: Db, id: string, authenticate: Authenticate) {
+  const user = active(id, authenticate)
+  if (!user) return fail("Search access revoked.", 401)
+  if (user.role !== "admin") {
+    const quota = resolveQuota(db, id, Date.now())
+    if (quota.over && quota.behavior === "block")
+      return fail("Team quota exceeded.", 429)
+  }
+  return null
+}
+
 type Config =
   | { provider: "off" | "open-bot-ai" }
   | { provider: "brave" | "tavily" | "exa"; apiKey: string }
@@ -66,21 +92,69 @@ function selection(db: Db, id: string) {
   return { team, slot, value, raw }
 }
 
-export async function searchSettings(req: Request, db: Db, user: Actor) {
+async function managedStatus(db: Db, id: string, signal: AbortSignal) {
+  const key = suiteKey(db, id)
+  if (!key) return managedKey(db, id) ? "disabled" : "disconnected"
+  try {
+    const available = await managedSearchAvailable(key, signal)
+    if (key !== suiteKey(db, id)) return "unknown"
+    return available ? "available" : "unsupported"
+  } catch {
+    return "unknown"
+  }
+}
+
+export async function searchSettings(
+  req: Request,
+  db: Db,
+  id: string,
+  authenticate: Authenticate,
+) {
   if (req.method !== "GET" && req.method !== "PUT")
     return fail("method_not_allowed", 405)
+  const before = selection(db, id)
   const body =
     req.method === "PUT"
       ? await readBoundedJson(req, 16384).catch(() => null)
       : null
-  const { team, slot, value } = selection(db, user.id)
+  const user = active(id, authenticate)
+  if (!user) return fail("unauthorized", 401)
+  const { team, slot, value, raw } = selection(db, id)
   const editable = !team || user.role === "admin"
   let current = value
+  if (
+    req.method === "GET" &&
+    new URL(req.url).searchParams.get("check") === "managed"
+  ) {
+    const managed = await managedStatus(db, id, req.signal)
+    if (!active(id, authenticate) || slot !== selection(db, id).slot)
+      return fail("settings_changed", 409)
+    return reply({ managed })
+  }
   if (req.method === "PUT") {
     if (!editable) return fail("team_locked", 403)
-    if (body?.team !== team) return fail("mode_changed", 409)
+    if (body?.team !== team || before.slot !== slot)
+      return fail("mode_changed", 409)
+    if (before.raw !== raw) return fail("settings_changed", 409)
     const next = config(body, value)
     if (!next) return fail("invalid_search_settings", 400)
+    if (next.provider === "open-bot-ai") {
+      const pairing = suiteKey(db, id)
+      const managed = await managedStatus(db, id, req.signal)
+      const actor = active(id, authenticate)
+      if (!actor || (team && actor.role !== "admin"))
+        return fail("unauthorized", 403)
+      const latest = selection(db, id)
+      if (
+        req.signal.aborted ||
+        latest.slot !== slot ||
+        latest.raw !== raw ||
+        suiteKey(db, id) !== pairing
+      )
+        return fail("settings_changed", 409)
+      if (managed !== "available")
+        return reply({ error: "managed_unavailable", managed }, 409)
+    }
     db.setSetting(slot, JSON.stringify(next))
     current = next
   }
@@ -212,7 +286,13 @@ function normalize(
   return items.length && !results.length ? null : results
 }
 
-export async function webSearch(req: Request, db: Db, user: Actor) {
+export async function webSearch(
+  req: Request,
+  db: Db,
+  id: string,
+  authenticate: Authenticate,
+) {
+  const { value, slot, raw } = selection(db, id)
   const input = await readBoundedJson(req, 65536).catch(() => null)
   const query = text(input?.query)
   const limit = input?.limit === undefined ? 5 : input.limit
@@ -230,11 +310,17 @@ export async function webSearch(req: Request, db: Db, user: Actor) {
       "Expected a query of 1–1024 characters and a limit of 1–10.",
       400,
     )
-  const quota =
-    user.role === "admin" ? null : resolveQuota(db, user.id, Date.now())
-  if (quota?.over && quota.behavior === "block")
-    return fail("Team quota exceeded.", 429)
-  const { value, slot, raw } = selection(db, user.id)
+  const check = () => {
+    const denied = checkSearchAccess(db, id, authenticate)
+    if (denied) return denied
+    const latest = selection(db, id)
+    if (slot !== latest.slot || raw !== latest.raw)
+      return fail("Search settings changed.", 409)
+    if (req.signal.aborted) return fail("Search cancelled.", 409)
+    return null
+  }
+  const denied = check()
+  if (denied) return denied
   if (
     value.provider === "brave" &&
     ([...query].length > 600 || query.split(/\s+/).length > 75)
@@ -244,27 +330,23 @@ export async function webSearch(req: Request, db: Db, user: Actor) {
   try {
     let response: Response
     if (value.provider === "open-bot-ai") {
-      const key = suiteKey(db, user.id)
+      const key = suiteKey(db, id)
       if (!key)
         return fail(
           "Enable Open-bot AI services or select a search provider in Settings → Providers.",
           409,
         )
-      if (!(await managedSearchAvailable(key)))
+      if (!(await managedSearchAvailable(key, signal)))
         return fail(
           "Web search is unavailable for this Open-bot AI account.",
           503,
         )
-      const latest = selection(db, user.id)
-      if (
-        slot !== latest.slot ||
-        latest.raw !== raw ||
-        suiteKey(db, user.id) !== key
-      )
-        return fail("Search settings changed.", 409)
+      const revoked = check()
+      if (revoked) return revoked
+      if (suiteKey(db, id) !== key) return fail("Search settings changed.", 409)
       response = await managedRequest(
         key,
-        user.id,
+        id,
         "web/search",
         { query, limit },
         signal,

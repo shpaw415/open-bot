@@ -16,7 +16,7 @@ Choose **Settings → Providers → Web search** or open **Web search** in the s
 - **[Cloudflare Web Search](https://developers.cloudflare.com/web-search/how-to-use/)** uses Ceramic. Enter the account ID, an API token with Workers AI Read and AI Gateway Read, and optionally an AI Gateway ID. The gateway defaults to `default`.
 - **Off** disables the command even when other Open-bot AI services are enabled.
 
-Saving a different provider removes the previous search key. The control plane keeps the key and sends each query only to the selected service. It never retries a paid search automatically. Keep secrets out of queries.
+The picker checks Open-bot AI availability without running a paid search. If the service is unavailable, your previous provider stays in place. Saving a different provider removes the previous search key. The control plane keeps the key and sends each query only to the selected service. It never retries a paid search automatically. Keep secrets out of queries.
 
 ```sh
 ob-web-search "Bun release notes"

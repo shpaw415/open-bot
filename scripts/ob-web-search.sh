@@ -33,10 +33,17 @@ body=$(printf '%s' "$*" | jq -Rse --argjson limit "$limit" '
 
 base=${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}
 token=${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}
-out=$(printf 'Authorization: Bearer %s\n' "$token" |
+response=$(printf 'Authorization: Bearer %s\n' "$token" |
   curl -q -sS --max-time 25 -H @- -H 'Content-Type: application/json' \
-    --data-raw "$body" "${base%/}/api/web-search") || exit 1
-if ! printf '%s' "$out" | jq -e '.results | type == "array"' >/dev/null 2>&1; then
+    --write-out '\n%{http_code}' --data-raw "$body" "${base%/}/api/web-search") || exit 1
+# curl appends the HTTP status after the final newline, even for an empty body.
+newline='
+'
+status=${response##*"$newline"}
+out=${response%"$newline"*}
+if [ "${status#2}" = "$status" ] || ! printf '%s' "$out" | jq -se '
+  length == 1 and (.[0] | (.error // "") == "" and (.results | type == "array"))
+' >/dev/null 2>&1; then
   message=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || message=""
   echo "ob-web-search: ${message:-unexpected response from control}" >&2
   exit 1

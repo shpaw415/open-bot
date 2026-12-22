@@ -2506,7 +2506,7 @@ async function api(
     if (passwordChangeBlocked(agent, url.pathname))
       return json({ error: "password change required" }, 403)
     holdOpen?.()
-    return webSearch(req, db, agent)
+    return webSearch(req, db, agent.id, () => userFromLlmToken(req, db))
   }
   if (url.pathname === "/api/improvements") {
     const agent = userFromLlmToken(req, db)
@@ -5640,8 +5640,10 @@ async function api(
       note,
     })
   }
-  if (url.pathname === "/api/web-search/settings")
-    return searchSettings(req, db, user)
+  if (url.pathname === "/api/web-search/settings") {
+    holdOpen?.()
+    return searchSettings(req, db, user.id, () => userFrom(req, db))
+  }
   if (url.pathname === "/api/managed-ai") {
     const response = await managedSettings(req, db, user)
     if (response.ok && req.method === "PUT") {

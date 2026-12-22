@@ -6,8 +6,8 @@ const original = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = original
 })
-const member = { id: "member", role: "user" }
-const admin = { id: "admin", role: "admin" }
+const member = { id: "member", role: "user" } as const
+const admin = { id: "admin", role: "admin" } as const
 const accountId = "a".repeat(32)
 const hit = { title: "Docs", url: "https://example.org/page#one" }
 const result = { ...hit, snippet: "A snippet" }
@@ -24,7 +24,10 @@ function fixture() {
       return reply(req)
     }) as typeof fetch
   }
-  const settings = (body?: object, actor = member) =>
+  const settings = (
+    body?: object,
+    actor: typeof member | typeof admin = member,
+  ) =>
     searchSettings(
       new Request(
         "http://control/api/web-search/settings",
@@ -34,7 +37,8 @@ function fixture() {
         },
       ),
       db,
-      actor,
+      actor.id,
+      () => ({ ...actor, disabled: false, mustChangePassword: false }),
     )
   const run = (body: object = input) =>
     webSearch(
@@ -43,7 +47,8 @@ function fixture() {
         body: JSON.stringify(body),
       }),
       db,
-      member,
+      member.id,
+      () => ({ ...member, disabled: false, mustChangePassword: false }),
     )
   return { db, settings, run, calls, upstream }
 }
@@ -270,6 +275,70 @@ test("Brave limits and a blocking team quota stop before dispatch", async () => 
   expect(calls).toHaveLength(0)
 })
 
+test("unavailable or changed managed service cannot discard a working provider", async () => {
+  const { db, settings, upstream, calls } = fixture()
+  await settings({ provider: "brave", apiKey: "saved-secret" })
+  const previous = db.getSetting("web_search:member")
+  const change = () => settings({ provider: "open-bot-ai" })
+  expect((await change()).status).toBe(409)
+  db.setSetting("managed_ai:member", "pair")
+  expect((await change()).status).toBe(409)
+  expect(calls).toHaveLength(0)
+  db.setSetting("managed_ai:member:suite", "1")
+  for (const webSearch of [false, undefined]) {
+    upstream(() => Response.json({ credits: 5, chat: [], webSearch }))
+    expect(await (await change()).json()).toMatchObject({
+      error: "managed_unavailable",
+      managed: "unsupported",
+    })
+  }
+  upstream(() => new Response(null, { status: 503 }))
+  expect((await change()).status).toBe(409)
+  upstream(() => {
+    db.setSetting("managed_ai:member", "different-pair")
+    return Response.json({ credits: 5, chat: [], webSearch: true })
+  })
+  expect((await change()).status).toBe(409)
+  expect(db.getSetting("web_search:member")).toBe(previous)
+  expect(
+    calls.every((r) => r.method === "GET" && r.url.endsWith("/capabilities")),
+  ).toBeTrue()
+})
+
+test("shared settings require a live admin session after reading the body and checking availability", async () => {
+  const { db, upstream } = fixture()
+  db.setSetting("team_config", JSON.stringify({ mode: "team" }))
+  db.setSetting("managed_ai_team", "team-key")
+  db.setSetting("managed_ai_team:suite", "1")
+  const owner = { ...admin, disabled: false, mustChangePassword: false }
+  let current: {
+    id: string
+    role: "admin" | "user"
+    disabled: boolean
+    mustChangePassword: boolean
+  } | null = owner
+  const change = (provider: string) =>
+    searchSettings(
+      new Request("http://control/api/web-search/settings", {
+        method: "PUT",
+        body: JSON.stringify({ provider, team: true }),
+      }),
+      db,
+      admin.id,
+      () => current,
+    )
+  const pending = change("off")
+  current = null
+  expect((await pending).status).toBe(401)
+  current = owner
+  upstream(() => {
+    current = { ...owner, role: "user" }
+    return Response.json({ credits: 5, chat: [], webSearch: true })
+  })
+  expect((await change("open-bot-ai")).status).toBe(403)
+  expect(db.getSetting("web_search_team")).toBeNull()
+})
+
 test("only the dashboard can configure search and only the desktop can run it through the CLI", async () => {
   const { createServer } = await import("./server")
   const { EventHub } = await import("./events")
@@ -301,14 +370,17 @@ test("only the dashboard can configure search and only the desktop can run it th
   db.setSetting("managed_ai:member", "paired-key")
   db.setSetting("managed_ai:member:suite", "1")
   const received: object[] = []
+  let onDiscovery = () => {}
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
       if (req.headers.get("authorization") !== "Bearer paired-key")
         return new Response(null, { status: 401 })
-      if (new URL(req.url).pathname === "/v1/capabilities")
+      if (new URL(req.url).pathname === "/v1/capabilities") {
+        onDiscovery()
         return Response.json({ chat: [], credits: 10, webSearch: true })
+      }
       received.push({
         path: new URL(req.url).pathname,
         member: req.headers.get("x-open-bot-member"),
@@ -336,6 +408,10 @@ test("only the dashboard can configure search and only the desktop can run it th
       })
     expect((await save({ authorization: "Bearer desktop" })).status).toBe(401)
     const cookie = { cookie: "ob_session=browser" }
+    const check = await fetch(`${base}/api/web-search/settings?check=managed`, {
+      headers: cookie,
+    })
+    expect(await check.json()).toEqual({ managed: "available" })
     expect((await save(cookie)).status).toBe(200)
     expect(
       (
@@ -371,6 +447,40 @@ test("only the dashboard can configure search and only the desktop can run it th
       provider: "open-bot-ai",
       results: [result],
     })
+    const query = () =>
+      fetch(`${base}/api/web-search`, {
+        method: "POST",
+        headers: { authorization: "Bearer desktop" },
+        body: JSON.stringify(input),
+      })
+    onDiscovery = () => db.setDisabled("member", true)
+    expect((await query()).status).toBe(401)
+    db.setDisabled("member", false)
+    onDiscovery = () => {
+      db.setSetting(
+        "team_config",
+        JSON.stringify({ quotaDefaultTokens: 5, quotaBehavior: "block" }),
+      )
+      db.recordUsage({
+        userId: "member",
+        createdAt: Date.now(),
+        kind: "chat",
+        promptTokens: 10,
+        completionTokens: 0,
+        totalTokens: 10,
+      })
+    }
+    expect((await query()).status).toBe(429)
+    db.setSetting("team_config", "{}")
+    onDiscovery = () =>
+      db.rotateDesktopTokens("member", {
+        llmToken: "new",
+        opencodePassword: "pw",
+        vikingKey: "vk",
+      })
+    expect((await query()).status).toBe(401)
+    onDiscovery = () => db.deleteSession("s")
+    expect((await save(cookie)).status).toBe(403)
     expect(received).toEqual([
       { path: "/v1/web/search", member: "member", input },
     ])

@@ -1,7 +1,7 @@
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
-import { useCallback, useEffect, useState } from "react"
-import { api } from "./api"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { ApiHttpError, api } from "./api"
 import { useDirtyFlag } from "./dirty-form"
 import TextField from "./TextField"
 
@@ -15,6 +15,27 @@ const providers = {
   off: "Off",
 }
 type Provider = keyof typeof providers
+const managedLabels = {
+  checking: ["Checking Open-bot AI…", "Vérification d’Open-bot AI…"],
+  available: [
+    "Web search is available on your Open-bot AI account.",
+    "La recherche Web est offerte sur votre compte Open-bot AI.",
+  ],
+  disconnected: ["Open-bot AI is disconnected.", "Open-bot AI est déconnecté."],
+  disabled: [
+    "Additional Open-bot AI services are disabled.",
+    "Les services supplémentaires d’Open-bot AI sont désactivés.",
+  ],
+  unsupported: [
+    "This Open-bot AI account does not offer web search.",
+    "Ce compte Open-bot AI ne propose pas la recherche Web.",
+  ],
+  unknown: [
+    "Could not verify Open-bot AI search availability.",
+    "Impossible de vérifier la disponibilité de la recherche Open-bot AI.",
+  ],
+}
+type Availability = keyof typeof managedLabels
 type Settings = {
   provider: Provider
   team: boolean
@@ -58,6 +79,39 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
     return () => controller.abort()
   }, [reset])
 
+  const showManaged = !!saved && provider === "open-bot-ai"
+  const [managed, setManaged] = useState<Availability>("checking")
+  const pending = useRef<AbortController | null>(null)
+  const recheck = useCallback(() => {
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
+    setManaged("checking")
+    api<{ managed: Availability }>(`${path}?check=managed`, {
+      signal: controller.signal,
+    })
+      .then((data) => {
+        if (!controller.signal.aborted)
+          setManaged(
+            Object.hasOwn(managedLabels, data.managed)
+              ? data.managed
+              : "unknown",
+          )
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setManaged("unknown")
+      })
+  }, [])
+  useEffect(() => {
+    if (!showManaged) return
+    recheck()
+    window.addEventListener("ob-managed-ai-change", recheck)
+    return () => {
+      pending.current?.abort()
+      window.removeEventListener("ob-managed-ai-change", recheck)
+    }
+  }, [showManaged, recheck])
+
   const cloudflare = provider === "cloudflare"
   const direct = provider !== "open-bot-ai" && provider !== "off"
   const changedAccount =
@@ -70,6 +124,7 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
   const reuse = saved?.hasKey && provider === saved.provider && !changedAccount
   const busy = status === "saving"
   const invalid =
+    (showManaged && managed !== "available") ||
     (direct && !reuse && !apiKey.trim()) ||
     (cloudflare &&
       (!/^[a-f\d]{32}$/i.test(accountId.trim()) ||
@@ -91,8 +146,15 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
         }),
       )
       setStatus("saved")
-    } catch {
-      setStatus("error")
+    } catch (error) {
+      if (
+        showManaged &&
+        error instanceof ApiHttpError &&
+        error.body.error === "managed_unavailable"
+      ) {
+        setManaged("unknown")
+        setStatus("ready")
+      } else setStatus("error")
     }
   }
 
@@ -115,6 +177,34 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
         </small>
         {status === "loading" && (
           <output>{t("Loading…", "Chargement…")}</output>
+        )}
+        {showManaged && (
+          <div>
+            <output>{managedLabels[managed][Number(fr)]}</output>
+            {managed !== "checking" && managed !== "available" && (
+              <>
+                <small style={{ display: "block" }}>
+                  {!saved.editable
+                    ? t(
+                        "Contact your team administrator.",
+                        "Contactez votre administrateur d’équipe.",
+                      )
+                    : managed === "disconnected" || managed === "disabled"
+                      ? t(
+                          "Connect Open-bot AI and enable all services in Providers.",
+                          "Connectez Open-bot AI et activez tous les services dans Services IA.",
+                        )
+                      : t(
+                          "Try again or choose another provider.",
+                          "Réessayez ou choisissez un autre fournisseur.",
+                        )}
+                </small>
+                <Button disabled={busy} onClick={recheck}>
+                  {t("Check again", "Vérifier à nouveau")}
+                </Button>
+              </>
+            )}
+          </div>
         )}
         {saved &&
           (!saved.editable ? (
@@ -140,6 +230,7 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
                   disabled={busy}
                   onChange={(event) => {
                     reset(saved)
+                    setManaged("checking")
                     setProvider(event.currentTarget.value as Provider)
                     setStatus("ready")
                   }}
@@ -151,14 +242,6 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
                   ))}
                 </select>
               </label>
-              {provider === "open-bot-ai" && (
-                <small>
-                  {t(
-                    "Connect Open-bot AI and enable all services under Providers. Check that Web search appears in Available services.",
-                    "Connectez Open-bot AI et activez tous les services dans Fournisseurs. Vérifiez que Recherche Web figure dans les services disponibles.",
-                  )}
-                </small>
-              )}
               {cloudflare && (
                 <>
                   <small>
@@ -238,6 +321,7 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
                     disabled={busy}
                     onClick={() => {
                       reset(saved)
+                      setManaged("checking")
                       setStatus("ready")
                     }}
                   >

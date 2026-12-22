@@ -169,7 +169,10 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
       setPair(undefined)
       setState(await response.json())
       setKey("")
-      if (method !== "GET") onChanged?.()
+      if (method !== "GET") {
+        window.dispatchEvent(new Event("ob-managed-ai-change"))
+        onChanged?.()
+      }
     } catch {
       setFailed(true)
     } finally {

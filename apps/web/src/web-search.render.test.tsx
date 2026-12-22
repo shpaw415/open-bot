@@ -7,7 +7,11 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister()
 })
 
-async function render(locked = false) {
+async function render(
+  locked = false,
+  provider = "brave",
+  availability = () => "available",
+) {
   const { act } = await import("react")
   const { createRoot } = await import("react-dom/client")
   const { WebSearchProvider } = await import("./WebSearchProvider")
@@ -22,14 +26,16 @@ async function render(locked = false) {
   globals.IS_REACT_ACT_ENVIRONMENT = true
   const writes: object[] = []
   globalThis.fetch = (async (url, init) => {
+    if (String(url) === "/api/web-search/settings?check=managed")
+      return Response.json({ managed: availability() })
     if (String(url) !== "/api/web-search/settings") throw Error()
     const body = JSON.parse(String(init?.body ?? "{}"))
     if (init?.method === "PUT") writes.push(body)
     return Response.json({
-      provider: body.provider ?? "brave",
+      provider: body.provider ?? provider,
       editable: !locked,
       team: locked,
-      hasKey: true,
+      hasKey: !["off", "open-bot-ai"].includes(body.provider ?? provider),
       accountId: body.accountId,
       gatewayId: body.gatewayId,
     })
@@ -54,6 +60,11 @@ async function render(locked = false) {
       )?.set?.call(el, value)
       await act(async () => {
         el.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+    },
+    async refresh() {
+      await act(async () => {
+        window.dispatchEvent(new Event("ob-managed-ai-change"))
       })
     },
     async save() {
@@ -118,6 +129,43 @@ test("team members see the shared selection in French without edit controls", as
       "Brave Search · Géré par votre équipe",
     )
     expect(view.host.querySelector("input,button,select")).toBeNull()
+  } finally {
+    await view.close()
+  }
+})
+
+test("a missing managed service cannot replace a working key and pairing changes refresh availability", async () => {
+  let status = "disconnected"
+  const view = await render(false, "brave", () => status)
+  try {
+    await view.select("open-bot-ai")
+    const save = () =>
+      [...view.host.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Save search provider"),
+      )
+    expect(view.host.textContent).toContain("is disconnected")
+    expect(save()?.disabled).toBeTrue()
+    status = "disabled"
+    await view.refresh()
+    expect(view.host.textContent).toContain("services are disabled")
+    expect(save()?.disabled).toBeTrue()
+    expect(view.writes).toHaveLength(0)
+    status = "available"
+    await view.refresh()
+    expect(save()?.disabled).toBeFalse()
+    await view.save()
+    expect(view.writes).toEqual([{ provider: "open-bot-ai", team: false }])
+  } finally {
+    await view.close()
+  }
+})
+
+test("members see unavailable managed service without editing shared settings", async () => {
+  const view = await render(true, "open-bot-ai", () => "unsupported")
+  try {
+    expect(view.host.textContent).toContain("ne propose pas la recherche Web")
+    expect(view.host.textContent).toContain("administrateur")
+    expect(view.host.querySelector("select,input")).toBeNull()
   } finally {
     await view.close()
   }

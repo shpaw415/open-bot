@@ -18,6 +18,8 @@ test("settings search handles aliases, accents and compound queries", () => {
   const results = (query: string) =>
     matchingSettings(query).flatMap((group) => group.tabs)
   expect(results("MEMOIRE embedding")).toEqual(["memory"])
+  for (const query of ["Recherche Web", "web search", "Brave", "ob-web-search"])
+    expect(results(query)).toEqual(["providers"])
   expect(results("2fa")).toEqual(["account"])
   expect(results("webhook")).toEqual(["endpoints"])
   expect(results("team projects")).toEqual(["team-projects"])

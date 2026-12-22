@@ -54,6 +54,13 @@ test("desktop CLI sends authenticated JSON, prints sources or JSON, and reports 
       if (calls.length === 3) return Response.json({ results: [] })
       if (calls.length === 4)
         return Response.json({ error: "Search disabled" }, { status: 409 })
+      if (calls.length === 5)
+        return Response.json({ results: [] }, { status: 503 })
+      if (calls.length >= 6)
+        return Response.json(
+          { error: "backend unavailable", results: [] },
+          { status: calls.length === 6 ? 503 : 200 },
+        )
       return Response.json(data)
     },
   })
@@ -79,6 +86,13 @@ test("desktop CLI sends authenticated JSON, prints sources or JSON, and reports 
       err: "ob-web-search: Search disabled\n",
       code: 1,
     })
+    expect((await run(["--json", "failure"], url)).code).toBe(1)
+    for (const args of [["failure"], ["--json", "failure"]])
+      expect(await run(args, url)).toEqual({
+        out: "",
+        err: "ob-web-search: backend unavailable\n",
+        code: 1,
+      })
   } finally {
     server.stop(true)
   }

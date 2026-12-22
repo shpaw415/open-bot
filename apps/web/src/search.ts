@@ -157,9 +157,13 @@ export function searchNavEntries(role: "admin" | "user", canCreateShared = false
   return entries
 }
 
+export const webSearchKeywords = [
+  "web search", "recherche web", "ob-web-search", "brave", "cloudflare", "tavily", "exa",
+]
+
 /** fr-CA (accent-free) words that should reach each settings section. */
 const CONFIG_TAB_KEYWORDS: Record<string, string[]> = {
-  providers: ["services ia", "fournisseurs", "modeles", "providers"],
+  providers: ["services ia", "fournisseurs", "modeles", "providers", ...webSearchKeywords],
   keys: ["cles", "api", "secrets", "coffre", "vault"],
   chat: ["modele", "reflexion", "effort", "model", "thinking"],
   memory: ["memoire", "viking", "embeddings"],

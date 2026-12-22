@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import type { Db } from "@open-bot/db"
+import { readBoundedJson } from "./body-limit"
 import { getTeamConfig, teamMode } from "./team"
 
 const origin = "https://ai.m2-tech.cloud"
@@ -57,22 +58,22 @@ function managedOrigin() {
   return origin
 }
 
-async function fetchCapabilities(key: string): Promise<CapabilitiesPayload> {
+async function fetchCapabilities(key: string, signal?: AbortSignal): Promise<CapabilitiesPayload> {
   const base = managedOrigin()
   const response = await fetch(`${base}/v1/capabilities`, {
     headers: { authorization: `Bearer ${key}` },
     redirect: "error",
-    signal: AbortSignal.timeout(5000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
   })
   if (!response.ok) throw new Error("connection failed")
-  const data = (await response.json()) as CapabilitiesPayload
+  const data = await readBoundedJson<CapabilitiesPayload>(response, 1024 * 1024)
   if (!Array.isArray(data.chat) || !Number.isFinite(data.credits))
     throw new Error("invalid catalog")
   return data
 }
 
-export async function managedSearchAvailable(key: string) {
-  return (await fetchCapabilities(key)).webSearch === true
+export async function managedSearchAvailable(key: string, signal: AbortSignal) {
+  return (await fetchCapabilities(key, signal)).webSearch === true
 }
 
 async function capabilities(key: string) {

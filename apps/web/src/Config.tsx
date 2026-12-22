@@ -21,7 +21,7 @@ import { Endpoints } from "./Endpoints"
 import { Hardware } from "./Hardware"
 import { BLOCKED_CONFIG_TABS } from "@open-bot/nav-dom/routes"
 import type { AnyConfigTab } from "./routes"
-import { normalizeSearchText } from "./search"
+import { normalizeSearchText, webSearchKeywords } from "./search"
 import TextField from "./TextField"
 import "./settings.css"
 import { useChatModelList } from "./chat-model-list"
@@ -747,7 +747,7 @@ const aliases: Record<AnyConfigTab, string> = {
     "2fa totp password security login recovery codes passkey mot de passe",
   language: "language english french français anglais",
   chat: "steps limite étapes model thinking effort reasoning default",
-  providers: "token login provider fournisseur oauth abonnement subscription",
+  providers: `token login provider fournisseur oauth abonnement subscription ${webSearchKeywords.join(" ")}`,
   keys: "token vault credentials api key secret coffre",
   skills: "skills instructions",
   personas: "personas agents personalities",
