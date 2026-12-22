@@ -40,6 +40,14 @@ Read this before writing any `dashboard` section. If the user only needs to *see
 - **Avoid request and reload loops:** always check `res.ok` before calling `res.json()` and render a clear, friendly error state with a manual Retry button instead of retrying in a tight loop or calling `location.reload()`. Never perform unconditional writes or re-navigations inside `openbot.onContext`, `openbot.db.onChange`, or `openbot.theme.onChange` listeners. Avoid server redirects when a direct 200 response works (if you must redirect, keep targets relative to your server root and verify the redirect chain terminates cleanly).
 - `cookie`, `authorization`, and `host` headers are stripped before your server sees a request; `x-open-bot-page-token` is injected. The page token is the only credential.
 
+## Restoring UI state
+
+Switching to another OpenBot page can destroy the frame. Component state, DOM values and the URL hash can all disappear. Save meaningful changes while the UI is active. An unload callback may never run.
+
+- **Remember the view.** Where supported, call `await openbot.window.save({ view, filter, selectedId, scrollTop })` with a small, non-sensitive snapshot. On mount, read `await openbot.window.restore()` before saving defaults. Validate the view and selection against current data, then restore scroll after the list renders. Use safe defaults on missing, invalid or unavailable storage. Ignore late results once the user has interacted.
+- **Protect work in progress.** Save drafts in durable, private storage keyed by document and, where relevant, conversation. Check the scope before using a plugin database because Team Packs can share it. Show failed saves and clear a draft only after a successful save of that revision or explicit discard. The host can clear checkpoints, and direct access to `localStorage` or `sessionStorage` can throw in the sandbox.
+- **Respect the current context.** Give a fresh launch or handoff priority. Keep accounts, threads and window copies independent (see `desktop-mode.md`). Never checkpoint secrets, frame URLs or grants, replay a submission or assume prior consent.
+
 ## Live updates (WebSocket first)
 
 - **Prioritize WebSockets over polling** in `kind: "app"` pages whenever state changes over time — avoid `setInterval` polling loops (use `EventSource` / SSE only when unidirectional HTTP streaming is required; keep polling for declarative `kind: "page"` `pollSeconds` cards).
