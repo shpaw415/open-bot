@@ -1,0 +1,23 @@
+{
+  "id": "voice",
+  "version": 1,
+  "title": {
+    "en": "Try the sample",
+    "fr": "Essayer la simulation"
+  },
+  "steps": [
+    {
+      "id": "play",
+      "title": {
+        "en": "Try the sample",
+        "fr": "Essayer la simulation"
+      },
+      "description": {
+        "en": "Play a fictional conversation without starting the microphone.",
+        "fr": "Simulez une conversation sans activer le micro."
+      },
+      "target": "play",
+      "page": "app:voice"
+    }
+  ]
+}

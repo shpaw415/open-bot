@@ -750,7 +750,12 @@ describe("docs drift", () => {
     cites(doctor, "ob-sandbox check --loopback")
     cites(doctor, "ob-sandbox run --loopback --copy -- bun --install=disable")
     cites(doctor, "possible personal information in plugin files")
-    cites(doctor, "bun build --compile --target=browser")
+    cites(doctor, "dashboard_ui_check")
+    const uiCheck = cliSource
+      .split("dashboard_ui_check() {")[1]!
+      .split("\n}")[0]!
+    cites(uiCheck, "bun build --compile --target=browser")
+    cites(uiCheck, "/opt/open-bot/react-build.js")
     cites(validate, "the plugin's own `bun test`")
     cites(validate, "possible personal information")
     cites(validate, "dashboard UI build against the 32 MB cap")

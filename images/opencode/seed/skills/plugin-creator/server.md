@@ -1,12 +1,12 @@
 # Page server framework (`@open-bot/plugin-server`)
 
-Read this whenever your plugin has a `dashboard.pages.entry` server (API routes, `kind: "app"` or `kind: "page"` tabs, WebSockets, SSE, synced DB, lifecycle hooks, message middleware, `@mentions`, or action badges). New page servers (`compatibility.minApiVersion: "1.1.0"`) use the host-provided `@open-bot/plugin-server` framework instead of raw `Bun.serve`.
+Read this whenever your plugin has a `dashboard.pages.entry` server (API routes, `kind: "app"` or `kind: "page"` tabs, WebSockets, SSE, synced DB, lifecycle hooks, message middleware, `@mentions`, or action badges). New page servers use the host-provided `@open-bot/plugin-server` framework instead of raw `Bun.serve`.
 
 ## Non-negotiable contract
 
 - **Exact bare import only:** `import { definePluginServer, servePlugin, HttpError, PluginDbError } from "@open-bot/plugin-server"`. Never use a relative path or subpath (`@open-bot/plugin-server/*` is hard-blocked at build and runtime).
-- **Manifest floor:** declare `"compatibility": { "minApiVersion": "1.1.0" }` (and optional `maxApiVersion` only if needed). `ob-plugin doctor` fails if a server imports `@open-bot/plugin-server` with a lower or missing `minApiVersion`.
-- **Anti-shadowing & strict TypeScript:** write strict `.ts` (`server/server.ts`, `server/app.ts`, root `smoke.test.ts`). Keep the scaffold's repo-root `tsconfig.json` in git for `tsc --noEmit` — **never** declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules/**` in `files[]`.
+- **Manifest floor:** set `compatibility.minApiVersion` to at least `1.1.0`. Keep the higher floor required by other features, including `1.5.0` for [React apps](react.md). `ob-plugin doctor` fails if a server imports `@open-bot/plugin-server` with a lower or missing `minApiVersion`.
+- **Anti-shadowing & strict TypeScript:** use strict TypeScript for `server/server.ts`, root `smoke.test.ts` and client code (starter examples include `server/app.ts` and React `ui/main.tsx`). Keep the scaffold's repo-root `tsconfig.json` in git for `tsc --noEmit` — **never** declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules/**` in `files[]`.
 - **Single listener, clean export:** export `app` and guard `servePlugin` with `import.meta.main` so `smoke.test.ts` and `ob-plugin compat-test` can inspect `app` zero-port without binding a socket:
   ```ts
   export const app = definePluginServer({ /* ... */ })
@@ -18,7 +18,7 @@ Read this whenever your plugin has a `dashboard.pages.entry` server (API routes,
 
 - **Auth before routing (fail-closed):** constant-time SHA-256 verification of `OPEN_BOT_PAGE_TOKEN` and `OPEN_BOT_PAGE_OWNER_TOKEN` (always rejecting `""` and `"dev-preview"`). Missing/forged credentials return `401`; page-token-only requests to `"owner"` routes or unknown paths return `403` (zero route enumeration); valid owner requests to unknown paths return `404` and wrong methods return `405` with `Allow`.
 - **Opaque-frame CORS:** non-credentialed wildcard `Access-Control-Allow-Origin: *` on every response (including `401`/`403`/`500` and `/healthz`), pre-auth `204` `OPTIONS` preflight stripping sensitive headers, never setting `Access-Control-Allow-Credentials: true`.
-- **Bun/proxy invariants:** binds all interfaces (never pins `hostname`), always sets `development: false` (no `/_bun/hmr` reconnect loops), branches frozen `OPEN_BOT_PAGE_UI` (`GET` + headers-only `HEAD`) vs live `import("./index.html")`, scrubs page/owner tokens and vault secrets from `500` error logs, and serializes `bun --hot` reloads via `server.reload()` (`onStop` finishes bounded before the new `onStart` runs).
+- **Bun/proxy invariants:** binds all interfaces (never pins `hostname`), always sets `development: false` (no `/_bun/hmr` reconnect loops), branches frozen `OPEN_BOT_PAGE_UI` (`GET` + headers-only `HEAD`) vs a live HTML import for plain apps, scrubs page/owner tokens and vault secrets from `500` error logs, and serializes `bun --hot` reloads via `server.reload()` (`onStop` finishes bounded before the new `onStart` runs).
 
 ## `definePluginServer(spec)` reference
 
@@ -56,7 +56,9 @@ Every `runtime` (and every `ctx`) exposes:
 - Throw `new HttpError(status, message, code?)` inside any route handler to return `{ error, code }` with that HTTP status (other thrown errors return `500 { error: "internal error" }` with scrubbed stderr logs).
 - For extra exports (`readBoundedText`, `withCors`, `scrubSecrets`, `createPackDbClient`, `createPluginHandler`), runtime env vars (`OPEN_BOT_CONTROL_URL`, `OPEN_BOT_PLUGIN_ID`, `NODE_ENV=production`), and harness options, see **`reference/server-testing-api.md`**.
 
-## Compact end-to-end example
+## Compact end-to-end example for a plain app
+
+[React starters](react.md) use `import("../ui/index.html")` in `server/server.ts`. In an existing plugin, resolve the import relative to the server entry so it reaches `dashboard.pages.ui`. Keep every declared UI route.
 
 ```ts
 import {

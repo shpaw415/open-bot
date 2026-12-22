@@ -73,6 +73,10 @@ type TypeScriptModule = (typeof Monaco)["typescript"]
 let typeAssetsPromise: Promise<void> | null = null
 
 const TS_COMPILER_PATHS: Record<string, string[]> = {
+  "@open-bot/plugin-react": ["/node_modules/@open-bot/plugin-react/index.d.ts"],
+  "@open-bot/plugin-ui": ["/node_modules/@open-bot/plugin-ui/index.d.ts"],
+  "@open-bot/plugin-kit/sdk": ["/node_modules/@open-bot/plugin-kit/sdk.d.ts"],
+  "react-dom/client": ["/node_modules/@types/react-dom/client.d.ts"],
   react: ["/node_modules/@types/react/index.d.ts"],
   "react/jsx-runtime": ["/node_modules/@types/react/jsx-runtime.d.ts"],
   "react/jsx-dev-runtime": ["/node_modules/@types/react/jsx-dev-runtime.d.ts"],

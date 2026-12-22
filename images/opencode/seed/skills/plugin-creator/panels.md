@@ -28,7 +28,11 @@ Add `"badge": true` to the action and register `actionBadges: { "open-notes": as
 
 ## What the page is told: `window.openbot`
 
-For typed access, copy `~/.config/opencode/skills/plugin/sdk.ts` (self-contained, zero external imports) into your frontend sources, include it in `files[]`, and import `getOpenBot` and `isOpenBotError` relatively. `getOpenBot()` returns `undefined` outside the dashboard. Declare `"compatibility": {"minApiVersion": "1.1.0"}` at manifest root for `@open-bot/plugin-server` plugins (or `"1.0.0"` only for legacy raw servers needing frame SDK v1). Read `openbot.apiVersion` and `await openbot.system.info()` (`{ apiVersion, language, theme, capabilities }`) before checking `openbot.supports("storage.set")`. Use `openbot.storage.{get,set,remove,keys}` (`user` default, `thread`, `session`, `window`) for browser-local JSON preferences, never secrets or durable records. `openbot.lifecycle.state` reports `"running" | "suspended" | "closing"`, and `openbot.lifecycle.on("suspend", pause)` returns an unsubscribe function; resume on `resume`, refresh on `contextChanged`, and save early because `beforeClose` is best effort.
+For [React apps](react.md), keep `compatibility.minApiVersion` at least `1.5.0` and use `useBridge()`, `useCapabilities()` and `useThread()` under `PluginProvider`. The hooks handle capability discovery. Skip the SDK copy.
+
+For typed access in a plain app, copy `~/.config/opencode/skills/plugin/sdk.ts` (self-contained, zero external imports) into your frontend sources, include it in `files[]`, and import `getOpenBot` and `isOpenBotError` relatively. `getOpenBot()` returns `undefined` outside the dashboard. Declare `compatibility.minApiVersion` of at least `1.1.0` for `@open-bot/plugin-server` plugins (or `"1.0.0"` only for legacy raw servers needing frame SDK v1).
+
+Read `openbot.apiVersion` and `await openbot.system.info()` (`{ apiVersion, language, theme, capabilities }`) before checking `openbot.supports("storage.set")`. Use `openbot.storage.{get,set,remove,keys}` (`user` default, `thread`, `session`, `window`) for browser-local JSON preferences, never secrets or durable records. `openbot.lifecycle.state` reports `"running" | "suspended" | "closing"`, and `openbot.lifecycle.on("suspend", pause)` returns an unsubscribe function; resume on `resume`, refresh on `contextChanged`, and save early because `beforeClose` is best effort.
 
 The dashboard injects `window.openbot` into every plugin frame, ahead of the page's scripts:
 

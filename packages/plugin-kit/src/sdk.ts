@@ -699,7 +699,81 @@ export interface PluginAi {
   usage(): Promise<{model:string;calls:number;tokens:number}[]>
 }
 
+export type FabPatch = {
+  badge?: number | string | null
+  label?: string
+  tooltip?: string
+  color?: string
+  icon?: string
+  progress?: number | null
+  active?: boolean
+  pulse?: boolean
+  visible?: boolean
+  disabled?: boolean
+  loading?: boolean
+  reset?: boolean
+}
+
+export interface VoiceSession {
+  stop(): void
+  mute(): void
+  unmute(): void
+  interrupt(): void
+  on(event: "transcript", fn: (data: { text: string }) => void): Unsubscribe
+  on(
+    event:
+      | "listening"
+      | "speaking"
+      | "thinking"
+      | "interrupted"
+      | "audioLevel"
+      | "error"
+      | "ended",
+    fn: (data: unknown) => void,
+  ): Unsubscribe
+}
+
 export interface OpenBot {
+  fab?: {
+    update(id: string, patch: FabPatch): Promise<unknown>
+    hide(id: string): Promise<unknown>
+    show(id: string): Promise<unknown>
+    reset(id: string): Promise<unknown>
+  }
+  floating?: {
+    expand(): Promise<unknown>
+    collapse(): Promise<unknown>
+    hide(): Promise<unknown>
+    resize(width: number, height: number): Promise<unknown>
+    onExpand(fn: () => void): Unsubscribe
+    onCollapse(fn: () => void): Unsubscribe
+    onVisibilityChange(fn: (visible: boolean) => void): Unsubscribe
+  }
+  modal?: {
+    open(spec: {
+      id: string
+      data?: unknown
+      deferred?: boolean
+      timeout?: number
+    }): Promise<unknown>
+    getData(): Promise<unknown>
+    submit(data: unknown): Promise<unknown>
+    close(): Promise<unknown>
+  }
+  voice?: {
+    availability(): Promise<{
+      available: boolean
+      maxDurationSeconds: number
+      billing: string
+      creditsPerMinute?: number
+    }>
+    start(options: {
+      personality: string
+      language: string
+      maxDurationSeconds: number
+      instructions: string
+    }): Promise<VoiceSession>
+  }
   ai?: PluginAi
   readonly apiVersion: string
   /** Await system.info() first for capabilities advertised by the host. */

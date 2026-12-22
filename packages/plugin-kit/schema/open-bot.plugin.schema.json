@@ -771,6 +771,7 @@
               "items": { "type": "string", "maxLength": 200 },
               "description": "Optional /hooks allowlist (requires public: true). Each entry is an exact path (\"/api/info\") or a trailing-/* prefix (\"/share/*\", which also covers \"/share\"); the proxy rejects every other path on the public endpoint. Absent, every route is public. Dashboard access is never narrowed."
             },
+            "uiRuntime": { "const": "react-v1", "description": "Pinned React and Open Bot browser SDK. Requires API 1.5.0, entry and ui." },
             "ui": {
               "type": "string",
               "pattern": "^[^/][^\\\\]*\\.html$",

@@ -83,7 +83,23 @@ const bunStoreNodeModules = dirname(bunTypesDir)
 const nodeTypesDir = packageDir("@types/node", bunStoreNodeModules)
 const reactTypesDir = packageDir("@types/react", bunStoreNodeModules)
 
+const authoring = join(repoRoot, "packages/plugin-build")
+const types = Bun.spawnSync([
+  join(repoRoot, "node_modules/.bin/tsc"),
+  "-p",
+  join(authoring, "authoring.json"),
+])
+if (!types.success)
+  throw Error(types.stdout.toString() + types.stderr.toString())
 const packages = [
+  ...["plugin-react", "plugin-ui", "plugin-kit"].map((name) => ({
+    dir: "@open-bot/" + name,
+    root: join(authoring, "dist/authoring", name, "src"),
+  })),
+  {
+    dir: "@types/react-dom",
+    root: packageDir("@types/react-dom", bunStoreNodeModules),
+  },
   { dir: "bun-types", root: bunTypesDir },
   { dir: "@types/node", root: nodeTypesDir },
   { dir: "@types/react", root: reactTypesDir },

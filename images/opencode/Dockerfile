@@ -1,6 +1,13 @@
 FROM oven/bun:1.4.5 AS plugin-dev-build
 WORKDIR /build
+COPY packages/plugin-build/ packages/plugin-build/
+COPY packages/plugin-react/src/ packages/plugin-react/src/
+COPY packages/plugin-ui/src/ packages/plugin-ui/src/
 COPY packages/plugin-kit/ packages/plugin-kit/
+COPY images/opencode/react-runtime/bun.lock packages/plugin-build/bun.lock
+RUN cd packages/plugin-build && bun install --frozen-lockfile --ignore-scripts && bun src/runtime.ts /build/react-v1.json
+RUN bun build packages/plugin-build/src/cli.ts --target=bun --outfile react-build.js \
+    && bun build packages/plugin-build/src/new.ts --target=bun --outfile react-new.js
 COPY packages/plugin-server/ packages/plugin-server/
 COPY packages/nav-dom/ packages/nav-dom/
 COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-media-shim.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
@@ -86,7 +93,7 @@ RUN version="$(opencode --version)" && test -n "$version" \
 # Plugin-authoring toolchain: a pinned registry package that nothing in this
 # repository feeds, so it is installed with the other downloads instead of
 # behind the seed and script copies that change on most commits.
-RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.4.5 \
+RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.4.5 @types/react@19.1.12 @types/react-dom@19.1.9 \
     && ln -sf /opt/open-bot/ts/node_modules/.bin/tsc /usr/local/bin/tsc
 # OpenCode 1.x needs a working v1 factory. Newer Viking versions export a
 # no-op for it. The pinned plugin is installed here, with the other downloads;
@@ -190,6 +197,10 @@ COPY examples/ai-connector/ /opt/open-bot/templates/provider-adapter/
 COPY examples/inference-runtime/ /opt/open-bot/templates/provider-agent/
 COPY packages/plugin-kit/src/connector.ts /opt/open-bot/templates/provider-adapter/connector.ts
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
+COPY --from=plugin-dev-build /build/react-v1.json /build/react-build.js /build/react-new.js /opt/open-bot/
+COPY packages/plugin-build/starter/ /opt/open-bot/starter/
+COPY packages/plugin-react/src/ /opt/open-bot/plugin-react/src/
+COPY packages/plugin-ui/src/ /opt/open-bot/plugin-ui/src/
 COPY --from=plugin-dev-build /build/plugin-dev.js /opt/open-bot/plugin-dev.js
 COPY --from=plugin-dev-build /build/preview-frame.js /opt/open-bot/preview-frame.js
 COPY --from=plugin-dev-build /build/plugin-compat-test.js /opt/open-bot/plugin-compat-test.js
