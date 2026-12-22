@@ -13,6 +13,11 @@ import { join } from "node:path"
 import { parseSiteArchive } from "../../apps/control/src/sites/archive"
 import { checkSiteSource } from "../../apps/control/src/sites/runtime"
 import live from "../../examples/workers/live-room/open-bot.plugin.json"
+import { parsePluginManifest } from "../../packages/plugin-kit/src/manifest"
+import {
+  matchesWorkerValue,
+  workerDescriptor,
+} from "../../packages/plugin-kit/src/worker"
 import { buildIndex, skillsDir } from "../../scripts/gen-agents"
 
 const root = join(skillsDir, "worker")
@@ -89,5 +94,109 @@ test("the documented site examples pass the archive and handler checks", async (
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("the documented sender bodies match the two different webhook contracts", () => {
+  const samples = new Map(
+    Array.from(
+      read("webhook.md").matchAll(/^\| `(\/\w+)` \| `(\{.*\})` \|$/gm),
+      ([, route, body]) => [route, JSON.parse(body ?? "")] as const,
+    ),
+  )
+  for (const starter of ["sensor-hook", "intake"]) {
+    const parsed = parsePluginManifest(
+      readFileSync(
+        join(
+          import.meta.dir,
+          "../../examples/workers",
+          starter,
+          "open-bot.plugin.json",
+        ),
+        "utf8",
+      ),
+      "author",
+    )
+    if (!parsed.ok || !parsed.manifest.worker) throw Error(starter)
+    const [trigger] = workerDescriptor(parsed.manifest.worker).routes
+    if (!trigger) throw Error(starter)
+    expect(
+      matchesWorkerValue(
+        trigger.input ?? trigger.target.request,
+        samples.get(trigger.path),
+      ),
+    ).toBe(true)
+  }
+})
+
+test("the documented handoff requires a closed review matching a static Worker report", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-worker-handoff-"))
+  try {
+    const revision = "a".repeat(64)
+    const review = {
+      found: true,
+      open: false,
+      approvedAt: 1 as number | null,
+      councilId: "review",
+      revision,
+      reports: ["private"],
+    }
+    const report = {
+      ok: true,
+      pluginId: "counter",
+      mode: "worker",
+      revision,
+      execution: "static",
+      deployment: "disabled",
+      requiresOwnerGrant: ["ROOMS.increment"],
+      descriptor: { socket: { protocol: "openbot.rooms.v1" } },
+    }
+    writeFileSync(
+      join(dir, "ob-plugin"),
+      `#!/bin/sh
+case "$*" in
+  "council show $DIR --json") echo "$REVIEW" ;;
+  "council check $DIR") exit "$CHECK" ;;
+  "test $DIR") echo "$REPORT" ;;
+  *) exit 2 ;;
+esac
+`,
+      { mode: 0o700 },
+    )
+    const run = (receipt = review, result = report, check = 0) =>
+      Bun.spawnSync(["sh", "-c", block("automation.md", "sh")], {
+        cwd: dir,
+        env: {
+          PATH: `${dir}:${process.env.PATH}`,
+          DIR: dir,
+          CHECK: String(check),
+          REVIEW: JSON.stringify(receipt),
+          REPORT: JSON.stringify(result),
+        },
+      })
+    const success = run()
+    expect(success.exitCode).toBe(0)
+    expect(JSON.parse(success.stdout.toString())).toEqual({
+      pluginId: "counter",
+      revision,
+      councilId: "review",
+      requiresOwnerGrant: ["ROOMS.increment"],
+      protocol: "openbot.rooms.v1",
+      deployment: "disabled",
+    })
+    for (const refusal of [
+      run({ ...review, open: true }),
+      run({ ...review, found: false }),
+      run({ ...review, approvedAt: null }),
+      run({ ...review, revision: "b".repeat(64) }),
+      run(review, { ...report, execution: "live" }),
+      run(review, { ...report, mode: "page" }),
+      run(review, report, 1),
+    ]) {
+      expect(refusal.exitCode).not.toBe(0)
+      expect(refusal.stdout.length).toBe(0)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -23,6 +23,7 @@ import { resetTeamModeCache, useTeamMode } from "./team"
 import { VideoProvider } from "./VideoProvider"
 import { VikingModels } from "./VikingModels"
 import { VoiceProvider } from "./VoiceProvider"
+import { WebSearchProvider } from "./WebSearchProvider"
 
 export type Model = { providerID: string; modelID: string }
 export type VoiceMode = "laya" | "browser" | "off"
@@ -760,13 +761,19 @@ export function SetupQuestions(props: Props) {
               "keys",
               t("Coffre de clés", "Key vault"),
               () => toggle("keys"),
-              !!open,
+              open === "keys",
+            )}
+            {choose(
+              "search",
+              t("Recherche Web", "Web search"),
+              () => toggle("search"),
+              open === "search",
             )}
             {proceed}
           </div>
           {open && (
             <Sheet>
-              <KeyVault isAdmin={props.admin} />
+              {open === "search" ? <WebSearchProvider fr={lang === "fr"} /> : <KeyVault isAdmin={props.admin} />}
             </Sheet>
           )}
         </>

@@ -14,6 +14,13 @@ Use `examples/intake/open-bot.plugin.json` and `examples/intake/worker.ts` for t
 
 ## External sender contract
 
-Give the owner these integration instructions. Never send a test event from the agent. Use the exact HTTPS URL displayed in Config → Endpoints, without query parameters. POST JSON such as `{"id":"sample","amount":2}` up to 8 KiB with `Content-Type: application/json`, `X-Open-Bot-Worker-Secret` from the sender's secret store and `X-Open-Bot-Event-Id`. Use 1–128 ASCII characters starting with a letter or digit, followed by letters, digits or `._:-`.
+Give the owner these integration instructions. Never send a test event from the agent. Use the exact HTTPS URL displayed in Config → Workers, without query parameters. POST a JSON object up to 8 KiB with `Content-Type: application/json`, `X-Open-Bot-Worker-Secret` from the sender's secret store and `X-Open-Bot-Event-Id`. Use 1–128 ASCII characters starting with a letter or digit, followed by letters, digits or `._:-`.
+
+Choose the body for the deployed trigger.
+
+| Route | Example JSON |
+| --- | --- |
+| `/readings` | `{"device":"yard","degrees":21,"connected":true}` |
+| `/orders` | `{"id":"sample","amount":2}` |
 
 Keep the same event ID and body on uncertain delivery. Honor the retry delay on 429 or 503. Identical retries return the receipt. A changed payload under the same ID conflicts (409). Stop and reconcile via **View receipts**. A fresh ID can record another row.

@@ -61,6 +61,9 @@ async function walk(
       }
       return Response.json({ text: "Enchantée !" })
     }
+    if (url === "/api/secrets/vault") return Response.json({slots:[]})
+    if (url === "/api/web-search/settings")
+      return Response.json({team:false, editable:true, provider:"off", hasKey:false})
     if (url === "/api/keys")
       return Response.json({
         team: { mode: "personal", lockModelPicker: false, lockWatchdog: false },
@@ -176,6 +179,19 @@ test("guide and voice are independent and the selected guide reaches setup chat"
       expect(host.textContent).toContain("Salut, moi c’est Yuri")
     })
   } finally { localStorage.removeItem("setup-guide:wizard") }
+})
+
+test("guided setup opens the search provider picker separately from the key vault", async () => {
+  await walk(async (click, host, calls) => {
+    await click("Reprendre")
+    await click("Recherche Web")
+    expect(host.textContent).toContain("Brave Search")
+    expect(host.textContent).toContain("Cloudflare Web Search")
+    expect(host.querySelector('select')?.closest('[data-ob-ui-protected="true"]')).toBeTruthy()
+    await click("Coffre de clés")
+    expect(host.textContent).not.toContain("Brave Search")
+    expect(calls.filter(c => c.startsWith("/api/web-search/settings"))).toHaveLength(1)
+  }, "keys")
 })
 
 test("resume, persist voice and skips, then finish without a configured chat model", async () => {

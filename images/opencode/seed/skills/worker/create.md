@@ -1,6 +1,6 @@
 # Create a plugin Worker
 
-Choose the contract first. Use [site APIs](api.md) for a website with its own JSON routes. A plugin Worker supports the following isolated examples. Pick one per plugin.
+Choose the [execution path](architecture.md) and [bindings](bindings.md) first. Use [site APIs](api.md) for a website with its own JSON routes. A plugin Worker supports the following isolated examples. Pick one per plugin.
 
 | Starter in `examples/` | Handler |
 | --- | --- |

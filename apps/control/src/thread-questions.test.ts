@@ -1,6 +1,7 @@
 import { expect, mock, setSystemTime, spyOn, test } from "bun:test"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { reactBuilder } from "../../../packages/plugin-build/src/runtime"
 import {
   parseQuestion,
   questionTtlMs,
@@ -1833,7 +1834,7 @@ test("website vault defaults on without a site catalog, requires private owner r
 async function dialogCli(dir: string) {
   const builder = join(import.meta.dir, "../../../packages/plugin-build/src")
   for (const args of [
-    [join(builder, "runtime.ts"), join(dir, "react-v1.json")],
+    [join(builder, "runtime.ts"), join(dir, reactBuilder().catalog)],
     [
       "build",
       join(builder, "dialog.ts"),

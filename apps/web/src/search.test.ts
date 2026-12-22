@@ -18,8 +18,20 @@ describe("search — sources", () => {
     const admin = searchNavEntries("admin")
     expect(user.some((entry) => entry.path === "/")).toBe(true)
     expect(user.some((entry) => entry.path === "/config/plugins")).toBe(true)
+    expect(user.some((entry) => entry.path === "/config/workers")).toBe(false)
+    const workers = admin.find((entry) => entry.path === "/config/workers")
+    if (!workers) throw Error("Missing Workers settings")
+    for (const query of ["supabase", "websockets", "salons", "bindings"])
+      expect(scoreSearchEntry(query, workers)).not.toBeNull()
     expect(user.some((entry) => entry.path === "/admin")).toBe(false)
     expect(admin.some((entry) => entry.path === "/admin")).toBe(true)
+  })
+
+  test("web search and its providers lead to provider settings", () => {
+    const providers = searchNavEntries("user").find((entry) => entry.path === "/config/providers")
+    if (!providers) throw new Error("Missing provider settings")
+    for (const query of ["Web search", "recherche web", "ob-web-search", "Tavily", "Exa", "Cloudflare"])
+      expect(scoreSearchEntry(query, providers)).not.toBeNull()
   })
 
   test("team project management follows shared project creation access", () => {

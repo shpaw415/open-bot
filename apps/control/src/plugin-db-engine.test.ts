@@ -48,6 +48,26 @@ const rows = (engine: PluginDbEngine, sql: string) =>
 const log = (engine: PluginDbEngine) => engine.pull(0, 500).entries
 
 describe("plugin database engine (server copy)", () => {
+  test("close releases prepared statements before a snapshot changes journal mode", () => {
+    const path = `/tmp/opencode/plugin-close-${crypto.randomUUID()}.sqlite`
+    const engine = PluginDbEngine.open(path, spec)
+    try {
+      rows(engine, "SELECT * FROM notes")
+      engine.close()
+      const snapshot = new Database(path)
+      try {
+        expect(snapshot.query("PRAGMA journal_mode=DELETE").get()).toEqual({
+          journal_mode: "delete",
+        })
+      } finally {
+        snapshot.close()
+      }
+    } finally {
+      engine.close()
+      rmSync(path, { force: true })
+    }
+  })
+
   test("creates the declared schema and the platform's own tables", () => {
     const engine = open()
     const schema = engine.schema()

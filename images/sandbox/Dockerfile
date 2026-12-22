@@ -27,10 +27,10 @@ RUN curl -fsSL https://opencode.ai/install | bash \
     && useradd --uid 1000 --create-home --home-dir /home/sandbox --shell /bin/bash sandbox \
     && mkdir -p /workspace && chown sandbox:sandbox /workspace
 
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" \
+RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0" \
     && cp /root/.bun/bin/bun /usr/local/bin/bun \
     && chmod 755 /usr/local/bin/bun \
-    && test "$(bun --version)" = "1.4.5"
+    && test "$(bun --version)" = "1.5.0"
 
 # Seed skills are copied per-launch (only the profile's allowlist). No
 # opencode plugin ships here: a local plugin makes opencode npm-install

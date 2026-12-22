@@ -1,11 +1,16 @@
-FROM oven/bun:1.4.5 AS plugin-dev-build
+# Recovery only. This immutable compiler reproduces previously approved React bundles.
+FROM oven/bun@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS react-v1
+FROM oven/bun:1.5.0 AS plugin-dev-build
 WORKDIR /build
+COPY --from=react-v1 /usr/local/bin/bun /opt/open-bot/react-v1/bun
 COPY packages/plugin-build/ packages/plugin-build/
 COPY packages/plugin-react/src/ packages/plugin-react/src/
 COPY packages/plugin-ui/src/ packages/plugin-ui/src/
 COPY packages/plugin-kit/ packages/plugin-kit/
 COPY images/opencode/react-runtime/bun.lock packages/plugin-build/bun.lock
-RUN cd packages/plugin-build && bun install --frozen-lockfile --ignore-scripts && bun src/runtime.ts /build/react-v1.json
+RUN cd packages/plugin-build && bun install --frozen-lockfile --ignore-scripts \
+    && bun src/runtime.ts /build/react-v2.json \
+    && /opt/open-bot/react-v1/bun src/runtime.ts /build/react-v1.json
 RUN bun build packages/plugin-build/src/cli.ts --target=bun --outfile react-build.js \
     && bun build packages/plugin-build/src/dialog.ts --target=bun --outfile react-dialog.js \
     && bun build packages/plugin-build/src/new.ts --target=bun --outfile react-new.js
@@ -94,17 +99,17 @@ RUN version="$(opencode --version)" && test -n "$version" \
 # Plugin-authoring toolchain: a pinned registry package that nothing in this
 # repository feeds, so it is installed with the other downloads instead of
 # behind the seed and script copies that change on most commits.
-RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.4.5 @types/react@19.1.12 @types/react-dom@19.1.9 \
+RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.5.0 @types/react@19.1.12 @types/react-dom@19.1.9 \
     && ln -sf /opt/open-bot/ts/node_modules/.bin/tsc /usr/local/bin/tsc
 # OpenCode 1.x needs a working v1 factory. Newer Viking versions export a
 # no-op for it. The pinned plugin is installed here, with the other downloads;
 # the check further down verifies actual MCP registration before shipping.
 RUN npm install --ignore-scripts --no-audit --no-fund --prefix /opt/open-bot/viking-v1 @openviking/opencode-plugin@2026.12.2
 
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" \
+RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0" \
     && cp /root/.bun/bin/bun /usr/local/bin/bun \
     && chmod 755 /usr/local/bin/bun \
-    && test "$(bun --version)" = "1.4.5" \
+    && test "$(bun --version)" = "1.5.0" \
     && mkdir -p /opt/cf-ai \
     && cd /opt/cf-ai \
     && bun add cloudflare-ai-worker-cli \
@@ -186,6 +191,7 @@ COPY --chmod=755 scripts/ob-db.sh /usr/local/bin/ob-db
 COPY --chmod=755 scripts/ob-stack.sh /usr/local/bin/ob-stack
 COPY scripts/ob-skill.sh /usr/local/bin/ob-skill
 COPY --chmod=755 scripts/ob-viking.sh /usr/local/bin/ob-viking
+COPY --chmod=755 scripts/ob-web-search.sh /usr/local/bin/ob-web-search
 COPY scripts/ob-report.sh /usr/local/bin/ob-report
 COPY scripts/ob-thread.sh /usr/local/bin/ob-thread
 COPY --chmod=755 scripts/ob-ask.sh /usr/local/bin/ob-ask
@@ -199,7 +205,8 @@ COPY examples/ai-connector/ /opt/open-bot/templates/provider-adapter/
 COPY examples/inference-runtime/ /opt/open-bot/templates/provider-agent/
 COPY packages/plugin-kit/src/connector.ts /opt/open-bot/templates/provider-adapter/connector.ts
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
-COPY --from=plugin-dev-build /build/react-v1.json /build/react-build.js /build/react-dialog.js /build/react-new.js /opt/open-bot/
+COPY --from=react-v1 /usr/local/bin/bun /opt/open-bot/react-v1/bun
+COPY --from=plugin-dev-build /build/react-v1.json /build/react-v2.json /build/react-build.js /build/react-dialog.js /build/react-new.js /opt/open-bot/
 COPY packages/plugin-build/starter/ /opt/open-bot/starter/
 COPY packages/plugin-react/src/ /opt/open-bot/plugin-react/src/
 COPY packages/plugin-ui/src/ /opt/open-bot/plugin-ui/src/
@@ -218,7 +225,7 @@ RUN printf '{"name":"@open-bot/plugin-server","version":"1.1.0","type":"module",
     && chmod -R a+rX /opt/open-bot/node_modules/@open-bot/plugin-server /opt/open-bot/ts /opt/open-bot/plugin-compat-test.js /opt/open-bot/plugin-server-forbidden.ts /opt/open-bot/plugin-server-tsconfig.json /opt/open-bot/empty-bunfig.toml
 ENV NODE_PATH=/opt/open-bot/node_modules
 RUN cd / \
-    && test "$(bun --version)" = "1.4.5" \
+    && test "$(bun --version)" = "1.5.0" \
     && tsc --version \
     && test -f /opt/open-bot/plugin-compat-test.js \
     && bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json -e 'import { servePlugin, definePluginServer, verifyPluginServer } from "@open-bot/plugin-server"; if (typeof servePlugin !== "function" || typeof verifyPluginServer !== "function") process.exit(1); const s = Bun.serve({ port: 0, fetch: () => new Response("ok") }); const hasReload = typeof s.reload === "function"; s.stop(true); if (!hasReload) process.exit(1)' \

@@ -3008,7 +3008,7 @@ EOF
         elif .workerStatus then
           "\(.workerStatus.route) · \(.workerStatus.permission) · \(if .workerStatus.granted then "granted" else "owner grant required" end)"
         else empty end),
-        "Owner checks placement and credentials in Config → Endpoints."
+        "Owner checks placement and credentials in Config → Workers."
       else empty end)'
     ;;
   list)

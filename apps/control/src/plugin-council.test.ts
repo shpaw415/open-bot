@@ -239,7 +239,7 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
         args[5] ? join(home, "snapshots") : "",
       ])
       return {
-        code: run.exitCode,
+        code: run.exitCode ?? 1,
         stdout: run.stdout.toString(),
         stderr: run.stderr.toString(),
       }
@@ -467,7 +467,7 @@ test("a forked branch starting a plugin review binds watches to the fork even wh
         args[5] ? join(home, "snapshots") : "",
       ])
       return {
-        code: run.exitCode,
+        code: run.exitCode ?? 1,
         stdout: run.stdout.toString(),
         stderr: run.stderr.toString(),
       }
@@ -1063,7 +1063,7 @@ async function withReview(
         args[5] ? join(home, "snapshots") : "",
       ])
       return {
-        code: run.exitCode,
+        code: run.exitCode ?? 1,
         stdout: run.stdout.toString(),
         stderr: run.stderr.toString(),
       }

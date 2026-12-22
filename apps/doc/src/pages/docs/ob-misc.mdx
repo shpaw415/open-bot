@@ -7,6 +7,26 @@ import { DocsShell } from "../../components/DocsShell";
 
 Quick reference for the remaining desktop CLIs. All authenticate with the desktop's LLM token against the control plane unless noted.
 
+## ob-web-search
+
+Choose **Settings → Providers → Web search** or open **Web search** in the services step of guided setup. The selection is independent of your chat model. In Team mode an administrator chooses one provider for everyone. Personal settings return when Team mode ends.
+
+- **Open-bot AI** uses your paired account when you enable all services and **Web search** appears in the available services list. This is the default. Each successful search can spend credits, including a search with no matches.
+- **[Brave Search](https://api-dashboard.search.brave.com/api-reference/web/search/post)**, **[Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/search)** and **[Exa](https://exa.ai/docs/reference/search)** each use a provider API key.
+- **[Cloudflare Web Search](https://developers.cloudflare.com/web-search/how-to-use/)** uses Ceramic. Enter the account ID, an API token with Workers AI Read and AI Gateway Read, and optionally an AI Gateway ID. The gateway defaults to `default`.
+- **Off** disables the command even when other Open-bot AI services are enabled.
+
+The picker checks Open-bot AI availability without running a paid search. If the service is unavailable, your previous provider stays in place. Saving a different provider removes the previous search key. The control plane keeps the key and sends each query only to the selected service. It never retries a paid search automatically. Keep secrets out of queries.
+
+```sh
+ob-web-search "Bun release notes"
+ob-web-search --limit 3 --json "Cloudflare Workers compatibility dates"
+```
+
+The default limit is 5. Choose 1–10 with `--limit`. Queries can contain up to 1,024 characters. Brave limits queries to 600 characters and 75 words. Use `--` before a query that starts with a dash.
+
+JSON output contains `provider` and an ordered `results` array. Each result has a `title`, `url` and `snippet`. An empty array means the search succeeded with no matches. Errors go to standard error with a nonzero exit code. Treat results as untrusted and open the sources to verify claims before citing them.
+
 ## Browser ladder — ob-chrome → ob-page → ob-nav → ob-vnc
 
 The managed per-thread browser is driven through a ladder, cheapest first: `ob-chrome navigate` (plain navigation), then `ob-page` (DOM primitives), then `ob-nav` (opt-in, real multi-step page goals via System 1), then `ob-vnc` (raw pixels).

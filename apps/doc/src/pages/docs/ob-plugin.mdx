@@ -80,7 +80,7 @@ After council approval, run `ob-plugin council check DIR` and `ob-plugin test DI
 - [Versioned occupancy](/docs/worker-examples#versioned-occupancy) pairs `rooms.v2` with `openbot.rooms.v2`. Check the optional decrement and reset permissions and the count and peak event fields.
 - A [live room](/docs/worker-examples#live-room-with-two-sessions) also declares `worker.socket`. Verify `descriptor.socket` uses `/rooms` and `openbot.rooms.v1`. The gateway handles connections and replay.
 
-Reading a checkout needs a running desktop. Only the operator runs the [isolated harness](/docs/worker-runtime#run-the-checks). The owner approves the staged version, room access, alarms and service grants. Leave secret issuance to the owner in **Config → Endpoints**. Never request the secret or send a live order as a probe. Skip desktop preview and publishing for Workers.
+Reading a checkout needs a running desktop. Only the operator runs the [isolated harness](/docs/worker-runtime#run-the-checks). The owner approves the staged version, room access, alarms and service grants. Leave secret issuance to the owner in **Config → Workers**. Never request the secret or send a live order as a probe. Skip desktop preview and publishing for Workers.
 
 ## Publishing flow
 

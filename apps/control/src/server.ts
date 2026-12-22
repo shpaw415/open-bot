@@ -158,6 +158,7 @@ import {
   isLocalUrl,
   parseLocalCallbackUrl,
 } from "./login-urls"
+import { searchSettings, webSearch } from "./web-search"
 import { managedModels, managedSettings } from "./managed-ai"
 import { handleMcp } from "./mcp"
 import { handleMedia, isMediaRequest, pluginThreadImages } from "./media-vault"
@@ -2498,6 +2499,14 @@ async function api(
     initializeSetup(db, user.id)
     db.ensureDesktop(freshDesktop(user.id))
     return sessionResponse(req, url, db, user)
+  }
+  if (url.pathname === "/api/web-search" && req.method === "POST") {
+    const agent = userFromLlmToken(req, db)
+    if (!agent) return json({ error: "unauthorized" }, 401)
+    if (passwordChangeBlocked(agent, url.pathname))
+      return json({ error: "password change required" }, 403)
+    holdOpen?.()
+    return webSearch(req, db, agent.id, () => userFromLlmToken(req, db))
   }
   if (url.pathname === "/api/improvements") {
     const agent = userFromLlmToken(req, db)
@@ -5631,6 +5640,10 @@ async function api(
       output: result.stdout || result.stderr,
       note,
     })
+  }
+  if (url.pathname === "/api/web-search/settings") {
+    holdOpen?.()
+    return searchSettings(req, db, user.id, () => userFrom(req, db))
   }
   if (url.pathname === "/api/managed-ai") {
     const response = await managedSettings(req, db, user)

@@ -4780,6 +4780,7 @@ test("Worker doctor validates as an author and status discloses no credentials",
     expect(status.stdout).toContain(
       "POST /orders · LEDGER.record · owner grant required",
     )
+    expect(status.stdout).toContain("Config → Workers")
     expect(status.stdout).not.toContain("PRIVATE")
     const rooms = await run(home, ["status", "room-counter"], bin)
     expect(rooms.code).toBe(0)

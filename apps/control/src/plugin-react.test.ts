@@ -3,6 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parsePluginManifest } from "@open-bot/plugin-kit"
+import {
+  originalRuntimeDigest,
+  reactBuilder,
+  runtimeDigest,
+} from "../../../packages/plugin-build/src/runtime"
 import { scaffold } from "../../../packages/plugin-build/src/new"
 import { extractPluginFiles, extractPluginFilesAsync } from "./plugin-artifact"
 import { pageUiEnv } from "./plugin-pages"
@@ -41,6 +46,10 @@ test("archive, streaming installer and local builder agree, failed refresh prese
     const streamed = await extractPluginFilesAsync(...args)
     const expected = reactReceipt(manifest, files)
     verifyReceipt(expected, reactReceipt(manifest, streamed.files))
+    expect(expected.runtimeDigest).toBe(runtimeDigest)
+    expect(reactBuilder().catalog).toBe("react-v2.json")
+    expect(reactBuilder(originalRuntimeDigest).catalog).toBe("react-v1.json")
+    expect(() => reactBuilder("unknown")).toThrow()
     const cli = Bun.spawnSync([
       process.execPath,
       join(import.meta.dir, "../../../packages/plugin-build/src/cli.ts"),
@@ -102,6 +111,21 @@ test("wake verifies the raw approved server for adopted installs and the bundled
     localPath: null,
     applied: { reactUi: reactReceipt(manifest, frozen) },
   } as const
+  const original = reactReceipt(
+    manifest,
+    frozen,
+    undefined,
+    originalRuntimeDigest,
+  )
+  expect(() => verifyReceipt(original, pack.applied.reactUi)).toThrow()
+  const unknown = { ...original, runtimeDigest: "unknown" }
+  expect(() => verifyReceipt(unknown, unknown)).toThrow()
+  const previous = { ...pack, applied: { reactUi: original } }
+  const restored = await recoverReactFiles(previous as never, manifest, frozen)
+  expect(restored.at(-1)?.content).toBe("bundle")
+  await expect(
+    recoverReactFiles(previous as never, manifest, local),
+  ).rejects.toThrow()
   const adopted = {
     source: "local",
     localPath: "/checkout",

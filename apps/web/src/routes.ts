@@ -22,6 +22,7 @@ export type ConfigTab =
   | "backup"
   | "plugins"
   | "mcp"
+  | "workers"
   | "endpoints"
   | "hardware"
   | "processes"
@@ -94,6 +95,7 @@ export const CONFIG_TABS: ConfigTab[] = [
   "skills",
   "plugins",
   "mcp",
+  "workers",
   "endpoints",
   "backup",
   "hardware",
@@ -120,6 +122,7 @@ export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
   skills: "Compétences",
   plugins: "Extensions",
   mcp: "Connexions avancées (MCP)",
+  workers: "Workers",
   endpoints: "Accès publics et webhooks",
   backup: "Sauvegarde",
   hardware: "Utilisation des ressources",
@@ -163,7 +166,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     key: "plugins",
     label: "Extensions",
-    tabs: ["plugins", "endpoints", "cron"],
+    tabs: ["plugins", "workers", "endpoints", "cron"],
   },
   {
     key: "avance",
@@ -173,6 +176,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
 ]
 
 export function visibleConfigTab(tab: AnyConfigTab, team: boolean, admin: boolean) {
+  if (tab === "workers") return admin
   if (tab === "packs") return team
   if (tab === "team-projects") return team && admin
   return true
