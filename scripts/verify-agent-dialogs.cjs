@@ -146,7 +146,28 @@ async function verify() {
       },
     )
     await show("react", { html: bundle })
-    const press = (key) => page.keyboard.press(key)
+    // Keyboard calls have no Playwright action timeout. When the key removes
+    // the focused frame, release it only after the host has taken focus.
+    const press = async (key, afterDown) => {
+      let timeout
+      try {
+        await Promise.race([
+          (async () => {
+            await page.keyboard.down(key)
+            if (afterDown) await afterDown()
+            await page.keyboard.up(key)
+          })(),
+          new Promise((_, reject) => {
+            timeout = setTimeout(
+              () => reject(Error("Timed out pressing " + key)),
+              5000,
+            )
+          }),
+        ])
+      } finally {
+        clearTimeout(timeout)
+      }
+    }
     const focused = (locator) =>
       locator.evaluate((el) => el === el.ownerDocument.activeElement)
     const open = page.getByRole("button", { name: "Open interactive view" })
@@ -159,9 +180,8 @@ async function verify() {
     assert.ok(await focused(slider))
     await press("ArrowRight")
     await press("Tab")
-    await press("Enter")
     const heading = page.getByText("Review what will be sent")
-    await heading.waitFor()
+    await press("Enter", () => heading.waitFor())
     assert.ok(await focused(heading))
     assert.equal(answers.length, 3)
     await press("Tab")
@@ -169,8 +189,9 @@ async function verify() {
     assert.equal(await slider.inputValue(), "37")
     await press("Tab")
     assert.ok(await focused(slider))
-    await press("Escape")
-    await page.waitForSelector("[role=dialog]", { state: "detached" })
+    await press("Escape", () =>
+      page.waitForSelector("[role=dialog]", { state: "detached" }),
+    )
     assert.equal(answers.length, 3)
     await show("react", { html: bundle })
     await click("Open interactive view")
