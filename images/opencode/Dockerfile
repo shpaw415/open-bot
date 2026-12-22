@@ -19,7 +19,13 @@ COPY packages/nav-dom/ packages/nav-dom/
 COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-media-shim.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
 COPY apps/control/src/plugin-artifact.ts apps/control/src/env.ts apps/control/src/http-error.ts apps/control/src/
 COPY apps/web/src/plugin-storage.ts apps/web/src/
-COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/
+COPY apps/web/src/theme-studio/ apps/web/src/theme-studio/
+COPY apps/web/src/AgentOrb.tsx apps/web/src/AppearanceStage.tsx apps/web/src/appearance-context.ts apps/web/src/appearance-effects.ts apps/web/src/appearance-stage.css apps/web/src/appearance-protected.css apps/web/src/app.css apps/web/src/dialog-a11y.ts apps/web/src/back-nav.ts apps/web/src/dirty-form.ts apps/web/src/orb-motion.ts apps/web/src/notify-sound.ts apps/web/src/plugin-theme.ts apps/web/src/tool-colors.ts apps/web/src/
+COPY apps/web/src/desktop/desktop.css apps/web/src/desktop/
+COPY apps/web/public/logo-mark.png theme-studio/
+RUN ln -s /build/packages/plugin-build/node_modules apps/web/node_modules \
+    && bun build apps/web/src/theme-studio/index.tsx --target browser --production --minify --outdir theme-studio
+COPY scripts/plugin-dev.ts scripts/plugin-theme-studio.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/
 # Resolve the dependency-free workspace packages without installing the monorepo.
 RUN mkdir -p node_modules/@open-bot /build/plugin-server \
     && ln -s /build/packages/plugin-kit node_modules/@open-bot/plugin-kit \
@@ -210,6 +216,7 @@ COPY --from=plugin-dev-build /build/react-v1.json /build/react-v2.json /build/re
 COPY packages/plugin-build/starter/ /opt/open-bot/starter/
 COPY packages/plugin-react/src/ /opt/open-bot/plugin-react/src/
 COPY packages/plugin-ui/src/ /opt/open-bot/plugin-ui/src/
+COPY --from=plugin-dev-build /build/theme-studio/ /opt/open-bot/theme-studio/
 COPY --from=plugin-dev-build /build/plugin-dev.js /opt/open-bot/plugin-dev.js
 COPY --from=plugin-dev-build /build/preview-frame.js /opt/open-bot/preview-frame.js
 COPY --from=plugin-dev-build /build/plugin-compat-test.js /opt/open-bot/plugin-compat-test.js

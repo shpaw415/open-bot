@@ -1,5 +1,9 @@
 # open-bot
 
+## Theme studio
+
+See [theme preview and agent checks](docs/plugin-appearance.md#test-a-theme-before-installation). Keep studio data limited to the approved theme and appearance declarations. Preserve app preview behavior and the static test result. Run the plugin-dev, ob-plugin-dev and creator suites separately, then `node scripts/verify-plugin-theme-studio.cjs` with Chrome and Playwright. Rebuild the desktop for the CLI, studio assets and creator guides. No migration.
+
 ## Plugin appearance (2026-12-22)
 
 See [plugin themes and appearance packs](docs/plugin-appearance.md) for API 1.6.0, Night Garden, the theme template and verification. Keep seven required author colors and sixteen public frame colors. Only the host renders presets. Keep the new settings user-only, sound opt-in separate and inline renderer updates independent of chat draws. Keep legacy palette commands. Ship marketplace readers first, then control with the updated DB package, dashboard, CLI and rebuilt desktop together. No migration or React runtime change.

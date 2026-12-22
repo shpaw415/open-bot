@@ -8,6 +8,7 @@ on:
       - 'apps/web/src/plugin-react*'
       - 'apps/web/src/*ppearance*'
       - 'apps/web/src/*theme*'
+      - 'apps/web/src/theme-studio/**'
       - 'apps/web/src/tool-colors*'
       - 'apps/web/src/chat-renderer*'
       - 'apps/web/scripts/appearance-*'
@@ -43,7 +44,7 @@ jobs:
           done
       - run: |
           set -eu
-          for target in scripts/plugin-theme-cli.test.ts apps/control/src/{plugin-appearance,plugin-frame-bridge}.test.ts apps/web/src/{notices.render.test.tsx,appearance.test.ts,appearance-stage.render.test.tsx,plugin-theme.render.test.tsx,tool-colors.render.test.tsx,chat-renderer-frame.test.ts}; do
+          for target in scripts/ob-plugin-dev.test.ts scripts/plugin-theme-cli.test.ts apps/control/src/{plugin-appearance,plugin-frame-bridge}.test.ts apps/web/src/{notices.render.test.tsx,appearance.test.ts,appearance-stage.render.test.tsx,plugin-theme.render.test.tsx,tool-colors.render.test.tsx,chat-renderer-frame.test.ts}; do
             bun test "$target"
           done
       - run: npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts playwright@1.58.2
@@ -52,3 +53,4 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/pw/node_modules" CHROME_PATH="$(command -v google-chrome)"
           node scripts/verify-appearance-stage.cjs
           node scripts/verify-appearance-settings.cjs
+          node scripts/verify-plugin-theme-studio.cjs

@@ -101,12 +101,14 @@ describe("plugin-creator seed skill", () => {
     expect(read("testing.md")).toContain("smoke.test.ts")
     expect(read("testing.md")).toContain("bun test")
     expect(read("testing.md")).toContain("fresh temp directory")
-    // App frames use public tokens with system colors until a palette arrives.
-    const theme = read("pages-theme.md")
-    expect(theme).toContain("var(--ob-surface, Canvas)")
-    expect(theme).toContain("color-scheme: light dark")
-    expect(theme).toContain("openbot.theme.onChange(listener)")
-    expect(theme).toContain("x-open-bot-page-token")
+    // Host tokens with system fallbacks, theme preview and guarded frame APIs
+    expect(read("pages-theme.md")).toContain("var(--ob-surface, Canvas)")
+    expect(read("pages-theme.md")).toContain("color-scheme: light dark")
+    expect(read("pages-theme.md")).toContain("openbot.theme.onChange(listener)")
+    expect(read("pages-theme.md")).toContain("testing.md#test-a-theme-before-installation")
+    expect(read("testing.md")).toContain("ob-plugin dev DIR --theme")
+    expect(read("testing.md")).toContain('mode: "theme"')
+    expect(read("pages-theme.md")).toContain("x-open-bot-page-token")
     // review council: security, good practices, conditional UI/UX before using or publishing
     const review = read("review.md")
     expect(review).toContain("before installing it onto the desktop for use")
