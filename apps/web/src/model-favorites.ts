@@ -1,7 +1,10 @@
+import { retiredChatModel } from "../../../packages/ai/src/model-lifecycle"
+
 export type ChatModel = {
   providerID: string
   modelID: string
   name?: string
+  deprecated?: boolean
 }
 
 export const FAVORITES_EVENT = "ob-model-favorites"
@@ -14,7 +17,13 @@ export function modelKey(model: {
 }
 
 export function modelTitle(model: ChatModel): string {
-  return model.name ? `${model.name} (${model.providerID})` : modelKey(model)
+  const title = model.name ? `${model.name} (${model.providerID})` : modelKey(model)
+  return model.deprecated ? `${title} · Deprecated` : title
+}
+
+export function retiredChatRef(ref: string) {
+  const split = ref.indexOf("/")
+  return split > 0 && retiredChatModel(ref.slice(0, split), ref.slice(split + 1))
 }
 
 export function favoritesStorageKey(userId: string): string {

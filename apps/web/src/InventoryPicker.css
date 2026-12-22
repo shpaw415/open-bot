@@ -88,3 +88,12 @@
   .ob-inventory-field { flex-basis: 100%; }
   .ob-inventory-row button:first-of-type { margin-right: auto; }
 }
+
+.ob-inventory-auto {
+  margin-block-start: 0.5rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.ob-inventory-auto summary { cursor: pointer; }
+.ob-inventory-auto label { display: block; margin-block: 0.5rem; }
+.ob-inventory-auto input[type="checkbox"] { width: auto; margin-inline-end: 0.5rem; }

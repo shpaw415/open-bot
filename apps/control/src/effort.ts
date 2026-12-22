@@ -1,4 +1,6 @@
 import { type Db, DEFAULT_AGENT_STEP_CAP, type Desktop } from "@open-bot/db"
+import { retiredChatModel } from "./model-lifecycle"
+import { HttpError } from "./http-error"
 import { endpoint } from "./docker"
 import { requireSelection, selectionError } from "./inference-selection"
 import {
@@ -139,8 +141,8 @@ function bodyModel(
 /**
  * Stamps the desktop's saved thinking effort onto an opencode prompt body as
  * `variant`, but only when that variant exists for the turn's model (the body
- * model, else the desktop default). Never throws and never wakes a desktop:
- * an unresolvable effort just means the prompt goes out without one.
+ * model, else the desktop default). A confirmed retirement stops dispatch.
+ * An unresolvable effort alone lets the prompt go out without one.
  */
 /** One thread's explicit model + reasoning-effort pick (either half may be
  * null = desktop default). Made per council member at `ob-thread start`. */
@@ -172,6 +174,8 @@ export async function validateModelChoice(
   choice: ThreadModelChoice | null,
 ): Promise<string | null> {
   if (!choice || (!choice.providerID && !choice.effort)) return null
+  if (retiredChatModel(choice.providerID, choice.modelID))
+    return "This chat model has retired. Choose another model."
   const unavailable = selectionError(db, userId, choice)
   if (unavailable) return unavailable
   const desktop = db.desktop(userId)
@@ -417,19 +421,16 @@ export async function applyThinkingEffort(
   userId: string,
   body: Record<string, unknown>,
 ): Promise<void> {
+  const desktop = db.desktop(userId)
+  const model = bodyModel(body) ?? (desktop?.selectedProvider && desktop.selectedModel
+    ? { providerID: desktop.selectedProvider, modelID: desktop.selectedModel }
+    : null)
+  if (!model) return
+  if (retiredChatModel(model.providerID, model.modelID))
+    throw new HttpError(409, "This chat model has retired. Choose another model.", "model_retired")
+  const effort = desktop?.thinkingEffort
+  if (!desktop || !effort) return
   try {
-    const desktop = db.desktop(userId)
-    const effort = desktop?.thinkingEffort
-    if (!desktop || !effort) return
-    const model =
-      bodyModel(body) ??
-      (desktop.selectedProvider && desktop.selectedModel
-        ? {
-            providerID: desktop.selectedProvider,
-            modelID: desktop.selectedModel,
-          }
-        : null)
-    if (!model) return
     const map =
       model.providerID === "openai" && openaiOauthBrokerActive(db)
         ? await codexVariants(db, userId, desktop)

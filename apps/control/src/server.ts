@@ -170,6 +170,11 @@ import {
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
+import { RetiredModelError, retiredModel, retiredChatModel } from "./model-lifecycle"
+import { effectiveSpeech } from "./speech-auto"
+import { queueInventoryRefresh } from "./model-inventory-refresh"
+import { incompatibleModel, isRetired, markRetired } from "./model-inventory-service"
+import { chatModelDeprecated } from "./model-refresh"
 import { handleModelInventory } from "./model-inventory-route"
 import {
   model3dAuthReady,
@@ -486,7 +491,8 @@ import {
 import { COMPANY_ACCOUNT_ID } from "./viking-uri"
 import { vikingUserKey } from "./viking-user"
 import { handleVikingUserRoutes, isVikingUserRoute } from "./viking-user-routes"
-import { sttStreaming } from "./voice-catalog"
+import { sttStreaming, voiceLanguageError } from "./voice-catalog"
+import { resolvedSpeechProfiles } from "./voice-selection"
 import {
   applyVoicePatch,
   canonicalVoiceProviderId,
@@ -498,7 +504,6 @@ import {
   runStt,
   runTts,
   STT_MAX_BYTES,
-  ttsMaxChars,
   voiceConfigError,
   voiceProviderById,
   voiceProvidersPublic,
@@ -1066,6 +1071,8 @@ async function createOpencodeSession(
     )
       threadPick = null
     if (threadPick) {
+      if (retiredChatModel(threadPick.providerID, threadPick.modelID))
+        return json({ code: "model_retired", error: "This chat model has retired. Choose another model." }, 409)
       const invalid = await validateModelChoice(db, userId, threadPick)
       if (invalid && threadPick.providerID?.startsWith(pluginPrefix))
         return json({ error: invalid }, 409)
@@ -1859,8 +1866,8 @@ export function createServer(
           return await handlePluginPagesStatus(db, pageUser)
         }
         if (url.pathname === "/api/build") return json({ build: uiBuildId() })
-        if (url.pathname.startsWith("/api/"))
-          return await api(
+        if (url.pathname.startsWith("/api/")) {
+          const result = await api(
             req,
             url,
             db,
@@ -1871,6 +1878,13 @@ export function createServer(
             uiSessionLookup,
             ai,
           )
+          if (result?.ok && ["PUT", "DELETE", "POST"].includes(req.method) &&
+              /^\/api\/(keys|image|video|model3d|system1|voice|watchdog\/config|viking|admin\/team(?:\/(?:keys|import))?)$/.test(url.pathname)) {
+            const actor = userFrom(req, db)
+            if (actor) queueInventoryRefresh(db,actor.id)
+          }
+          return result
+        }
         if (url.pathname.startsWith("/desktop/"))
           return await desktopProxy(req, url, server, db)
         // A browser landing on the internal http origin would get a login
@@ -2563,7 +2577,10 @@ async function api(
     if (kind === "image") {
       const resolved = resolveImageProvider(db, agent.id)
       if (!resolved) return json({ error: "no image provider configured" }, 400)
+      if (resolved.value.provider === "cloudflare-workers-ai" && retiredModel(model)) return json({ error: "model_retired" }, 410)
       const raw = db.getRawImageProvider(agent.id)
+      if (incompatibleModel(db, agent.id, teamMode(db), "image", resolved.value.provider, model, resolved.value))
+        return json({ error: "Choose a compatible model for this provider." }, 400)
       db.setImageProvider(agent.id, { ...(raw ?? resolved.value), model })
       const next = { ...resolved.value, model }
       return json({
@@ -2583,6 +2600,8 @@ async function api(
         )
       }
       const raw = db.getRawVideoProvider(agent.id)
+      if (incompatibleModel(db, agent.id, teamMode(db), "video", resolved.value.provider, model, resolved.value))
+        return json({ error: "Choose a compatible model for this provider." }, 400)
       db.setVideoProvider(agent.id, { ...(raw ?? resolved.value), model })
       const next = { ...resolved.value, model }
       return json({
@@ -2598,6 +2617,8 @@ async function api(
         return json({ error: "no 3d model provider configured" }, 400)
       }
       const raw = db.getRawModel3dProvider(agent.id)
+      if (incompatibleModel(db, agent.id, teamMode(db), "model3d", resolved.value.provider, model, resolved.value))
+        return json({ error: "Choose a compatible model for this provider." }, 400)
       db.setModel3dProvider(agent.id, { ...(raw ?? resolved.value), model })
       const next = { ...resolved.value, model }
       return json({
@@ -2912,7 +2933,7 @@ async function api(
     return await handleMessageMiddleware(req, db, user.id)
   if (inventory) {
     holdOpen?.()
-    return handleModelInventory(req, url, db, user)
+    return handleModelInventory(req, url, db, user, req.method === "PUT" ? await readJson(req,4096) : undefined)
   }
   // Authenticated desktop calls can wait for the same cold start. Keep the
   // listener alive through that wait without acquiring a desktop here.
@@ -4446,6 +4467,10 @@ async function api(
         400,
       )
     }
+    const credentials = { apiKey: effective.apiKey, accountId: effective.embedAccountId }
+    if (incompatibleModel(db, user.id, "personal", "embedding", embedProvider, next.embedModel, credentials) ||
+        (vlmSource !== "opencode" && incompatibleModel(db, user.id, "personal", "vlm", embedProvider, next.vlmModel, credentials)))
+      return json({ error: "Choose a compatible embedding and vision model." }, 400)
     db.setUserVikingProvider(user.id, next)
     invalidateVikingIndexCache(`desktop:${user.id}`)
     const resolved = resolveVikingProvider(db, user.id)
@@ -4542,6 +4567,8 @@ async function api(
         400,
       )
     }
+    if (incompatibleModel(db, user.id, "personal", "image", next.provider, next.model, next))
+      return json({ error: "Choose a compatible model for this provider." }, 400)
     db.setImageProvider(user.id, next)
     const resolved = resolveImageProvider(db, user.id)
     return json({
@@ -4570,13 +4597,15 @@ async function api(
     return json({ ok: true })
   }
   if (url.pathname === "/api/voice" && req.method === "GET") {
-    const saved = db.getVoiceConfig(user.id)
+    const resolved = resolveVoiceConfig(db, user.id)
+    const saved = teamMode(db) === "team" ? resolved.value : db.getVoiceConfig(user.id)
     const sttSpec = voiceProviderById(saved.sttProvider)
     const ttsSpec = voiceProviderById(saved.ttsProvider)
-    const resolved = resolveVoiceConfig(db, user.id)
     const stt = voiceService(db, user.id, "stt")
     const tts = voiceService(db, user.id, "tts")
     const shared = teamMode(db) === "team"
+    const activeStt = stt ? null : effectiveSpeech(db, user.id, teamMode(db), "stt", resolved.value)
+    const activeTts = tts ? null : effectiveSpeech(db, user.id, teamMode(db), "tts", resolved.value)
     // Saved rows may still carry the pre-consolidation Cloudflare provider
     // ids and the retired whisper model; the form only speaks canonical
     // ids and catalog models.
@@ -4587,20 +4616,20 @@ async function api(
       ? normalizeVoiceModel(ttsSpec, saved.ttsModel)
       : saved.ttsModel
     return json({
-      providers: voiceProvidersPublic(),
+      providers: voiceProvidersPublic(resolved.value),
       sttStreaming: sttStreaming(
-        stt || resolved.sttSource === "missing"
+        !activeStt || resolved.sttSource === "missing"
           ? null
-          : parseSttConfig(resolved.value),
+          : parseSttConfig(activeStt),
       ),
       stt: {
-        ready: stt ? stt !== "stale" : voiceReady(resolved.value, "stt"),
+        ready: stt ? stt !== "stale" : !!activeStt && voiceReady(activeStt, "stt"),
         override: stt === "stale" ? {} : stt ? { model: stt.model } : null,
         provider: canonicalVoiceProviderId(saved.sttProvider),
         // When the vault fills the credentials, show its account id so the
         // locked field displays what is actually used (account ids are not
         // secret; the key itself never leaves the server).
-        accountId:
+        accountId: shared ? "" :
           resolved.sttSource === "vault"
             ? resolved.value.sttAccountId
             : saved.sttAccountId,
@@ -4611,16 +4640,16 @@ async function api(
           : null,
       },
       tts: {
-        ready: tts ? tts !== "stale" : voiceReady(resolved.value, "tts"),
+        ready: tts ? tts !== "stale" : !!activeTts && voiceReady(activeTts, "tts"),
         override: tts === "stale" ? {} : tts ? { model: tts.model } : null,
         provider: canonicalVoiceProviderId(saved.ttsProvider),
-        accountId:
+        accountId: shared ? "" :
           resolved.ttsSource === "vault"
             ? resolved.value.ttsAccountId
             : saved.ttsAccountId,
         model: ttsModel,
         voice:
-          saved.ttsVoice || (ttsSpec ? defaultVoiceFor(ttsSpec, ttsModel) : ""),
+          parseTtsConfig(resolved.value)?.voice || saved.ttsVoice || (ttsSpec ? defaultVoiceFor(ttsSpec, ttsModel) : ""),
         hasKey: hasKey(shared, saved.ttsApiKey, resolved.value.ttsApiKey),
         keySource: (shared ? resolved.value.ttsProvider : saved.ttsProvider)
           ? resolved.ttsSource
@@ -4634,7 +4663,10 @@ async function api(
     if (teamWriteLocked(db, user.role) && voiceSharedFieldsPresent(body)) {
       return json({ error: "team_locked" }, 403)
     }
-    const { next, error } = applyVoicePatch(db.getVoiceConfig(user.id), body)
+    const preferencesOnly = teamMode(db) === "team" && !voiceSharedFieldsPresent(body)
+    const save: Array<() => void> = []
+    const { next, error } = applyVoicePatch(db.getVoiceConfig(user.id), body,
+      preferencesOnly ? undefined : { db, userId: user.id, save })
     if (error) return json({ error }, 400)
     const sttVault = effectiveUserKey(
       db,
@@ -4653,17 +4685,23 @@ async function api(
       ttsApiKey: next.ttsApiKey || ttsVault?.apiKey || "",
       ttsAccountId: next.ttsAccountId || ttsVault?.accountId || "",
     }
-    if (
-      (next.sttProvider && !voiceReady(filled, "stt")) ||
-      (next.ttsProvider && !voiceReady(filled, "tts"))
-    ) {
+    const checked = preferencesOnly
+      ? { ...resolveVoiceConfig(db, user.id).value, ttsVoice: next.ttsVoice, language: next.language }
+      : resolvedSpeechProfiles(db, user.id, "personal", filled)
+    const languageError = voiceLanguageError(checked)
+    if (languageError) return json({ error: languageError }, 400)
+    if (!preferencesOnly && (
+      (next.sttProvider && !voiceReady(checked, "stt")) ||
+      (next.ttsProvider && !voiceReady(checked, "tts"))
+    )) {
       return json(
         { error: "the fields required by this provider are missing" },
         400,
       )
     }
-    const configError = voiceConfigError(next)
+    const configError = preferencesOnly ? null : voiceConfigError(next)
     if (configError) return json({ error: configError }, 400)
+    for (const persist of save) persist()
     db.setVoiceConfig(user.id, next)
     const resolved = resolveVoiceConfig(db, user.id)
     return json({
@@ -4729,6 +4767,8 @@ async function api(
     }
     const configError = watchdogConfigError(filled)
     if (configError) return json({ error: configError }, 400)
+    if (incompatibleModel(db, user.id, "personal", "watchdog", next.provider, next.model, next))
+      return json({ error: "Choose a compatible model for this provider." }, 400)
     db.setWatchdogConfig(user.id, next)
     let syncError: string | null = null
     try {
@@ -4802,7 +4842,16 @@ async function api(
     if (!service && resolved.sttSource === "missing") {
       return json({ error: "the speech-to-text provider has no API key" }, 400)
     }
-    const sttConfig = parseSttConfig(resolved.value)
+    const speechScope = teamMode(db)
+    const speech = service ? resolved.value : effectiveSpeech(db,user.id,speechScope,"stt",resolved.value)
+    if (!speech) {
+      const retired = isRetired(db, user.id, speechScope, "stt", resolved.value.sttProvider, resolved.value.sttModel)
+      return json({
+        error: "This speech model is unavailable. Choose a compatible model in Settings → Providers.",
+        code: retired ? "model_retired" : "model_unavailable",
+      }, retired ? 410 : 409)
+    }
+    const sttConfig = parseSttConfig(speech)
     if (!service && !sttConfig) {
       return json(
         {
@@ -4864,6 +4913,11 @@ async function api(
       })
       return json({ text })
     } catch (error) {
+      if (error instanceof HttpError) throw error
+      if (error instanceof RetiredModelError && sttConfig?.provider === "cloudflare-stt") {
+        markRetired(db, user.id, speechScope, "stt", sttConfig.provider, error.id, sttConfig.apiKey, sttConfig.accountId)
+        return json({ error: error.message, code: "model_retired" }, 410)
+      }
       return json(
         {
           error:
@@ -4903,7 +4957,16 @@ async function api(
     if (resolved.ttsSource === "missing") {
       return json({ error: "the text-to-speech provider has no API key" }, 400)
     }
-    const ttsConfig = parseTtsConfig(resolved.value)
+    const speechScope = teamMode(db)
+    const speech = effectiveSpeech(db,user.id,speechScope,"tts",resolved.value)
+    if (!speech) {
+      const retired = isRetired(db, user.id, speechScope, "tts", resolved.value.ttsProvider, resolved.value.ttsModel)
+      return json({
+        error: "This speech model is unavailable. Choose a compatible model in Settings → Providers.",
+        code: retired ? "model_retired" : "model_unavailable",
+      }, retired ? 410 : 409)
+    }
+    const ttsConfig = parseTtsConfig(speech)
     if (!ttsConfig) {
       return json(
         {
@@ -4914,10 +4977,12 @@ async function api(
       )
     }
     try {
+      holdOpen?.()
       const audio = await runTts({
         config: ttsConfig,
         language: resolved.value.language,
-        text: ttsMaxChars(text),
+        text,
+        signal: req.signal,
       })
       return new Response(Buffer.from(audio.bytes), {
         headers: {
@@ -4926,6 +4991,11 @@ async function api(
         },
       })
     } catch (error) {
+      if (error instanceof HttpError) throw error
+      if (error instanceof RetiredModelError && ttsConfig?.provider === "cloudflare-tts") {
+        markRetired(db, user.id, speechScope, "tts", ttsConfig.provider, error.id, ttsConfig.apiKey, ttsConfig.accountId)
+        return json({ error: error.message, code: "model_retired" }, 410)
+      }
       return json(
         {
           error:
@@ -4989,6 +5059,8 @@ async function api(
         400,
       )
     }
+    if (incompatibleModel(db, user.id, "personal", "video", next.provider, next.model, next))
+      return json({ error: "Choose a compatible model for this provider." }, 400)
     db.setVideoProvider(user.id, next)
     const resolved = resolveVideoProvider(db, user.id)
     return json({
@@ -5059,6 +5131,8 @@ async function api(
         400,
       )
     }
+    if (incompatibleModel(db, user.id, "personal", "model3d", next.provider, next.model, next))
+      return json({ error: "Choose a compatible model for this provider." }, 400)
     db.setModel3dProvider(user.id, next)
     const resolved = resolveModel3dProvider(db, user.id)
     return json({
@@ -5153,6 +5227,8 @@ async function api(
     if (spec.keyRequired && !resolvedNext.apiKey) {
       return json({ error: "API key is required" }, 400)
     }
+    if (incompatibleModel(db, user.id, "personal", "system1", next.provider, next.model, next))
+      return json({ error: "Choose a compatible model for this provider." }, 400)
     db.setSystem1(user.id, next)
     const resolved = resolveSystem1(db, user.id)
     return json({
@@ -5743,6 +5819,8 @@ async function api(
     if (team.mode === "team" && team.lockModelPicker && user.role !== "admin") {
       return json({ error: "team_locked" }, 403)
     }
+    if (retiredChatModel(providerID, modelID))
+      return json({ code: "model_retired", error: "This chat model has retired. Choose another model." }, 409)
     const rawEffort = body.thinkingEffort
     if (
       rawEffort !== undefined &&
@@ -6558,7 +6636,7 @@ async function connectedModels(user: User, db: Db, passive = false) {
   const body = (await response.json()) as {
     all?: {
       id?: string
-      models?: Record<string, ProviderModel>
+      models?: Record<string, ProviderModel & { status?: string }>
     }[]
     connected?: unknown
   }
@@ -6580,6 +6658,7 @@ async function connectedModels(user: User, db: Db, passive = false) {
     modelID: string
     name?: string
     variants: string[]
+    deprecated?: boolean
   }[] = []
   for (const provider of body.all ?? []) {
     if (!provider.id || !connectedSet.has(provider.id)) continue
@@ -6588,6 +6667,8 @@ async function connectedModels(user: User, db: Db, passive = false) {
         provider.id.startsWith(pluginPrefix) &&
         !Object.hasOwn(plugins[provider.id].models, modelID)
       )
+        continue
+      if (retiredChatModel(provider.id, modelID) || retiredChatModel(provider.id, info?.api?.id))
         continue
       const variants = modelEfforts(
         modelID,
@@ -6599,6 +6680,7 @@ async function connectedModels(user: User, db: Db, passive = false) {
         providerID: provider.id,
         modelID,
         name: info?.name,
+        ...(chatModelDeprecated(user.id, provider.id, modelID, info?.status) && { deprecated: true }),
         variants,
       })
     }

@@ -145,10 +145,10 @@ test("rejects ambiguous requests and mismatched vault endpoints; rechecks rotati
 test("TTL, automatic backoff, malformed and secret-bearing pages, hard stale expiry", () =>
   exercise(async ({ read, calls, reply }) => {
     const live = await read()
-    const cached = { ...live, status: "cached" }
+    const cached = { ...live, status: "cached", error:"invalid" }
     const at = Number(live.updatedAt)
     setSystemTime(at + 899999)
-    expect(await read()).toEqual(cached)
+    expect(await read()).toEqual({...live,status:"cached"})
     expect(calls.length).toBe(1)
     setSystemTime(at + 900000)
     reply(() => new Response("{secret"))
@@ -461,7 +461,7 @@ test("session inventory isolates probes, coalesces refreshes and retains last go
     expect(calls).toBe(4)
     fail = true
     setSystemTime(a.updatedAt + 900_000)
-    expect(await get()).toEqual(cached)
+    expect(await get()).toEqual({...cached,error:"network"})
     expect(calls).toBe(5)
     db.setUserKey("member", "openai", { ...key, apiKey: "rotated-secret" })
     expect(await get()).toMatchObject({

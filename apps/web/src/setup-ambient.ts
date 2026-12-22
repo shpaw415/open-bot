@@ -220,11 +220,13 @@ export class AmbientBed {
         window.speechSynthesis.speak(speech)
         return
       }
+      const request = new AbortController()
+      this.stopLine = () => request.abort()
       const response = await fetch("/api/tts", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: text.slice(0, 4000) }),
-        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({ text }),
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(310_000)]),
       })
       if (!response.ok) throw new Error("tts")
       const blob = await response.blob()

@@ -100,6 +100,12 @@ export function catalogCommands(exec: Exec) {
       if ((await run(user, 60, "opencode", "models", "--refresh")) === null) {
         for (const id of providers)
           if (!bridge.includes(id) && id !== "claude-code") unavailable.add(id)
+      } else if (providers.includes("cloudflare-workers-ai")) {
+        // Probe the same limits that the new daemon will serve. Older desktop
+        // images keep their original override until they are rebuilt.
+        const path = "/opt/open-bot/workers-ai-limits.ts"
+        if (await run(user, 10, "sh", "-c", 'test ! -f "$1" || exec bun "$1"', "sh", path) === null)
+          unavailable.add("cloudflare-workers-ai")
       }
       return unavailable
     },

@@ -655,3 +655,16 @@ describe("threadNudgeAgent (#168)", () => {
     expect(threadNudgeAgent({} as Db, "u", "s")).toBe("build")
   })
 })
+
+test("confirmed Workers AI retirements fail before dispatch and never change saved picks", async () => {
+  const modelID = "@cf/meta/llama-3.2-1b-instruct"
+  const providerID = "cloudflare-workers-ai"
+  const saved = { ...desktop(null), selectedProvider: providerID, selectedModel: modelID }
+  const db = { desktop: () => saved } as unknown as Db
+  expect(await validateModelChoice(db, "user-1", { providerID, modelID, effort: null })).toContain("retired")
+  await expect(applyThreadModelChoice(db, "user-1", "thread", {})).rejects.toMatchObject({ code: "model_retired" })
+  const body = { model: { providerID: "custom", modelID } }
+  await applyThreadModelChoice(db, "user-1", "thread", body)
+  expect(body.model.providerID).toBe("custom")
+  expect(saved.selectedModel).toEqual(modelID)
+})

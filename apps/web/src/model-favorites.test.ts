@@ -71,3 +71,11 @@ test("ignores corrupt favorite storage", () => {
   storage.setItem(favoritesStorageKey("user-1"), JSON.stringify({ a: 1 }))
   expect(readFavorites(storage, "user-1")).toEqual([])
 })
+
+test("saved retired Workers IDs are recognizable without relabeling custom providers", async () => {
+  const { retiredChatRef, modelTitle } = await import("./model-favorites")
+  const id = "@cf/meta/llama-3.2-1b-instruct"
+  expect(retiredChatRef("cloudflare-workers-ai/" + id)).toBe(true)
+  expect(retiredChatRef("custom/" + id)).toBe(false)
+  expect(modelTitle({ providerID: "cloudflare-workers-ai", modelID: id, deprecated: true })).toContain("Deprecated")
+})

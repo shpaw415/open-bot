@@ -1,4 +1,5 @@
 import type { VoiceConfig } from "@open-bot/db"
+import type { SpeechProfile } from "./voice-profile"
 
 // The provider catalog and everything derivable from it without the DB
 // or team state: specs, canonical ids, model/voice resolution and the
@@ -25,6 +26,8 @@ export type VoiceVoices = {
 }
 
 export type VoiceModelSpec = {
+  language?: string
+  maxChars?: number
   streaming?: "realtime" | "segments"
   id: string
   label: string
@@ -69,7 +72,8 @@ export const WORKERS_AI_STT_DEFAULT_MODEL = "@cf/openai/whisper-large-v3-turbo"
 const LEGACY_WORKERS_AI_STT_MODEL = "@cf/openai/whisper"
 export const DEEPGRAM_STT_MODEL = "@cf/deepgram/nova-3"
 export const AURA_TTS_MODEL = "@cf/deepgram/aura-1"
-const MELOTTS_TTS_MODEL = "@cf/myshell-ai/melotts"
+export const AURA_2_EN = "@cf/deepgram/aura-2-en"
+export const AURA_2_ES = "@cf/deepgram/aura-2-es"
 
 const CLOUDFLARE_FIELDS: readonly VoiceFieldSpec[] = [
   {
@@ -114,8 +118,16 @@ export const voiceProviders: readonly VoiceProviderSpec[] = [
     fields: apiKeyField("OpenAI API key"),
     models: [
       { id: "whisper-1", label: "Whisper 1", streaming: "segments" },
-      { id: "gpt-4o-transcribe", label: "GPT-4o Transcribe", streaming: "realtime" },
-      { id: "gpt-4o-mini-transcribe", label: "GPT-4o mini Transcribe", streaming: "realtime" },
+      {
+        id: "gpt-4o-transcribe",
+        label: "GPT-4o Transcribe",
+        streaming: "realtime",
+      },
+      {
+        id: "gpt-4o-mini-transcribe",
+        label: "GPT-4o mini Transcribe",
+        streaming: "realtime",
+      },
     ],
     defaultModel: "whisper-1",
     defaultVoice: "",
@@ -160,7 +172,11 @@ export const voiceProviders: readonly VoiceProviderSpec[] = [
         id: WORKERS_AI_STT_DEFAULT_MODEL,
         label: "Whisper Large v3 Turbo",
       },
-      { id: DEEPGRAM_STT_MODEL, label: "Deepgram Nova-3", streaming: "realtime" },
+      {
+        id: DEEPGRAM_STT_MODEL,
+        label: "Deepgram Nova-3",
+        streaming: "realtime",
+      },
     ],
     defaultModel: WORKERS_AI_STT_DEFAULT_MODEL,
     defaultVoice: "",
@@ -214,10 +230,79 @@ export const voiceProviders: readonly VoiceProviderSpec[] = [
     vaultSlug: "cloudflare",
     fields: CLOUDFLARE_FIELDS,
     models: [
-      { id: MELOTTS_TTS_MODEL, label: "MeloTTS" },
+      {
+        id: AURA_2_EN,
+        label: "Deepgram Aura 2 · English",
+        language: "en",
+        maxChars: 2000,
+        voices: voiceOptions([
+          "amalthea",
+          "andromeda",
+          "apollo",
+          "arcas",
+          "aries",
+          "asteria",
+          "athena",
+          "atlas",
+          "aurora",
+          "callista",
+          "cora",
+          "cordelia",
+          "delia",
+          "draco",
+          "electra",
+          "harmonia",
+          "helena",
+          "hera",
+          "hermes",
+          "hyperion",
+          "iris",
+          "janus",
+          "juno",
+          "jupiter",
+          "luna",
+          "mars",
+          "minerva",
+          "neptune",
+          "odysseus",
+          "ophelia",
+          "orion",
+          "orpheus",
+          "pandora",
+          "phoebe",
+          "pluto",
+          "saturn",
+          "thalia",
+          "theia",
+          "vesta",
+          "zeus",
+        ]),
+        defaultVoice: "luna",
+      },
+      {
+        id: AURA_2_ES,
+        label: "Deepgram Aura 2 · Spanish",
+        language: "es",
+        maxChars: 2000,
+        voices: voiceOptions([
+          "sirio",
+          "nestor",
+          "carina",
+          "celeste",
+          "alvaro",
+          "diana",
+          "aquila",
+          "selena",
+          "estrella",
+          "javier",
+        ]),
+        defaultVoice: "aquila",
+      },
       {
         id: AURA_TTS_MODEL,
         label: "Deepgram Aura 1",
+        language: "en",
+        maxChars: 2000,
         voices: voiceOptions([
           "angus",
           "asteria",
@@ -235,7 +320,7 @@ export const voiceProviders: readonly VoiceProviderSpec[] = [
         defaultVoice: "angus",
       },
     ],
-    defaultModel: MELOTTS_TTS_MODEL,
+    defaultModel: AURA_2_EN,
     defaultVoice: "",
   },
 ]
@@ -270,14 +355,84 @@ export function voiceProviderForKind<K extends VoiceKind>(
   return spec && spec.kind === kind ? (spec as VoiceSpecForKind<K>) : undefined
 }
 
-export function voiceProvidersPublic() {
+// Host-only validated extensions. A JSON request cannot supply this key.
+const selected = Symbol("speech profile")
+const speechLimits = Symbol("verified speech limits")
+type ProfiledVoice = VoiceConfig & {
+  [selected]?: Partial<Record<VoiceKind, VoiceModelSpec>>
+  [speechLimits]?: ReadonlyMap<string, number>
+}
+
+// A schema may tighten a reviewed ceiling. Keep per-model limits separate
+// from speaker/transport profiles so an Auto candidate uses its own limit.
+export function withSpeechLimits(
+  value: VoiceConfig,
+  verified: (id: string) => number | undefined,
+): ProfiledVoice {
+  const limits = new Map<string, number>()
+  for (const model of voiceProviderForKind("cloudflare-tts", "tts")?.models ??
+    []) {
+    const limit = verified(model.id)
+    if (
+      limit &&
+      Number.isSafeInteger(limit) &&
+      limit > 0 &&
+      model.maxChars &&
+      limit < model.maxChars
+    )
+      limits.set(model.id, limit)
+  }
+  return limits.size ? { ...value, [speechLimits]: limits } : value
+}
+
+export function withSpeechProfile(
+  value: ProfiledVoice,
+  side: VoiceKind,
+  id: string,
+  profile: SpeechProfile,
+): ProfiledVoice {
+  const model: VoiceModelSpec = { id, label: id }
+  if (profile.format === "aura-mp3") {
+    model.voices = voiceOptions(profile.speakers)
+    model.defaultVoice = profile.speaker
+    model.language = profile.language
+    model.maxChars = profile.maxChars
+  }
+  return { ...value, [selected]: { ...value[selected], [side]: model } }
+}
+
+export function selectedSpec(spec: VoiceProviderSpec, value: ProfiledVoice) {
+  const model = value[selected]?.[spec.kind]
+  return model &&
+    spec.id === `cloudflare-${spec.kind}` &&
+    model.id === value[`${spec.kind}Model`] &&
+    !voiceModelSpec(spec, model.id)
+    ? { ...spec, models: [...spec.models, model] }
+    : spec
+}
+
+export function voiceProfileFor(value: VoiceConfig, side: VoiceKind) {
+  const spec = voiceProviderForKind(value[`${side}Provider`], side)
+  if (spec)
+    return voiceModelSpec(
+      selectedSpec(spec, value),
+      normalizeVoiceModel(spec, value[`${side}Model`]),
+    )
+}
+
+export function voiceProvidersPublic(value?: ProfiledVoice) {
   return voiceProviders.map((item) => ({
     id: item.id,
     label: item.label,
     kind: item.kind,
     vaultSlug: item.vaultSlug || null,
     fields: item.fields,
-    models: item.models,
+    models: value
+      ? selectedSpec(item, value).models.map((model) => {
+          const maxChars = value[speechLimits]?.get(model.id)
+          return maxChars ? { ...model, maxChars } : model
+        })
+      : item.models,
     defaultModel: item.defaultModel,
     voices: item.voices ?? null,
     defaultVoice: item.defaultVoice,
@@ -326,7 +481,7 @@ export function defaultVoiceFor(
 
 // The voice a run actually uses: the saved pick when the selected model
 // offers it (or the provider accepts custom ids), else the model default.
-// Models with no voices (MeloTTS) resolve to "" — the field is not shown.
+// Hide the field for models without selectable voices.
 function resolveVoice(
   spec: VoiceProviderSpec,
   modelId: string,
@@ -350,13 +505,9 @@ export type OpenAiSttModel =
   | "gpt-4o-mini-transcribe"
 export type GroqSttModel = "whisper-large-v3" | "whisper-large-v3-turbo"
 export type XaiSttModel = "grok-voice-transcribe-2.0"
-export type CloudflareSttModel =
-  | "@cf/openai/whisper-large-v3-turbo"
-  | "@cf/deepgram/nova-3"
+export type CloudflareSttModel = string
 export type OpenAiTtsModel = "gpt-4o-mini-tts" | "tts-1" | "tts-1-hd"
-export type CloudflareTtsModel =
-  | "@cf/myshell-ai/melotts"
-  | "@cf/deepgram/aura-1"
+export type CloudflareTtsModel = string
 
 // Flat storage (`VoiceConfig`) parses into one of these per side, or null
 // when anything the provider needs is missing or not offered by it. This is
@@ -386,6 +537,7 @@ export type TtsConfig =
       apiKey: string
       accountId: string
       model: CloudflareTtsModel
+      maxChars?: number
       voice: string
     }
 
@@ -400,7 +552,7 @@ export function parseSttConfig(value: VoiceConfig): SttConfig | null {
   const apiKey = value.sttApiKey.trim()
   if (!apiKey) return null
   const model = normalizeVoiceModel(spec, value.sttModel)
-  if (!voiceModelSpec(spec, model)) return null
+  if (!voiceProfileFor(value, "stt")) return null
   switch (spec.id) {
     case "openai-stt":
       return { provider: "openai-stt", apiKey, model: model as OpenAiSttModel }
@@ -415,7 +567,7 @@ export function parseSttConfig(value: VoiceConfig): SttConfig | null {
         provider: "cloudflare-stt",
         apiKey,
         accountId,
-        model: model as CloudflareSttModel,
+        model,
       }
     }
     default:
@@ -423,14 +575,16 @@ export function parseSttConfig(value: VoiceConfig): SttConfig | null {
   }
 }
 
-export function parseTtsConfig(value: VoiceConfig): TtsConfig | null {
+export function parseTtsConfig(value: ProfiledVoice): TtsConfig | null {
   const spec = voiceProviderForKind(value.ttsProvider, "tts")
   if (!spec) return null
   const apiKey = value.ttsApiKey.trim()
   if (!apiKey) return null
   const model = normalizeVoiceModel(spec, value.ttsModel)
-  if (spec.models.length > 0 && !voiceModelSpec(spec, model)) return null
-  const voice = resolveVoice(spec, model, value.ttsVoice)
+  const profile = voiceProfileFor(value, "tts")
+  if (spec.models.length > 0 && !profile) return null
+  if (voiceLanguageError(value)) return null
+  const voice = resolveVoice(selectedSpec(spec, value), model, value.ttsVoice)
   switch (spec.id) {
     case "openai-tts":
       return {
@@ -448,7 +602,8 @@ export function parseTtsConfig(value: VoiceConfig): TtsConfig | null {
         provider: "cloudflare-tts",
         apiKey,
         accountId,
-        model: model as CloudflareTtsModel,
+        model,
+        maxChars: value[speechLimits]?.get(model) ?? profile?.maxChars,
         voice,
       }
     }
@@ -471,6 +626,14 @@ export function languageCode(language: string): string {
 
 const CF_ACCOUNT_PATTERN = /^[a-f0-9]{32}$/i
 const MIN_KEY_CHARS = 20
+
+export function voiceLanguageError(value: VoiceConfig): string | null {
+  const language = languageCode(value.language)
+  const profile = voiceProfileFor(value, "tts")
+  return language && profile?.language && language !== profile.language
+    ? `Choose a speech model for ${language}. ${profile.label} speaks ${profile.language}.`
+    : null
+}
 
 // Catches obviously-wrong credentials before a save: a Cloudflare account
 // email instead of the 32-char Account ID, or a truncated API key. Blank

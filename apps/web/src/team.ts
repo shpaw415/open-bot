@@ -335,7 +335,7 @@ export const TEAM_OVERLAY_SECTIONS: TeamOverlaySection[] = [
       {
         field: "ttsModel",
         label: "TTS model (none for xAI)",
-        placeholder: "@cf/myshell-ai/melotts",
+        placeholder: "@cf/deepgram/aura-2-en",
       },
     ],
   },

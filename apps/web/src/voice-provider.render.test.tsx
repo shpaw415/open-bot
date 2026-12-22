@@ -134,6 +134,17 @@ function installFetch(voice: unknown, mode: string) {
         }),
       )
     }
+    if (path.startsWith("/api/model-inventory?") && path.includes("provider=cloudflare-tts")) {
+      return Promise.resolve(Response.json({
+        status: "live", source: "saved", hasAccountId: true, updatedAt: null,
+        models: [
+          { id: "@cf/deepgram/aura-1" },
+          { id: "@cf/new/voice-en", speech: {
+            format: "aura-mp3", language: "en", speaker: "river", speakers: ["river"], maxChars: 1500,
+          } },
+        ],
+      }))
+    }
     if (path.startsWith("/api/model-inventory?") && path.includes("provider=xai-tts")) {
       return Promise.resolve(Response.json({
         status: "builtin", source: "saved", hasVaultKey: true, models: [],
@@ -415,7 +426,14 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
       expect(melotts.container.querySelector("select")?.value).toBe(
         "@cf/myshell-ai/melotts",
       )
+      expect(melotts.container.textContent).toContain("MeloTTS has retired")
       expect(names).not.toContain("tts-voice")
+      const select = melotts.container.querySelector("select")!
+      act(() => {
+        select.value = "@cf/new/voice-en"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(melotts.container.querySelector<HTMLInputElement>('input[name="tts-voice"]')?.value).toBe("river")
       expect(melotts.container.querySelector("select")?.textContent).not.toContain(" · Batch")
     } finally {
       await melotts.cleanup()

@@ -2,6 +2,16 @@
 // the server catalog is the single source of truth for which fields, models
 // and voices each provider takes; the per-user Voice tab and the admin team
 // voice section both render from it.
+export type SpeechProfile =
+  | { format: "whisper-json" }
+  | {
+      format: "aura-mp3"
+      speakers: string[]
+      speaker: string
+      language: string
+      maxChars: number
+    }
+
 export type VoiceKind = "stt" | "tts"
 export type SttProviderId =
   | "openai-stt"
@@ -19,6 +29,8 @@ export type VoiceVoices = {
 }
 
 export type VoiceModelSpec = {
+  language?: string
+  maxChars?: number
   id: string
   label: string
   streaming?: "realtime" | "segments"
@@ -93,7 +105,12 @@ export function modelFor(
 export function voiceModelOptions(spec: VoiceSpec): VoiceOption[] {
   if (spec.kind !== "stt") return spec.models
   return spec.models.map(({ id, label, streaming }) => {
-    const mode = streaming === "realtime" ? "Real-time" : streaming === "segments" ? "Live segments" : "Batch"
+    const mode =
+      streaming === "realtime"
+        ? "Real-time"
+        : streaming === "segments"
+          ? "Live segments"
+          : "Batch"
     return { id, label: `${label} · ${mode}` }
   })
 }
@@ -117,4 +134,30 @@ export function hasField(
   key: VoiceFieldKey,
 ): VoiceFieldSpec | undefined {
   return spec?.fields.find((field) => field.key === key)
+}
+
+// Include only the host-validated formats. An ASR task alone does not
+// establish that the server can decode it or open a streaming connection.
+export function withInventorySpeech(
+  spec: VoiceSpec | undefined,
+  rows: { id: string; unsupported?: boolean; speech?: SpeechProfile }[],
+): VoiceSpec | undefined {
+  if (!spec || spec.id !== `cloudflare-${spec.kind}`) return spec
+  const models = new Map(spec.models.map((model) => [model.id, model]))
+  for (const { id, speech, unsupported } of rows) {
+    if (unsupported || !speech) continue
+    if (spec.kind === "stt" && speech.format === "whisper-json") {
+      models.set(id, { id, label: id })
+    } else if (spec.kind === "tts" && speech.format === "aura-mp3") {
+      models.set(id, {
+        id,
+        label: id,
+        language: speech.language,
+        maxChars: speech.maxChars,
+        voices: { options: speech.speakers.map((id) => ({ id, label: id })) },
+        defaultVoice: speech.speaker,
+      })
+    }
+  }
+  return { ...spec, models: [...models.values()] }
 }

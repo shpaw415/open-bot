@@ -184,6 +184,24 @@ async function pickOption(
 }
 
 describe("TeamChatFields — chat provider/model come from the OpenCode setup", () => {
+  test("a retired Workers AI pin stays visible for explicit replacement", async () => {
+    const draft = { provider: "cloudflare-workers-ai", model: "@cf/meta/llama-3.2-1b-instruct" }
+    const { container, data, events, values, cleanup } = await renderChat(draft)
+    try {
+      data.models.connected.push(draft.provider)
+      data.models.models.push({ providerID: draft.provider, modelID: "@cf/example/new" })
+      act(events.changed)
+      await flush()
+      const options = await readOptions(container, 1)
+      expect(options.find((o) => o.value === draft.model)?.text).toContain("(retired)")
+      expect(values()).toEqual(draft)
+      await pickOption(container, 1, "@cf/example/new")
+      expect(values().model).toBe("@cf/example/new")
+    } finally {
+      await cleanup()
+    }
+  })
+
   test("sleeping desktop skips event reads and catches up on return without replacing the draft", async () => {
     const draft = { provider: "openai", model: "gpt-5-mini" }
     const { events, data, values, seen, cleanup } = await renderChat(draft)

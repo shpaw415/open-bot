@@ -233,6 +233,7 @@ COPY images/opencode/viking-v1.mjs /opt/open-bot/viking-v1/index.mjs
 RUN OPENVIKING_URL=http://127.0.0.1:1 OPENVIKING_API_KEY=fixture bun -e 'const {default:plugin}=await import("/opt/open-bot/viking-v1/index.mjs"); const hooks=await plugin({directory:"/tmp",client:{}}); const config={}; await hooks.config(config); const server=config.mcp?.openviking; if(!server?.command || !(server.timeout >= 270000) || !(Number(server.environment?.OPENVIKING_TIMEOUT_MS) >= 255000) || !hooks["chat.message"]) process.exit(1)'
 COPY images/opencode/entrypoint.sh /opt/open-bot/entrypoint.sh
 COPY images/opencode/viking-knobs.ts /opt/open-bot/viking-knobs.ts
+COPY images/opencode/workers-ai-limits.ts /opt/open-bot/workers-ai-limits.ts
 COPY images/opencode/apply-model.sh /opt/open-bot/apply-model.sh
 COPY images/opencode/apply-image-auth.sh /opt/open-bot/apply-image-auth.sh
 COPY images/opencode/gen-image.ts /opt/open-bot/gen-image.ts

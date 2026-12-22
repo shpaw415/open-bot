@@ -39,6 +39,8 @@ services:
       # Exact local provider pins. Empty keeps isolated service workers off.
       OPEN_BOT_SERVICE_WORKERS: ${OPEN_BOT_SERVICE_WORKERS:-}
       OPEN_BOT_DESKTOP_MODE: ${OPEN_BOT_DESKTOP_MODE:-0}
+      OPEN_BOT_MODEL_REFRESH: ${OPEN_BOT_MODEL_REFRESH:-1}
+      OPEN_BOT_MODEL_AUTO: ${OPEN_BOT_MODEL_AUTO:-1}
       # The TLS proxy connects to dedicated local sockets only when enabled.
       OPEN_BOT_HOSTING: ${OPEN_BOT_HOSTING:-0}
       OPEN_BOT_HOSTING_DOMAIN: ${OPEN_BOT_HOSTING_DOMAIN:-}

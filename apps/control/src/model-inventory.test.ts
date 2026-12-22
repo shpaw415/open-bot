@@ -63,7 +63,10 @@ test("saved Clef endpoint is an exact account-bound hint, never the GET destinat
   const base = "https://api.cloudflare.com/client/v4/accounts/acct/ai";
   const endpoint = `${base}/run/@cf/cloudflare/clef`;
   const calls = replies(
-    cf([{ name: "@cf/cloudflare/clef-2", task: "Decision" }, { name: "@cf/cloudflare/clef-omni", task: "Decision" }]),
+    cf([
+      { name: "@cf/cloudflare/clef-2", task: "Decision" },
+      { name: "@cf/cloudflare/clef-omni", task: "Decision" },
+    ]),
   );
   for (const bad of [
     endpoint + "?key=x",
@@ -71,9 +74,9 @@ test("saved Clef endpoint is an exact account-bound hint, never the GET destinat
     endpoint + "/../other",
   ])
     expect(await inventory("system1", "cloudflare-clef", bad)).toBeNull();
-  expect(await inventory("system1", "cloudflare-clef", endpoint + "-2")).toEqual([
-    { id: "clef-2" }, { id: "clef-omni" },
-  ]);
+  expect(
+    await inventory("system1", "cloudflare-clef", endpoint + "-2"),
+  ).toEqual([{ id: "clef-2" }, { id: "clef-omni" }]);
   expect(calls.map((r) => r.url.split("?")[0])).toEqual([
     `${base}/models/search`,
   ]);
@@ -263,6 +266,7 @@ test("unknown voice models remain visible but cannot be selected", async () => {
       { name: "@cf/new/speech", task: "Text to Speech" },
       { name: "@cf/deepgram/aura-1", task: "Text-to-Speech" },
     ]),
+    new Response(null, { status: 404 }),
     {
       data: [
         { id: "whisper-large-v3" },
@@ -279,7 +283,12 @@ test("unknown voice models remain visible but cannot be selected", async () => {
     },
   );
   expect(await inventory("tts", "cloudflare-tts")).toEqual([
-    { id: "@cf/new/speech", unsupported: true },
+    {
+      id: "@cf/new/speech",
+      unsupported: true,
+      pendingSchema: true,
+      checkedAt: expect.any(Number),
+    },
     { id: "@cf/deepgram/aura-1" },
   ]);
   expect(await inventory("stt", "groq-stt")).toEqual([
@@ -290,14 +299,26 @@ test("unknown voice models remain visible but cannot be selected", async () => {
     { id: "tts-1" },
     { id: "tts-3", unsupported: true },
   ]);
-  expect(calls[1]?.url).toBe("https://api.groq.com/openai/v1/models");
+  expect(calls[2]?.url).toBe("https://api.groq.com/openai/v1/models");
 });
 
 test("OpenAI legacy text-only snapshots are not available as vision models", async () => {
-  replies({ data: ["gpt-4", "gpt-4-0613", "gpt-4-32k", "gpt-4-turbo-preview", "gpt-4-turbo", "gpt-4o", "gpt-4.1"].map(id => ({ id })) });
+  replies({
+    data: [
+      "gpt-4",
+      "gpt-4-0613",
+      "gpt-4-32k",
+      "gpt-4-turbo-preview",
+      "gpt-4-turbo",
+      "gpt-4o",
+      "gpt-4.1",
+    ].map((id) => ({ id })),
+  });
   const models = await inventory("vlm", "openai");
-  expect(models?.filter(m => !m.unsupported).map(m => m.id)).toEqual([
-    "gpt-4-turbo", "gpt-4o", "gpt-4.1",
+  expect(models?.filter((m) => !m.unsupported).map((m) => m.id)).toEqual([
+    "gpt-4-turbo",
+    "gpt-4o",
+    "gpt-4.1",
   ]);
 });
 
@@ -367,7 +388,9 @@ test("fal limits generation to text inputs", async () => {
 
 test("static, mismatched and custom sources never send credentials", async () => {
   const calls = replies();
-  expect(await inventory("image", "xai-gateway")).toBeNull();
+  expect(
+    await inventory("image", "xai-gateway", "https://api.x.ai/v1"),
+  ).toBeNull();
   expect(await inventory("tts", "xai-tts")).toBeNull();
   expect(await inventory("stt", "openai")).toBeNull();
   expect(
@@ -472,4 +495,92 @@ test("rejects pagination cycles, unhandled continuation, redirects and excessive
     replies(bad);
     await expect(inventory("image", "openai")).rejects.toThrow();
   }
+});
+
+test("Gateway discovers prompt-compatible xAI routes on Cloudflare only", async () => {
+  const list = cf([
+    {
+      model_id: "xai/grok-imagine-video-2",
+      modality: "text-to-video",
+      name: "Grok 2",
+    },
+    { model_id: "xai/grok-imagine-video-3", modality: "image-to-video" },
+    { model_id: "xai/grok-imagine-image-3", modality: "text-to-image" },
+    { model_id: "other/grok-imagine-video", modality: "text-to-video" },
+  ]);
+  const calls = replies(list, list);
+  expect(await inventory("video", "xai-gateway")).toEqual([
+    { id: "grok-imagine-video-2", name: "Grok 2" },
+    { id: "grok-imagine-video-3", unsupported: true },
+  ]);
+  expect(await inventory("image", "xai-gateway")).toEqual([
+    { id: "grok-imagine-image-3" },
+  ]);
+  for (const call of calls) {
+    expect(call.url).toBe(
+      "https://api.cloudflare.com/client/v4/accounts/acct/ai/models?author=xai&page=1&per_page=50",
+    );
+    expect(call.headers.get("authorization")).toBe("Bearer private-token");
+  }
+});
+
+test("published retirements override discovery, and dates remain advisory", async () => {
+  const calls = replies(
+    cf([
+      { name: "@cf/myshell-ai/melotts", task: "Text-to-Speech" },
+      {
+        name: "@cf/deepgram/aura-1",
+        task: "Text-to-Speech",
+        properties: [{ property_id: "deprecation_date", value: "2027-02-01" }],
+      },
+      { name: "@cf/new/disabled", task: "Text-to-Speech", active: false },
+    ]),
+  );
+  expect(await inventory("tts", "cloudflare-tts")).toEqual([
+    { id: "@cf/myshell-ai/melotts", unsupported: true, retired: true },
+    {
+      id: "@cf/deepgram/aura-1",
+      deprecated: true,
+      retiresAt: Date.parse("2027-02-01"),
+    },
+    { id: "@cf/new/disabled", unsupported: true },
+  ]);
+  expect(calls).toHaveLength(1);
+});
+
+test("unavailable schemas cannot hide built-ins or starve later models", async () => {
+  const list = cf([
+    { name: "@cf/deepgram/aura-1", task: "Text-to-Speech" },
+    ...Array.from({ length: 14 }, (_, i) => ({
+      name: "@cf/new/voice-" + i,
+      task: "Text-to-Speech",
+    })),
+  ]);
+  const calls = replies(
+    list,
+    ...Array.from({ length: 12 }, () => new Response(null, { status: 404 })),
+    list,
+    new Response(null, { status: 403 }),
+  );
+  const request = {
+    kind: "tts" as const,
+    provider: "cloudflare-tts",
+    apiKey: "test",
+    accountId: "acct",
+  };
+  const shared = { pool: new Map(), scope: "fixture" };
+  const first = await fetchInventory(
+    request,
+    new AbortController().signal,
+    shared,
+  );
+  expect(first?.[0]?.unsupported).toBeUndefined();
+  const second = await fetchInventory(request, new AbortController().signal, {
+    ...shared,
+    previous: first!,
+  });
+  expect(new URL(calls.at(-1)!.url).searchParams.get("model")).toBe(
+    "@cf/new/voice-11",
+  );
+  expect(second?.[0]?.unsupported).toBeUndefined();
 });

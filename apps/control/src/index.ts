@@ -44,6 +44,7 @@ import { refreshPacks } from './pack-sync'
 import { setFileWatchSink } from "./file-watch"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { startModelCatalogRefresh } from "./model-refresh"
+import { startInventoryRefresh } from "./model-inventory-refresh"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { hashPassword, randomToken } from "./passwords"
 import { schedulePluginCompatSweep } from "./plugin-compat"
@@ -349,6 +350,7 @@ startSandboxSweeper(db, hub)
 startCronScheduler(db, hub)
 startStuckWatch(db, hub)
 startModelCatalogRefresh(db, hub)
+startInventoryRefresh(db)
 startBackupScheduler(db)
 startStatsSampler(db, hub)
 startSubscriptionUsageMonitor(db, hub)

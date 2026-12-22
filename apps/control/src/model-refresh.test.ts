@@ -394,3 +394,43 @@ describe("refreshUserModelCatalog", () => {
     expect(h.probes).toEqual(["openai"])
   })
 })
+
+test("Workers AI lifecycle badges follow the connected desktop without restarting for status alone", async () => {
+  const { chatModelDeprecated } = await import("./model-refresh")
+  const provider = "cloudflare-workers-ai"
+  const id = "@cf/example/chat"
+  const ref = provider + "/" + id
+  const served = catalog([provider], [ref])
+  served.metadata = new Map([[ref, { status: "active" }]])
+  const h = harness({ served, probe: () => null })
+  let status = "deprecated"
+  h.deps.probe = async () => ({ refs: [ref], metadata: new Map([[ref, { status }]]) })
+  const check = () => sweepModelCatalogs(dbWith("worker-status"), hubFor(h.events), h.deps)
+  await check()
+  await check()
+  expect(chatModelDeprecated("worker-status", provider, id)).toBe(true)
+  expect(chatModelDeprecated("other", provider, id)).toBe(false)
+  expect(chatModelDeprecated("worker-status", "custom", id)).toBe(false)
+  expect(h.events).toEqual([{ type: "models.changed" }])
+  status = "active"
+  await check()
+  expect(chatModelDeprecated("worker-status", provider, id)).toBe(false)
+  expect(h.events).toHaveLength(2)
+  expect(h.restarts).toEqual([])
+})
+
+test("Workers AI limit merge precedes the probe and a failed merge isolates that provider", async () => {
+  const steps: string[] = []
+  const commands = catalogCommands(async (_, args) => {
+    if (args.includes("--refresh")) steps.push("refresh")
+    if (args.includes("/opt/open-bot/workers-ai-limits.ts")) {
+      steps.push("limits")
+      return { code: 1, stdout: "" }
+    }
+    return { code: 0, stdout: "" }
+  })
+  expect([...(await commands.prepare("u", ["cloudflare-workers-ai", "other"]))]).toEqual(["cloudflare-workers-ai"])
+  expect(steps).toEqual(["refresh", "limits"])
+  await commands.prepare("u", ["other"])
+  expect(steps).toEqual(["refresh", "limits", "refresh"])
+})
