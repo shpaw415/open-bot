@@ -1858,7 +1858,7 @@ for (const engine of ["json", "html", "react"] as const) {
     const { mkdtempSync, rmSync } = await import("node:fs")
     const tmp = mkdtempSync("/tmp/ob-dialog-builder-")
     const w = world()
-    const { daemon, db, hub, send } = w
+    const { daemon, db, send } = w
     const now = Date.now()
     const file = join(
       import.meta.dir,
@@ -1931,18 +1931,19 @@ for (const engine of ["json", "html", "react"] as const) {
       }
       const answer = { action: "submit", data }
       expect((await w.post(path, "other-phone", answer)).status).toBe(404)
-      expect((await w.post(path, "phone", answer)).status).toBe(202)
-      expect((await w.post(path, "phone", answer)).status).toBe(409)
+      // Finish the tool turn before the owner submits. The answer route
+      // itself should resume it, without racing a second manual drain.
       daemon.busy = false
       daemon.tail = [
         said("msg_u", now - 5000),
         step("msg_a2", now - 900, "tool-calls"),
         step("msg_a3", now + 900, "stop"),
       ]
+      expect((await w.post(path, "phone", answer)).status).toBe(202)
+      expect((await w.post(path, "phone", answer)).status).toBe(409)
+      await until(() => db.userQuestion(q.id, "u")?.state === "resumed")
       const row = db.userQuestion(q.id, "u")
       if (!row) throw Error("no answer")
-      await resumeThread(db, hub, row)
-      await until(() => send.mock.calls.length === 1)
       const prompt = threadContinuation(row)
       expect(prompt).toContain('"response":' + JSON.stringify(data))
       expect(prompt).not.toContain("<script>")
