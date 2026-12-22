@@ -4,6 +4,8 @@ import { useContext } from "react"
 import { createRoot } from "react-dom/client"
 import "../src/app.css"
 import "../src/settings.css"
+import "../src/ui-control/ui-control.css"
+import "../src/device-permission.css"
 import "../src/desktop/desktop.css"
 import { AppearanceProvider } from "../src/AppearanceProvider"
 import { AppearanceSettings } from "../src/AppearanceSettings"
@@ -12,6 +14,7 @@ import { dirtyForms } from "../src/dirty-form"
 import { FrameTheme } from "../src/plugin-theme"
 import { PluginsProvider, usePlugins } from "../src/plugin-ui"
 import { ThemeModeProvider } from "../src/theme"
+import { VaultOverrideCheckbox } from "../src/vault-lock"
 
 function Workspace({ dialog }: { dialog: boolean }) {
   const frame = useContext(FrameTheme)
@@ -53,6 +56,28 @@ function Workspace({ dialog }: { dialog: boolean }) {
             <div className="ob-renderer-bar" data-ob-ui-protected="true">
               Share code
             </div>
+            <div className="ob-provider-form">
+              <div data-ob-ui-protected="true">
+                <VaultOverrideCheckbox checked={false} onChange={() => {}} />
+              </div>
+            </div>
+            <div className="ob-thread-questions" data-ob-ui-protected="true">
+              <article className="ob-question" data-ob-ui-protected="true">
+                Pending request
+              </article>
+            </div>
+            <div className="ob-guard-active" data-ob-ui-protected="true">
+              Active guard
+            </div>
+            <div
+              className="ob-device-layer"
+              data-ob-ui-protected="true"
+              hidden
+            />
+            <dialog
+              className="ob-uc-dialog-shell"
+              data-ob-ui-protected="true"
+            />
           </div>
         )}
       </div>

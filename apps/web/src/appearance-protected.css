@@ -86,15 +86,14 @@ html[data-ob-custom-colors][data-theme="light"]
   cursor: auto;
 }
 
-/* Transparent controls need the host surface behind the host foreground.
-   Keep full-pane permission layers and dialog backdrops transparent. */
-html[data-ob-custom-colors]
-:is(
-  button,
-  input,
-  .ob-renderer-bar,
-  .ob-account-summary
-)[data-ob-ui-protected="true"] {
+/* Back protected text with a host surface, except on transparent overlay
+   layers. Let existing component surfaces win. Controls need a stronger
+   rule because many of them explicitly set a transparent background. */
+:where(html[data-ob-custom-colors])
+  [data-ob-ui-protected="true"]:where(
+    :not(.desk-root, .ob-device-layer, .ob-uc-dialog-shell)
+  ),
+html[data-ob-custom-colors] :is(button, input)[data-ob-ui-protected="true"] {
   background-color: var(--ob-surface);
 }
 html[data-ob-custom-colors]

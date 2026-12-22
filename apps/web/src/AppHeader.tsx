@@ -640,7 +640,7 @@ function ProfileButton({
           buttonRef.current?.focus()
         }}
       >
-        <Box className="ob-account-summary" sx={{ px: 1.5, pt: 1, maxWidth: 260 }} data-ob-ui-protected="true">
+        <Box sx={{ px: 1.5, pt: 1, maxWidth: 260 }} data-ob-ui-protected="true">
           <Typography
             variant="caption"
             color="textSecondary"

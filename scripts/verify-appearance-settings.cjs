@@ -372,8 +372,24 @@ async function verify(page) {
     await sample.evaluate((el) => getComputedStyle(el).backgroundColor),
     "rgb(243, 244, 246)",
   )
-  const controls = sample.locator('[data-ob-ui-protected="true"]')
-  assert.equal(await controls.count(), 3)
+  const controls = sample.locator(
+    '[data-ob-ui-protected="true"]:not(.ob-device-layer,.ob-uc-dialog-shell)',
+  )
+  assert.equal(await controls.count(), 7)
+  assert.equal(
+    await sample
+      .locator(".ob-key-override")
+      .evaluate((el) => getComputedStyle(el).color),
+    "rgb(243, 244, 246)",
+  )
+  assert.deepEqual(
+    await sample
+      .locator(".ob-device-layer,.ob-uc-dialog-shell")
+      .evaluateAll((els) =>
+        els.map((el) => getComputedStyle(el).backgroundColor),
+      ),
+    ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"],
+  )
   for (const el of await controls.all()) {
     const pair = await el.evaluate((el) => {
       const css = getComputedStyle(el)

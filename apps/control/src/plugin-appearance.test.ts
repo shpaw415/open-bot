@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { openDatabase, type User } from "@open-bot/db"
 import example from "../../../examples/appearance/open-bot.plugin.json"
+import { saveManagedPlugin } from "./pack-plugin-state"
 import {
   changePluginName,
   composerNames,
@@ -234,3 +235,58 @@ for (const cleanup of ["resetDesktopState", "deleteUser"] as const) {
     }
   })
 }
+
+test("a released pack cannot block other styles or return through appearance undo", async () => {
+  const { db, read, request } = setup()
+  try {
+    db.createInstalledPlugin({
+      id: "other-install",
+      userId: "one",
+      pluginId: "other",
+      version: example.version,
+      enabled: true,
+      readme: null,
+      manifest: JSON.stringify({ ...example, id: "other" }),
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const edit = async (body: object) => {
+      const result = await request({
+        ...body,
+        expected: (await read()).version,
+      })
+      expect(result.status).toBe(200)
+      return result.body
+    }
+    const legacy = () =>
+      composerNames(db, "one").find((item) => item.kind === "theme")?.name
+    const release = async () => {
+      await edit({ action: "apply", pack: "night-garden:garden" })
+      saveManagedPlugin(db, "one", example.id, {})
+      expect(legacy()).toBe("night-garden:fern")
+      expect((await read()).selection).toEqual({})
+    }
+    await release()
+    const selection = { chat: "other:paper" }
+    expect(
+      (await edit({ action: "set", selection, audioEnabled: false })).selection,
+    ).toEqual(selection)
+    expect(legacy()).toBe("night-garden:fern")
+    const reset = await edit({ action: "reset" })
+    expect(legacy()).toBe("default")
+    expect(
+      (await edit({ action: "undo", undoId: reset.undoId })).selection,
+    ).toEqual(selection)
+    expect(legacy()).toBe("default")
+    saveManagedPlugin(db, "one", example.id, null)
+    await release()
+    const other = await edit({ action: "apply", pack: "other:garden" })
+    expect(legacy()).toBe("other:fern")
+    expect(
+      (await edit({ action: "undo", undoId: other.undoId })).selection,
+    ).toEqual({})
+    expect(legacy()).toBe("default")
+  } finally {
+    db.close()
+  }
+})

@@ -104,15 +104,19 @@ function snapshot(
   // The pre-existing theme picker and agent API remain authoritative for palettes.
   delete active.selection.theme
   delete active.pins.theme
-  if (theme && theme.name !== "default") {
+  // A released Team Pack can still have an enabled installation until sync.
+  // Never copy an unavailable legacy palette into an editable selection.
+  const pin = theme && choices.get(`theme:${theme.name}`)
+  if (theme && pin) {
     active.selection.theme = theme.name
-    active.pins.theme = choices.get(`theme:${theme.name}`)
+    active.pins.theme = pin
   }
   const fingerprint = (data: unknown) =>
     createHash("sha256").update(JSON.stringify(data)).digest("hex")
   const revision = fingerprint([
     stored.serial,
     active,
+    theme?.name,
     theme?.source,
     theme?.undoId,
   ])
@@ -216,7 +220,13 @@ export function editAppearance(
       }
       if (audioEnabled && !selection.sounds)
         return bad("Select a sound preset first")
-      const changedTheme = active.selection.theme !== next.selection.theme
+      // Leave an unavailable legacy choice alone during unrelated style
+      // edits. An explicit reset clears it, and undo must never revive it.
+      const staleTheme =
+        !!theme && theme.name !== "default" && !active.selection.theme
+      const changedTheme =
+        active.selection.theme !== next.selection.theme ||
+        (body.action === "reset" && staleTheme)
       if (changedTheme) {
         const result = changePluginName(
           db,
@@ -241,7 +251,7 @@ export function editAppearance(
           id: crypto.randomUUID(),
           before: active,
           afterVersion: snapshot(saved, current, choices).revision,
-          themeUndo: changedTheme ? current?.undoId : undefined,
+          themeUndo: changedTheme && !staleTheme ? current?.undoId : undefined,
         }
       db.setSetting(key(user), JSON.stringify(saved))
       return Response.json(snapshot(saved, current, choices).state)
