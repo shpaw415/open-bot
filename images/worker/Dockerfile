@@ -1,5 +1,5 @@
 # Stage 2 pilot. Only linux/amd64 has been exercised.
-FROM oven/bun@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS supervisor
+FROM oven/bun@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS supervisor
 FROM supabase/edge-runtime@sha256:4d50831a5151f3c35a984c0ff939051634b24800e5d9e1093efc3395d34746f2
 COPY --from=supervisor /usr/local/bin/bun /usr/local/bin/bun
 COPY main /opt/main

@@ -1,3 +1,4 @@
+import { reactBuilder } from "../../../packages/plugin-build/src/runtime"
 import { buildReact, prepareReact } from "../../../packages/plugin-build/src"
 import { createHash, randomUUID } from "node:crypto"
 import {
@@ -1430,6 +1431,7 @@ const UI_BUILD_TIMEOUT_MS = 120_000
 // the single-file HTML bundle as PLUGIN_UI_FILE_NAME — the frozen install
 // then needs no relative file structure at all.
 export type ExtractPluginOptions = {
+  reactPin?: string
   expectedManifest?: PluginManifest
   requireManifestMatch?: boolean
   includeConfigGuide?: boolean
@@ -1775,8 +1777,11 @@ export async function extractPluginFilesAsync(
     }
   })
 
+  // Recovery must reproduce both halves of the receipt. The SDK and
+  // compiler sources are identical across these two pinned Bun builds.
+  const compiler = reactBuilder(options?.reactPin).binary ?? process.execPath
   const bundledServer = pageEntry
-    ? await buildPluginPageServerAsync(staged, pageEntry)
+    ? await buildPluginPageServerAsync(staged, pageEntry, compiler)
     : null
   const resolved: PluginArtifactFile[] = staged.map((item) => ({
     name: item.name,
@@ -1803,6 +1808,7 @@ export async function extractPluginFilesAsync(
         options.expectedManifest.dashboard.database,
       )
       try {
+        job.cmd[0] = compiler
         const result = await spawnBounded(job.cmd, UI_BUILD_TIMEOUT_MS, {
           cwd: job.cwd,
           env: { HOME: job.cwd },
@@ -2159,6 +2165,7 @@ function verifyPageServerBuildOutput(
 async function buildPluginPageServerAsync(
   files: { name: string; source: string; content: string; exec?: boolean }[],
   entryName: string,
+  compiler: string,
 ): Promise<BuiltPluginPageServer> {
   const entry = files.find((f) => f.name === entryName)
   if (!entry) {
@@ -2203,7 +2210,7 @@ async function buildPluginPageServerAsync(
     const outFile = join(stage, "out.js")
     const build = await spawnBounded(
       [
-        process.execPath,
+        compiler,
         "build",
         "--target=bun",
         "--packages=external",

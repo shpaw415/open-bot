@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parsePluginManifest } from "../../plugin-kit/src"
 import { buildReact } from "./index"
-import { digest, runtimeDigest } from "./runtime"
+import { digest, builderDigest as runtimeDigest } from "./runtime"
 
 const root = realpathSync(resolve(process.argv[2]!))
 function read(source: string) {
