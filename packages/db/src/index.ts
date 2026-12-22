@@ -4724,7 +4724,7 @@ export function openDatabase(path: string) {
         .where(
           and(
             eq(agentQuestions.userId, userId),
-            eq(agentQuestions.source, "thread"),
+            inArray(agentQuestions.source, ["thread", "display"]),
             eq(agentQuestions.threadId, threadId),
           ),
         )

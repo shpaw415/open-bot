@@ -1822,3 +1822,97 @@ test("website vault defaults on without a site catalog, requires private owner r
     rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+for (const engine of ["json", "html"] as const) {
+  test(`agent UI ${engine} goes through the CLI, accepts only owner data and resumes once`, async () => {
+    const w = world()
+    const { daemon, db, hub, send } = w
+    const now = Date.now()
+    const file = join(
+      import.meta.dir,
+      "../../../examples/agent-dialogs",
+      engine === "json" ? "design.json" : "preview.html",
+    )
+    const args = [
+      "ui",
+      "--session",
+      SESSION,
+      "--" + engine,
+      file,
+      "--size",
+      "large",
+      "--ttl",
+      "30m",
+      ...(engine === "html" ? ["--title", "Size"] : []),
+    ]
+    try {
+      daemon.tail = [said("msg_u", now - 5000), step("msg_a1", now - 1000)]
+      const view = await w.ask([...args, "--display-only"])
+      expect(view.stderr).toBe("")
+      expect(JSON.parse(view.stdout).waiting).toBe(false)
+      expect(db.threadQuestion("u", SESSION)).toBeUndefined()
+      const viewPath =
+        "/api/questions/" + JSON.parse(view.stdout).question + "/answer"
+      expect(
+        (await w.post(viewPath, "phone", { action: "submit", data: {} }))
+          .status,
+      ).toBe(400)
+      expect(
+        (await w.post(viewPath, "phone", { action: "reject" })).status,
+      ).toBe(202)
+      daemon.tail = [said("msg_u", now - 5000), step("msg_a2", now - 900)]
+      const filed = await w.ask(args)
+      expect(filed.stderr).toBe("")
+      expect(JSON.parse(filed.stdout).waiting).toBe(true)
+      const q = db.threadQuestion("u", SESSION)
+      if (!q) throw Error("no dialog")
+      expect(q.spec.ui).toMatchObject({
+        engine,
+        size: "large",
+        displayOnly: false,
+      })
+      expect(q.expiresAt - q.createdAt).toBe(1800000)
+      const path = "/api/questions/" + q.id + "/answer"
+      const data =
+        engine === "json"
+          ? { name: "Garden", dark: true, style: "Minimal", brand: "#abcdef" }
+          : { size: 36 }
+      for (const body of [
+        { action: "approve" },
+        { action: "reply", text: "ok" },
+        { action: "submit", data: [] },
+        { action: "submit", data: { name: "sk-" + "a".repeat(24) } },
+        ...(engine === "json"
+          ? [
+              { action: "submit", data: {} },
+              { action: "submit", data: { ...data, style: "other" } },
+              { action: "submit", data: { ...data, admin: true } },
+            ]
+          : []),
+      ]) {
+        expect((await w.post(path, "phone", body)).status).toBe(400)
+      }
+      const answer = { action: "submit", data }
+      expect((await w.post(path, "other-phone", answer)).status).toBe(404)
+      expect((await w.post(path, "phone", answer)).status).toBe(202)
+      expect((await w.post(path, "phone", answer)).status).toBe(409)
+      daemon.busy = false
+      daemon.tail = [
+        said("msg_u", now - 5000),
+        step("msg_a2", now - 900, "tool-calls"),
+        step("msg_a3", now + 900, "stop"),
+      ]
+      const row = db.userQuestion(q.id, "u")
+      if (!row) throw Error("no answer")
+      await resumeThread(db, hub, row)
+      await until(() => send.mock.calls.length === 1)
+      const prompt = threadContinuation(row)
+      expect(prompt).toContain('"response":' + JSON.stringify(data))
+      expect(prompt).not.toContain("<script>")
+      expect(prompt).not.toContain("components")
+      expect(send).toHaveBeenCalledTimes(1)
+    } finally {
+      await w.close()
+    }
+  })
+}

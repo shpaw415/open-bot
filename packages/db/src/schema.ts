@@ -764,6 +764,7 @@ export type GuardQuestionSpec = {
 }
 
 export type QuestionSpec = {
+  ui?: import("../../agent-ui").AgentUI
   kind: "approval" | "decision" | "information"
   title: string
   question: string

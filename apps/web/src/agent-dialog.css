@@ -1,0 +1,99 @@
+.ob-agent-dialog {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.ob-agent-dialog header,
+.ob-agent-dialog footer,
+.ob-dialog-content {
+  padding: 16px 22px;
+}
+.ob-agent-dialog header {
+  border-bottom: 1px solid var(--ob-border);
+  max-height: 35dvh;
+  overflow: auto;
+}
+.ob-agent-dialog h2 {
+  font-size: 1.25rem;
+  margin: 4px 0;
+}
+.ob-agent-dialog p,
+.ob-agent-dialog h3 {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+}
+.ob-agent-dialog small {
+  color: var(--ob-muted, inherit);
+}
+.ob-dialog-content {
+  display: grid;
+  gap: 16px;
+  overflow: auto;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  flex: 1 1 auto;
+}
+.ob-dialog-content label,
+.ob-dialog-content legend {
+  font-size: 0.94rem;
+  font-weight: 500;
+}
+.ob-dialog-content
+  :is(textarea, select, input:not([type="checkbox"], [type="radio"])) {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  margin-top: 5px;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid var(--ob-border);
+  border-radius: 9px;
+  font: inherit;
+  background: var(--ob-surface);
+  color: inherit;
+}
+.ob-dialog-content fieldset {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--ob-border);
+  border-radius: 9px;
+}
+.ob-dialog-content .ob-dialog-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.ob-dialog-content input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+.ob-dialog-content iframe {
+  width: 100%;
+  border: none;
+  background: white;
+  max-height: 70dvh;
+}
+.ob-dialog-content pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ob-agent-dialog [role="alert"] {
+  padding: 0 22px;
+}
+.ob-agent-dialog footer {
+  border-top: 1px solid var(--ob-border);
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow: auto;
+}
+.ob-agent-dialog footer button:first-child {
+  margin-right: auto;
+}

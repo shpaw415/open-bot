@@ -1,0 +1,22 @@
+{
+  "title": "Design preferences",
+  "message": "Choose a style for the first draft.",
+  "components": [
+    { "type": "text", "id": "name", "label": "Site name", "required": true },
+    {
+      "type": "color",
+      "id": "brand",
+      "label": "Brand color",
+      "default": "#6366f1"
+    },
+    {
+      "type": "select",
+      "id": "style",
+      "label": "Style",
+      "options": ["Minimal", "Editorial", "Bold"],
+      "default": "Editorial"
+    },
+    { "type": "switch", "id": "dark", "label": "Dark mode", "default": true }
+  ],
+  "submitLabel": "Send preferences"
+}

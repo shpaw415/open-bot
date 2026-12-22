@@ -1,5 +1,9 @@
 # open-bot
 
+## Agent dialogs (2026-12-22)
+
+See [agent dialogs](docs/agent-dialogs.md) for both renderers, tests and rollout. Keep generated UI separate from approvals and private sign-in. Only the host submits a reviewed answer. Keep display-only views out of the prompt queue. Ship control, dashboard and rebuilt desktop together. No migration.
+
 ## Plugin camera, microphone and screen capture (2026-12-21)
 
 The [device bridge](apps/doc/src/pages/docs/plugins.mdx#device-and-media-access-in-app-tabs) uses the same media shim for Classic and Desktop. Keep consent, browser callbacks, negotiation and cancellation bound to one live request. Retry keeps the frame promise pending. Keep the English and French prompts in `DevicePermission.tsx` tied to the host app name and permission scope. Ask separately for single and ongoing location access. Never display plugin-provided instructions in a permission prompt. End each source independently and always accept authenticated stop messages during Desktop message bursts. Run the plugin-tabs media, Desktop frame and peer, plugin-pages and plugin-dev suites separately. Run `node scripts/verify-plugin-media.cjs` with Playwright on `NODE_PATH` and Chrome available for a real WebRTC loopback with simulated hardware. Ship control and dashboard together and rebuild the desktop image for the plugin simulator and guide. No migration.
