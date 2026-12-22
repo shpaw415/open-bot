@@ -9,11 +9,14 @@ TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  ob-ask ui --session ID (--json FILE | --html FILE) [--title TITLE] [--message TEXT] [--size small|medium|large|fullscreen] [--display-only] [--ttl 30m|2h|1d]
+  ob-ask ui --session ID (--json FILE | --react FILE.tsx | --html FILE) [--title TITLE] [--message TEXT] [--size small|medium|large|fullscreen] [--display-only] [--ttl 30m|2h|1d]
   JSON example: {"title":"Design","components":[{"type":"color","id":"brand","label":"Color","default":"#336699"}]}
   Use 1-48 components. Fields need unique id and label. Optional default, required.
   text, textarea, date, color, checkbox, switch, number/slider (min,max),
   select/radio (options: string array), heading/paragraph (text only).
+  For custom views prefer --react FILE.tsx --title TITLE. Export a default component receiving
+  {dialog, language}. Import React and @open-bot/plugin-ui only. App and mount are supplied.
+  Example: export default function View({dialog}) { return <button onClick={()=>dialog.submit({size:36})}>Review</button> }
   HTML needs --title. Self-contained inline JS/CSS only. Call openbot.dialog.submit({key:value})
   to propose JSON for user review. openbot.dialog.setDraft(object), getData(), resize(px), cancel().
   File <= 96 KB, HTML <= 65536 characters, reply <= 8192 characters. No secrets or approvals.
@@ -91,7 +94,7 @@ ttl=""
 extra=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --html|--json)
+    --html|--json|--react)
       [ "$kind" = ui ] && [ -z "$engine" ] && [ $# -ge 2 ] || { usage; exit 2; }
       engine=${1#--} file=$2
       shift 2 ;;
@@ -224,6 +227,13 @@ if [ -n "$ttl" ]; then
   ttl_json=$minutes
 fi
 if [ "$kind" = ui ]; then
+  if [ "$engine" = react ]; then
+    [ -n "$title" ] || { usage; exit 2; }
+    compiled=$(mktemp)
+    trap 'rm -f "$compiled"' EXIT
+    bun --install=disable --no-env-file --config=/opt/open-bot/empty-bunfig.toml /opt/open-bot/react-dialog.js < "$file" > "$compiled" || exit 2
+    file=$compiled
+  fi
   body=$(jq -cne --arg session "$session" --arg engine "$engine" --arg title "$title" --arg message "$message" \
     --arg size "$size" --argjson ttl "$ttl_json" --argjson display "$display" --rawfile input "$file" '
     (if $engine=="json" then ($input|fromjson) else {html:$input} end) as $doc |

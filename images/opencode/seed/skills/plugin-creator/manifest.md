@@ -1,8 +1,8 @@
 # Manifest: fill only what your shape uses
 
-The scaffold writes `open-bot.plugin.json` for you; edit it in place. Unknown fields are rejected, so when a field is unsure, check in this order — each step is cheaper than the next:
+The default React dashboard includes an inventory example. Replace the sample schema and tour with your own. The scaffold writes `open-bot.plugin.json` for you; edit it in place. Unknown fields are rejected, so when a field is unsure, check in this order — each step is cheaper than the next:
 
-1. The **scaffold README** in your plugin root has a one-line reference for every section. Read that section's line first.
+1. The **plain scaffold README** in a `--template plain` project has a one-line reference for every section. Read that section's line first.
 2. Extract just the field from the schema:
    `jq '.properties.<section>' ~/.config/opencode/skills/plugin/open-bot.plugin.schema.json`
    Field `description`s in the schema carry the real contract (prefix stripping, caps, formats).
@@ -29,7 +29,7 @@ For AI providers or `permissions.ai` load `ai-connectors.md` first. Supplying an
 
 ## CONFIG.md
 
-Whenever you declare `configs[]` or vault keys, replace the scaffold's placeholder CONFIG.md with the real walkthrough: what the plugin needs, each setting and what to ask the user, each vault slug and where the user gets the key, the ask → fill → verify order, and how to prove it works. `ob-plugin doctor` warns while the placeholder text is still there. Never write a real secret value or real personal data into it — it ships publicly and the security reviewer reads it.
+Whenever you declare `configs[]` or vault keys, create CONFIG.md or replace the scaffold's placeholder with the real walkthrough: what the plugin needs, each setting and what to ask the user, each vault slug and where the user gets the key, the ask → fill → verify order, and how to prove it works. `ob-plugin doctor` warns while the placeholder text is still there. Never write a real secret value or real personal data into it — it ships publicly and the security reviewer reads it.
 
 ## Validate early, once
 

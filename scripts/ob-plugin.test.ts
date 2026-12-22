@@ -39,7 +39,24 @@ async function run(
   bin?: string,
   extra: Record<string, string> = {},
 ) {
-  const proc = Bun.spawn(["sh", script, ...args], {
+  let executable = script
+  if (args[0] === "new" && args.length === 2) {
+    executable = join(home, "ob-plugin.sh")
+    writeFileSync(join(home, "empty.toml"), "")
+    writeFileSync(
+      executable,
+      readFileSync(script, "utf8")
+        .replaceAll(
+          "/opt/open-bot/react-new.js",
+          join(import.meta.dir, "../packages/plugin-build/src/new.ts"),
+        )
+        .replaceAll(
+          "/opt/open-bot/empty-bunfig.toml",
+          join(home, "empty.toml"),
+        ),
+    )
+  }
+  const proc = Bun.spawn(["sh", executable, ...args], {
     env: {
       ...process.env,
       OPEN_BOT_SESSION_ID: "",
@@ -370,7 +387,11 @@ test("ob-plugin new writes a manifest and README and registers the project", asy
       home,
       '{"project":{"id":"p1","name":"price-scout","path":"/x","category":"plugins"}}',
     )
-    const result = await run(home, ["new", "price-scout"], bin)
+    const result = await run(
+      home,
+      ["new", "price-scout", "--template", "plain"],
+      bin,
+    )
     expect(result.code).toBe(0)
     expect(result.stderr).toBe("")
     const dir = join(home, "plugins-create/price-scout")
@@ -404,7 +425,11 @@ test("ob-plugin new keeps the scaffold when the project entry already exists", a
       home,
       '{"error":"a project with this name already exists"}',
     )
-    const result = await run(home, ["new", "price-scout"], bin)
+    const result = await run(
+      home,
+      ["new", "price-scout", "--template", "plain"],
+      bin,
+    )
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("project entry not added")
     expect(existsSync(join(home, "plugins-create/price-scout"))).toBe(true)
@@ -417,7 +442,11 @@ test("ob-plugin new keeps the scaffold when the control plane is unreachable", a
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-new-"))
   try {
     const bin = fakeCurl(home, "", true)
-    const result = await run(home, ["new", "price-scout"], bin)
+    const result = await run(
+      home,
+      ["new", "price-scout", "--template", "plain"],
+      bin,
+    )
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("could not reach the control plane")
     expect(existsSync(join(home, "plugins-create/price-scout"))).toBe(true)
@@ -850,7 +879,11 @@ test("ob-plugin new ships smoke.test.ts, the config-guide reviewer note, and the
       home,
       '{"project":{"id":"p1","name":"price-scout","path":"/x","category":"plugins"}}',
     )
-    const result = await run(home, ["new", "price-scout"], bin)
+    const result = await run(
+      home,
+      ["new", "price-scout", "--template", "plain"],
+      bin,
+    )
     expect(result.code).toBe(0)
     const dir = join(home, "plugins-create/price-scout")
     // S4: a runnable smoke test ships with the scaffold.
@@ -875,7 +908,11 @@ test("ob-plugin new states the size budget in its output and README", async () =
       home,
       '{"project":{"id":"p1","name":"price-scout","path":"/x","category":"plugins"}}',
     )
-    const result = await run(home, ["new", "price-scout"], bin)
+    const result = await run(
+      home,
+      ["new", "price-scout", "--template", "plain"],
+      bin,
+    )
     expect(result.code).toBe(0)
     // The numbers are interpolated from the same constants validate measures
     // against, so the scaffold can never state a stale window.
@@ -4009,7 +4046,11 @@ test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, froz
       home,
       '{"project":{"id":"p1","name":"demo-page","path":"/x","category":"plugins"}}',
     )
-    const created = await run(home, ["new", "demo-page"], bin)
+    const created = await run(
+      home,
+      ["new", "demo-page", "--template", "plain"],
+      bin,
+    )
     expect(created.code).toBe(0)
     const dir = join(home, "plugins-create/demo-page")
 

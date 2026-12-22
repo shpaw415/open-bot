@@ -24,7 +24,7 @@ export type AgentUI = {
   size: "small" | "medium" | "large" | "fullscreen"
   displayOnly: boolean
 } & (
-  | { engine: "html"; html: string }
+  | { engine: "html" | "react"; html: string }
   | { engine: "json"; components: Component[]; submitLabel?: string }
 )
 
@@ -147,8 +147,12 @@ export function isAgentUI(x: unknown): x is AgentUI {
   )
     return false
   const keys = ["engine", "size", "displayOnly"]
-  if (x.engine === "html")
-    return only(x, [...keys, "html"]) && label(x.html, 65536)
+  // Both documents are untrusted. React bundles include the pinned runtime.
+  if (x.engine === "html" || x.engine === "react")
+    return (
+      only(x, [...keys, "html"]) &&
+      label(x.html, x.engine === "react" ? 320000 : 65536)
+    )
   const ids = new Set<string>()
   return (
     x.engine === "json" &&
@@ -183,7 +187,7 @@ export function dialogData(value: unknown): value is Record<string, unknown> {
 }
 export function validSubmission(ui: AgentUI, data: unknown): boolean {
   if (ui.displayOnly || !dialogData(data)) return false
-  if (ui.engine === "html") return true
+  if (ui.engine !== "json") return true
   const fields = ui.components.filter((c): c is Field => "id" in c)
   return (
     Object.keys(data).every((k) => fields.some((f) => f.id === k)) &&

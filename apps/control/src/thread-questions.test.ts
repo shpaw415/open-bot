@@ -64,8 +64,13 @@ const step = (id: string, created: number, finish?: string) => ({
   parts: [],
 })
 
-async function cli(port: number, token: string, args: string[]) {
-  const proc = Bun.spawn(["sh", script, ...args], {
+async function cli(
+  port: number,
+  token: string,
+  args: string[],
+  executable = script,
+) {
+  const proc = Bun.spawn(["sh", executable, ...args], {
     env: {
       ...process.env,
       OPEN_BOT_CONTROL_URL: `http://127.0.0.1:${port}`,
@@ -196,7 +201,8 @@ function world() {
     emit,
     base,
     cookie,
-    ask: (args = ASK, token = "agent") => cli(port, token, args),
+    ask: (args = ASK, token = "agent", executable = script) =>
+      cli(port, token, args, executable),
     post,
     send,
     async close() {
@@ -1823,15 +1829,45 @@ test("website vault defaults on without a site catalog, requires private owner r
   }
 })
 
-for (const engine of ["json", "html"] as const) {
+// Exercise the deployed Bun bundle and the frozen runtime sidecar.
+async function dialogCli(dir: string) {
+  const builder = join(import.meta.dir, "../../../packages/plugin-build/src")
+  for (const args of [
+    [join(builder, "runtime.ts"), join(dir, "react-v1.json")],
+    [
+      "build",
+      join(builder, "dialog.ts"),
+      "--target=bun",
+      "--outfile",
+      join(dir, "react-dialog.js"),
+    ],
+  ]) {
+    const result = Bun.spawnSync([process.execPath, ...args])
+    if (!result.success) throw Error(result.stderr.toString())
+  }
+  const path = join(dir, "ob-ask")
+  await Bun.write(join(dir, "empty-bunfig.toml"), "")
+  await Bun.write(
+    path,
+    (await Bun.file(script).text()).replaceAll("/opt/open-bot/", dir + "/"),
+  )
+  return path
+}
+for (const engine of ["json", "html", "react"] as const) {
   test(`agent UI ${engine} goes through the CLI, accepts only owner data and resumes once`, async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs")
+    const tmp = mkdtempSync("/tmp/ob-dialog-builder-")
     const w = world()
     const { daemon, db, hub, send } = w
     const now = Date.now()
     const file = join(
       import.meta.dir,
       "../../../examples/agent-dialogs",
-      engine === "json" ? "design.json" : "preview.html",
+      engine === "json"
+        ? "design.json"
+        : engine === "react"
+          ? "preview.tsx"
+          : "preview.html",
     )
     const args = [
       "ui",
@@ -1843,11 +1879,12 @@ for (const engine of ["json", "html"] as const) {
       "large",
       "--ttl",
       "30m",
-      ...(engine === "html" ? ["--title", "Size"] : []),
+      ...(engine !== "json" ? ["--title", "Size"] : []),
     ]
     try {
       daemon.tail = [said("msg_u", now - 5000), step("msg_a1", now - 1000)]
-      const view = await w.ask([...args, "--display-only"])
+      const executable = engine === "react" ? await dialogCli(tmp) : script
+      const view = await w.ask([...args, "--display-only"], "agent", executable)
       expect(view.stderr).toBe("")
       expect(JSON.parse(view.stdout).waiting).toBe(false)
       expect(db.threadQuestion("u", SESSION)).toBeUndefined()
@@ -1861,7 +1898,7 @@ for (const engine of ["json", "html"] as const) {
         (await w.post(viewPath, "phone", { action: "reject" })).status,
       ).toBe(202)
       daemon.tail = [said("msg_u", now - 5000), step("msg_a2", now - 900)]
-      const filed = await w.ask(args)
+      const filed = await w.ask(args, "agent", executable)
       expect(filed.stderr).toBe("")
       expect(JSON.parse(filed.stdout).waiting).toBe(true)
       const q = db.threadQuestion("u", SESSION)
@@ -1912,6 +1949,7 @@ for (const engine of ["json", "html"] as const) {
       expect(prompt).not.toContain("components")
       expect(send).toHaveBeenCalledTimes(1)
     } finally {
+      rmSync(tmp, { recursive: true, force: true })
       await w.close()
     }
   })

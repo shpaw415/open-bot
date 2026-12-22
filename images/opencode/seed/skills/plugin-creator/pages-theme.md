@@ -2,7 +2,7 @@
 
 Read this before writing any `dashboard` section. If the user only needs to *see* data, stop at cards — an app page is the most expensive shape to build and test.
 
-For opt-in React 1.5.0 apps read [the React starter card](react.md). Its frozen browser build replaces the plain app.ts setup below.
+For new interactive apps (React, API 1.5.0) read [the React starter card](react.md). Its frozen browser build replaces the plain app.ts setup below.
 
 ## Pick the tab kind
 

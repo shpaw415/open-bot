@@ -36,7 +36,7 @@ Rules for asking:
 
 ## 3. Write `DIRECTIVE.md` — the full breakdown to build and audit
 
-Right after scaffolding with the selected starter (plain or [opt-in React](react.md)) and **before writing plugin code**, create `~/plugins-create/<slug>/DIRECTIVE.md`. Update it whenever requirements change mid-build so it remains the single source of truth.
+Right after scaffolding with the selected starter ([React by default](react.md) or explicit plain TypeScript) and **before writing plugin code**, create `~/plugins-create/<slug>/DIRECTIVE.md`. Update it whenever requirements change mid-build so it remains the single source of truth.
 
 - **Do NOT add `DIRECTIVE.md` to `files[]`** — it is a build and review specification, not an installed desktop binary or asset, so it never counts against the `files[]` payload size budget.
 - **Privacy rule (`plugin-privacy`):** `DIRECTIVE.md` sits in the checkout and ships in the Git repository if published, so it must contain **zero secrets, zero keys, and zero real personal information** (use placeholders like `Acme Corp`, `Alex`, `example.com`).

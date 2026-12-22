@@ -122,9 +122,9 @@ A plugin with a page server can add dynamic entries to the chat composer's `@` m
 
 When two plugins ask for the same `@mention` or `/command`, open-bot keeps the working shortcut and gives the other plugin a distinct one. For example, Notes keeps `@notes` and Quick Notes gets `@quick-notes`. Use the chat picker to see both. You can ask the agent to shorten a shortcut or undo a change. **Config → Plugins** also shows changed shortcuts and an **Undo** button for recent edits. Names are personal to your account and persist across updates.
 
-## React apps (opt-in, API 1.5.0)
+## React apps (default, API 1.5.0)
 
-For an editable table, try `ob-plugin new inventory --template react-dashboard`. Use `react-fab` for a Classic floating action button and modal, `react-floating` for a custom expandable widget or `react-full` to add a chat panel and Home status. Existing apps and read-only cards keep their current format.
+Run `ob-plugin new inventory` to create a React dashboard with an editable table. Choose `--template plain` for plain TypeScript or an older host. Use `react-fab` for a Classic floating action button and modal, `react-floating` for a custom expandable widget or `react-full` to add a chat panel and Home status. Existing apps and read-only cards keep their current format.
 
 Edit `ui/Inventory.tsx` and `ui/model.ts`. Keep the generated HTML and `dashboard.pages.uiRuntime` set to `react-v1`. Each browser source needs a non-executable entry in `files[]`. Use local static imports with the bundled React, React DOM client, `@open-bot/plugin-react` and `@open-bot/plugin-ui`. The app runs in a sandboxed frame. The host still renders commands, settings and permission prompts. On Desktop use the in-app Add form.
 

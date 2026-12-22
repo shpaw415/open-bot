@@ -2,11 +2,11 @@
 
 ## Agent dialogs (2026-12-22)
 
-See [agent dialogs](docs/agent-dialogs.md) for both renderers, tests and rollout. Keep generated UI separate from approvals and private sign-in. Only the host submits a reviewed answer. Keep display-only views out of the prompt queue. Ship control, dashboard and rebuilt desktop together. No migration.
+See [agent dialogs](docs/agent-dialogs.md) for native JSON and sandboxed React or HTML views, tests and rollout. Keep generated UI separate from approvals and private sign-in. Only the host submits a reviewed answer. Keep display-only views out of the prompt queue. Ship control, dashboard and rebuilt desktop together. No migration.
 
-## Opt-in React plugin UI (2026-12-22)
+## Default React plugin UI (2026-12-22)
 
-See [React plugin authoring](docs/plugin-react.md) for plugin API 1.5.0, the four templates, tests and rollout. Keep React in the sandboxed app frame. The shell owns FABs, commands, grants and consent. Keep the published runtime digest immutable and retain builders for installed revisions. Verify the approved source, server and HTML together on recovery. Run the listed suites separately under Bun 1.4.5. Ship marketplace readers first, then control, dashboard, CLI and the rebuilt desktop together. Keep React opt-in pending the paired authoring trials and staging checks. No database migration.
+See [React plugin authoring](docs/plugin-react.md) for plugin API 1.5.0, the four templates, tests and rollout. Keep React in the sandboxed app frame. The shell owns FABs, commands, grants and consent. Keep the published runtime digest immutable and retain builders for installed revisions. Verify the approved source, server and HTML together on recovery. Run the listed suites separately under Bun 1.4.5. Ship marketplace readers first, then control, dashboard, CLI and the rebuilt desktop together. Use React for new interactive apps and preserve the runtime of existing plugins. Use `--template plain` for plain TypeScript. Track authoring trials and staging checks separately. No database migration.
 
 ## Plugin camera, microphone and screen capture (2026-12-21)
 

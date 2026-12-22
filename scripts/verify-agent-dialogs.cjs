@@ -133,9 +133,29 @@ async function verify() {
     await click("Dismiss")
     await page.waitForSelector("[role=dialog]", { state: "detached" })
     assert.deepEqual(answers.slice(2), [{ action: "reject" }])
+    const bundle = execFileSync(
+      "bun",
+      ["packages/plugin-build/src/dialog.ts"],
+      {
+        input: fs.readFileSync("examples/agent-dialogs/preview.tsx"),
+        encoding: "utf8",
+      },
+    )
+    await show("react", { html: bundle })
+    await click("Open interactive view")
+    await frame.getByLabel("Heading size").press("ArrowRight")
+    await frame.getByText("Review selection").click()
+    await page.getByText("Review what will be sent").waitFor()
+    assert.equal(answers.length, 3)
+    await click("Back to view")
+    assert.equal(await frame.getByLabel("Heading size").inputValue(), "37")
+    await frame.getByText("Review selection").click()
+    await click("Send response")
+    await page.waitForSelector("[role=dialog]", { state: "detached" })
+    assert.deepEqual(answers[3], { action: "submit", data: { size: 37 } })
     assert.deepEqual(unexpected, [])
     console.log(
-      "Native and sandbox dialogs passed. Draft, isolation, review and trusted submission verified.",
+      "Native, React and HTML dialogs passed. Draft, isolation, review and trusted submission verified.",
     )
   } finally {
     await browser.close()

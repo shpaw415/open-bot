@@ -323,7 +323,8 @@ Two app tabs in split view can also exchange data with user approval. See
 supported formats and examples.
 
 To start your own plugin, run `ob-plugin new my-plugin`. It creates
-`~/plugins-create/my-plugin` with a starter manifest and schema.
+`~/plugins-create/my-plugin` with a React dashboard and a starter manifest for plugin API 1.5.0.
+For plain TypeScript use `ob-plugin new my-plugin --template plain`.
 
 [Plugin guide](https://docs.open-bot.app/docs/plugins) · [CLI reference](https://docs.open-bot.app/docs/ob-plugin) · [Publishing](https://docs.open-bot.app/docs/marketplace)
 

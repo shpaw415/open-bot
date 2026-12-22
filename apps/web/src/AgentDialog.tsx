@@ -21,7 +21,7 @@ type Props = {
 }
 
 function initial(ui: AgentUI): Data {
-  if (ui.engine === "html") return {}
+  if (ui.engine !== "json") return {}
   return Object.fromEntries(
     ui.components.flatMap((c) => {
       if (!("id" in c)) return []
@@ -126,9 +126,9 @@ function NativeField({
 
 // Grant only one private channel to the original document. No host RPC,
 // session identifier, dashboard SDK or question endpoint is sent to it.
-function frameDocument(html: string, draft: Data) {
+function frameDocument(html: string, draft: Data, en: boolean) {
   const json = JSON.stringify(draft).replaceAll("<", "\\u003c")
-  return `<!doctype html><meta charset="utf-8">
+  return `<!doctype html><html lang="${en ? "en" : "fr"}"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'">
 <meta name="referrer" content="no-referrer"><style>body{font:16px system-ui}</style>
 <script>
@@ -166,7 +166,7 @@ function DialogFrame({
   const [height, setHeight] = useState(440)
   const handler = useRef(onMessage)
   handler.current = onMessage
-  const [src] = useState(() => frameDocument(html, draft))
+  const [src] = useState(() => frameDocument(html, draft, en))
   useEffect(() => {
     const frame = ref.current
     if (!frame) return
@@ -291,7 +291,7 @@ export function AgentDialog({ item, ui, en, onClose, answered }: Props) {
   }
   async function finish(reject: boolean) {
     if (busy) return
-    const data = ui.engine === "html" ? review : values
+    const data = ui.engine !== "json" ? review : values
     if (!reject && !validSubmission(ui, data)) {
       setError(invalid)
       return

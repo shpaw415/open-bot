@@ -82,7 +82,7 @@ export function uiQuestion(body: Record<string, unknown>): QuestionSpec | null {
     /[\r\n]/.test(title) ||
     (question !== "" && !valid(question, 1500)) ||
     !isAgentUI(ui) ||
-    !valid(JSON.stringify(ui), 96000)
+    !valid(JSON.stringify(ui), ui.engine === "react" ? 400000 : 96000)
   )
     return null
   return {
@@ -192,7 +192,7 @@ export function askLine(
     ? `For these one-time private reads only (${supported}), before VNC handoff use ob-chrome --session ${sessionId} sign-in HTTPS_ORIGIN, then close with one brief plain-language sentence pointing to the sign-in prompt and end the turn. Only report data comes back. No desktop session, no retry, no credentials in chat. `
     : ""
   const login =
-    `For a custom form or interactive design use ob-ask ui --session ${sessionId} --json FILE or --html FILE --title TITLE (see ob-ask --help). Only non-secret input, never approval. End the turn after filing unless --display-only. ` +
+    `Use ob-ask ui --session ${sessionId} --json FILE for structured fields. For custom views prefer ob-ask ui --session ${sessionId} --react FILE.tsx --title TITLE. Self-contained --html FILE is also available (see ob-ask --help). Only non-secret input, never approval. End the turn after filing unless --display-only. ` +
     report +
     `For a new interactive website login, default to the vault: ob-chrome --session ${sessionId} login HTTPS_ORIGIN (exact site, no path). Point to the private card for approval and MFA and end the turn. Never ask for credentials in chat, use ob-secret for website passwords, or retry automatically. After approval use only the returned vault browser commands. `
   if (foreground) {
