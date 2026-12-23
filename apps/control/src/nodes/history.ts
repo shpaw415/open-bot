@@ -11,6 +11,7 @@ import { unavailable } from "./protocol"
 import { screenPilot } from "./screen"
 import type { HistoryQuery } from "./service-http"
 import { sessionRows, sessionStatus } from "./session-snapshot"
+import { dashboardWake, type WakeApproval } from "./wake"
 
 function json(value: unknown, status = 200) {
   return Response.json(value, {
@@ -84,15 +85,20 @@ export function desktopHistory(
   db: Db,
   coordinator: Pick<
     ReturnType<typeof desktopCoordinator>,
-    "events" | "history" | "prompt" | "memory" | "screen"
+    "events" | "history" | "prompt" | "memory" | "screen" | "start" | "status"
   >,
-  generationFor: (owner: string) => string | null,
+  selectGeneration: (owner: string) => string | null,
   options?: {
+    wake?: WakeApproval
     prompts?: true
     memory?: true
     viewer?: ReadonlyMap<string, Uint8Array>
   },
 ) {
+  const wake = options?.wake
+    ? dashboardWake(db, coordinator, selectGeneration, options.wake)
+    : undefined
+  const generationFor = wake?.readyGeneration ?? selectGeneration
   const screen = options?.viewer
     ? screenPilot(db, coordinator, generationFor, options.viewer)
     : undefined
@@ -137,11 +143,12 @@ export function desktopHistory(
     active++
     try {
       const thread = "session" in query ? query.session : null
-      const generation = generationFor(owner)
+      const select = query.kind === "memory" ? selectGeneration : generationFor
+      const generation = select(owner)
       if (!generation) return json({ error: "desktop unavailable" }, 503)
       const signal = AbortSignal.any([req.signal, AbortSignal.timeout(30000)])
       function authorized() {
-        if (signal.aborted || generationFor(owner) !== generation) return false
+        if (signal.aborted || select(owner) !== generation) return false
         const current = db.sessionByHash(tokenHash)
         const user = db.userById(owner)
         return (
@@ -166,6 +173,7 @@ export function desktopHistory(
           url,
           signal,
           authorized,
+          !!wake,
         )
       }
       if (query.kind === "prompt") {
@@ -230,6 +238,7 @@ export function desktopHistory(
     hub,
     serve,
     screen,
+    wake,
     handlesMemory,
     approvePrompt: prompts?.approve,
   }

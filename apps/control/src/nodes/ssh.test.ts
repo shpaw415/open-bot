@@ -190,11 +190,13 @@ UsePAM no
       ).rejects.toThrow()
       expect(await client.inspect("wake1")).toBe("stopped")
       const actions: string[] = []
+      const release = Promise.withResolvers<void>()
       const coordinator = desktopCoordinator(store, {
         approved: (node, digest) =>
           node === placement.node && digest === binding(placement),
         lifecycle: () => async (line) => {
           actions.push(line.split(" ")[3])
+          await release.promise
           return exchange(line)
         },
         routes: desktopRoutes(store, (_node, _digest, service) => ({
@@ -204,19 +206,6 @@ UsePAM no
         password: () => "fixture",
       })
       try {
-        const [report, , stream] = await Promise.all([
-          coordinator.reconcile(),
-          coordinator.ensure(placement),
-          coordinator.open({
-            owner: placement.owner,
-            generation: placement.generation,
-            service: "chat",
-            signal: new AbortController().signal,
-            authorized: () => true,
-          }),
-        ])
-        stream.close()
-        expect(report).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
         const { verifyDashboardEvents } = await import("./event-test-support")
         const assets = screenImage
           ? new Map(
@@ -240,9 +229,31 @@ UsePAM no
               ]),
             )
           : undefined
-        await verifyDashboardEvents(db, coordinator, assets)
+        await verifyDashboardEvents(
+          db,
+          coordinator,
+          async () => {
+            const race = Promise.all([
+              coordinator.reconcile(),
+              coordinator.ensure(placement),
+              coordinator.open({
+                owner: placement.owner,
+                generation: placement.generation,
+                service: "chat",
+                signal: new AbortController().signal,
+                authorized: () => true,
+              }),
+            ])
+            release.resolve()
+            const [report, , stream] = await race
+            stream.close()
+            expect(report).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
+          },
+          assets,
+        )
         expect(actions).toEqual(["inspect", "wake"])
       } finally {
+        release.resolve()
         await coordinator.shutdown()
       }
       await verifyRoutes(store, placement, (service) => ({

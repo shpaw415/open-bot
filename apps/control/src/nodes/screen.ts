@@ -279,10 +279,15 @@ export function screenPilot(
   return {
     approve,
     serve,
-    handles: (path: string) =>
-      /^\/api\/threads\/[^/]+\/screen(?:\/release)?$/.test(path) ||
-      path === "/api/desktop" ||
-      path.startsWith("/api/desktop/") ||
-      path.startsWith("/desktop/"),
+    handles: isDesktopPath,
   }
+}
+
+export function isDesktopPath(path: string) {
+  return (
+    /^\/api\/threads\/[^/]+\/screen(?:\/release)?$/.test(path) ||
+    path === "/api/desktop" ||
+    path.startsWith("/api/desktop/") ||
+    path.startsWith("/desktop/")
+  )
 }

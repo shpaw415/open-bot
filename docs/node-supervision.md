@@ -55,13 +55,13 @@ Stage 1d adds a [coordinator](../apps/control/src/nodes/coordinator.ts) for one 
 
 - Call `reconcile()` at pilot startup. Overlapping passes share one snapshot of active desktops. Recovery joins existing work first and waits for a free slot when four preparations are in progress. The result counts ready, stopped and unresolved assignments. It omits other workload kinds, including Open Bot Workers. Retry unresolved work explicitly after checking node reachability, approvals and service startup. Never clear a reservation based on the counts.
 - Use `ensure({ owner, generation })` for trusted manual or scheduled work. Concurrent requests for the same approved assignment share inspection, repair and readiness checks. Inspection always precedes a wake. If a running group is incomplete, the supervisor starts only missing members. Repair requires running intent and a valid grant. At most four distinct preparations run at once. Excess requests fail closed and can be retried.
-- Use `open` for authorized internal streams. It requires the same session and service checks as the routing pilot. Each caller is checked separately before preparation and again at connection time and during use. Losing a caller does not cancel recovery of a desktop with independent running intent. There is no cached ready target or fallback to local Docker.
+- Use `open` for authorized internal streams. It requires the same session and service checks as the routing pilot. Each caller is checked separately before preparation and again at connection time and during use. Losing a caller does not cancel recovery of a desktop with independent running intent. Each internal open still prepares the target even when the dashboard shows it as ready. There is no fallback to local Docker.
 - Use `stop({ owner, generation })` for trusted stop requests. Stop intent prevents new access immediately. Recovery repeats the stop on the original grant for stopped intent, including after a lost response. Keep the grant directory and reservation until independent removal and storage checks finish.
 - Await `shutdown()` before closing the placement store. It retires the router and waits for outstanding lifecycle work. Restart with fresh approval. No recovery loop runs in normal control startup.
 
 The [readiness check](../apps/control/src/nodes/readiness.ts) uses fresh service streams for fixed HTTP GETs. It sends OpenCode Basic authentication only to `/global/health` on the agent. It checks `/vnc.html` on the screen sidecar and `/health` on personal OpenViking when assigned. Each must return an HTTP 200 response head within 16 KiB and ten seconds. Checks run once per preparation, without following redirects. A cold application may need another pass. The registry's running observation describes Docker state even if a check fails. These probes establish endpoint availability only. They do not verify model inference, memory search quality or a full desktop login.
 
-The [recovery tests](../apps/control/src/nodes/coordinator.test.ts) reopen a temporary SQLite database after a failed stop. The real SSH loopback test races startup recovery, a scheduled request and a chat connection. All three share one inspection and one wake. Production adapters and physical multi-host recovery remain separate work.
+The [recovery tests](../apps/control/src/nodes/coordinator.test.ts) reopen a temporary SQLite database after a failed stop. The real SSH loopback test races dashboard Start, startup recovery, a scheduled request and a chat connection. All four share one inspection and one wake. Production adapters and physical multi-host recovery remain separate work.
 
 ## Dashboard event pilot
 
@@ -133,6 +133,26 @@ bun --no-env-file test apps/web/src/screen-view.render.test.tsx images/computer
 ```
 
 The [loopback exercise](../apps/control/src/nodes/event-test-support.ts) verifies the viewer HTML, sample JavaScript files, the WebSocket handshake, a binary round trip and revocation. The computer image runs its own websockify against a [disposable RFB greeting and echo service](../apps/control/src/nodes/screen-fixture.py). Verify rendering and input with a live graphical session before wider rollout. Ship control with the trusted viewer snapshot. No migration or image rebuild. To roll back, revoke approvals, stop the pilot, shut down its coordinator and restart without the viewer option.
+
+## Dashboard wake pilot
+
+Stage 1j uses the existing dashboard Start action on the [isolated history server](../apps/control/src/nodes/history.ts). Use disposable personal accounts on loopback. Other dashboard features can still call local services. Production startup and Compose remain unchanged.
+
+1. Configure the recovery coordinator and a trusted selection function. Only select an existing, approved assignment with running intent. Retain the independent node and binding check. Do not derive either approval from the request.
+2. Pass `wake` in the options to `desktopHistory`. This synchronous callback receives `{ owner, generation, tokenHash }`. Return true only for a login explicitly allowed to start that assignment. Never print or forward the session hash. Enable `memory: true`, `prompts: true` and the approved `viewer` assets alongside wake to exercise all four pilots. Each still requires its own permissions.
+3. Read `GET /api/desktop` for phase and any startup error. The desktop field on `GET /api/me` also uses this phase and defaults to sleeping when the assignment is unavailable. Polling these routes does no node I/O. After a controller restart, reconcile before relying on an earlier running observation.
+4. Send an empty same-origin `POST /api/desktop/start` with the dashboard session cookie. Control checks the login and assignment at admission. A new start returns `starting` immediately. Repeated requests join pending recovery or return the existing ready state. A lost response can be reconciled by polling. Ending the login prevents new requests. Independently authorized recovery can finish after the browser disconnects.
+5. Wait for `running` before accessing the assigned services. Control requires successful chat, screen and, when assigned, memory probes. Service access still checks the current login and generation. The result records the last preparation in this controller. It is not a continuous health check. Schedule reconciliation to detect drift. If a probe fails, polling reports sleeping with a generic error. Check node startup and retry explicitly. A retry inspects before attempting any repair.
+
+Dashboard Sleep, reset and unhandled desktop routes stay closed. Supervisor stop permanently retires the generation. On rollback, close the pilot listener, shut down the coordinator and reconcile active reservations with the recovery pilot. Remove the wake option before restarting the earlier pilot. Ship control only. No migration or image change.
+
+Run the SSH and Docker checks above, including the pinned screen image variant. The test starts through HTTP while recovery and a trusted stream request share the same job. Also run these suites separately with Bun 1.5.0.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{wake,coordinator}.test.ts
+bun --no-env-file test apps/web/src/editor-wake.render.test.tsx
+bun run typecheck
+```
 
 ## Rollout and rollback
 

@@ -59,6 +59,7 @@ export function personalMemory(db: Db, userId = "alice") {
 export async function verifyDashboardEvents(
   db: Db,
   coordinator: ReturnType<typeof desktopCoordinator>,
+  raceRecovery: () => Promise<void>,
   assets = new Map([["vnc.html", Buffer.from("viewer")]]),
 ) {
   const login = account(db, "alice", "pilot")
@@ -69,6 +70,10 @@ export async function verifyDashboardEvents(
     coordinator,
     () => (selected ? "wake1" : null),
     {
+      wake: ({ owner, generation, tokenHash }) =>
+        owner === "alice" &&
+        generation === "wake1" &&
+        tokenHash === login.sessionTokenHash,
       prompts: true,
       memory: true,
       viewer: assets,
@@ -97,6 +102,15 @@ export async function verifyDashboardEvents(
       body: JSON.stringify(body),
     })
   try {
+    const desktop = `${origin}/api/desktop`
+    const phase = async () =>
+      (await (await fetch(desktop, { headers })).json()).phase
+    expect(await phase()).toBe("sleeping")
+    const start = await fetch(`${desktop}/start`, { method: "POST", headers })
+    expect(await start.json()).toEqual({ phase: "starting" })
+    expect(await phase()).toBe("starting")
+    await raceRecovery()
+    expect(await phase()).toBe("running")
     const health = await fetch(`${origin}/api/viking/health`, { headers })
     expect(await health.json()).toMatchObject({
       status: "up",

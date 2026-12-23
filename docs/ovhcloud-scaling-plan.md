@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1j · dashboard wake.** The [wake pilot](node-supervision.md#dashboard-wake-pilot) lets an approved personal login start its assigned desktop and poll readiness through the dashboard. Startup recovery and dashboard requests share the same inspection, repair and service checks. This requires an existing reservation with running intent. Reversible sleep, automatic placement, node provisioning and production integration remain open.
+
 **Stage 1i · assigned desktop screen.** The [screen pilot](node-supervision.md#assigned-screen-pilot) connects the dashboard’s noVNC viewer to an existing held display on the assigned node. Control serves trusted viewer assets and checks the operator approval, session, generation and hold during the connection. Screen creation, hold changes and private login viewers still need separate routing.
 
 **Stage 1h · personal OpenViking.** The [memory pilot](node-supervision.md#personal-memory-pilot) routes the companion’s personal recall and the dashboard’s search health check to the assigned memory sidecar. Only the scoped user credential travels over the approved stream. Memory writes, shared gateways and storage moves remain outside this pilot.
