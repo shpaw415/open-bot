@@ -24,6 +24,8 @@ import {
   buildSkillReviewBundle,
   fitRound,
   inspectReviewReport,
+  nativeReviewModel,
+  selectReviewModel,
   pluginCouncil,
   reviewPermissions,
   reviewRoles,
@@ -1022,6 +1024,7 @@ async function withReview(
     port: 0,
     async fetch(req) {
       const route = new URL(req.url).pathname
+      if (route === "/provider") return Response.json({ all: [] })
       if (route === "/session/ses_parent")
         return Response.json({ id: "ses_parent", title: "Creator" })
       if (route === "/session/status") return Response.json({})
@@ -1082,6 +1085,77 @@ async function withReview(
     rmSync(home, { recursive: true, force: true })
   }
 }
+
+test("interactive reviews follow a supported creator, respect locked teams and skip retired models", async () => {
+  await withReview(async ({ db }) => {
+    const set = (providerId: string, modelId: string) =>
+      db.setThreadModel({
+        userId: user.id,
+        sessionId: "ses_parent",
+        providerId,
+        modelId,
+        effort: null,
+      })
+    const pick = () => selectReviewModel(db, user, "ses_parent", true)
+    set("codex", "gpt-6.2")
+    expect(pick()).toEqual({
+      providerID: "codex",
+      modelID: "ob-review-v1-codex-gpt-6.2",
+    })
+    expect(nativeReviewModel(db, user, "ses_parent")).toBeNull()
+    set("claude-code", "sonnet")
+    expect(pick()).toEqual({
+      providerID: "claude-code",
+      modelID: "ob-review-v1-claude-code-sonnet",
+    })
+    const team = {
+      mode: "team",
+      providers: { chat: { provider: "native", model: "team" } },
+    }
+    db.setSetting(
+      "team_config",
+      JSON.stringify({ ...team, lockModelPicker: true }),
+    )
+    expect(pick()).toEqual({ providerID: "native", modelID: "team" })
+    db.setSetting("team_config", JSON.stringify(team))
+    for (const provider of [
+      "muse-code",
+      "antigravity",
+      "cloudflare-workers-ai",
+    ]) {
+      set(provider, "@cf/zai-org/glm-5.3-flash")
+      expect(pick()).toEqual({ providerID: "native", modelID: "team" })
+    }
+  })
+})
+
+test("a missing isolated route refuses resume before dispatch, and a mismatched reviewer cannot approve", async () => {
+  await withReview(async ({ db, started, prompts, neverStarted }) => {
+    const { sessionId } = started.members[0]
+    db.setThreadModel({
+      userId: user.id,
+      sessionId,
+      providerId: "codex",
+      modelId: "ob-review-v1-codex-gpt-6.2",
+      effort: null,
+    })
+    await expect(
+      pluginCouncil(db, user, { action: "finish", path }),
+    ).rejects.toThrow("model_mismatch")
+    neverStarted.add(sessionId)
+    db.setThreadModel({
+      userId: user.id,
+      sessionId: "ses_parent",
+      providerId: "claude-code",
+      modelId: "opus",
+      effort: null,
+    })
+    await expect(
+      pluginCouncil(db, user, { action: "resume", path }),
+    ).rejects.toThrow("Isolated reviews are unavailable")
+    expect(prompts.size).toBe(started.members.length)
+  })
+})
 
 test("#401 a never-started reviewer cannot hold the replacement's completion wake", async () => {
   await withReview(async ({ db, started, neverStarted }) => {

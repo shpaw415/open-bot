@@ -112,6 +112,7 @@ type TurnSlot = {
 
 async function openClaudeSession(
   opts: SessionOpenOptions,
+  review = false,
 ): Promise<OpenedSession> {
   const bin = opts.env.OPEN_BOT_CLAUDE_BIN || "claude"
   const args = [
@@ -122,22 +123,35 @@ async function openClaudeSession(
     "stream-json",
     "--verbose",
     "--include-partial-messages",
-    "--permission-mode",
-    "bypassPermissions",
+    ...(review
+      ? [
+          "--safe-mode",
+          "--restricted",
+          "--tools",
+          "",
+          "--strict-mcp-config",
+          "--disable-slash-commands",
+          "--permission-mode",
+          "dontAsk",
+          "--no-session-persistence",
+        ]
+      : ["--permission-mode", "bypassPermissions"]),
   ]
   const temps: string[] = []
   if (opts.model) args.push("--model", opts.model)
   // The effort is a startup flag: a turn asking for another one
   // reopens the session (sessionKey below).
   if (opts.effort) args.push("--effort", opts.effort)
-  const scoped = claudeScope(opts.systemPrompt, opts.env, opts.scope)
+  const scoped = review
+    ? { args: [], prompt: opts.systemPrompt }
+    : claudeScope(opts.systemPrompt, opts.env, opts.scope)
   args.push(...scoped.args)
   if (scoped.prompt) {
     const file = tempFile("claude-system", "txt", scoped.prompt)
     temps.push(file)
     args.push("--system-prompt-file", file)
   }
-  const mcp = claudeMcpConfig(opts.config, opts.env, opts.scope?.mcp)
+  const mcp = !review && claudeMcpConfig(opts.config, opts.env, opts.scope?.mcp)
   if (mcp) {
     const file = tempFile("claude-mcp", "json", mcp)
     temps.push(file)
@@ -167,6 +181,7 @@ async function openClaudeSession(
     live: true,
     turn: null as TurnSlot | null,
     synthetic: false,
+    verified: !review,
   }
   let stderrTail = ""
   void new Response(proc.stderr)
@@ -182,6 +197,14 @@ async function openClaudeSession(
       raw = JSON.parse(line) as Record<string, unknown>
     } catch {
       return
+    }
+    if (review && raw?.type === "system" && raw.subtype === "init") {
+      state.verified =
+        Array.isArray(raw.tools) &&
+        raw.tools.length === 0 &&
+        Array.isArray(raw.mcp_servers) &&
+        raw.mcp_servers.length === 0
+      if (!state.verified) session.cancel()
     }
     // Capture Claude Code subscription rate-limit frames passively (zero
     // extra OAuth polling calls, avoids Anthropic /api/oauth/usage 429s).
@@ -225,6 +248,10 @@ async function openClaudeSession(
     }
     if (!event?.result || !turn) return
     state.turn = null
+    if (review && (!state.verified || raw?.stop_reason !== "end_turn")) {
+      turn.reject(new Error("Claude Code did not complete an isolated review"))
+      return
+    }
     const text = turn.deltas || turn.texts.join("") || event.result.text
     // A reply that never streamed still reaches the runner as one delta.
     if (!state.synthetic && !turn.deltas && text) session.onDelta?.(text)
@@ -884,6 +911,7 @@ type CodexSlot = {
 
 async function openCodexSession(
   opts: SessionOpenOptions,
+  review = false,
 ): Promise<OpenedSession> {
   const bin = opts.env.OPEN_BOT_CODEX_BIN || "codex"
   const timeoutMs = setupTimeout(opts.env)
@@ -974,12 +1002,23 @@ async function openCodexSession(
   }
   let session: SessionHandle
   try {
-    await client.request(
+    const init = await client.request<{ userAgent?: string }>(
       "initialize",
-      { clientInfo: { name: "open_bot_cli_bridge", version: "1" } },
+      {
+        clientInfo: { name: "open_bot_cli_bridge", version: "1" },
+        ...(review ? { capabilities: { experimentalApi: true } } : {}),
+      },
       { timeoutMs },
     )
     client.notify("initialized", {})
+    if (review) {
+      // Old app-servers can silently ignore an unknown thread/start field.
+      const version = /^open_bot_cli_bridge\/(\d+)\.(\d+)\./.exec(
+        init.userAgent ?? "",
+      )
+      if (!version || (Number(version[1]) === 0 && Number(version[2]) < 179))
+        throw new Error("Update Codex for isolated plugin reviews")
+    }
     // A missing sign-in is answered here, not after Codex's own retries.
     const account = await client.request<{ account?: unknown }>(
       "account/read",
@@ -987,7 +1026,9 @@ async function openCodexSession(
       { timeoutMs },
     )
     if (!account?.account) throw notLoggedIn("Codex")
-    const config = await codexThreadConfig(client, opts, timeoutMs)
+    const config = review
+      ? {}
+      : await codexThreadConfig(client, opts, timeoutMs)
     session = {
       canContinue: codexCanContinue(client, opts, timeoutMs, config),
       get live() {
@@ -1054,26 +1095,90 @@ async function openCodexSession(
         for (const path of temps) rmSync(path, { force: true })
       },
     } as SessionHandle
-    const started = await client.request<{ thread?: { id?: unknown } }>(
+    const started = await client.request<{
+      thread?: { id?: unknown; ephemeral?: boolean; environments?: unknown[] }
+      sandbox?: { type?: string; networkAccess?: boolean }
+    }>(
       "thread/start",
-      {
-        cwd: opts.cwd,
-        approvalPolicy: "never",
-        sandbox: "danger-full-access",
-        ephemeral: true,
-        ...(opts.systemPrompt
-          ? { developerInstructions: opts.systemPrompt }
-          : {}),
-        ...(Object.keys(config).length ? { config } : {}),
-      },
+      review
+        ? {
+            isolatedDynamicTools: true,
+            dynamicTools: [],
+            environments: [],
+            ephemeral: true,
+            model: opts.model,
+            baseInstructions: "Review supplied text only. You have no tools.",
+            developerInstructions: opts.systemPrompt,
+          }
+        : {
+            cwd: opts.cwd,
+            approvalPolicy: "never",
+            sandbox: "danger-full-access",
+            ephemeral: true,
+            ...(opts.systemPrompt
+              ? { developerInstructions: opts.systemPrompt }
+              : {}),
+            ...(Object.keys(config).length ? { config } : {}),
+          },
       { timeoutMs: 60_000 },
     )
+    if (
+      review &&
+      (started.thread?.ephemeral !== true ||
+        started.thread.environments?.length !== 0 ||
+        started.sandbox?.type !== "readOnly" ||
+        started.sandbox.networkAccess !== false)
+    )
+      throw new Error("Codex did not confirm review isolation")
     const id = started?.thread?.id
     if (typeof id !== "string" || !id) throw new Error("Codex opened no thread")
     threadId = id
     return { session, systemPromptAppended: Boolean(opts.systemPrompt) }
   } catch (error) {
     throw fail(error)
+  }
+}
+
+// One fresh process per review step. This never enters the conversation pool,
+// inherits an MCP catalog or retries with a regular chat transport.
+export async function isolatedReviewText(
+  provider: string,
+  opts: SessionOpenOptions,
+  prompt: string,
+  signal: AbortSignal,
+) {
+  const open =
+    provider === "codex"
+      ? openCodexSession
+      : provider === "claude-code"
+        ? openClaudeSession
+        : null
+  if (!open) throw new Error("Unsupported review provider")
+  signal.throwIfAborted()
+  const { session } = await open(opts, true)
+  const abort = () => {
+    session.cancel()
+    void session.close()
+  }
+  signal.addEventListener("abort", abort, { once: true })
+  try {
+    signal.throwIfAborted()
+    let text = ""
+    let activity = false
+    session.onActivity = () => {
+      activity = true
+    }
+    session.onDelta = (delta) => {
+      text += delta
+    }
+    const result = await session.prompt([{ type: "text", text: prompt }])
+    signal.throwIfAborted()
+    if (activity || result.stopReason !== "end_turn" || !text.trim())
+      throw new Error("Invalid isolated review turn")
+    return text.trim()
+  } finally {
+    signal.removeEventListener("abort", abort)
+    await session.close()
   }
 }
 

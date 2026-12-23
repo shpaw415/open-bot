@@ -104,7 +104,9 @@ Reading a checkout needs a running desktop. Only the operator runs the [isolated
 
 ## Publishing flow
 
-Before running a checkout, start its review from an interactive chat. Security and Good practices always review; UI/UX joins for a dashboard or textbox buttons/renderers. Reviews require a native OpenCode model with restricted tools. Read the reports, finish the review, close the council, then check approval. Changes including version bumps require a new review. Keep only release files in the checkout: the GitHub tag must match the reviewed contents (excluding `.git` and `node_modules`). The daily guard triages changes for an interactive review.
+Start the review from an interactive chat before running a checkout. Select **Codex**, **Claude Code** or a native OpenCode model in the creator chat. Sign in to the selected CLI in **Config → Providers**. With a CLI subscription, OpenCode reads the files and sends the results to a fresh reviewer with its own tools disabled. If the desktop lacks isolated review support, update and restart it or select a native model.
+
+Security and Good practices always review. UI/UX joins for a dashboard, textbox UI or chat renderer. Directive joins when the checkout contains `DIRECTIVE.md`. Read the reports, finish the review, close the council, then check approval. If a reviewer failed, wait for the council to go idle and run `ob-plugin council resume DIR` on the unchanged checkout. Every edit, including a version bump, requires a new review. The GitHub tag must match the reviewed checkout except for `.git` and `node_modules`.
 
 For desktop plugins, `ob-plugin doctor` runs tests in a writable copy of the reviewed directory. Use `mkdtempSync(join(tmpdir(), "auth-"))` for temporary state. Each sandbox run also provides a fresh, writable `/tmp/opencode`. Desktop files under `/tmp` are hidden, so keep test fixtures in the checkout and use relative paths. Temporary files and the copy share the sandbox’s size limit.
 

@@ -1,4 +1,4 @@
-// CLI subscription providers: Claude Code, Muse and Antigravity exposed
+// CLI subscription providers: Codex, Claude Code, Muse and Antigravity exposed
 // to opencode as custom OpenAI-compatible providers through the in-desktop
 // bridge (server.ts in this directory, copied into the image at
 // /opt/open-bot/cli-bridge/). The CLIs are full agents, not model APIs:
@@ -6,7 +6,8 @@
 // and streams its text back as one assistant message. The CLI runs its
 // own tool loop in the same workspace with the same PATH, so the ob-*
 // CLIs stay reachable through its shell; opencode's own tools and the
-// OpenViking plugin tools are not passed through.
+// OpenViking plugin tools are not passed through. Plugin reviews use a
+// separate wire model with CLI tools disabled (review.ts).
 //
 // This module is the single registry shared by the control plane
 // (login/logout, auth sync, /api/providers), the image entrypoint
@@ -240,6 +241,7 @@ export function routeCliModel(
   const bare = modelId.includes("/")
     ? (modelId.split("/").slice(1).join("/") ?? modelId)
     : modelId
+  if (bare.startsWith(REVIEW_PREFIX)) return null
   for (const provider of cliProviders) {
     const model =
       provider.models.find((item) => item.id === bare) ??
@@ -264,11 +266,39 @@ export function cliModelsFor(
 // control plane syncs from the CLI's real login state.
 export const PROVIDER_TIMEOUT_MS = 30 * 60_000
 
+// A separate wire model makes review dispatch fail closed even on a desktop
+// that predates isolated review. Never select this mode from chat text.
+export const REVIEW_PREFIX = "ob-review-v1-"
+export function cliReviewId(provider: string, model: string) {
+  if (
+    (provider !== "codex" && provider !== "claude-code") ||
+    !/^[a-zA-Z0-9][\w.+-]*$/.test(model) ||
+    model.startsWith(REVIEW_PREFIX)
+  )
+    return null
+  return `${REVIEW_PREFIX}${provider}-${model}`
+}
+
+export function routeReviewModel(
+  id: string,
+  discovered: DiscoveredModels,
+): CliRoute | null {
+  for (const provider of cliProviders) {
+    if (provider.id !== "codex" && provider.id !== "claude-code") continue
+    const model = cliModelsFor(provider, discovered).find(
+      (m) => cliReviewId(provider.id, m.id) === id,
+    )
+    if (model?.cliModel) return { provider, model }
+  }
+  return null
+}
+
 export function opencodeCliProviderConfig(discovered: DiscoveredModels = {}) {
   const out: Record<string, unknown> = {}
   for (const provider of cliProviders) {
     const models: Record<string, unknown> = {}
     for (const model of cliModelsFor(provider, discovered)) {
+      if (model.id.startsWith(REVIEW_PREFIX)) continue
       const variants: Record<string, unknown> = {}
       for (const variant of model.variants) {
         variants[variant] = { reasoningEffort: variant }
@@ -278,10 +308,18 @@ export function opencodeCliProviderConfig(discovered: DiscoveredModels = {}) {
         limit: { context: model.context, output: model.output },
         variants,
       }
+      const reviewId = cliReviewId(provider.id, model.id)
+      if (reviewId && model.cliModel)
+        models[reviewId] = {
+          name: `${model.name} (plugin review)`,
+          limit: { context: model.context, output: model.output },
+          tool_call: true,
+        }
     }
     out[provider.id] = {
       npm: "@ai-sdk/openai-compatible",
       name: `${provider.label} (subscription)`,
+      api: CLI_BRIDGE_URL,
       options: {
         baseURL: CLI_BRIDGE_URL,
         // opencode aborts a provider request that sends no headers, or
@@ -1096,17 +1134,17 @@ function discoveredModels(value: unknown): CliModelRef[] | undefined {
 // CLI behind them is logged out, so /api/models filters CLI models by
 // the probed login state. A null status (probe unavailable) keeps the
 // models: the bridge's own login error is clearer than a vanished entry.
-export function filterCliModels<T extends { providerID: string }>(
-  models: T[],
-  status: CliStatus[] | null,
-): T[] {
-  if (!status) return models
+export function filterCliModels<
+  T extends { providerID: string; modelID?: string },
+>(models: T[], status: CliStatus[] | null): T[] {
   const loggedIn = new Set(
-    status.filter((row) => row.loggedIn).map((row) => row.id),
+    status?.filter((row) => row.loggedIn).map((row) => row.id),
   )
   return models.filter(
     (model) =>
-      !isCliProviderId(model.providerID) || loggedIn.has(model.providerID),
+      !isCliProviderId(model.providerID) ||
+      (!model.modelID?.startsWith(REVIEW_PREFIX) &&
+        (!status || loggedIn.has(model.providerID))),
   )
 }
 

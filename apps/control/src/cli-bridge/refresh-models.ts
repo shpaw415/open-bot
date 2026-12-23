@@ -11,6 +11,7 @@ import { discoverAntigravityModels } from "./antigravity"
 import { discoverHarnessModels } from "./harness"
 import {
   CLI_BRIDGE_URL,
+  REVIEW_PREFIX,
   opencodeCliProviderConfig,
   type DiscoveredModels,
 } from "./providers"
@@ -64,9 +65,14 @@ export async function refreshBridgeModels(
   let changed = false
   for (const id of ids) {
     const rows = found[id as keyof DiscoveredModels]
-    if (!rows?.length || rows.some((row) => !row.id || /\s/.test(row.id))) continue
+    if (!rows?.length || rows.some((row) => !row.id || /\s/.test(row.id)))
+      continue
     const { models } = generated[id] as { models: Record<string, unknown> }
-    if (Object.keys(models).length !== rows.length) continue
+    if (
+      Object.keys(models).filter((key) => !key.startsWith(REVIEW_PREFIX))
+        .length !== rows.length
+    )
+      continue
     refreshed.push(id)
     if (isDeepStrictEqual(config.provider[id].models, models)) continue
     config.provider[id].models = models
