@@ -651,6 +651,65 @@ export async function applyPluginInstall(
     : personalMutation(db, user.id, id, run)
 }
 
+// Run inside the install transaction so a rejected upgrade cannot widen a
+// persona's scope or leave a newly created persona behind.
+function applyPluginPersonas(
+  db: Db,
+  userId: string,
+  manifest: PluginManifest,
+  previous: PluginAppliedLog | undefined,
+): string[] {
+  if (!manifest.personas?.length) return []
+
+  // Older logs also recorded foreign name matches. A lone historical claim
+  // is all we have, but another plugin or a Team Pack takes precedence.
+  const owned = new Set(previous?.personaIds)
+  if (owned.size) {
+    for (const plugin of db.installedPlugins(userId)) {
+      if (plugin.pluginId === manifest.id) continue
+      for (const id of plugin.applied.personaIds) owned.delete(id)
+    }
+    for (const id of owned) {
+      if (db.getSetting(`pack_owner:${userId}:${id}`)) owned.delete(id)
+    }
+  }
+
+  const rows = db.personas(userId)
+  const claimed = new Set<string>()
+  const ids: string[] = []
+  for (const persona of manifest.personas) {
+    const name = persona.name.toLowerCase()
+    if (claimed.has(name)) continue
+    claimed.add(name)
+    const matches = rows.filter((row) => row.name.toLowerCase() === name)
+    // Omission restores the unrestricted base. An explicit empty MCP list
+    // still allows only the user's additions.
+    const base = { skills: persona.skills ?? null, mcp: persona.mcp ?? null }
+    if (matches.length) {
+      const match = matches.find((row) => owned.has(row.id))
+      if (!match) continue
+      db.updatePersona(match.id, userId, base)
+      ids.push(match.id)
+      continue
+    }
+    const id = crypto.randomUUID()
+    db.createPersona({
+      id,
+      userId,
+      name: persona.name,
+      instruction: persona.instruction,
+      ...base,
+      skillsExtra: null,
+      skillsNone: false,
+      mcpExtra: null,
+      mcpNone: false,
+      createdAt: Date.now(),
+    })
+    ids.push(id)
+  }
+  return ids
+}
+
 async function replacePluginPayload(
   db: Db,
   user: User,
@@ -663,7 +722,6 @@ async function replacePluginPayload(
   if (existing) assertDesktopPlugin(existing.manifest as PluginManifest)
   const previous = existing?.applied
   const rendererFiles = new Map<string, string>()
-  const reusedPersonaIds: string[] = []
   const source = options.source === "local" ? "local" : "marketplace"
   const localPath = source === "local" ? (options.localPath ?? null) : null
   if (source === "local" && !localPath && !options[packSync]?.snapshot) {
@@ -872,48 +930,6 @@ async function replacePluginPayload(
       manifest,
     ).catch(() => [] as string[])
 
-    for (const persona of manifest.personas ?? []) {
-      const match = db
-        .personas(user.id)
-        .find((row) => row.name.toLowerCase() === persona.name.toLowerCase())
-      if (match) {
-        // Refresh the base lists only when this install created the persona
-        // row: a name match can adopt a foreign persona, and its allowlists
-        // are not ours to rewrite. skillsExtra/mcpExtra are the user's —
-        // never touched here in either path.
-        const owned = previous?.personaIds.includes(match.id)
-        if (owned) {
-          const current = db.personaById(match.id, user.id)
-          if (
-            persona.skills &&
-            JSON.stringify(current?.skills) !== JSON.stringify(persona.skills)
-          )
-            db.updatePersona(match.id, user.id, { skills: persona.skills })
-          if (
-            persona.mcp &&
-            JSON.stringify(current?.mcp) !== JSON.stringify(persona.mcp)
-          )
-            db.updatePersona(match.id, user.id, { mcp: persona.mcp })
-        }
-        reusedPersonaIds.push(match.id)
-        continue
-      }
-      const id = crypto.randomUUID()
-      db.createPersona({
-        id,
-        userId: user.id,
-        name: persona.name,
-        instruction: persona.instruction,
-        skills: persona.skills ?? null,
-        skillsExtra: null,
-        skillsNone: false,
-        mcp: persona.mcp ?? null,
-        mcpExtra: null,
-        mcpNone: false,
-        createdAt: Date.now(),
-      })
-      applied.personaIds.push(id)
-    }
     if (personaSkillWarnings.length > 0) applied.warnings = personaSkillWarnings
 
     progress?.("applying_cron")
@@ -1258,8 +1274,8 @@ async function replacePluginPayload(
 
   progress?.("recording_install")
   const now = Date.now()
-  applied.personaIds.push(...reusedPersonaIds)
   db.atomic(() => {
+    applied.personaIds = applyPluginPersonas(db, user.id, manifest, previous)
     if (existing) {
       db.updateInstalledPlugin(user.id, manifest.id, {
         version: entry.version,

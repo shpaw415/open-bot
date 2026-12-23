@@ -262,6 +262,8 @@ Built-ins (`assistant`, `plugin-creator`) cannot be renamed or edited in their b
 
 For a plugin persona, select **Config → Personas → Edit scope & details** and pick extras under **Added by you**, or run `ob-persona update ID --skills-append research,media --mcp-append files`. Use the persona ID from `ob-persona list --verbose`. Additions are stored separately from plugin defaults. An omitted list allows everything in that category. An empty plugin MCP list allows only servers you add. **Block all** overrides both defaults and additions.
 
+Upgrading or reinstalling a plugin refreshes both lists for its personas and keeps your additions and blocks. If an earlier local upgrade left old limits in place, reinstall the reviewed directory with `ob-plugin install --path DIR` and check `ob-persona list --verbose`. Disabling and enabling the plugin leaves the saved lists unchanged.
+
 ## ob-backup & ob-reset — desktop backups and reset
 
 ```sh
