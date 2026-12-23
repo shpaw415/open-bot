@@ -306,6 +306,7 @@ import {
   screenHeldBounded,
   setScreenHold,
 } from "./screens"
+import { chatModelRequests } from "./chat-model-request"
 import { providerSecretsFor } from "./provider-secret-store"
 import { secretRequests } from "./secret-requests"
 import { websiteOwner } from "./website-login"
@@ -2908,6 +2909,14 @@ async function api(
       userId,
       origin: bearer ? null : rpInfoFor(req, url, db).origin,
       plugins: pluginSecretsFor(db, actor, hub),
+      chat: chatModelRequests(
+        db,
+        userId,
+        () => bearer ? userFromLlmToken(req, db) : userFrom(req, db),
+        async (user) => (await connectedModels(user, db, true)).models,
+        (pick) => syncDefaultChatModel(db, hub, userId, pick.providerID, pick.modelID),
+        (sessionId) => hub.emit(userId, { type: "chat.model.changed", properties: { sessionId } }),
+      ),
       providers: providerSecretsFor(
         db,
         userId,
@@ -5915,14 +5924,7 @@ async function api(
     }
     db.setModel(user.id, providerID, modelID)
     db.setThinkingEffort(user.id, effort)
-    if (await isRunning(names(user.id).opencode)) {
-      await opencodeExec(user.id, [
-        "sh",
-        "-c",
-        `jq --arg p ${shellQuote(providerID)} --arg m ${shellQuote(modelID)} '.model = ($p + "/" + $m) | .small_model = ($p + "/" + $m)' $HOME/.config/opencode/opencode.json > /tmp/oc.json && mv /tmp/oc.json $HOME/.config/opencode/opencode.json`,
-      ])
-      await restartOpencode(user.id, { db, hub })
-    }
+    await syncDefaultChatModel(db, hub, user.id, providerID, modelID)
     return json({ ok: true })
   }
   if (url.pathname === "/api/thinking" && req.method === "PUT") {
@@ -6630,6 +6632,27 @@ export async function serveSessionStatus(
 }
 
 const CRON_LOOKAHEAD_MS = 4 * 366 * 24 * 60 * 60 * 1000
+
+async function syncDefaultChatModel(
+  db: Db,
+  hub: EventHub,
+  userId: string,
+  providerID: string,
+  modelID: string,
+) {
+  if (!(await isRunning(names(userId).opencode))) return false
+  const current = db.desktop(userId)
+  if (current?.selectedProvider !== providerID || current.selectedModel !== modelID)
+    return false
+  const result = await opencodeExec(userId, [
+    "sh",
+    "-c",
+    `jq --arg p ${shellQuote(providerID)} --arg m ${shellQuote(modelID)} '.model = ($p + "/" + $m) | .small_model = ($p + "/" + $m)' $HOME/.config/opencode/opencode.json > /tmp/oc.json && mv /tmp/oc.json $HOME/.config/opencode/opencode.json`,
+  ])
+  if (result.code !== 0) return false
+  await restartOpencode(userId, { db, hub })
+  return true
+}
 
 async function connectedModels(user: User, db: Db, passive = false) {
   // A desktop can stop after the phase check. Never start it on a passive read.

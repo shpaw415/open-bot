@@ -5,6 +5,7 @@ import { selectedService } from "./plugin-providers"
 import { teamMode } from "./team"
 import {
   applyVoicePatch,
+  voiceLanguageError,
   voiceConfigError,
   voiceProviders,
   voiceReady,
@@ -66,6 +67,12 @@ export function providerSecretsFor(
       }
       const current = db.getVoiceConfig(owner)
       const provider = current[`${side}Provider`]
+      if (side === "tts") {
+        const preview = applyVoicePatch(current, {
+          tts: { provider: voice.id },
+        })
+        if (preview.error || voiceLanguageError(preview.next)) return null
+      }
       const configured =
         provider === voice.id &&
         !!(
@@ -131,11 +138,17 @@ export function providerSecretsFor(
       if (!fresh || fresh.revision !== expected) return "refused"
       const voice = voiceProviders.find((item) => target === `voice/${item.id}`)
       if (voice) {
-        const { next, error } = applyVoicePatch(db.getVoiceConfig(owner), {
-          [voice.kind]: { provider: voice.id, apiKey: token, accountId },
-        })
+        const save: Array<() => void> = []
+        const { next, error } = applyVoicePatch(
+          db.getVoiceConfig(owner),
+          {
+            [voice.kind]: { provider: voice.id, apiKey: token, accountId },
+          },
+          { db, userId: owner, save },
+        )
         if (error || voiceConfigError(next) || !voiceReady(next, voice.kind))
           return "refused"
+        for (const persist of save) persist()
         db.setVoiceConfig(owner, next)
         return "saved"
       }

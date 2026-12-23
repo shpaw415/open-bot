@@ -124,7 +124,7 @@ test("all voice targets work without exposing the key to the desktop vault", asy
     const { db, id, request, sync, notices, call } = fixture()
     const original = {
       ...db.getVoiceConfig(id),
-      language: "fr-CA",
+      language: spec.id === "cloudflare-tts" ? "en-CA" : "fr-CA",
       ttsProvider: "openai-tts",
       ttsVoice: "nova",
       ttsModel: "tts-1",
@@ -137,7 +137,7 @@ test("all voice targets work without exposing the key to the desktop vault", asy
     expect(voiceReady(value, spec.kind)).toBe(true)
     expect(value[`${spec.kind}Provider`]).toBe(spec.id)
     expect(value[`${spec.kind}ApiKey`]).toBe(token)
-    expect(value.language).toBe("fr-CA")
+    expect(value.language).toBe(original.language)
     if (spec.kind === "stt" || spec.id === "openai-tts")
       expect(value.ttsVoice).toBe("nova")
     expect(db.getUserKeys(id)).toHaveLength(0)
@@ -265,4 +265,16 @@ test("declining or switching to a plugin leaves Voice untouched", async () => {
   expect((await pending.submit()).data.status).toBe("refused")
   expect(db.getVoiceConfig(id).sttApiKey).toBe("")
   expect(notices).toHaveLength(2)
+})
+
+test("a provider card cannot switch a French voice to an English-only default", async () => {
+  const { db, id, call } = fixture()
+  db.setVoiceConfig(id, { ...db.getVoiceConfig(id), language: "fr-CA" })
+  const result = await call("requests", {
+    sessionId,
+    operation: "provider.store",
+    target: "voice/cloudflare-tts",
+  })
+  expect(result.status).toBe(400)
+  expect(db.getVoiceConfig(id).language).toBe("fr-CA")
 })

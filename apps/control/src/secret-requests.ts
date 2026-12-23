@@ -2,6 +2,7 @@
 // one-shot dispatch: a desktop bearer is shared, never a thread capability.
 import { resolve4 } from "node:dns/promises"
 import { isIPv4 } from "node:net"
+import { type ChatPick, type chatModelRequests, chatPick } from "./chat-model-request"
 import {
   applicationTarget,
   type Binding,
@@ -114,6 +115,7 @@ export function publicAddress(ip: string) {
 }
 
 type Operation = {
+  chat?: ChatPick
   provider?: Omit<ProviderCard, "label" | "action">
   jsonBody?: string
   vault?: {
@@ -348,6 +350,7 @@ type Context = {
   changed: (session: string) => void
   wake: (session: string, message: string) => void
   plugins: PluginSecretsAdapter
+  chat?: ReturnType<typeof chatModelRequests>
   providers?: ReturnType<typeof providerSecretsFor>
 }
 export const SECRET_SERVER_CAPABILITIES = [
@@ -396,7 +399,7 @@ export class SecretRequests {
     {
       owner: string
       card: Card
-      providerRevision?: string
+      settingRevision?: string
       timer: ReturnType<typeof setTimeout>
     }
   >()
@@ -869,8 +872,35 @@ export class SecretRequests {
       > | null
       const sessionId = input?.sessionId
       let op: Operation | null
-      let providerRevision: string | undefined
-      if (input?.operation === "provider.store") {
+      let settingRevision: string | undefined
+      if (
+        input?.operation === "chat.select" ||
+        input?.operation === "chat.default"
+      ) {
+        const scope = input.operation === "chat.default" ? "default" : "thread"
+        const chat = chatPick(input.target, scope)
+        if (
+          !chat ||
+          (input.source !== "" && input.source !== undefined) ||
+          Object.keys(input).some(
+            (k) => !["sessionId", "operation", "target", "source"].includes(k),
+          )
+        )
+          return fail(
+            400,
+            "Expected a session and provider/model from ob-thread models",
+          )
+        op = {
+          chat,
+          label: "Chat model",
+          action:
+            scope === "default"
+              ? "Set the default for new chats and chats without their own model. Existing model pins stay in place."
+              : "Switch only this chat, starting with its next turn.",
+          url: `${chat.providerID}/${chat.modelID}`,
+          method: "POST",
+        }
+      } else if (input?.operation === "provider.store") {
         if (
           typeof input.target !== "string" ||
           (input.source !== undefined && input.source !== "") ||
@@ -885,7 +915,7 @@ export class SecretRequests {
             400,
             "Provider unavailable. Check ob-secret providers or Settings.",
           )
-        providerRevision = reviewed.revision
+        settingRevision = reviewed.revision
         const { label, action, ...provider } = reviewed.card
         op = { provider, label, action, url: provider.target, method: "POST" }
       } else {
@@ -936,6 +966,15 @@ export class SecretRequests {
       this.starts.set(userId, [...recent, now])
       if (!(await ctx.valid(sessionId)))
         return fail(404, "Ordinary desktop chat required")
+      if (op.chat) {
+        const reviewed = await ctx.chat?.review(sessionId, op.chat)
+        if (!reviewed)
+          return fail(
+            403,
+            "Chat model unavailable or locked. Check ob-thread models and team settings.",
+          )
+        settingRevision = reviewed.revision
+      }
       const active = own().filter(
         (c) => c.status === "pending" || c.status === "running",
       )
@@ -951,7 +990,7 @@ export class SecretRequests {
       const timer = setTimeout(() => {
         if (card.status === "pending") this.finish(ctx, card, "expired")
       }, this.ttl)
-      this.rows.set(card.id, { owner: userId, card, timer, providerRevision })
+      this.rows.set(card.id, { owner: userId, card, timer, settingRevision })
       ctx.changed(sessionId)
       return reply(card, 201, capabilityHeaders(req, agent))
     }
@@ -972,6 +1011,7 @@ export class SecretRequests {
       : ((await req.json().catch(() => null)) as {
           sessionId?: unknown
           token?: unknown
+          chatScope?: unknown
           providerTarget?: unknown
           accountId?: unknown
           automation?: unknown
@@ -979,6 +1019,24 @@ export class SecretRequests {
         } | null)
     if (!agent && data?.sessionId !== card.sessionId)
       return fail(403, "Wrong chat")
+    let saveChat: (() => Promise<ProviderSave>) | undefined
+    if (action === "submit" && card.chat) {
+      if (
+        data?.chatScope !== card.chat.scope ||
+        data.providerTarget !== card.url ||
+        Object.keys(data).some(
+          (k) => !["sessionId", "chatScope", "providerTarget"].includes(k),
+        )
+      )
+        return fail(400, "Review the model and scope in the dashboard")
+      if (card.status !== "pending")
+        return fail(409, "Request no longer pending")
+      const reviewed = await ctx.chat?.review(card.sessionId, card.chat)
+      saveChat =
+        reviewed && reviewed.revision === row.settingRevision
+          ? reviewed.save
+          : async () => "refused"
+    }
     if (action === "submit" && !(await ctx.valid(card.sessionId)))
       return fail(409, "Chat unavailable")
     // No await between checking and claiming, even for simultaneous tabs.
@@ -997,11 +1055,11 @@ export class SecretRequests {
       if (card.provider) {
         // Require an updated dashboard that displayed the exact storage scope.
         const { providers } = ctx
-        const { providerRevision } = row
+        const { settingRevision } = row
         const { target } = card.provider
         if (
           !providers ||
-          !providerRevision ||
+          !settingRevision ||
           data?.providerTarget !== card.provider.target ||
           !token ||
           !/^[!-~]{1,4096}$/.test(token) ||
@@ -1019,8 +1077,9 @@ export class SecretRequests {
         } else if (data.accountId !== undefined)
           return fail(400, "Unexpected account ID")
         saveProvider = () =>
-          providers.apply(target, providerRevision, token, accountId)
+          providers.apply(target, settingRevision, token, accountId)
       } else if (
+        !saveChat &&
         (!v || v.mode === "store") &&
         (!token || !/^[A-Za-z0-9._~+/=-]{1,4096}$/.test(token))
       )
@@ -1046,7 +1105,18 @@ export class SecretRequests {
       let result: Result = "unknown"
       let note: string | undefined
       try {
-        if (saveProvider) {
+        if (saveChat) {
+          const saved = await saveChat()
+          result = saved === "refused" ? "refused" : "accepted"
+          note =
+            saved === "refused"
+              ? "Chat model or settings changed or unavailable. No change made."
+              : saved === "pending-sync"
+                ? "Default saved. Desktop sync incomplete. Check Settings."
+                : card.chat?.scope === "default"
+                  ? "Chat default saved. Existing thread pins are unchanged."
+                  : "Chat model saved for this conversation."
+        } else if (saveProvider) {
           const saved = await saveProvider()
           result = saved === "refused" ? "refused" : "accepted"
           note =

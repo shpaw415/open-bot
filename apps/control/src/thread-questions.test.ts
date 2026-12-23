@@ -109,7 +109,7 @@ function user(db: ReturnType<typeof openDatabase>, id: string) {
   })
 }
 
-function world() {
+function world(catalog?: () => Response) {
   const db = openDatabase(":memory:")
   user(db, "u")
   user(db, "other")
@@ -144,6 +144,7 @@ function world() {
     port: 0,
     async fetch(request) {
       const { pathname } = new URL(request.url)
+      if (pathname === "/provider" && catalog) return catalog()
       const session = pathname.split("/")[2] ?? ""
       const other = session === SESSION ? undefined : daemon.others.get(session)
       if (pathname === "/session/status") {
@@ -2029,7 +2030,167 @@ test("ob-secret connects a voice provider through the owner's dashboard and queu
       ]),
     ).not.toContain(token)
   } finally {
-    secretRequests.clear("u", SESSION)
+    secretRequests.clear("u")
     await w.close()
+  }
+})
+
+test("ob-config switches an ordinary chat or its account default only after a current owner approval", async () => {
+  const { mkdtempSync, copyFileSync, chmodSync, rmSync } = await import(
+    "node:fs"
+  )
+  const { saveTeamConfig } = await import("./team")
+  const bin = mkdtempSync("/tmp/ob-config-chat-")
+  const provider = "openrouter"
+  const model = "vendor/model:free"
+  const target = `${provider}/${model}`
+  let connected = true
+  const w = world(() =>
+    Response.json({
+      connected: connected ? [provider] : [],
+      all: [{ id: provider, models: { [model]: { variants: { high: {} } } } }],
+    }),
+  )
+  const running = spyOn(docker, "isRunning").mockResolvedValue(true)
+  const exec = spyOn(docker, "opencodeExec").mockResolvedValue({
+    code: 0,
+    stdout: "",
+    stderr: "",
+  })
+  const restart = spyOn(docker, "restartOpencode").mockResolvedValue(undefined)
+  const command = async (args: string[]) => {
+    const proc = Bun.spawn(
+      [
+        "sh",
+        join(import.meta.dir, "../../../scripts/ob-config.sh"),
+        "set-model",
+        "chat",
+        ...args,
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          OPEN_BOT_CONTROL_URL: w.base,
+          OPEN_BOT_LLM_TOKEN: "agent",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [code, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    return { code, stdout, stderr }
+  }
+  const request = async (scope: "thread" | "default") => {
+    const result = await command([
+      target,
+      "--session",
+      SESSION,
+      ...(scope === "default" ? ["--default"] : []),
+    ])
+    expect(result.code, result.stdout + result.stderr).toBe(0)
+    const card = JSON.parse(result.stdout)
+    expect(card).toMatchObject({
+      status: "pending",
+      chat: { scope, providerID: provider, modelID: model },
+    })
+    const answer = (changes: object = {}, action = "submit", who = "phone") =>
+      fetch(`${w.base}/api/secrets/requests/${card.id}/${action}`, {
+        method: "POST",
+        headers: {
+          ...w.cookie(who),
+          origin: w.base,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          sessionId: SESSION,
+          chatScope: scope,
+          providerTarget: target,
+          ...changes,
+        }),
+      })
+    return answer
+  }
+  try {
+    copyFileSync(
+      join(import.meta.dir, "../../../scripts/ob-secret.sh"),
+      join(bin, "ob-secret"),
+    )
+    chmodSync(join(bin, "ob-secret"), 0o755)
+    const { db } = w
+    db.setModel("u", "openai", "prior")
+    db.setThinkingEffort("u", "high")
+    db.setThreadModel({
+      userId: "u",
+      sessionId: SESSION,
+      providerId: "openai",
+      modelId: "pinned",
+      effort: "low",
+      agent: "build-unlimited",
+    })
+    expect((await command([target])).code).toBe(2)
+    expect(
+      (await command([target, "--session", SESSION, "--key", "invalid"])).code,
+    ).toBe(2)
+    const apply = await request("thread")
+    expect(db.threadModel("u", SESSION)?.modelId).toBe("pinned")
+    expect((await apply({}, "submit", "other-phone")).status).toBe(404)
+    expect((await apply({ chatScope: "default" })).status).toBe(400)
+    expect((await apply({ providerTarget: "other/model" })).status).toBe(400)
+    expect((await apply({ token: "unexpected" })).status).toBe(400)
+    expect(await (await apply()).json()).toMatchObject({ status: "accepted" })
+    expect((await apply()).status).toBe(409)
+    expect(db.threadModel("u", SESSION)).toMatchObject({
+      providerId: provider,
+      modelId: model,
+      effort: null,
+      agent: "build-unlimited",
+    })
+    expect(db.desktop("u")?.selectedModel).toBe("prior")
+    expect(restart).not.toHaveBeenCalled()
+    const declined = await request("default")
+    expect(await (await declined({}, "decline")).json()).toMatchObject({
+      status: "declined",
+    })
+    expect(db.desktop("u")?.selectedModel).toBe("prior")
+    const gone = await request("default")
+    connected = false
+    expect(await (await gone()).json()).toMatchObject({ status: "refused" })
+    connected = true
+    const stale = await request("thread")
+    db.setThreadModel({
+      userId: "u",
+      sessionId: SESSION,
+      providerId: "other",
+      modelId: "updated",
+      effort: null,
+    })
+    expect(await (await stale()).json()).toMatchObject({ status: "refused" })
+    const change = await request("default")
+    expect(await (await change()).json()).toMatchObject({ status: "accepted" })
+    expect(db.desktop("u")).toMatchObject({
+      selectedProvider: provider,
+      selectedModel: model,
+      thinkingEffort: "high",
+    })
+    expect(db.threadModel("u", SESSION)?.modelId).toBe("updated")
+    expect(restart).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(exec.mock.calls)).toContain(model)
+    const locked = await request("thread")
+    saveTeamConfig(db, { mode: "team", lockModelPicker: true })
+    expect(await (await locked()).json()).toMatchObject({ status: "refused" })
+    expect(db.threadModel("u", SESSION)?.modelId).toBe("updated")
+    expect(JSON.stringify(w.emit.mock.calls)).toContain("chat.model.changed")
+  } finally {
+    restart.mockRestore()
+    exec.mockRestore()
+    running.mockRestore()
+    secretRequests.clear("u")
+    await w.close()
+    rmSync(bin, { recursive: true, force: true })
   }
 })

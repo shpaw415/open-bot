@@ -114,6 +114,18 @@ Choose one target from the list. **Save voice settings** configures just transcr
 
 Team administrators manage shared keys in Admin → Team. For providers absent from the list, use the service’s settings.
 
+## ob-config — choose a chat provider and model
+
+Use the exact provider and model ID shown by `ob-thread models`. If the provider needs a key, complete the private key request first. The model approval card shows the destination and requires no credentials.
+
+```sh
+ob-thread models
+ob-config set-model chat PROVIDER/MODEL --session SESSION
+ob-config set-model chat PROVIDER/MODEL --session SESSION --default
+```
+
+Choose one command. **Switch this chat** selects the provider and model for the next turn in this conversation. **Set chat default** changes the account default for new chats and those without their own model. Existing thread choices stay in place. The provider may receive conversation history and charge for future turns. The dashboard checks availability and team restrictions again when you approve.
+
 ## ob-api-key — provider keys for API calls
 
 ```sh

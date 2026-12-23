@@ -99,7 +99,7 @@ case ${1:-} in
         requestFlags: ["--session","--operation","--target","--source","--destination","--method","--expires-in","--auth-header","--query","--endpoint","--json","--account","--base-url"],
         fetchFlags: ["--endpoint","--query","--json"],
         gitCommands: ["grants","clone","fetch","pull","push","ls-remote"],
-        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","provider.store","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
+        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","chat.select","chat.default","provider.store","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
       }'
     exit 0 ;;
   git)

@@ -31,6 +31,11 @@ function leaseDurationLabel(seconds: number) {
 }
 
 type Card = {
+  chat?: {
+    scope: "thread" | "default"
+    providerID: string
+    modelID: string
+  }
   provider?: {
     target: string
     scope: "voice" | "keys"
@@ -201,6 +206,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         : undefined
     const token = action === "submit" ? field.current?.value : undefined
     const provider = action === "submit" ? card.provider : undefined
+    const chat = action === "submit" ? card.chat : undefined
     const accountId = provider?.account
       ? account.current?.value.trim()
       : undefined
@@ -217,7 +223,8 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         body: JSON.stringify({
           sessionId: card.sessionId,
           token,
-          providerTarget: provider?.target,
+          providerTarget: chat ? card.url : provider?.target,
+          chatScope: chat?.scope,
           accountId,
           automation,
           ...(gitLease ? { gitLease } : {}),
@@ -267,7 +274,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         <>
           <div>
             <code>
-              {card.plugin || card.provider
+              {card.chat ? "Provider/model:" : card.plugin || card.provider
                 ? "Saving into:"
                 : card.git
                   ? card.git.mode === "push"
@@ -318,7 +325,9 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
             )}
           </div>
           <small>
-            {card.provider
+            {card.chat
+              ? "The selected provider may receive conversation history and charge for future turns."
+              : card.provider
               ? card.provider.scope === "voice"
                 ? "Saved in Voice for this service only. This does not add a desktop API key."
                 : "Desktop tools, including the agent, can read this key. Services and authorized plugins that use it will receive the change."
@@ -518,7 +527,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
               />
             )}
             {secure ? (
-              card.vault && card.vault.mode !== "store" ? null : (
+              card.chat || (card.vault && card.vault.mode !== "store") ? null : (
                 <input
                   aria-label={card.label}
                   ref={field}
@@ -554,7 +563,9 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
               <button type="submit" disabled={busy}>
                 {busy
                   ? "Sending…"
-                  : card.provider
+                  : card.chat
+                    ? card.chat.scope === "default" ? "Set chat default" : "Switch this chat"
+                    : card.provider
                     ? card.provider.scope === "voice"
                       ? "Save voice settings"
                       : "Save to API Keys"

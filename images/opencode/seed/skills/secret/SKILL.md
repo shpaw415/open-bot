@@ -24,6 +24,16 @@ ob-secret request --session SESSION --operation provider.store --target voice/gr
 - Point to the ten-minute card and end the turn. Only a status returns. Acceptance means saved, not verified. Never retry a declined or uncertain request automatically.
 - Never supply credentials, a URL or any other options. For unlisted providers use the relevant Settings page. Shared keys are managed under Admin → Team. Never use this flow for website logins, plugin secrets, or protected API operations.
 
+## Select a chat provider and model
+
+A key save does not select a chat model. When the user asks for a switch, run `ob-thread models` after the key receipt and use an exact connected pair. If the catalog is still refreshing, wait for it to become available before filing.
+
+```sh
+ob-config set-model chat PROVIDER/MODEL --session SESSION
+```
+
+Use the current conversation ID. Add `--default` only for an explicit account default change. This leaves existing thread pins in place. Explain which provider may receive conversation history, point to **Switch this chat** or **Set chat default** and end the turn. No credential is needed on this card. Wait for the receipt before claiming success. Use `ob-thread model` for managed worker threads.
+
 ## Website accounts
 
 Use the website vault by default for a new website login. Load `desktop`, then use `ob-chrome --session SESSION login HTTPS_ORIGIN` once. The owner chooses whether to reuse or save credentials, completes MFA and approves access to a temporary private Chrome session. Point to the card and end the turn. Only the owner can manage these accounts in Settings → API Keys. Never request a website password via `ob-secret`, an API slot, a plugin, chat or a generic question. Only a matching one-time report listed in the prompt uses `ob-chrome ... sign-in`.

@@ -375,3 +375,47 @@ test("provider cards disclose the scope, clear both fields and bind a trusted su
     globalThis.fetch = original
   }
 })
+
+test("chat approvals show scope and destination without collecting credentials", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    for (const scope of ["thread", "default"] as const) {
+      const view = await mount(
+        <SecretCard
+          refresh={() => {}}
+          dismiss={() => {}}
+          card={{
+            id: "sr_chat",
+            sessionId: "ses_chat",
+            label: "Chat model",
+            action: "Switch",
+            method: "POST",
+            url: "openrouter/vendor/model",
+            status: "pending",
+            expiresAt: Date.now() + 600000,
+            chat: { scope, providerID: "openrouter", modelID: "vendor/model" },
+          }}
+        />,
+      )
+      expect(view.textContent).toContain("openrouter/vendor/model")
+      expect(view.textContent).toContain("conversation history")
+      expect(view.textContent).toContain(
+        scope === "thread" ? "Switch this chat" : "Set chat default",
+      )
+      expect(view.querySelector("input")).toBeNull()
+      await act(async () => trustedSubmit(view.querySelector("form")!))
+      expect(bodies.at(-1)).toEqual({
+        sessionId: "ses_chat",
+        providerTarget: "openrouter/vendor/model",
+        chatScope: scope,
+      })
+    }
+  } finally {
+    globalThis.fetch = original
+  }
+})
