@@ -6,6 +6,7 @@ import "./secure-sign-in.css"
 type Result = {
   state: string
   error?: string
+  loginPath?: string
   revision?: string
   image?: string
   saved?: boolean
@@ -139,7 +140,10 @@ export function WebsiteLogin({
           {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}
         </time>
       </div>
-      <h3 dir="ltr">{item.spec.signIn?.origin}</h3>
+      <h3 dir="ltr">
+        {item.spec.signIn?.origin}
+        {state === "ready" && <span>{result.loginPath}</span>}
+      </h3>
       <div className="ob-private-scope">
         Vérifiez l’adresse avant de continuer. Cette fenêtre vous est réservée.
         Après votre accord, l’agent pourra lire et modifier le compte depuis ce
@@ -157,26 +161,9 @@ export function WebsiteLogin({
           {busy && <output>Connexion en cours…</output>}
           <fieldset disabled={busy}>
             {state === "ready" && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  run("open", {
-                    path: new FormData(e.currentTarget).get("path"),
-                  })
-                }}
-              >
-                <label>
-                  Chemin de connexion sur le site
-                  <input
-                    name="path"
-                    required
-                    defaultValue="/"
-                    placeholder="/login"
-                    autoComplete="off"
-                  />
-                </label>
-                <button type="submit">Ouvrir Chrome privé</button>
-              </form>
+              <button type="submit" onClick={() => run("open")}>
+                Ouvrir Chrome privé
+              </button>
             )}
             {image && (
               <button

@@ -194,7 +194,7 @@ export function askLine(
   const login =
     `For one-time forms and visual choices, load the ui skill. Use ob-ask ui --session ${sessionId} --json FILE for related fields. For custom views prefer ob-ask ui --session ${sessionId} --react FILE.tsx --title TITLE. Self-contained --html FILE is also available (see ob-ask --help). Only non-secret input, never approval. End the turn after filing unless --display-only. ` +
     report +
-    `For a new interactive website login, default to the vault: ob-chrome --session ${sessionId} login HTTPS_ORIGIN (exact site, no path). Point to the private card for approval and MFA and end the turn. Never ask for credentials in chat, use ob-secret for website passwords, or retry automatically. After approval use only the returned vault browser commands. `
+    `For a new interactive website login, default to the vault: ob-chrome --session ${sessionId} login HTTPS_LOGIN_URL. Find the login page on the intended site yourself and include its path (e.g. /wp-login.php). Omit queries, fragments and secrets. Point to the private card for approval and MFA and end the turn. Never ask for credentials in chat, use ob-secret for website passwords, or retry automatically. After approval use only the returned vault browser commands. `
   if (foreground) {
     const preference = helpMode
       ? `Help-mode card (when AGENTS.md/tour requires it): ob-ask help-mode --session ${sessionId} --title 'Task title' --lang en (fr for French; ob-ask choice with translated options otherwise). `

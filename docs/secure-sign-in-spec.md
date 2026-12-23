@@ -2,9 +2,9 @@
 
 ## Interactive website login
 
-The agent uses an existing authorized session when available. A new website login defaults to `ob-chrome --session SESSION login https://accounts.example.org`. The command accepts only a public HTTPS origin on port 443, without a path, query, credentials or fragment. No site catalog is required. The agent ends its turn immediately after requesting access.
+The agent uses an existing authorized session when available. A new website login defaults to `ob-chrome --session SESSION login https://accounts.example.org/login`. The agent finds the login page on the intended site and includes its path. Use a public HTTPS origin on port 443 and a plain path without a query, credentials, tokens or fragment. An origin alone opens `/`. Control keeps the path with the live request. Saved credentials remain scoped to the exact origin. No site catalog is required. The agent ends its turn immediately after requesting access.
 
-1. In the conversation or Request Center, check the exact site and thread. Open private Chrome and choose the login path, for example `/login`. Click the preview to navigate.
+1. In the conversation or Request Center, check the full login address and thread. Open private Chrome to load that page. You can click the preview to navigate.
 2. Enter credentials in the private card or explicitly authorize a saved login once. For a two-step form, send the username first. Complete any verification code in the card or approve on your device and refresh. If the credentials are wrong, correction opens a fresh browser. There are no automated credential retries.
 3. Open the account page in a fresh tab and **check the signed-in identity yourself**. The service checks the origin and refuses visible password and one-time-code forms. Only you can confirm a general website has signed in to the intended account. Cancel if unsure.
 4. Optionally save or replace the encrypted login. Confirm to grant interactive access, including the ability to change account data. Only approve a site and agent you trust. The original conversation resumes and uses `ob-chrome --session SESSION vault REQUEST read`, `click X Y`, `type X Y TEXT`, `scroll DY`, `navigate /path` or `close`. The agent receives visible text and control coordinates. Its normal desktop Chrome stays separate.

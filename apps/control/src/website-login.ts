@@ -11,6 +11,7 @@ type Login = {
   owner: string
   thread: string
   origin: string
+  loginPath: string
   expires: number
   browser?: string
   chrome?: WebsiteBrowser
@@ -44,7 +45,7 @@ export function logoutWebsites(browser: string) {
   for (const [id, row] of logins) if (row.browser === browser) close(id)
 }
 
-export function websiteSpec(origin: unknown): QuestionSpec | null {
+function validOrigin(origin: unknown): origin is string {
   if (
     typeof origin !== "string" ||
     origin.length > 160 ||
@@ -52,9 +53,20 @@ export function websiteSpec(origin: unknown): QuestionSpec | null {
     origin.includes("xn--") ||
     URL.parse(origin)?.origin !== origin
   )
+    return false
+  return true
+}
+
+export function websiteRequest(origin: unknown, loginPath: unknown = "/") {
+  // Show exactly what Chrome will open. Dot segments would be normalized away.
+  if (
+    !validOrigin(origin) ||
+    !path(loginPath) ||
+    loginPath.split("/").some((part) => part === "." || part === "..")
+  )
     return null
   const report = "Connexion Chrome privée"
-  return {
+  const spec: QuestionSpec = {
     kind: "information",
     title: report,
     question: report,
@@ -63,14 +75,16 @@ export function websiteSpec(origin: unknown): QuestionSpec | null {
     recommended: null,
     signIn: { chrome: true, origin, report },
   }
+  return { spec, loginPath }
 }
-export function registerWebsite(q: AgentQuestion) {
+export function registerWebsite(q: AgentQuestion, loginPath: string) {
   const origin = q.spec.signIn?.origin
   if (!origin) return
   logins.set(q.id, {
     owner: q.userId,
     thread: q.threadId,
     origin,
+    loginPath,
     expires: q.expiresAt,
     revision: crypto.randomUUID(),
     saved: protectedVault.website(q.userId, origin)?.revision ?? null,
@@ -116,7 +130,7 @@ export function canResumeWebsite(db: Db, q: AgentQuestion) {
   )
 }
 
-function path(value: unknown) {
+function path(value: unknown): value is string {
   return (
     typeof value === "string" && /^\/(?!\/)[a-zA-Z0-9_./~-]{0,512}$/.test(value)
   )
@@ -195,7 +209,7 @@ export async function websiteOwner(
     }
     if (
       action === "delete" &&
-      websiteSpec(input.origin) &&
+      validOrigin(input.origin) &&
       typeof revision === "string" &&
       protectedVault.updateWebsite(owner, input.origin, revision, null)
     ) {
@@ -238,6 +252,7 @@ export async function websiteOwner(
       200,
       {
         revision: row.revision,
+        loginPath: row.loginPath,
         saved: !!current,
         canSave: !!row.credentials,
         submitted: row.submitted,
@@ -254,7 +269,6 @@ export async function websiteOwner(
     )
     if (active.length >= 2 || active.some((r) => r.origin === row.origin))
       return status("busy")
-    if (!path(input.path)) return status("invalid")
     row.browser = browser
     row.chrome = startWebsiteBrowser()
   } else if (!row.chrome || !valid(db, id, row))
@@ -299,7 +313,7 @@ export async function websiteOwner(
   const cmd: Record<string, unknown> = { action }
   if (action === "open") {
     cmd.origin = row.origin
-    cmd.path = input.path
+    cmd.path = row.loginPath
   } else if (action === "login" || action === "username") {
     if (row.submitted) return status("invalid")
     const { username, password } =

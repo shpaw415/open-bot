@@ -21,6 +21,7 @@ Usage:
   to propose JSON for user review. openbot.dialog.setDraft(object), getData(), resize(px), cancel().
   File <= 96 KB, HTML <= 65536 characters, reply <= 8192 characters. No secrets or approvals.
   --display-only posts a view without waiting or returning data. Otherwise stop as below.
+  ob-ask website --session ID --origin HTTPS_ORIGIN --path /login (private Chrome)
   ob-ask sign-in --session ID --origin HTTPS_ORIGIN (configured report only; no secrets)
   ob-ask help-mode --session ID --title TASK --lang en|fr
   ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
@@ -85,6 +86,7 @@ engine="" file="" size="" display=false
 session=""
 lang=""
 origin=""
+login_path="/"
 title=""
 message=""
 context=""
@@ -109,6 +111,11 @@ while [ $# -gt 0 ]; do
     --lang)
       [ "$kind" = help-mode ] && [ $# -ge 2 ] || { usage; exit 2; }
       lang=$2
+      shift 2
+      ;;
+    --path)
+      [ "$kind" = website ] && [ $# -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
+      login_path=$2
       shift 2
       ;;
     --origin)
@@ -196,7 +203,8 @@ if [ "$kind" = help-mode ]; then
     '{kind:"help-mode",session:$session,title:$title,lang:$lang}')
 elif [ "$kind" = sign-in ] || [ "$kind" = website ]; then
   [ -n "$session" ] && [ -n "$origin" ] || { usage; exit 2; }
-  body=$(jq -cn --arg session "$session" --arg origin "$origin" --arg kind "$kind" '{kind:$kind,session:$session,origin:$origin}')
+  body=$(jq -cn --arg session "$session" --arg origin "$origin" --arg kind "$kind" --arg path "$login_path" \
+    '{$kind,$session,$origin} + (if $kind == "website" then {$path} else {} end)')
 else
 if [ "$kind" = ui ]; then
   [ -n "$session" ] && [ -f "$file" ] && [ -r "$file" ] && [ "$(wc -c < "$file")" -le 96000 ] &&

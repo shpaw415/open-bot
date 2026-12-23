@@ -1604,7 +1604,7 @@ test("a request nobody answered is raised again after ten minutes, then hourly",
 test("website vault defaults on without a site catalog, requires private owner review, isolates credentials and revokes access", async () => {
   const chrome = await import("./website-browser")
   const { protectedVault, ProtectedVault } = await import("./protected-vault")
-  const { mkdtempSync, rmSync, readFileSync, readdirSync } = await import(
+  const { mkdtempSync, rmSync, readFileSync, readdirSync, chmodSync } = await import(
     "node:fs"
   )
   const tmp = mkdtempSync("/tmp/ob-website-")
@@ -1633,7 +1633,7 @@ test("website vault defaults on without a site catalog, requires private owner r
   const w = world()
   try {
     expect(askLine(SESSION, true)).toContain(
-      "ob-chrome --session ses_work login HTTPS_ORIGIN",
+      "ob-chrome --session ses_work login HTTPS_LOGIN_URL",
     )
     const origin = "https://shop.example.org"
     const now = Date.now()
@@ -1648,9 +1648,31 @@ test("website vault defaults on without a site catalog, requires private owner r
       "https://xn--test.org",
     ])
       expect((await ask(bad)).code).toBe(1)
-    const filed = await ask(origin)
+    const bin = join(tmp, "ob-ask")
+    await Bun.write(bin, Bun.file(script))
+    chmodSync(bin, 0o755)
+    const loginUrl = (url: string) =>
+      cli(
+        Number(new URL(w.base).port),
+        "agent",
+        ["--session", SESSION, "login", url],
+        join(import.meta.dir, "../../../images/opencode/ob-chrome.sh"),
+        tmp,
+      )
+    for (const bad of [
+      "//other.example.org",
+      "/../login",
+      "/login?token=secret",
+      "/login#fragment",
+      "/%2fother",
+      "/".padEnd(514, "a"),
+    ])
+      expect((await loginUrl(origin + bad)).code).toBe(1)
+    const loginPath = "/blog/wp-login.php"
+    const filed = await loginUrl(origin + loginPath)
     expect(filed.code).toBe(0)
     const id = JSON.parse(filed.stdout).question
+    expect(JSON.stringify(w.db.userQuestion(id, "u"))).not.toContain(loginPath)
     const route = "/api/questions/" + id + "/website"
     const post = (
       body: object,
@@ -1704,7 +1726,13 @@ test("website vault defaults on without a site catalog, requires private owner r
     const ready = await owner("status")
     expect(ready.saved).toBe(false)
     expect(launch).not.toHaveBeenCalled()
-    const opened = await owner("open", ready.revision, { path: "/login" })
+    expect(ready.loginPath).toBe(loginPath)
+    const opened = await owner("open", ready.revision)
+    expect(run.mock.calls[0]?.[0]).toEqual({
+      action: "open",
+      origin,
+      path: loginPath,
+    })
     expect(opened.state).toBe("private")
     expect((await owner("share", opened.revision)).error).toBe("invalid")
     const credentials = {
@@ -1796,7 +1824,13 @@ test("website vault defaults on without a site catalog, requires private owner r
       await (await post({ action, revision, ...data }, route2)).json()
     const saved = await again("status")
     expect(saved.saved).toBe(true)
-    const next = await again("open", saved.revision, { path: "/login" })
+    expect(saved.loginPath).toBe("/")
+    const next = await again("open", saved.revision, { path: "/override" })
+    expect(run.mock.calls.at(-1)?.[0]).toEqual({
+      action: "open",
+      origin,
+      path: "/",
+    })
     w.db.createSession({
       id: "same-user",
       userId: "u",

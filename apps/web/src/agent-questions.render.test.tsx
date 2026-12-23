@@ -1057,6 +1057,7 @@ test("a vault request uses the protected owner surface and requires review befor
     calls.push(body)
     return Response.json({
       state: states[body.action],
+      loginPath: "/blog/wp-login.php",
       revision: String(calls.length),
       saved: true,
       submitted: calls.length >= 3,
@@ -1097,8 +1098,12 @@ test("a vault request uses the protected owner surface and requires review befor
     expect(
       container.querySelector('[data-ob-ui-protected="true"]'),
     ).toBeTruthy()
-    expect(container.textContent).toContain("https://shop.example.org")
+    expect(container.querySelector("h3")?.textContent).toBe(
+      "https://shop.example.org/blog/wp-login.php",
+    )
+    expect(container.querySelector("input")).toBeNull()
     await click("Ouvrir Chrome")
+    expect(calls[1]).toEqual({ action: "open", revision: "1" })
     expect(container.querySelector('input[type="password"]')).toBeNull()
     await click("Autoriser le coffre")
     expect(calls[2]).toEqual({ action: "login", revision: "2", saved: true })
