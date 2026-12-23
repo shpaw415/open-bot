@@ -1,3 +1,4 @@
+import { coordinatedCapture } from "./dashboard-microphone"
 import { api } from "./api"
 import type { VncWindow } from "./ScreenView"
 
@@ -303,7 +304,7 @@ export function connectLive(
     })()
   async function start() {
     if (voice) {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await coordinatedCapture({ audio: true })
       mic = stream.getAudioTracks()[0]
       if (!mic) throw new Error("No microphone")
       if (signal.aborted) return mic.stop()

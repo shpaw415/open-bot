@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -11,14 +12,25 @@ import { join } from "node:path"
 import { parsePluginManifest } from "../../plugin-kit/src"
 import { buildReact, mount, prepareReact } from "./index"
 import { scaffold, templates } from "./new"
-import { digest, runtimeDigest, sources } from "./runtime"
+import {
+  digest,
+  runtimeDigest,
+  previousRuntimeDigest,
+  originalRuntimeDigest,
+  sources,
+} from "./runtime"
 
 const inputs = (content: string) => [
   { source: "ui/index.html", content: mount, exec: false },
   { source: "ui/main.tsx", content, exec: false },
 ]
 test("runtime catalog covers the compiler and the production libraries", () => {
-  expect(digest(JSON.stringify(sources()))).toBe(runtimeDigest)
+  for (const pin of [
+    originalRuntimeDigest,
+    previousRuntimeDigest,
+    runtimeDigest,
+  ])
+    expect(digest(JSON.stringify(sources(pin)))).toBe(pin)
 })
 test("only the declared browser graph enters the isolated build", () => {
   for (const source of [
@@ -55,6 +67,120 @@ test("only the declared browser graph enters the isolated build", () => {
   }
   expect(() => prepareReact(inputs(""), "wrong.html")).toThrow()
 })
+const file = (source: string, content: string) => ({
+  source,
+  content,
+  exec: false,
+})
+const sqlite =
+  'import { Database } from "bun:sqlite"; export const db = new Database()'
+
+test("scan and stage only the UI graph, including re-exports, cycles and CSS", () => {
+  const graph = [
+    ...inputs(
+      'import type { Row } from "../server/db"; import "./style.css"; import { value } from "../shared"; console.log(value)',
+    ),
+    file("shared/index.ts", 'export { value } from "./value.js"'),
+    file(
+      "shared/value.ts",
+      'import "./index"; export const value = "UI_VALUE"',
+    ),
+    file("ui/style.css", ".selected { color: red }"),
+    file("server/db.ts", sqlite),
+    file("ui/unrelated.tsx", "this isn't TypeScript"),
+    file("ui/unused.css", '@import "remote.css";'),
+  ]
+  const job = prepareReact(graph, "ui/index.html")
+  try {
+    expect(existsSync(join(job.cwd, "src/server/db.ts"))).toBe(false)
+    expect(existsSync(join(job.cwd, "src/ui/unused.css"))).toBe(false)
+  } finally {
+    job.cleanup()
+  }
+  const html = buildReact(graph, "ui/index.html")
+  expect(html).toContain("UI_VALUE")
+  expect(html).toContain(".selected")
+  expect(html).not.toContain("bun:sqlite")
+  for (const [path, message] of [
+    ["../server/db", "unsupported React import bun:sqlite"],
+    ["../ui/unused.css", "use local CSS"],
+    ["./missing", "missing"],
+  ] as const) {
+    const nested = graph.map((f) =>
+      f.source === "shared/value.ts" ? file(f.source, `import "${path}"`) : f,
+    )
+    expect(() => prepareReact(nested, "ui/index.html")).toThrow(message)
+  }
+})
+
+test("only Bun's winning file is checked for ambiguous imports", () => {
+  for (const [spec, winner, other] of [
+    ["./mod", "mod.tsx", "mod.ts"],
+    ["./mod.js", "mod.ts", "mod.tsx"],
+    ["./mod.jsx", "mod.ts", "mod.tsx"],
+    ["./mod", "mod.ts", "mod/index.ts"],
+    ["./mod/", "mod/index.tsx", "mod.ts"],
+  ] as const) {
+    const graph = (selected: string, shadow: string) => [
+      ...inputs(`import "${spec}"`),
+      file("ui/" + winner, selected),
+      file("ui/" + other, shadow),
+    ]
+    expect(
+      buildReact(graph('console.log("WINNER")', sqlite), "ui/index.html"),
+    ).toContain("WINNER")
+    expect(() => prepareReact(graph(sqlite, ""), "ui/index.html")).toThrow(
+      "unsupported React import bun:sqlite",
+    )
+  }
+})
+
+test("source and desktop CLIs select the pinned compiler catalog", () => {
+  const root = mkdtempSync(join(tmpdir(), "ob-react-catalog-"))
+  try {
+    const src = join(root, "plugin")
+    scaffold(
+      src,
+      "react-dashboard",
+      "inventory",
+      "test",
+      "test/inventory",
+      "schema",
+    )
+    const cli = join(import.meta.dir, "cli.ts")
+    const bundle = join(root, "react-build.js")
+    const run = (...args: string[]) =>
+      Bun.spawnSync([process.execPath, ...args])
+    expect(run("build", cli, "--target=bun", "--outfile", bundle).success).toBe(
+      true,
+    )
+    const catalog = join(import.meta.dir, "runtime.ts")
+    expect(run(catalog, join(root, "react-v3.json")).success).toBe(true)
+    expect(
+      run(catalog, join(root, "react-v2.json"), "--previous").success,
+    ).toBe(true)
+    const html = run(cli, src).stdout.toString()
+    expect(html).toContain("<script")
+    for (const entry of [cli, bundle]) {
+      for (const pin of [previousRuntimeDigest, runtimeDigest]) {
+        const result = run(entry, src, pin)
+        expect(JSON.parse(result.stdout.toString())).toEqual({
+          html,
+          runtimeDigest: pin,
+          sha256: digest(html),
+        })
+      }
+      for (const wrong of ["unknown", originalRuntimeDigest])
+        expect(run(entry, src, wrong).success).toBe(false)
+    }
+    writeFileSync(join(root, "react-v2.json"), JSON.stringify(sources()))
+    expect(run(bundle, src, previousRuntimeDigest).success).toBe(false)
+    expect(run(bundle, src, runtimeDigest).success).toBe(true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 for (const template of templates)
   test(
     template + " compiles offline, validates tours and refuses symlinks",

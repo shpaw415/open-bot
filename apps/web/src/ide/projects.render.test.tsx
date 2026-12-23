@@ -52,6 +52,7 @@ test("project deep link waits for one shared wake and retries a failed boot befo
       </PaneNavContext.Provider>,
     ))
     expect(host.textContent).toContain("Démarrage du bureau")
+    expect(host.querySelector("[data-dashboard-ready]")).toBeNull()
     expect(starts).toBe(1)
     const joined = ensureDesktopReady().catch((e) => e.message)
     await act(async () => pending.resolve(Response.json({phase:"sleeping",error:"boot failed"})))
@@ -62,6 +63,7 @@ test("project deep link waits for one shared wake and retries a failed boot befo
     expect(starts).toBe(2)
     expect(lists).toBe(1)
     expect(host.textContent).toContain("listing failed")
+    expect(host.querySelector("[data-dashboard-ready]")).toBeTruthy()
   } finally {
     await act(async () => root.unmount())
     host.remove()
@@ -154,5 +156,43 @@ test("refresh wins over slow list and opening a project clears the previous file
     await act(async () => root.unmount())
     host.remove()
     globalThis.fetch = old
+  }
+})
+
+test("choosing a second file in an open project waits for that exact file", async () => {
+  const { checkArrival } = await import("../dashboard-arrival")
+  const original = globalThis.fetch
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  host.id = "ob-main"
+  host.dataset.dashboardPage = "projects"
+  const path = "/home/agent/workspace/demo"
+  const files:string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url === "/api/projects") return Response.json({projects:[{id:"demo",name:"Demo",path}]})
+    if (url === "/api/desktop") return Response.json({phase:"running"})
+    if (url.startsWith("/api/projects/demo/files?")) return Response.json([])
+    if (url.startsWith("/api/projects/demo/file?")) {
+      files.push(new URL(url, "http://localhost").searchParams.get("path")!)
+      return Response.json({type:"binary",content:""})
+    }
+    throw Error(url)
+  }) as typeof fetch
+  try {
+    for (const name of ["one.png","two.png"]) {
+      const file = path + "/" + name
+      const search = "?id=demo&file=" + encodeURIComponent(file)
+      await act(async () => root.render(<PaneNavContext.Provider value={{
+        pathname:"/projects",active:true,search,backOr:()=>{},pushSearch:()=>true,
+      }}><Projects /></PaneNavContext.Provider>))
+      expect(await checkArrival("projects",1,location.pathname + location.search,
+        {destination:"projects",id:"demo",child:file})).toBe("completed")
+    }
+    expect(files).toEqual([path+"/one.png",path+"/two.png"])
+  } finally {
+    act(()=>root.unmount())
+    host.remove()
+    globalThis.fetch = original
   }
 })

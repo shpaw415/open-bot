@@ -36,6 +36,11 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import { WebsiteAccess } from "./WebsiteLogin"
+import { DashboardButtons, useDashboardChat } from "./dashboard-host"
+import { ChatSpeech, cancellable, eligibleReply, type DashboardChat, type DashboardComposer } from "./dashboard-chat"
+import { coordinatedCapture, microphoneAvailable } from "./dashboard-microphone"
+import { verifyDashboardSpeech } from "./dashboard-speech"
+import { soleReview } from "./desktop/peer"
 import AgentOrb from "./AgentOrb"
 import { ThinkingIndicator } from "./AppearanceStage"
 import {
@@ -121,7 +126,6 @@ import {
   STALE_TURN_MS,
   screenCardState,
   showLivePreview,
-  speakableText,
   splitPluginCards,
   type TranscriptEntry,
   turnError,
@@ -261,6 +265,8 @@ import {
   usePreviewPower,
 } from "./PreviewView"
 import { Providers } from "./Providers"
+import { PlacementButtons } from "./dashboard-placements"
+import { SelectedDestination } from "./dashboard-arrival"
 import { PluginActionRow, runTarget } from "./plugin-actions"
 import { type Command, shellRegistry } from "./plugin-commands"
 import {
@@ -841,6 +847,7 @@ function cronSchedule(job: CronJobInfo): string {
 }
 
 type BubbleViewProps = {
+  dashboardChat: DashboardChat | null
   streaming: boolean
   entry: TranscriptEntry
   tourThread?: string
@@ -892,6 +899,7 @@ type BubbleViewProps = {
 }
 
 const MessageBubble = memo(function MessageBubble({
+  dashboardChat,
   streaming,
   displayOverride,
   tourThread,
@@ -1163,6 +1171,7 @@ const MessageBubble = memo(function MessageBubble({
               </IconButton>
             </Tip>
           )}
+          {dashboardChat && <DashboardButtons slot="chat.message.controls" chat={dashboardChat} message={message.lastMessageId} />}
           <Tip title={reading ? "Stop reading" : "Read out loud"}>
             <span>
               <IconButton
@@ -1176,7 +1185,7 @@ const MessageBubble = memo(function MessageBubble({
                     onStopSpeak()
                     return
                   }
-                  onSpeak(bubbleKey, message.text)
+                  onSpeak(message.lastMessageId || bubbleKey, message.text)
                 }}
               >
                 {reading && speechLoading ? (
@@ -2029,6 +2038,8 @@ function scrollRowIntoView(list: HTMLElement | null, index: number) {
 // Owns the composer draft and mention/slash popup state so every keystroke
 // re-renders only this subtree, not the whole workspace.
 function Composer({
+  dashboardChat,
+  dashboardComposer,
   quickAction,
   starterRef,
   sessionId,
@@ -2089,6 +2100,8 @@ function Composer({
   onDraftTextFlush,
 }: {
   sessionId: string
+  dashboardChat: DashboardChat | null
+  dashboardComposer: { current: DashboardComposer | null }
   draftId?: string
   initialDraftText?: string
   externalDraftText?: string
@@ -2208,6 +2221,24 @@ function Composer({
   const [joinOpen, setJoinOpen] = useState(false)
   useBackLayer(joinOpen, () => setJoinOpen(false), { name: "menu" })
   const draftRef = useRef(draft)
+  const draftVersion = useRef(0)
+  const sendVersion = useRef(0)
+  const [appendReview, setAppendReview] = useState<{
+    text: string; answer: (allow: boolean) => void
+  } | null>(null)
+  type ReviewedTake = {
+    token: string
+    version: number
+    sent: number
+    finish: () => void
+  }
+  const reviewedTake = useRef<ReviewedTake | null>(null)
+  const canEdit = useRef(false)
+  useLayoutEffect(() => {
+    canEdit.current = !!dashboardChat && running && !sending && !stopping
+    if (sending) sendVersion.current++
+    return () => { canEdit.current = false }
+  }, [dashboardChat, running, sending, stopping])
   const writeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const joinAnchor = useRef<HTMLElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -2264,7 +2295,10 @@ function Composer({
     }
     if (!recordStreamRef.current) return
     heldMs.current = performance.now() - recordStartRef.current
-    if (heldMs.current < MIN_RECORD_MS) take.abort()
+    if (heldMs.current < MIN_RECORD_MS) {
+      take.abort()
+      if (takeRef.current !== take) return
+    }
     if (recordTimerRef.current) {
       clearInterval(recordTimerRef.current)
       recordTimerRef.current = null
@@ -2272,9 +2306,10 @@ function Composer({
     setRecording(false)
     setTranscribing(true)
     const recorder = recorderRef.current
-    if (recorder && recorder.state !== "inactive") recorder.stop()
-    for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
+    const stream = recordStreamRef.current
     recordStreamRef.current = null
+    if (recorder && recorder.state !== "inactive") recorder.stop()
+    for (const track of stream.getTracks()) track.stop()
     if (take.signal.aborted) {
       recorderRef.current = null
       takeRef.current = null
@@ -2283,13 +2318,16 @@ function Composer({
     }
   }
 
-  async function batchTranscript(chunks: Blob[], signal: AbortSignal) {
+  async function batchTranscript(chunks: Blob[], signal: AbortSignal, token?: string) {
     if (!chunks.length) return ""
     const mime = chunks[0]?.type || "audio/webm"
     const blob = new Blob(chunks, { type: mime })
     const form = new FormData()
     form.append("audio", blob, mime.includes("mp4") ? "speech.mp4" : "speech.webm")
-    const response = await fetch("/api/stt", { method: "POST", body: form, signal })
+    const response = await fetch("/api/stt", {
+      method: "POST", body: form, signal,
+      headers: token ? { "x-ob-speech-approval": token } : undefined,
+    })
     const body = await response.json().catch(() => null)
     if (!response.ok) {
       throw new Error(body?.error || `transcription failed (HTTP ${response.status})`)
@@ -2301,10 +2339,12 @@ function Composer({
     if (take.signal.aborted) return
     stopRecording()
     if (take.signal.aborted) return
+    const review = reviewedTake.current
     try {
       const final = await live.finish()
       if (take.signal.aborted) return
-      const transcript = final?.trim() ?? await batchTranscript(chunks, take.signal)
+      if (!final && review && (!await verifyDashboardSpeech(review.token) || take.signal.aborted)) return
+      const transcript = final?.trim() ?? await batchTranscript(chunks, take.signal, review?.token)
       if (take.signal.aborted) return
       if (!transcript) {
         onError(
@@ -2314,10 +2354,27 @@ function Composer({
         )
         return
       }
-      const base = draftRef.current
-      const next = base + (base && !/\s$/.test(base) ? " " : "") + transcript
-      updateDraft(next)
-      messageInputRef.current?.focus()
+      if (review) {
+        const current = () => !take.signal.aborted && reviewedTake.current === review &&
+          canEdit.current && review.sent === sendVersion.current
+        if (!current()) return
+        const version = draftVersion.current
+        if (version !== review.version) {
+          const allowed = await new Promise<boolean>((resolve) => {
+            function discard() { answer(false) }
+            function answer(allow: boolean) {
+              take.signal.removeEventListener("abort", discard)
+              setAppendReview(null)
+              resolve(allow)
+            }
+            take.signal.addEventListener("abort", discard, { once: true })
+            setAppendReview({ text: transcript, answer })
+          })
+          if (!allowed || !current()) return
+        }
+        if (!await verifyDashboardSpeech(review.token) || !current() || version !== draftVersion.current) return
+      }
+      appendText(transcript)
     } catch (caught) {
       if (take.signal.aborted) return
       onError(
@@ -2330,6 +2387,8 @@ function Composer({
     } finally {
       if (!take.signal.aborted) {
         live.cancel()
+        review?.finish()
+        reviewedTake.current = null
         takeRef.current = null
         recorderRef.current = null
         setPartial("")
@@ -2338,7 +2397,53 @@ function Composer({
     }
   }
 
-  async function startRecording() {
+  function appendText(text: string) {
+    const base = draftRef.current
+    updateDraft(base + (base && !/\s$/.test(base) ? " " : "") + text)
+    messageInputRef.current?.focus()
+  }
+
+  useLayoutEffect(() => {
+    if (!dashboardChat) return
+    const adapter: DashboardComposer = {
+      prepare(request) {
+        const version = draftVersion.current
+        const sent = sendVersion.current
+        const valid = () => dashboardComposer.current === adapter && canEdit.current &&
+          version === draftVersion.current && sent === sendVersion.current && !takeRef.current
+        if (!valid()) throw Error("busy")
+        return {
+          valid,
+          start: (signal, token) => {
+            if (!valid() || signal.aborted) throw Error("stale_context")
+            if (request.action === "chat.insertDraft" && request.text) {
+              appendText(request.text)
+              return { done: Promise.resolve(), stop() {} }
+            }
+            if (request.action !== "chat.dictate" || !token) throw Error("unavailable")
+            if (!microphoneAvailable(true)) throw Error("busy")
+            const op = cancellable(signal, () => {
+              if (reviewedTake.current === review) takeRef.current?.abort()
+            })
+            const review = { token, version, sent, finish: op.finish }
+            reviewedTake.current = review
+            void startRecording(review)
+            return {
+              done: op.done,
+              stop() { if (reviewedTake.current === review) stopRecording() },
+            }
+          },
+        }
+      },
+    }
+    dashboardComposer.current = adapter
+    return () => {
+      if (reviewedTake.current) takeRef.current?.abort()
+      dashboardComposer.current = null
+    }
+  }, [dashboardChat, dashboardComposer])
+
+  async function startRecording(review?: ReviewedTake) {
     if (takeRef.current) return
     if (
       document.activeElement instanceof HTMLElement &&
@@ -2348,21 +2453,42 @@ function Composer({
     }
     const take = new AbortController()
     takeRef.current = take
+    if (review) take.signal.addEventListener("abort", () => {
+      if (takeRef.current !== take) return
+      reviewedTake.current = null
+      review.finish()
+      takeRef.current = null
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current)
+      if (recorderRef.current?.state !== "inactive") recorderRef.current?.stop()
+      recorderRef.current = null
+      for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
+      recordStreamRef.current = null
+      setRecording(false)
+      setTranscribing(false)
+      setPartial("")
+    }, { once: true })
     setRecording(true)
     setRecordMs(0)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await coordinatedCapture({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
-      })
+      }, !!review, take.signal)
       if (take.signal.aborted) {
         for (const track of stream.getTracks()) track.stop()
         return
       }
       recordStreamRef.current = stream
+      if (review) {
+        const valid = await verifyDashboardSpeech(review.token)
+        if (!valid || take.signal.aborted || !canEdit.current || review.sent !== sendVersion.current) {
+          take.abort()
+          return
+        }
+      }
       const chunks: Blob[] = []
       const mimeType = [
         "audio/webm;codecs=opus",
@@ -2379,8 +2505,11 @@ function Composer({
       })
       const live = startVoiceStream(stream, (text) => {
         if (!take.signal.aborted) setPartial(text.trim())
-      })
+      }, review?.token)
       take.signal.addEventListener("abort", live.cancel, { once: true })
+      if (review) recorder.addEventListener("error", () => {
+        if (takeRef.current === take) take.abort()
+      }, { once: true })
       recorder.addEventListener("stop", () => {
         void finishRecording(take, chunks, live)
       })
@@ -2473,6 +2602,7 @@ function Composer({
   }
 
   function updateDraft(text: string) {
+    draftVersion.current++
     draftRef.current = text
     sharedDraftRef.current = text
     setDraft(text)
@@ -2810,6 +2940,7 @@ function Composer({
 
   useImperativeHandle(clearAcceptedRef, () => (expected: string) => {
     if (draftRef.current !== expected) return
+    sendVersion.current++
     rememberDraft("")
     persistDraftNow("")
   })
@@ -2963,6 +3094,17 @@ function Composer({
           .join(" ")}
         sx={{ p: slim ? 0.5 : mobile ? 0.75 : 1 }}
       >
+        {appendReview && (
+          <AccessibleDialog open uiProtected aria-label={fr ? "Brouillon modifié" : "Draft changed"}
+            onClose={() => appendReview.answer(false)}>
+            <DialogTitle>{fr ? "Ajouter la transcription au brouillon modifié ?" : "Append to the changed draft?"}</DialogTitle>
+            <DialogContent><p style={{ whiteSpace: "pre-wrap" }}>{appendReview.text}</p></DialogContent>
+            <DialogActions>
+              <Button onClick={() => appendReview.answer(false)}>{fr ? "Ignorer" : "Discard"}</Button>
+              <Button onClick={event => { if (event.nativeEvent.isTrusted && soleReview(event.currentTarget)) appendReview.answer(true) }}>{fr ? "Ajouter" : "Append"}</Button>
+            </DialogActions>
+          </AccessibleDialog>
+        )}
         {connectAccount ||
           (modelsError ? (
             <Stack
@@ -3336,6 +3478,7 @@ function Composer({
                 <AttachFileIcon />
               </IconButton>
               {quickAction}
+              {dashboardChat && <DashboardButtons slot="chat.composer.actions" chat={dashboardChat} />}
               <Tip title={voiceMicLabel({ recording, mobile, fr })}>
                 <IconButton
                   size="medium"
@@ -4982,68 +5125,15 @@ export function Workspace({
   )
   const [speakingKey, setSpeakingKey] = useState<string | null>(null)
   const [speechLoadingKey, setSpeechLoadingKey] = useState<string | null>(null)
-  const speechInFlightRef = useRef<AbortController | null>(null)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
-  const stopSpeaking = useCallback(() => {
-    speechInFlightRef.current?.abort()
-    speechInFlightRef.current = null
-    setSpeechLoadingKey(null)
-    const audio = audioRef.current
-    if (audio) {
-      audio.pause()
-      if (audio.src) URL.revokeObjectURL(audio.src)
-      audioRef.current = null
-    }
-    setSpeakingKey(null)
-  }, [])
-  useEffect(() => stopSpeaking, [stopSpeaking, sessionId])
-  const speakText = useCallback(
-    async (key: string, rawText: string) => {
-      if (speechInFlightRef.current) return
-      const text = speakableText(rawText)
-      if (!text) return
-      stopSpeaking()
-      const request = new AbortController()
-      speechInFlightRef.current = request
-      setSpeakingKey(key)
-      setSpeechLoadingKey(key)
-      try {
-        const response = await fetch("/api/tts", {
-          signal: request.signal,
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text }),
-        })
-        if (!response.ok) {
-          const body = (await response.json().catch(() => ({}))) as {
-            error?: string
-          }
-          throw new Error(body.error ?? "read-aloud failed")
-        }
-        const blob = await response.blob()
-        if (request.signal.aborted) return
-        const audio = new Audio(URL.createObjectURL(blob))
-        audioRef.current = audio
-        audio.addEventListener("ended", () => {
-          if (audioRef.current !== audio) return
-          URL.revokeObjectURL(audio.src)
-          audioRef.current = null
-          setSpeakingKey(null)
-        })
-        await audio.play()
-      } catch (caught) {
-        if (request.signal.aborted) return
-        stopSpeaking()
-        setError(caught instanceof Error ? caught.message : "read-aloud failed")
-      } finally {
-        if (speechInFlightRef.current === request) {
-          speechInFlightRef.current = null
-          setSpeechLoadingKey(null)
-        }
-      }
-    },
-    [stopSpeaking],
-  )
+  const dashboardComposer = useRef<DashboardComposer | null>(null)
+  const [leaseUntil, setLeaseUntil] = useState(0)
+  const speaker = useMemo(() => new ChatSpeech((key, loading) => {
+    setSpeakingKey(key)
+    setSpeechLoadingKey(loading ? key : null)
+  }, setLeaseUntil, setError), [sessionId, me.id])
+  const stopSpeaking = speaker.stop
+  const speakText = speaker.native
+  useLayoutEffect(() => stopSpeaking, [stopSpeaking])
   const toggleReadAloud = useCallback(() => {
     setReadAloud((current) => {
       const next = !current
@@ -5073,7 +5163,7 @@ export function Workspace({
     lastSpokenRef.current = found.id
     // opening an old thread must not replay history
     if (Date.now() - found.completed > 30_000) return
-    void speakText(found.id, found.text)
+    speakText(found.id, found.text, true)
   }, [messages, readAloud, speakText])
 
   const threadBusy = useCallback(
@@ -8572,6 +8662,39 @@ export function Workspace({
   // an accepted send waiting for events reads as "thinking"; live turn
   // activity reads as "working". The label stays the factual activity name.
   const orb = orbState(activeActivity, sending)
+  const dashboardThread = running && !stopping && !messagesLoading && !messagesError &&
+    !pendingQuestions.some(q => q.source !== "display" && q.threadId === shareThread)
+    ? shareThread : ""
+  const hasSpeechCommands = installedPlugins.some(plugin => plugin.enabled &&
+    plugin.manifest.permissions?.dashboardActions?.some(action => action === "chat.readMessage" || action === "chat.autoRead"))
+  const eligibleReplies = useMemo(() => {
+    if (!dashboardThread || !hasSpeechCommands) return []
+    return shown.flatMap((entry, i) => {
+      if (activeThreadBusy && i === shown.length - 1) return []
+      const reply = eligibleReply(entry, overrides)
+      return reply ? [reply] : []
+    })
+  }, [shown, activeThreadBusy, overrides, dashboardThread, hasSpeechCommands])
+  const readable = useMemo(() => new Set(eligibleReplies.map(r => r.id)), [eligibleReplies])
+  useLayoutEffect(() => {
+    speaker.update(eligibleReplies, !!dashboardThread, !sending && !stopping, readAloud)
+  }, [speaker, eligibleReplies, dashboardThread, sending, stopping, readAloud])
+  const dashboardChat = useMemo<DashboardChat | null>(() => {
+    if (!dashboardThread) return null
+    return {
+      thread: dashboardThread,
+      element: () => workspaceRef.current,
+      messages: () => speaker.messages(),
+      prepare(request, message) {
+        if (request.action === "chat.dictate" || request.action === "chat.insertDraft") {
+          if (!dashboardComposer.current) throw Error("unavailable")
+          return dashboardComposer.current.prepare(request)
+        }
+        return speaker.prepare(request, message)
+      },
+    }
+  }, [speaker, dashboardThread, workspaceRef])
+  useDashboardChat(dashboardChat)
   const actionRow =
     tab === "chat" && onOpenPluginPanel && pluginActions.length > 0 ? (
       <PluginActionRow
@@ -8770,6 +8893,8 @@ export function Workspace({
           sx={{ height: "100%", minHeight: 0, p: mobile ? 0.5 : 1 }}
           spacing={mobile ? 0.5 : 0.75}
         >
+          {tab === "chat" && running && !messagesLoading && !messagesError &&
+            <SelectedDestination page="chat" id={dashboardThread} />}
           {error ? (
             <Alert severity="error" onClose={() => setError("")}>
               {error}
@@ -8840,6 +8965,15 @@ export function Workspace({
                         : "Chat"
                 : ""}
             </Typography>
+            {tab === "chat" && <DashboardButtons slot="chat.header.actions" chat={dashboardChat} />}
+            {tab === "chat" && onOpenPluginPanel && <PlacementButtons slot="chat.header.actions"
+              plugins={installedPlugins} commands={shellCommands} fr={fr} ordinaryOnly
+              open={onOpenPluginPanel} thread={sessionId} />}
+            {leaseUntil > 0 && (
+              <Button size="small" onClick={stopSpeaking} aria-live="polite">
+                {fr ? "Arrêter la lecture" : "Stop auto-read"} · {new Date(leaseUntil).toLocaleTimeString(fr ? "fr" : "en", { hour: "2-digit", minute: "2-digit" })}
+              </Button>
+            )}
             {mobile || (tab === "chat" && !running) ? null : running ? (
               <Button
                 size="small"
@@ -9719,6 +9853,7 @@ export function Workspace({
                                 />
                               ) : (
                                 <MessageBubble
+                                  dashboardChat={readable.has(row.entry.message.lastMessageId) ? dashboardChat : null}
                                   streaming={activeThreadBusy && row.index === shown.length - 1}
                                   displayOverride={overrides.get(row.entry.message.lastMessageId)}
                                   tourThread={sessionId}
@@ -10011,7 +10146,12 @@ export function Workspace({
                     />
                   )}
                   <Composer
-                    quickAction={actionRow}
+                    dashboardChat={dashboardChat}
+                    dashboardComposer={dashboardComposer}
+                    quickAction={<>
+                      <DashboardButtons slot="chat.toolbar" chat={dashboardChat} />
+                      {actionRow}
+                    </>}
                     key={composerKey}
                     sessionId={sessionId}
                     draftId={sessionId ? undefined : activeDraftId}
@@ -10496,6 +10636,9 @@ export function Workspace({
                       )
                     })()
                   : null}
+                <PlacementButtons slot="thread.contextMenu" plugins={installedPlugins} fr={fr}
+                  menuThread={{id: menuThread.id, title: threadTitle(menuThread)}}
+                  onClose={() => setMenuThread(null)} />
                 {onOpenPluginPanel && threadCommands.length > 0 ? (
                   <Box sx={{ maxHeight: "32vh", overflowY: "auto" }}>
                     {threadCommands.map((cmd) => (

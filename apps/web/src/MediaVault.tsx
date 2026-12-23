@@ -20,6 +20,8 @@ import {
   Model3dIcon,
   VideoIcon,
 } from "./icons"
+import { MediaFileActions } from "./plugin-resources"
+import { SelectedDestination } from "./dashboard-arrival"
 import { Model3dView } from "./Model3dView"
 import { PARAM_ALBUM, PARAM_ITEM } from "./routes"
 import { normalizeSearchText } from "./search"
@@ -349,6 +351,7 @@ export function MediaVault({
   const label = albumId ? "Rechercher dans cet album" : "Rechercher un album"
   return (
     <div className="mv-root" ref={root} lang="fr">
+      {visible && data && !failed && <SelectedDestination page="media" id={album?.id} child={current?.id} />}
       {failed && (
         <Alert
           severity="error"
@@ -567,6 +570,7 @@ export function MediaVault({
               <ArrowBackIcon />
             </button>
             <strong>{title(current)}</strong>
+            {!failed && <MediaFileActions item={current} />}
             <a
               href={current.url}
               download={current.name}

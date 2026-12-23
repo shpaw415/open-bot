@@ -1,4 +1,4 @@
-import { reactBuilder } from "../../../packages/plugin-build/src/runtime"
+import { previousRuntimeDigest, reactBuilder } from "../../../packages/plugin-build/src/runtime"
 import { buildReact, prepareReact } from "../../../packages/plugin-build/src"
 import { createHash, randomUUID } from "node:crypto"
 import {
@@ -1827,9 +1827,10 @@ export async function extractPluginFilesAsync(
           uiSource,
         )
       : new Set<string>()
-  // Recovery must reproduce both halves of the receipt. The SDK and
-  // compiler sources are identical across these two pinned Bun builds.
-  const compiler = reactBuilder(options?.reactPin).binary ?? process.execPath
+  // V1 and V2 share the original staging code and SDK. Control prepares
+  // both under Bun 1.5, then runs the pinned executable for both bundles.
+  const retained = reactBuilder(options?.reactPin).binary
+  const compiler = retained ?? process.execPath
   const bundledServer = pageEntry
     ? await buildPluginPageServerAsync(
         staged.filter((file) => !payloadOnly.has(file.source)),
@@ -1860,6 +1861,7 @@ export async function extractPluginFilesAsync(
         staged,
         uiSource,
         options.expectedManifest.dashboard.database,
+        retained ? previousRuntimeDigest : options.reactPin,
       )
       try {
         job.cmd[0] = compiler
@@ -2119,6 +2121,7 @@ export function extractPluginFiles(
             staged,
             uiSource,
             options.expectedManifest.dashboard.database,
+            options.reactPin,
           ),
           exec: false,
         })

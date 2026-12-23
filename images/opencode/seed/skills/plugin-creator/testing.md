@@ -114,6 +114,9 @@ For an agent session, replace `SESSION`, `DIR` and `FILE` with the screen ID, ap
 - `GET stateUrl` returns the current settings. Send JSON to `controlUrl` to change `theme` (light or dark), `view` (chat, desktop, controls, tools or colors), `viewport` (fit, mobile or split), `pack` (local ID), or `selection` (slot to local ID, empty string for built-in). For Night Garden try `{"pack":"garden","selection":{"tools":"forest"}}`. A pack changes its named slots. Individual choices apply last. `{"reset":true}` clears styles. Audio always requires a separate local choice.
 - `GET diagnosticsUrl` reports both palettes, minimum text and focus contrast ratios and any replaced tints. Check `ok` and inspect both the fallback and the intended tint. Layout and behavior require a browser check. No active account, page server or plugin permissions are needed in the preview.
 - For manual sessions stop with `ob-process stop "$id"`. Edits require a fresh review and launch. Keep installed checks separate, including mixing providers and undo.
+## Dashboard actions
+
+For navigation, native controls, STT, TTS or draft insertion, run the [dashboard action checks](dashboard-actions.md#verify). Simulator receipts cover the app response. Verify real effects separately in the installed dashboard.
 
 ## Media capture checks
 

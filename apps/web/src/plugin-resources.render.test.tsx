@@ -9,6 +9,7 @@ import { createHandoff, Handoff } from "./plugin-handoff"
 import {
   destinations,
   FileActions,
+  MediaFileActions,
   offeredFile,
   ResourcePane,
   ResourceProvider,
@@ -60,7 +61,7 @@ const sender: PluginTab = {
   resources: ["pickFile", "pickFolder", "share"],
 }
 
-function mount() {
+function mount(mediaBytes?: number) {
   const host = createHandoff()
   const posted: Record<string, unknown>[] = []
   const source = {
@@ -105,7 +106,9 @@ function mount() {
           >
             <ResourcePane.Provider value={2}>
               <Sender />
-              <FileActions path="/home/agent/workspace/list.csv" />
+              {mediaBytes === undefined
+                ? <FileActions path="/home/agent/workspace/list.csv" />
+                : <MediaFileActions item={{id:"media-id",name:"stored.csv",bytes:mediaBytes}} />}
             </ResourcePane.Provider>
           </ResourceProvider>
         </Handoff.Provider>
@@ -261,4 +264,23 @@ test("a drop limits review to the chosen Send to handler and waits for confirmat
   } finally {
     view.close()
   }
+})
+
+
+test("media handoff reads the stored copy only after review and bounds the decoded stream", async () => {
+  for (const bytes of [file.bytes.byteLength, file.bytes.byteLength - 1, file.bytes.byteLength + 1]) {
+    const view = mount(bytes)
+    try {
+      await view.click("Open with / Send to")
+      expect(view.fetched).toHaveLength(0)
+      await view.click("other · Open inventory")
+      expect(view.fetched).toEqual(["/api/media/items/media-id/stored.csv"])
+      expect(view.opened.length).toBe(bytes === file.bytes.byteLength ? 1 : 0)
+    } finally { view.close() }
+  }
+  const tooLarge = mount(25 * 1024 * 1024 + 1)
+  try {
+    expect(document.body.textContent).not.toContain("Open with / Send to")
+    expect(tooLarge.fetched).toHaveLength(0)
+  } finally { tooLarge.close() }
 })

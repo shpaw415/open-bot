@@ -20,6 +20,8 @@ import AccessibleDialog, {
 } from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { DevicePermission, captureIssue, type DeviceIssue, type DeviceRequest } from "./DevicePermission"
+import { useDashboardFrame } from "./dashboard-frame"
+import { coordinatedCapture } from "./dashboard-microphone"
 import { browserAllowsCapture, MediaRelay } from "./plugin-media"
 import { AppPages } from "./app-pages"
 import {
@@ -1044,7 +1046,7 @@ export function AppTab(props: AppTabProps) {
   const { identity, tab, passive, surface } = props
   const host = useContext(WindowContext)
   const desktopKey = host?.desktop && [host.windowId, host.desktop.revision, tab.tabId, tab.path]
-  const key = JSON.stringify([desktopKey, identity, tab.pluginId, tab.installId, !!passive, surface?.kind, surface?.id])
+  const key = JSON.stringify([desktopKey, identity, tab.pluginId, tab.installId, tab.frameRevision, !!passive, surface?.kind, surface?.id])
   return <AppTabFrame key={key} {...props} />
 }
 
@@ -1228,7 +1230,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (req.display && !devices.getDisplayMedia) throw new Error("screen capture is unavailable")
       stream = req.display
         ? await devices.getDisplayMedia({ video: req.video || true, audio: req.audio })
-        : await devices.getUserMedia({ audio: req.audio, video: req.video })
+        : await coordinatedCapture({ audio: req.audio, video: req.video })
       if (!current() || (automatic && !canAutoCapture(req))) {
         for (const track of stream.getTracks()) track.stop()
         return cancelMedia(req, "unavailable")
@@ -1630,8 +1632,11 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const hasVaultRequest = !passive && vaultCreateSlugs.length > 0
   const uiControlLevel =
     !desk && !passive && frameVisible && frameExpanded ? uiPerm.level : false
-  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer })
-  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer }
+  const dashboardCaps = useDashboardFrame(frameRef,phase === "ready" ? src : "",isolated,tab,identity,
+    !passive && frameVisible && frameExpanded && surface?.kind !== "modal",peer,host?.windowId)
+  const dashboardKey = dashboardCaps.join(",")
+  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps })
+  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps }
   const followedThread = launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
@@ -1680,6 +1685,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (surfaceRef.current?.kind === "floating") capabilities.push("floating", "floating.expand", "floating.collapse",
       "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
+      capabilities.push(...bridgeHost.current.dashboardCaps)
       if (bridgeHost.current.voice) capabilities.push("voice", "voice.availability", "voice.start")
       if (bridgeHost.current.uiControlLevel) {
         capabilities.push("ui", "ui.state", "ui.read", "ui.wait")
@@ -1724,7 +1730,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame, mobile, passive])
   // biome-ignore lint/correctness/useExhaustiveDependencies: republish when permissions read through bridgeHost.current change
-  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel])
+  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel, dashboardKey])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
       tab.pluginId,

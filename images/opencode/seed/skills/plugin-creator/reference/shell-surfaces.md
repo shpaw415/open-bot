@@ -1,6 +1,8 @@
 # Shell Surfaces, Modals, FAB, Voice, UI Control & Tours Reference
 
-Read only when using `dashboard.modals[]`, `dashboard.floating[]`, `openbot.voice`, `openbot.ui`, `openbot.agent.*`, `openbot.images`, `openbot.vault`, `dashboard.tours[]` constraints, or public webhook/mention rules.
+Read only when using `permissions.dashboardActions`, `dashboard.nativeCommands`, `dashboard.modals[]`, `dashboard.floating[]`, `openbot.voice`, `openbot.ui`, `openbot.agent.*`, `openbot.images`, `openbot.vault`, `dashboard.tours[]` constraints, or public webhook/mention rules.
+
+For native navigation, pins, page actions, Chat STT/TTS and draft insertion read [dashboard actions](../dashboard-actions.md) (API 1.7.0).
 
 ## Desktop Mode
 
@@ -17,7 +19,7 @@ Requires `permissions.modals: true` + `dashboard.pages.entry`.
 
 Requires at least one of `path`, `command`, or `menu`.
 - Manifest entry: `{ id, title (≤48), path?, command?, menu?: [{ command, icon? }] (1–16), icon? (≤48), color? (#RRGGBB), width?, height?, expanded?: { width, height }, position?: "top-left"|"top-right"|"bottom-left"|"bottom-right", transparent?, draggable?, enabledByDefault?: boolean, enabledWhen?: { setting, equals: boolean }, loading?: "awake"|"lazy"|"on-demand", visibility?: "global" | { include?: string[], exclude?: string[], requiresThread?: boolean } }`.
-- `dashboard.contributions[]` with `slot: "floating.action"` accepts optional `{ icon, color, position, draggable, enabledByDefault, enabledWhen, visibility }` (rejected on the other 7 slots).
+- `dashboard.contributions[]` with `slot: "floating.action"` accepts optional `{ icon, color, position, draggable, enabledByDefault, enabledWhen, visibility }` (rejected on all other slots).
 - Update via `ctx.openbot.fab.{update,hide,show,reset}`, `openbot.fab.*` from frames, or `ob-plugin fab update|hide|show|reset`. `FabPatch`: `{ badge?, label?, tooltip?, color?, icon?, progress?, active?, pulse?, visible?, disabled?, loading?, reset? }`.
 - Inside a floating iframe: `openbot.floating.{expand,collapse,hide,resize,onExpand,onCollapse,onVisibilityChange}`.
 

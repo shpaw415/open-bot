@@ -40,7 +40,7 @@ export function managedKey(db: Db, id: string) {
   return db.getSetting(setting(db, id)) || null
 }
 
-function managedOrigin() {
+export function managedOrigin() {
   const raw = process.env.OPEN_BOT_AI_ORIGIN?.trim()
   if (!raw) return origin
   try {

@@ -882,6 +882,31 @@ describe("docs drift", () => {
     expect(creator).toContain("reference/dashboard-pages.md")
   })
 
+  test("both plugin indexes lead to dashboard controls that validate on an app scaffold", () => {
+    const card = "dashboard-actions.md"
+    expect(guide("SKILL")).toContain(`../plugin-creator/${card}`)
+    expect(readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")).toContain(card)
+    const text = readFileSync(seedSkill(`plugin-creator/${card}`), "utf8")
+    const snippet = /```json\n([\s\S]*?)```/.exec(text)?.[1]
+    if (!snippet) throw Error("Missing dashboard actions example")
+    const fields = JSON.parse(snippet)
+    const app = JSON.parse(
+      readFileSync(join(repoRoot, "examples/voice-tools/open-bot.plugin.json"), "utf8"),
+    )
+    const result = validatePluginManifest({
+      ...app,
+      ...fields,
+      dashboard: { pages: app.dashboard.pages, tabs: app.dashboard.tabs, ...fields.dashboard },
+    })
+    if (!result.ok) throw Error(JSON.stringify(result.issues))
+    expect(fields.permissions).toEqual({
+      dashboardActions: ["open.chat", "chat.dictate", "chat.readMessage"],
+    })
+    expect(result.manifest.dashboard?.contributions).toContainEqual({
+      command: "listen", slot: "chat.message.controls",
+    })
+  })
+
   test("both plugin indexes lead to a valid inline renderer example", () => {
     const creator = readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")
     expect(creator).toContain("../plugin/chat-renderers.md")

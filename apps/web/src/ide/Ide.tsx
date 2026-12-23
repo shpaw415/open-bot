@@ -1,3 +1,5 @@
+import { FileActions } from "../plugin-resources"
+import { SelectedDestination } from "../dashboard-arrival"
 import Box from "@shpaw415/mui-lite/Box"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -552,17 +554,21 @@ export function Ide({
   // The active file rides ?file= (replace — tab switches do not stack
   // history; Back still leaves the project in one step, and a reload or
   // shared link reopens the same file).
-  const initialFileRef = useRef(searchParam(paneNav.search, PARAM_FILE))
+  const requestedFile = searchParam(paneNav.search, PARAM_FILE)
+  const previousFile = useRef("")
   useEffect(() => {
-    const file = initialFileRef.current
-    if (!file) return
-    initialFileRef.current = ""
-    void openFile(file)
-  }, [openFile])
-  useEffect(() => {
-    if (initialFileRef.current) return
-    pushSearch({ [PARAM_FILE]: active }, { replace: true })
-  }, [active, pushSearch])
+    // A reviewed navigation can select another file in this already mounted
+    // project. Do not let the previous tab overwrite the new history entry.
+    if (previousFile.current !== requestedFile) {
+      previousFile.current = requestedFile
+      if (requestedFile && requestedFile !== active) {
+        void openFile(requestedFile)
+        return
+      }
+    }
+    if (requestedFile !== (active ?? ""))
+      pushSearch({ [PARAM_FILE]: active }, { replace: true })
+  }, [requestedFile, active, openFile, pushSearch])
 
   const toggleDir = useCallback(
     (dir: string) => {
@@ -822,6 +828,8 @@ export function Ide({
           overflow: "hidden",
         }}
       >
+        <SelectedDestination page="projects" id={project.id}
+          child={active && !loadingFile && (saved[active] !== undefined || activePreview) ? active : undefined} />
         {/* Title bar */}
         <Box
           sx={{
@@ -876,7 +884,10 @@ export function Ide({
           >
             {activeBase ? `${activeBase} — ${project.name}` : project.name}
           </Box>
-          <Box sx={{ width: mobile ? 232 : 192 }} />
+          <Box sx={{ maxWidth: mobile ? "50%" : 240, overflow: "auto" }}>
+            {active && !dirtyRef.current[active] && !loadingFile &&
+              (saved[active] !== undefined || activePreview) && <FileActions path={active} />}
+          </Box>
         </Box>
 
         {/* Body */}

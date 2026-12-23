@@ -531,6 +531,44 @@ describe.skipIf(!run)("marketplace unreviewed installs and trust proxy", () => {
     ).toBe(true)
   })
 
+  test("refreshPluginUpdates requires explicit consent for a passing release adding dashboard actions", async () => {
+    db.setSetting("plugin_auto_update", "stable")
+    db.createInstalledPlugin({
+      id: "inst-video-studio",
+      userId: "u1",
+      pluginId: "video-studio",
+      version: "1.0.0",
+      source: "marketplace",
+      enabled: true,
+      manifest: JSON.stringify(manifest),
+      readme: null,
+      applied: JSON.stringify(emptyAppliedLog()),
+      createdAt: 1000,
+      updatedAt: 1000,
+    })
+    const detail = unreviewedDetail("2.0.0")
+    detail.security.status = detail.plugin.securityStatus = detail.versions[0]!.securityStatus = "pass"
+    detail.manifest.compatibility = {minApiVersion:"1.7.0"}
+    detail.manifest.permissions = {dashboardActions:["chat.dictate"]}
+    detail.manifest.files = [{name:"server.ts",source:"server.ts",exec:false}]
+    detail.manifest.dashboard = {pages:{entry:"server.ts"},tabs:[{id:"talk",title:"Talk",kind:"app"}]}
+    const calls:string[]=[]
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      calls.push(String(url))
+      return Response.json(detail)
+    }) as unknown as typeof fetch
+    const u = db.userById("u1")!
+    const listUrl = new URL("http://control.test/api/plugins/installed")
+    const res = await handlePlugins(new Request(listUrl), listUrl, db, u, hub)
+    expect(res?.status).toBe(200)
+    // Wait briefly for the background refreshPluginUpdates task to finish
+    await Bun.sleep(150)
+    expect(calls).toHaveLength(1)
+    const row = db.installedPlugin("u1", "video-studio")
+    expect(row?.version).toBe("1.0.0")
+    expect(row?.latestVersion).toBe("2.0.0")
+  })
+
   test("refreshPluginUpdates NEVER auto-updates onto an unreviewed newer version", async () => {
     db.setSetting("plugin_auto_update", "stable")
     db.createInstalledPlugin({

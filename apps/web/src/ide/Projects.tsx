@@ -1,3 +1,4 @@
+import { SelectedDestination } from "../dashboard-arrival"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import {
@@ -518,6 +519,7 @@ export function Projects({
     )
   return (
     <div className="ob-scroll project-shelf" lang="fr">
+      {visible && projects && !loading && !failed && <SelectedDestination page="projects" />}
       <div className="project-inner">
         <header>
           <h1>Projets</h1>

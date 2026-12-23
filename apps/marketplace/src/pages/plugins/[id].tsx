@@ -1158,6 +1158,17 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     })
 
   const permissions = manifest.permissions
+  if (permissions?.dashboardActions?.length) {
+    const speech = permissions.dashboardActions.some(action =>
+      ["chat.dictate", "chat.readMessage", "chat.autoRead"].includes(action))
+    rows.push({
+      icon: icons.plug,
+      label: "Reviewed dashboard actions",
+      detail: permissions.dashboardActions.join(", ") + (speech
+        ? ". Your selected speech provider can receive recordings or reply text and may charge for usage. The requesting app gets status only."
+        : ". The requesting app gets status only."),
+    })
+  }
   if (permissions?.ai?.length)
     rows.push({icon:icons.plug,label:"AI model access",detail:permissions.ai.join(", ") + ". Requires a separate grant per model. Usage may incur charges."})
   for (const provider of manifest.providers ?? []) {
@@ -1255,6 +1266,11 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     if (actions?.some((a) => a.agentRequests))
       parts.push("assistant requests you review before sending")
     const slots = manifest.dashboard.contributions
+    if (manifest.dashboard.nativeCommands?.length)
+      parts.push("native controls: " + manifest.dashboard.nativeCommands.map(c => c.action + (c.shortcut ? " (" + c.shortcut + ")" : "")).join(", "))
+    const placements = slots?.filter(c => ["nav.item", "page.actions", "chat.header.actions", "chat.composer.actions", "chat.message.controls"].includes(c.slot))
+    if (placements?.length)
+      parts.push("dashboard placements: " + placements.map(c => c.slot + (c.page ? " (" + c.page + ")" : "")).join(", "))
     if (manifest.dashboard.floating?.length || slots?.some(c => c.slot === "floating.action"))
       parts.push("floating controls")
     if (manifest.dashboard.commands?.some(c => c.endpoint))

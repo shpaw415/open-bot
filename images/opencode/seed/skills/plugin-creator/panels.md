@@ -1,5 +1,7 @@
 # Chat actions, the open conversation, and the synced database
 
+For a native button on a reply or composer, dictation or read-aloud, use [dashboard actions](dashboard-actions.md). These controls work without giving the plugin thread context.
+
 Read this when the ask is any of: a button in the chat that opens your page beside the conversation; a page that must know which thread is open; data your plugin keeps. All three need a page server and an app tab (`pages-theme.md`) — add them to that scaffold, never instead of it.
 
 For independent windows in **Desktop Mode** (`/desk`), read `desktop-mode.md` for `openbot.window` capabilities, dirty state, checkpoints and recovery. A thread action stays bound to its original conversation there. Switching Chat away suspends the view. Returning can resume it, but changing or closing Chat invalidates pending thread handoffs. Never retry a delivery automatically.
