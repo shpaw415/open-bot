@@ -24,47 +24,7 @@ ob-secret request --session SESSION --operation provider.store --target voice/gr
 - Point to the ten-minute card and end the turn. Only a status returns. Acceptance means saved, not verified. Never retry a declined or uncertain request automatically.
 - Never supply credentials, a URL or any other options. For unlisted providers use the relevant Settings page. Shared keys are managed under Admin → Team. Never use this flow for website logins, plugin secrets, or protected API operations.
 
-## Select a speech provider and model
-
-For an exact speech model, list the requested service and use one listed pair in the current ordinary chat. Keep the full model path including any slashes. These are examples.
-
-```sh
-ob-config models stt
-ob-config set-model stt openai-stt/gpt-4o-transcribe --session SESSION
-
-ob-config models tts
-ob-config set-model tts openai-tts/tts-1-hd --session SESSION
-```
-
-Explain that this changes transcription or playback across the account. A provider switch replaces that service’s settings. A compatible speaker stays selected on the same provider. The other service and language stay unchanged. Point to **Set speech model** and end the turn. Wait for the receipt before any second change. The private card reuses matching credentials and collects missing fields directly. Never pass keys or account IDs on the command line. Team, plugin-managed, incompatible and model-less choices are unavailable.
-
-## Select a playback voice
-
-Run `ob-config voices` to list speaker IDs for the active TTS provider and model. Wait for any requested provider or model change to finish first. Use `ob-config set-voice VOICE_ID --session SESSION` with a listed ID. When `allowCustom` is true, use `ob-config set-voice --custom --session SESSION` for a private voice ID. Only the owner enters the ID, directly on the card. Never ask for it in chat. A null `current` hides a custom selection.
-
-Explain that the choice applies to the owner across conversations, including in Team mode. Point to **Set playback voice** and end the turn. A voice choice keeps the current provider, model and credentials. If playback is managed by a plugin, use its settings.
-
-## Select transcription and playback languages
-
-Run `ob-config languages stt` for transcription or `ob-config languages tts` for playback. Use one listed code for the requested service, for example `ob-config set-language stt fr --session SESSION` or `ob-config set-language tts en --session SESSION`. Each changes only the owner’s preference for that service, including in Team mode. The `auto` code selects detection for STT or the provider default for TTS. A playback model can limit TTS choices independently of transcription.
-
-Omit the service only when asked to set both languages together. Point to **Set speech language** and end the turn. Wait for the receipt before requesting another change. No credentials are needed. Only change a model when requested.
-
-## Test transcription and playback
-
-Wait for any requested settings change to finish. Run `ob-config test stt --session SESSION` for transcription or `ob-config test tts --session SESSION` for playback. Explain that the provider may charge for one call. The owner can choose **Record and test** to send three seconds of microphone audio or **Generate sample** to hear a fixed phrase. Point to the private card and end the turn.
-
-Report the receipt without claiming accuracy or playback quality. Only the submitting tab receives the transcript or audio. If needed, `ob-secret status REQUEST_ID` shows the result. Never poll or automatically retry.
-
-## Select a chat provider and model
-
-A key save does not select a chat model. When the user asks for a switch, run `ob-thread models` after the key receipt and use an exact connected pair. If the catalog is still refreshing, wait for it to become available before filing.
-
-```sh
-ob-config set-model chat PROVIDER/MODEL --session SESSION
-```
-
-Use the current conversation ID. Add `--default` only for an explicit account default change. This leaves existing thread pins in place. Explain which provider may receive conversation history, point to **Switch this chat** or **Set chat default** and end the turn. No credential is needed on this card. Wait for the receipt before claiming success. Use `ob-thread model` for managed worker threads.
+For chat model switches, STT or TTS setup, independent speech languages, voice selection and microphone or playback tests, load `providers` for `ob-config`. A speech model card can collect missing credentials. For a chat switch, wait for the key receipt before choosing a connected model.
 
 ## Website accounts
 
