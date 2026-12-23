@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5a · Setup preview.** The [read-only planning command](#preview-capacity-and-cost) validates a proposed manual fleet and an optional pool of replaceable nodes. It shows fixed charges and full-month scenarios using operator-supplied estimates. Registration, infrastructure provisioning, automatic scaling and live budget enforcement remain separate steps.
+
 **Stage 4e · Assigned Worker loss.** The [loss and startup checks](node-supervision.md#assigned-worker-loss) interrupt four points in a ledger invocation and exercise orders during a separate desktop wake. They verify that uncertain work stays reserved and produces no local write or desktop action. These checks use real SSH and Docker on one host. Physical node failure, grouped runners and production routing remain open.
 
 **Stage 4d · Assigned room commands.** The [room exercise](node-supervision.md#assigned-room-commands) runs a single approved v1 or v2 command or due reset over SSH. Control retains state, replay, WebSockets and scheduling. The tests cover concurrent duplicate commands, cold replay, withdrawal and a separate alarm approval on one host. Grouped runners, physical failure tests and production routing remain open.
@@ -117,6 +119,26 @@ A **node** is a machine. A **Worker** is the Open Bot application API and its de
 - **Hybrid.** Keep the current host as controller and first compute node. Join extra machines over a mutually authenticated private connection. Existing local volumes stay on their host until explicitly migrated. New eligible users can start on cloud storage immediately. A local disk cannot follow a desktop to a cloud VM by changing a route.
 
 Use [OVHcloud Public Cloud instances](https://www.ovhcloud.com/en-ca/public-cloud/compute/) for the first implementation. They let the node supervisor manage the existing Docker workload types. Use [vRack networking](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/vrack) where available and an authenticated encrypted tunnel for other hosts. Follow the [block storage attachment rules](https://docs.ovhcloud.com/en/guides/public-cloud/compute/create-and-configure-an-additional-disk-on-an-instance) for the selected region and volume class. Verify quota, attachment limits and detach behavior before admitting a node. The [Serverless offering](https://docs.ovhcloud.com/en/guides/public-cloud/serverless/serverless-faq) is a possible later option for individual handlers. The instance must work without it.
+
+## Preview capacity and cost
+
+Run this from a trusted checkout with Bun 1.5.0. It works before installation and leaves Compose, the placement database and cloud resources untouched, even when `OPEN_BOT_QUICK=1`. Normal setup still targets one host.
+
+```sh
+bun run setup -- --scaling-plan deploy/scaling.example.json
+```
+
+The [example](../deploy/scaling.example.json) uses **invented prices**. Its two manual nodes and fixed services total CAD 35 per month. With no extra nodes kept warm the total stays at CAD 35. One extra machine at CAD 0.075 per hour for all 720 hours brings the estimate to CAD 89. The budget is CAD 100.
+
+Copy the example outside the checkout and pass its path instead. Use one regional quote, currency and billing period throughout. The command makes no price lookup. Account for applicable discounts, taxes, traffic and variable usage in the inputs. Budget for retained services even when the pool is empty. Keep credentials, SSH keys, customer identifiers and provider account details out of the plan. The report prints the node and flavor labels.
+
+- Use version 1, one region label, a three-letter uppercase currency label and 28–31 days. Choose `single` for exactly one manual machine with `pool` set to `null`, `hybrid` for an existing controller with additional capacity, or `hosted` for a dedicated cloud controller. The latter two can also run with only manual hosts.
+- Enter charges as integer millionths of the currency unit, up to 9,007,199,254,740,991 per input. Enter the monthly controller, network, retained storage and backup estimates separately in `fixedMonthlyMicros`. Include each manual node's incremental monthly cost once. Use zero for included costs. Set a positive `budgetMicros`.
+- List 1–128 manual machines with unique case-sensitive IDs. Capacity describes the resources available after reserving host overhead. Use CPU in thousandths of a core, memory and disk in MiB and an integer count of attachment slots. The permitted kinds are `desktop`, `memory`, `worker` (Open Bot API handlers) and `sandbox`. Keep standalone memory on stable hosts. A desktop needs at least two slots, three with personal OpenViking, plus project mounts where applicable. A built-in sandbox needs at least one core, 1,024 MiB of memory, 1 MiB of disk and one scratch slot. A Worker needs at least two cores and 512 MiB of memory. Check each actual workload and concurrent reservations separately.
+- Set `pool` to `null` or supply one flavor, its capacity, a positive hourly rate and the warm and maximum node counts. The maximum includes warm nodes. Preview up to 128 machines. Start the pilot with at most one additional VM after verifying two manual hosts. A preview grants no authority to provision, register, route, or remove machines.
+- Use a regular JSON file up to 64 KiB. Use plain decimal integers, the exact keys shown and unescaped ASCII labels. Start region, flavor and node IDs with a letter or digit and use only letters, digits, dots, hyphens or underscores, up to 63 characters. Duplicate keys and unknown fields fail validation.
+
+The JSON report gives monetary totals as decimal strings with six fractional digits. Each scenario assumes full-month use at the supplied hourly rate. `belowBudgetNodes` counts additional machines that fit strictly below the threshold, including any warm machines, capped by the configured maximum. Exit 0 means all scenarios fit. Exit 3 preserves the report and names the first scenario at or above budget in `budgetReachedAt`. Exit 2 indicates invalid input or usage. No status confirms provider availability, readiness, workload fit or actual spend.
 
 ## Delivery sequence
 
