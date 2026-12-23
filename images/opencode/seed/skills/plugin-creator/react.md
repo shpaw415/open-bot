@@ -19,6 +19,7 @@ Record the chosen surfaces, state to preserve and fallback in `DIRECTIVE.md`. Th
 
 - Keep `compatibility.minApiVersion` at least `1.5.0`, `dashboard.pages.uiRuntime` at `react-v1` and the `ui/index.html` mount unchanged. A runtime mismatch needs matching control and desktop builds.
 - In `server/server.ts`, keep every UI path in `ui.routes`. Test a 200 response for each static UI route. Test owner authentication separately on protected data endpoints.
+- Declare server helpers in `files[]` with `exec: false`. Keep Bun imports such as `bun:sqlite` in modules used only by the server. The browser build follows static imports and re-exports from `main.tsx`. Use `import type` to share types without loading server code.
 - In `ui/main.tsx`, keep `PluginProvider` and `App`. Use the generated route selection, theme, language and capability hooks. React renders inside the sandboxed frame. The host owns commands, grants and consent.
 - Adapt `ui/Inventory.tsx` and `ui/model.ts`. The compiler supplies React, React DOM client, `@open-bot/plugin-react` and `@open-bot/plugin-ui`. Use static relative imports for local TS, TSX and CSS. Declare each source in `files[]` with `exec: false`. Give modules distinct names even ignoring case. Keep package managers, CDNs, hand-built bundles and build configuration out of the payload.
 

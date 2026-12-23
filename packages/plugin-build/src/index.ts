@@ -1,49 +1,36 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join, posix } from "node:path"
-import { runtime } from "./runtime"
+import { posix } from "node:path"
+import * as compiler from "./compiler"
+import type { Source } from "./compiler"
+import { builderDigest, runtimeDigest, withBuilder } from "./runtime"
 
-const imports: Record<string, string> = {
-  react: "react.js",
-  "react/jsx-runtime": "react-jsx-runtime.js",
-  "react-dom": "react-dom.js",
-  "react-dom/client": "react-dom-client.js",
-  scheduler: "scheduler.js",
-  "@open-bot/plugin-react": "plugin-react/src/index.tsx",
-  "@open-bot/plugin-ui": "plugin-ui/src/index.tsx",
-}
-export const mount =
-  '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="./main.tsx"></script></body></html>'
-export type Source = { source: string; content: string; exec?: boolean }
-const max = 32 * 1024 * 1024
+export { mount, type Source } from "./compiler"
+type Schema = Parameters<typeof compiler.prepareReact>[2]
 
-// Restrict the opt-in compiler to one HTML mount and static module graph.
-// No executable server payloads, custom resolvers or unreviewed neighbors.
-type Schema = {
-  tables: readonly {
-    name: string
-    columns: readonly { name: string; primaryKey?: boolean }[]
-  }[]
+// Mirror the pinned Bun browser resolver within the declared source map only.
+// File lookup prefers TSX, but JS extension substitution prefers TS.
+function resolveLocal(files: Map<string, Source>, from: string, spec: string) {
+  const base = posix.join(posix.dirname(from), spec)
+  const candidates = [base, base + ".tsx", base + ".ts"]
+  if (/\.jsx?$/.test(base)) {
+    const stem = base.slice(0, base.lastIndexOf("."))
+    candidates.push(stem + ".ts", stem + ".tsx")
+  }
+  candidates.push(posix.join(base, "index.tsx"), posix.join(base, "index.ts"))
+  for (const path of candidates) {
+    const file = files.get(path)
+    if (file) return file
+  }
+  throw Error(from + ": undeclared React import " + spec)
 }
-export function prepareReact(
-  files: readonly Source[],
-  ui: string,
-  database?: Schema,
-) {
-  const staged = new Map<string, string>()
-  const prefix = dirname(ui) + "/"
-  for (const { source, content, exec } of files) {
-    if (exec !== false || !/\.(?:tsx?|css|html)$/.test(source)) continue
+
+function browserFiles(files: readonly Source[], ui: string) {
+  const declared = new Map<string, Source>()
+  for (const file of files) {
+    const path = file.source
+    if (file.exec !== false || !/\.(?:tsx?|css|html)$/.test(path)) continue
     if (
-      !/^[\w./-]+$/.test(source) ||
-      source.startsWith("/") ||
-      source
+      !/^[\w./-]+$/.test(path) ||
+      path
         .split("/")
         .some(
           (part) =>
@@ -52,149 +39,60 @@ export function prepareReact(
             part === ".." ||
             part.toLowerCase() === "node_modules",
         ) ||
-      staged.has(source)
+      declared.has(path)
     )
-      throw Error("Unsafe React source: " + source)
-    staged.set(source, content)
+      throw Error("Unsafe React source: " + path)
+    declared.set(path, file)
   }
-  if (staged.get(ui)?.trim() !== mount)
+  const html = declared.get(ui)
+  if (html?.content.trim() !== compiler.mount)
     throw Error(ui + ": restore the generated React HTML mount")
-  const entry = posix.normalize(prefix + "main.tsx")
-  if (!staged.has(entry)) throw Error("Declare " + entry + " with exec: false")
-  for (const [file, source] of staged) {
-    if (file.endsWith(".html")) continue
-    if (file.endsWith(".css")) {
-      if (/@import|url\s*\(|<\/style|\\/i.test(source))
-        throw Error(file + ": use local CSS without external assets")
-      continue
-    }
+  const entry = posix.join(posix.dirname(ui), "main.tsx")
+  const main = declared.get(entry)
+  if (!main) throw Error("Declare " + entry + " with exec: false")
+
+  // The Set iterator visits newly added dependencies once, including cycles.
+  // The immutable compiler validates all reached imports and CSS before staging.
+  const graph = new Set([html, main])
+  for (const { source, content } of graph) {
+    if (!/\.tsx?$/.test(source)) continue
     const scan = new Bun.Transpiler({
-      loader: file.endsWith("tsx") ? "tsx" : "ts",
+      loader: source.endsWith(".tsx") ? "tsx" : "ts",
     })
-    for (const item of scan.scanImports(source)) {
-      const spec =
-        item.path === "react/jsx-dev-runtime" ? "react/jsx-runtime" : item.path
-      const local =
-        /^\.{1,2}\/[\w./-]+$/.test(spec) &&
-        !posix.join(dirname(file), spec).startsWith("../")
-      if (
-        item.kind === "require-call" &&
-        (spec === "react" || spec === "react/jsx-runtime")
-      )
-        continue
-      if (
-        item.kind !== "import-statement" ||
-        !(local || (Object.hasOwn(imports, spec) && spec !== "scheduler"))
-      )
-        throw Error(file + ": unsupported React import " + spec)
+    for (const item of scan.scanImports(content)) {
+      if (item.kind === "import-statement" && /^\.{1,2}\//.test(item.path))
+        graph.add(resolveLocal(declared, source, item.path))
     }
   }
-  const trusted = runtime()
-  const cwd = mkdtempSync(join(tmpdir(), "ob-react-"))
-  const cleanup = () => rmSync(cwd, { recursive: true, force: true })
-  try {
-    const allowed = new Set<string>()
-    function put(path: string, content: string) {
-      allowed.add(path)
-      mkdirSync(dirname(join(cwd, path)), { recursive: true })
-      writeFileSync(join(cwd, path), content)
-    }
-    for (const [path, content] of staged) put("src/" + path, content)
-    for (const [path, content] of Object.entries(trusted))
-      if (path !== "bun" && path !== "compiler") put("sdk/" + path, content)
-    const schema = Object.fromEntries(
-      (database?.tables ?? []).map((t) => [
-        t.name,
-        {
-          columns: t.columns.map((c) => c.name),
-          keys: t.columns.filter((c) => c.primaryKey).map((c) => c.name),
-        },
-      ]),
-    )
-    put(
-      "sdk/plugin-react/src/schema.ts",
-      "export const schema = " + JSON.stringify(schema),
-    )
-    const paths = Object.fromEntries(
-      Object.entries(imports).map(([id, path]) => [id, ["./sdk/" + path]]),
-    )
-    writeFileSync(
-      join(cwd, "tsconfig.json"),
-      JSON.stringify({ compilerOptions: { paths, jsx: "react-jsx" } }),
-    )
-    writeFileSync(join(cwd, "bunfig.toml"), "")
-    const cmd = [
-      process.execPath,
-      "build",
-      "--target=browser",
-      "--production",
-      "--minify",
-      "--no-install",
-      "--no-macros",
-      "--no-env-file",
-      "--config=./bunfig.toml",
-      "--tsconfig-override=./tsconfig.json",
-      "--metafile=meta.json",
-      "--outdir=out",
-      "./src/" + entry,
-    ]
-    function finish() {
-      const meta = JSON.parse(readFileSync(join(cwd, "meta.json"), "utf8"))
-      for (const path of Object.keys(meta.inputs)) {
-        if (!allowed.has(path)) throw Error("Undeclared React input: " + path)
-      }
-      for (const [path, output] of Object.entries(meta.outputs) as [
-        string,
-        { imports: unknown[] },
-      ][]) {
-        if (!/^\.\/main\.(js|css)$/.test(path) || output.imports.length)
-          throw Error("Unexpected React output: " + path)
-      }
-      // React DOM contains a literal script tag. Keep the frame proxy from adding attributes inside JS strings.
-      const js = readFileSync(join(cwd, "out/main.js"), "utf8")
-        .replace(/<script(?=[\s>])/gi, (match) => "\\x3c" + match.slice(1))
-        .replace(/<\/script/gi, (match) => "<\\/" + match.slice(2))
-      const css =
-        trusted["plugin-ui/src/style.css"] +
-        (meta.outputs["./main.css"]
-          ? readFileSync(join(cwd, "out/main.css"), "utf8")
-          : "")
-      if (!js || /<\/script/i.test(js) || /<\/style/i.test(css))
-        throw Error("Unsafe inline script or style")
-      const licenses = Object.entries(trusted)
-        .filter(([key]) => key.endsWith("/LICENSE"))
-        .map(([, text]) => text)
-        .join("\n")
-      const html = mount
-        .replace("</head>", () => `<style>${css}</style></head>`)
-        .replace(' src="./main.tsx">', () => `>/*!\n${licenses}*/\n${js}`)
-      if (Buffer.byteLength(html) > max) throw Error("React UI exceeds 32 MiB")
-      return html
-    }
-    return { cmd, cwd, cleanup, finish }
-  } catch (e) {
-    cleanup()
-    throw e
-  }
+  return [...graph]
 }
+
+export function prepareReact(
+  files: readonly Source[],
+  ui: string,
+  database?: Schema,
+  pin = builderDigest,
+) {
+  return withBuilder(pin, () =>
+    compiler.prepareReact(
+      pin === runtimeDigest ? browserFiles(files, ui) : files,
+      ui,
+      database,
+    ),
+  )
+}
+
 export function buildReact(
   files: readonly Source[],
   ui: string,
   database?: Schema,
+  pin = builderDigest,
 ) {
-  const job = prepareReact(files, ui, database)
-  try {
-    const result = Bun.spawnSync(job.cmd, {
-      cwd: job.cwd,
-      env: { HOME: job.cwd },
-      timeout: 120000,
-    })
-    if (!result.success)
-      throw Error(
-        "React build failed: " + result.stderr.toString().slice(0, 500),
-      )
-    return job.finish()
-  } finally {
-    job.cleanup()
-  }
+  return withBuilder(pin, () =>
+    compiler.buildReact(
+      pin === runtimeDigest ? browserFiles(files, ui) : files,
+      ui,
+      database,
+    ),
+  )
 }

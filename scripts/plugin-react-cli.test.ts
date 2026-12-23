@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdtempSync,
+  readdirSync,
+  statSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { templates } from "../packages/plugin-build/src/new"
+import { digest } from "../packages/plugin-build/src/runtime"
+import { scaffold, templates } from "../packages/plugin-build/src/new"
 
 test("the installed CLI selects all four React templates and rejects unknown names", () => {
   const home = mkdtempSync(join(tmpdir(), "ob-react-cli-"))
@@ -96,6 +104,91 @@ test("the installed CLI selects all four React templates and rejects unknown nam
       }
     }
     expect(run("new", "demo", "--template", "react-missing").exitCode).toBe(2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin test and validate accept server-only SQLite helpers and reject UI imports", () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-react-sqlite-"))
+  try {
+    const dir = join(home, "inventory")
+    scaffold(
+      dir,
+      "react-dashboard",
+      "inventory",
+      "test",
+      "test/inventory",
+      "schema",
+    )
+    const path = join(dir, "open-bot.plugin.json")
+    const manifest = JSON.parse(readFileSync(path, "utf8"))
+    manifest.files.push({ name: "db.ts", source: "server/db.ts", exec: false })
+    writeFileSync(path, JSON.stringify(manifest))
+    writeFileSync(
+      join(dir, "server/db.ts"),
+      'import { Database } from "bun:sqlite"; export const db = new Database()',
+    )
+    const server = join(dir, "server/server.ts")
+    writeFileSync(server, 'import "./db"\n' + readFileSync(server, "utf8"))
+    const dev = join(import.meta.dir, "plugin-dev.ts")
+    const script = join(home, "ob-plugin")
+    writeFileSync(join(home, "empty.toml"), "")
+    writeFileSync(join(home, "tsconfig.json"), "{}")
+    writeFileSync(
+      script,
+      readFileSync(join(import.meta.dir, "ob-plugin.sh"), "utf8")
+        .replaceAll(
+          "/opt/open-bot/react-build.js",
+          join(import.meta.dir, "../packages/plugin-build/src/cli.ts"),
+        )
+        .replaceAll("/opt/open-bot/plugin-dev.js", dev)
+        .replaceAll("/opt/open-bot/empty-bunfig.toml", join(home, "empty.toml"))
+        .replaceAll(
+          "/opt/open-bot/plugin-server-tsconfig.json",
+          join(home, "tsconfig.json"),
+        ),
+    )
+    // Only the control-plane calls are simulated. Keep the frozen revision check.
+    const approve = () => {
+      const files = readdirSync(dir, { recursive: true })
+        .filter((f) => statSync(join(dir, f)).isFile())
+        .sort()
+      const rows = files.map((f) => [
+        f,
+        digest(readFileSync(join(dir, f), "utf8")),
+      ])
+      const reply = JSON.stringify({
+        approved: true,
+        revision: digest(JSON.stringify(rows)),
+        ok: true,
+      })
+      writeFileSync(join(home, "curl"), `#!/bin/sh\necho '${reply}'\n`, {
+        mode: 0o755,
+      })
+    }
+    const run = (cmd: string) =>
+      Bun.spawnSync(["sh", script, cmd, dir], {
+        env: {
+          PATH: home + ":" + process.env.PATH,
+          HOME: home,
+          OPEN_BOT_LLM_TOKEN: "fixture",
+        },
+      })
+    approve()
+    for (const cmd of ["test", "validate"]) {
+      const result = run(cmd)
+      expect(result.exitCode, result.stderr.toString()).toBe(0)
+    }
+    writeFileSync(join(dir, "ui/main.tsx"), 'import "../server/db"')
+    approve()
+    for (const cmd of ["test", "validate"]) {
+      const result = run(cmd)
+      expect(result.exitCode).not.toBe(0)
+      expect(result.stdout.toString() + result.stderr.toString()).toContain(
+        "unsupported React import bun:sqlite",
+      )
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
