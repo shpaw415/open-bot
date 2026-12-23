@@ -1604,9 +1604,8 @@ test("a request nobody answered is raised again after ten minutes, then hourly",
 test("website vault defaults on without a site catalog, requires private owner review, isolates credentials and revokes access", async () => {
   const chrome = await import("./website-browser")
   const { protectedVault, ProtectedVault } = await import("./protected-vault")
-  const { mkdtempSync, rmSync, readFileSync, readdirSync } = await import(
-    "node:fs"
-  )
+  const { mkdtempSync, rmSync, readFileSync, readdirSync, chmodSync } =
+    await import("node:fs")
   const tmp = mkdtempSync("/tmp/ob-website-")
   const vault = new ProtectedVault(join(tmp, "data"), join(tmp, "key"))
   const mocks = [
@@ -1621,10 +1620,26 @@ test("website vault defaults on without a site catalog, requires private owner r
     ),
   ]
   const close = mock(() => {})
-  const run = mock(async (cmd: Record<string, unknown>) =>
-    cmd.agent
-      ? { text: "Signed in", controls: [] }
-      : { image: "private", blocked: false },
+  const run = mock(
+    async (
+      cmd: Record<string, unknown>,
+    ): Promise<import("./website-browser").WebsiteView> => {
+      if (cmd.agent) return { text: "Signed in", controls: [] }
+      if (cmd.action === "confirm") return { confirmed: true }
+      const phases = {
+        open: "username",
+        username: "password",
+        login: "code",
+        code: "device",
+        read: "account",
+        review: "account",
+      } as const
+      return {
+        image: "private",
+        phase: phases[cmd.action as keyof typeof phases],
+        clean: cmd.action === "review",
+      }
+    },
   )
   const launch = spyOn(chrome, "startWebsiteBrowser").mockReturnValue({
     run,
@@ -1633,7 +1648,7 @@ test("website vault defaults on without a site catalog, requires private owner r
   const w = world()
   try {
     expect(askLine(SESSION, true)).toContain(
-      "ob-chrome --session ses_work login HTTPS_ORIGIN",
+      "ob-chrome --session ses_work login HTTPS_LOGIN_URL",
     )
     const origin = "https://shop.example.org"
     const now = Date.now()
@@ -1648,9 +1663,31 @@ test("website vault defaults on without a site catalog, requires private owner r
       "https://xn--test.org",
     ])
       expect((await ask(bad)).code).toBe(1)
-    const filed = await ask(origin)
+    const bin = join(tmp, "ob-ask")
+    await Bun.write(bin, Bun.file(script))
+    chmodSync(bin, 0o755)
+    const loginUrl = (url: string) =>
+      cli(
+        Number(new URL(w.base).port),
+        "agent",
+        ["--session", SESSION, "login", url],
+        join(import.meta.dir, "../../../images/opencode/ob-chrome.sh"),
+        tmp,
+      )
+    for (const bad of [
+      "//other.example.org",
+      "/../login",
+      "/login?token=secret",
+      "/login#fragment",
+      "/%2fother",
+      "/".padEnd(514, "a"),
+    ])
+      expect((await loginUrl(origin + bad)).code).toBe(1)
+    const loginPath = "/blog/wp-login.php"
+    const filed = await loginUrl(origin + loginPath)
     expect(filed.code).toBe(0)
     const id = JSON.parse(filed.stdout).question
+    expect(JSON.stringify(w.db.userQuestion(id, "u"))).not.toContain(loginPath)
     const route = "/api/questions/" + id + "/website"
     const post = (
       body: object,
@@ -1704,8 +1741,14 @@ test("website vault defaults on without a site catalog, requires private owner r
     const ready = await owner("status")
     expect(ready.saved).toBe(false)
     expect(launch).not.toHaveBeenCalled()
-    const opened = await owner("open", ready.revision, { path: "/login" })
-    expect(opened.state).toBe("private")
+    expect(ready.loginPath).toBe(loginPath)
+    const opened = await owner("open", ready.revision)
+    expect(run.mock.calls[0]?.[0]).toEqual({
+      action: "open",
+      origin,
+      path: loginPath,
+    })
+    expect(opened.state).toBe("username")
     expect((await owner("share", opened.revision)).error).toBe("invalid")
     const credentials = {
       username: "private-user",
@@ -1718,14 +1761,32 @@ test("website vault defaults on without a site catalog, requires private owner r
       action: "username",
       username: credentials.username,
     })
-    const login = await owner("login", first.revision, credentials)
+    expect(first.state).toBe("password")
+    const login = await owner("login", first.revision, {
+      password: credentials.password,
+    })
+    expect(run.mock.calls.at(-1)?.[0]).toMatchObject(credentials)
+    expect(login.state).toBe("code")
     expect((await owner("login", first.revision, credentials)).state).toBe(
       "stale",
     )
     expect(run).toHaveBeenCalledTimes(3)
     expect((await agent(["read"])).status).toBe(403)
     const mfa = await owner("code", login.revision, { code: "754630" })
-    const review = await owner("review", mfa.revision, { path: "/account" })
+    expect(mfa.state).toBe("device")
+    expect(
+      (await owner("review", mfa.revision, { path: "/account" })).error,
+    ).toBe("invalid")
+    run
+      .mockResolvedValueOnce({ phase: "unknown", image: "Welcome" })
+      .mockResolvedValueOnce({ phase: "unknown", image: "Welcome" })
+    const checking = await owner("observe", mfa.revision)
+    expect(checking.state).toBe("checking")
+    const review = await owner("observe", checking.revision)
+    expect(run.mock.calls.slice(-2).map((c) => c[0])).toEqual([
+      { action: "read" },
+      { action: "review" },
+    ])
     expect(review.state).toBe("review")
     expect(vault.website("u", origin)).toBeNull()
     w.daemon.busy = false
@@ -1784,6 +1845,14 @@ test("website vault defaults on without a site catalog, requires private owner r
     ).json()
     expect(JSON.stringify(list)).not.toMatch(/private-user|private-password/)
     expect(list.sessions[0].id).toBe(id)
+    const active = async (thread: string) =>
+      (
+        await (
+          await post({ action: "active", thread }, "/api/questions/websites")
+        ).json()
+      ).sessions
+    expect(await active("ses_other")).toEqual([])
+    expect(await active(SESSION)).toMatchObject([{ id, resumed: true }])
     expect(
       (await post({ action: "stop", id }, "/api/questions/websites")).ok,
     ).toBe(true)
@@ -1796,7 +1865,23 @@ test("website vault defaults on without a site catalog, requires private owner r
       await (await post({ action, revision, ...data }, route2)).json()
     const saved = await again("status")
     expect(saved.saved).toBe(true)
-    const next = await again("open", saved.revision, { path: "/login" })
+    expect(saved.loginPath).toBe("/")
+    expect(saved.hint).toBe("p••••")
+    run
+      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
+      .mockResolvedValueOnce({ phase: "account", image: "account" })
+    const next = await again("open", saved.revision, {
+      path: "/override",
+      saved: true,
+    })
+    expect(next.state).toBe("review")
+    expect(next.canSave).toBe(false)
+    expect(run.mock.calls.at(-2)?.[0]).toMatchObject(credentials)
+    expect(run.mock.calls.at(-3)?.[0]).toEqual({
+      action: "open",
+      origin,
+      path: "/",
+    })
     w.db.createSession({
       id: "same-user",
       userId: "u",
@@ -1806,14 +1891,55 @@ test("website vault defaults on without a site catalog, requires private owner r
     expect(
       (await post({ action: "status" }, route2, w.cookie("same-user"))).status,
     ).toBe(409)
+    const privateView = await again("inspect", next.revision)
+    expect(privateView.watching).toBe(false)
+    expect(privateView.state).toBe("inspect")
+    run.mockResolvedValueOnce({
+      phase: "account",
+      clean: true,
+      image: "profile",
+    })
+    const reviewed = await again("click", privateView.revision, {
+      x: 40,
+      y: 60,
+    })
+    expect(reviewed.state).toBe("review")
+    run.mockResolvedValueOnce({ confirmed: false })
+    const changed = await again("share", reviewed.revision)
+    expect(changed.state).toBe("checking")
+    expect(await active(SESSION)).toEqual([])
+    const retry = await again("correct", changed.revision)
+    // Both pages of a saved login load late. Each field is submitted once.
+    const before = run.mock.calls.length
+    run
+      .mockResolvedValueOnce({ phase: "unknown", image: "loading" })
+      .mockResolvedValueOnce({ phase: "username", image: "name" })
+      .mockResolvedValueOnce({ phase: "username", image: "name" })
+      .mockResolvedValueOnce({ phase: "password", image: "password" })
+      .mockResolvedValueOnce({ phase: "account", image: "profile" })
+    const loading = await again("open", retry.revision, { saved: true })
+    expect(loading.state).toBe("checking")
+    const waiting = await again("observe", loading.revision)
+    expect(waiting.state).toBe("checking")
+    const profile = await again("observe", waiting.revision)
+    expect(profile.state).toBe("review")
+    expect(run.mock.calls.slice(before).map(([cmd]) => cmd.action)).toEqual([
+      "open", "read", "username", "read", "login", "review",
+    ])
+    const reset = await again("correct", profile.revision)
     const wait = Promise.withResolvers<{ image: string }>()
+    run.mockResolvedValueOnce({ phase: "credentials", image: "form" })
     run.mockImplementationOnce(async () => ({
       ...(await wait.promise),
       blocked: false,
     }))
-    const pending = again("login", next.revision, { saved: true })
+    const pending = again("open", reset.revision, { saved: true })
     await until(() => run.mock.calls.at(-1)?.[0].action === "login")
     expect(run.mock.calls.at(-1)?.[0]).toMatchObject(credentials)
+    expect((await again("open", reset.revision, { saved: true })).state).toBe(
+      "stale",
+    )
+    expect((await again("status")).state).toBe("busy")
     expect(
       (
         await post(
@@ -1825,7 +1951,7 @@ test("website vault defaults on without a site catalog, requires private owner r
     wait.resolve({ image: "private" })
     expect((await pending).state).toBe("interrupted")
     expect(vault.website("u", origin)).toBeNull()
-    expect(close).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledTimes(4)
     expect((await agent(["read"])).status).toBe(403)
   } finally {
     for (const m of mocks) m.mockRestore()

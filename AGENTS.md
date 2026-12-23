@@ -74,7 +74,7 @@ The [device bridge](apps/doc/src/pages/docs/plugins.mdx#device-and-media-access-
 
 ## Website login through the protected vault (2026-12-21)
 
-See [Chrome sign-in](docs/secure-sign-in-spec.md) for the default interactive login, owner approval and MFA, disposable Chrome, vault scope, tests and rollout. Keep the separate configured report command read-only. Website passwords never go to the desktop, the agent or ordinary chat. Ship control, web and the desktop image together. No migration.
+See [Chrome sign-in](docs/secure-sign-in-spec.md) for the guided website login, owner approval and MFA, disposable Chrome, vault scope, tests and rollout. The agent chooses the login path. Keep saved login use separate from final account approval. Observe delayed pages without replaying credentials and keep the conversation’s stop control available. Keep the separate configured report command read-only. Website passwords never go to the desktop, the agent or ordinary chat. Ship control, web and the desktop image together. No migration.
 
 ## Versioned plugin services (2026-12-21)
 

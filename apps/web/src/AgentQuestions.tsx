@@ -526,7 +526,7 @@ export function QuestionCard({
       </article>
     )
   if (spec.signIn?.chrome)
-    return <WebsiteLogin key={item.id} item={item} answered={answered} />
+    return <WebsiteLogin key={item.id} item={item} en={lang === "en"} answered={answered} />
   if (spec.signIn)
     return (
       <SecureSignIn

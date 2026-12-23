@@ -7,6 +7,21 @@ import { publicAddress } from "./secret-requests"
 import { docker } from "./shell"
 
 export type WebsiteView = {
+  external?: boolean
+  restored?: boolean
+  phase?:
+    | "username"
+    | "credentials"
+    | "password"
+    | "code"
+    | "device"
+    | "account"
+    | "rejected"
+    | "unsupported"
+    | "unknown"
+  clean?: boolean
+  canBack?: boolean
+  confirmed?: boolean
   filled?: boolean
   refused?: boolean
   unavailable?: boolean
@@ -18,6 +33,7 @@ export type WebsiteView = {
 
 export type WebsiteBrowser = {
   run(cmd: Record<string, unknown>): Promise<WebsiteView>
+  closed?(): boolean
   close(): void
 }
 
@@ -83,6 +99,7 @@ export function startWebsiteBrowser(): WebsiteBrowser {
   child.on("exit", close)
   return {
     close,
+    closed: () => stopped,
     run(cmd) {
       if (stopped) return Promise.reject(Error())
       return new Promise((resolve, reject) => {

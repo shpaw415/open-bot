@@ -1,4 +1,4 @@
-import { registerWebsite, websiteSpec, websiteAction } from "./website-login"
+import { registerWebsite, websiteRequest, websiteAction } from "./website-login"
 import type { AgentQuestion, Db, User } from "@open-bot/db"
 import {
   ASK_MARKER,
@@ -122,14 +122,20 @@ export async function askThread(
   body: Record<string, unknown>,
 ): Promise<Response> {
   if (body.kind === "website-action") return websiteAction(db, userId, body)
-  const website = body.kind === "website" ? websiteSpec(body.origin) : null
+  const website =
+    body.kind === "website" ? websiteRequest(body.origin, body.path) : null
   if (
     body.kind === "website" &&
     (!website ||
-      Object.keys(body).some((k) => !["session", "kind", "origin"].includes(k)))
+      Object.keys(body).some(
+        (k) => !["session", "kind", "origin", "path"].includes(k),
+      ))
   )
     return Response.json(
-      { error: "Use an exact public HTTPS origin without a path." },
+      {
+        error:
+          "Use a public HTTPS site and a plain login path such as /login, without a query or fragment.",
+      },
       { status: 400 },
     )
   const session = body.session
@@ -149,7 +155,7 @@ export async function askThread(
       { status: 400 },
     )
   const spec =
-    website ??
+    website?.spec ??
     (site
       ? signInSpec(site)
       : body.kind === "ui"
@@ -265,7 +271,7 @@ export async function askThread(
       },
       { status: 409 },
     )
-  if (website) registerWebsite(row)
+  if (website) registerWebsite(row, website.loginPath)
   if (site) registerSignIn(row, site)
   const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
   hub.emit(userId, {
