@@ -2185,6 +2185,7 @@ async function runFullstackServer(
           }
           return htmlResponse(
             devShell({
+              dashboardActions: current.manifest.permissions?.dashboardActions,
               pluginId: current.report.pluginId,
               actionId: renderState.actionId,
               hasDatabase: current.report.hasDatabase,
@@ -3599,7 +3600,7 @@ async function main() {
         }
         if (path === prefix + "frame")
           return htmlResponse(uiCurrent.frame, true)
-        return htmlResponse(devShell({ ...uiCurrent.report, themes: uiCurrent.manifest.dashboard?.themes, frozen }), false)
+        return htmlResponse(devShell({ ...uiCurrent.report, themes: uiCurrent.manifest.dashboard?.themes, dashboardActions: uiCurrent.manifest.permissions?.dashboardActions, frozen }), false)
       } catch (err) {
         return new Response(String(err), {
           status: 400,

@@ -25,14 +25,15 @@ Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link o
 | Worker APIs, rooms or hosting | `../worker/SKILL.md` |
 | Add or use an AI connector | `../plugin-creator/ai-connectors.md` |
 | Scaffold or edit a plugin | `../plugin-creator/SKILL.md` |
+| Dashboard navigation, Chat STT/TTS and draft actions | `../plugin-creator/dashboard-actions.md` |
 | React UI starters | `../plugin-creator/react.md` |
 | Lazy loading and vendored npm assets | `../plugin-creator/payloads.md` |
 | Get local council approval before running new or changed code | `../plugin-creator/review.md` |
-| Test approved code in isolation, preview the UI and verify the installed build | `../plugin-creator/testing.md` |
-| Diagnose a rejected manifest, an unverified check or a doctor failure | `validate.md` |
+| Test approved code, preview UI and check the install | `../plugin-creator/testing.md` |
+| Debug a rejected manifest or failed check | `validate.md` |
 | Publish a dev tag for staging or a stable version from a GitHub release | `../plugin-creator/publish.md` |
 | Check a marketplace review or handle a rejection | `review-status.md` |
-| Triage daily publisher guard reports in Attention Center, read-only | `guard.md` |
+| Triage publisher guard reports (read-only) | `guard.md` |
 
 | Looking up an API | Path |
 | --- | --- |

@@ -743,7 +743,29 @@ export interface VoiceSession {
   ): Unsubscribe
 }
 
+/** Receipts contain no thread, message, draft or provider data. */
+export type DashboardReceipt = { status: "accepted" | "completed"; handle?: string }
+export type NavigationRequest = { target?: "beside" | "current" } & (
+  | { destination: "home" | "apps" | "help" | "voice" | "language"; pick?: never }
+  | { destination: "chat" | "projects" | "media" | "automations"; pick?: true }
+)
+
 export interface OpenBot {
+  /** Host-reviewed requests. Await system.info() and check supports() for each method. */
+  navigation?: { open(options: NavigationRequest): Promise<DashboardReceipt> }
+  chat?: {
+    stt: {
+      start(): Promise<DashboardReceipt>
+      stop(handle: string): Promise<DashboardReceipt>
+      cancel(handle: string): Promise<DashboardReceipt>
+    }
+    tts: {
+      speak(options: {target: "latestReply" | "pick"}): Promise<DashboardReceipt>
+      stop(handle: string): Promise<DashboardReceipt>
+      setAutoRead(enabled: boolean): Promise<DashboardReceipt>
+    }
+    composer: { insert(options: {text: string}): Promise<DashboardReceipt> }
+  }
   fab?: {
     update(id: string, patch: FabPatch): Promise<unknown>
     hide(id: string): Promise<unknown>

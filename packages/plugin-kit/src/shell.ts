@@ -1,3 +1,4 @@
+import { DASHBOARD_DESTINATIONS, DASHBOARD_SLOTS, nativeSlotAllowed, type DashboardActionName, type DashboardDestination } from "./dashboard-actions"
 import type { ManifestIssue } from "./manifest"
 
 export const SHELL_SLOTS = [
@@ -9,6 +10,7 @@ export const SHELL_SLOTS = [
   "status.tray",
   "workspace.dock",
   "floating.action",
+  ...DASHBOARD_SLOTS,
 ] as const
 export function pluginPathOk(value: unknown): value is string {
   return typeof value === "string" && value.length <= 200 &&
@@ -56,6 +58,7 @@ export type ShellCommand = {
 export type ShellContribution = FloatingOptions & {
   slot: (typeof SHELL_SLOTS)[number]
   command: string
+  page?: DashboardDestination
 }
 export type FileHandler = {
   command: string
@@ -142,6 +145,7 @@ export function validateShell(
   textbox?: unknown,
   allowModals = false,
   configs: unknown = [],
+  dashboardActions: readonly DashboardActionName[] = [],
 ) {
   const error = (path: string, message: string) => {
     issues.push({ path: `dashboard.${path}`, message })
@@ -351,6 +355,27 @@ export function validateShell(
         "Declare an app tab and distinct capabilities: pickFile, pickFolder, share",
       )
   }
+  // Keep native targets out of file handlers, floating menus and text handoffs.
+  const native = new Map<string, DashboardActionName>()
+  if (Array.isArray(dashboard.nativeCommands) && !dashboard.nativeCommands.length)
+    error("nativeCommands", "Declare at least one native command")
+  for (const [index, command] of list("nativeCommands", 16).entries()) {
+    const path = `nativeCommands[${index}]`
+    if (!record(command)) {
+      error(path, "Expected a native command")
+      continue
+    }
+    unique(command.id, commands, path)
+    const action = dashboardActions.find(grant => grant === command.action)
+    if (!action || action === "chat.insertDraft") {
+      error(path, "Expected a declared dashboard action eligible for native controls")
+      continue
+    }
+    if (typeof command.id === "string") native.set(command.id, action)
+    if (command.shortcut !== undefined && (!action.startsWith("open.") ||
+      typeof command.shortcut !== "string" || !KEYBINDING_PATTERN.test(command.shortcut)))
+      error(path, "Only navigation may use an Alt+Shift+letter or digit shortcut")
+  }
   const placements = new Set<string>()
   const counts = new Map<string, number>()
   for (const [i, item] of list("contributions", 32).entries()) {
@@ -364,7 +389,16 @@ export function validateShell(
       error(path, "Expected a known UI slot and a declared command")
       continue
     }
-    const key = `${item.slot}:${item.command}`
+    const action = native.get(item.command)
+    if (action ? !nativeSlotAllowed(action, String(item.slot)) :
+        item.slot === "chat.message.controls" || item.slot === "chat.composer.actions" ||
+        ((item.slot === "nav.item" || item.slot === "page.actions") && threadCommands.has(item.command)))
+      error(path, "Command cannot run in this slot")
+    if (item.slot === "page.actions" ?
+        !DASHBOARD_DESTINATIONS.some(page => page === item.page && page !== "voice" && page !== "language") :
+        item.page !== undefined)
+      error(path, "Only page.actions requires a supported non-settings page")
+    const key = `${item.slot}:${item.command}:${typeof item.page === "string" ? item.page : ""}`
     if (item.slot === "floating.action") floatingOptions(item, path)
     else if (["icon", "color", "position", "draggable", "visibility", "enabledByDefault", "enabledWhen"].some(k => item[k] !== undefined))
       error(path, "Floating options require floating.action")

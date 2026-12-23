@@ -2,6 +2,7 @@ import { languageCode, sttStreaming, type SttConfig } from "./voice-catalog"
 
 export type DictationSocket = {
   kind: "dictation"
+  approval?: string | null
   userId: string
   config: SttConfig
   language: string

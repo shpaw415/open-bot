@@ -203,6 +203,7 @@ export function DeskWindow({
         hidden={!shown}
         inert={!shown}
         data-desk-id={w.id}
+        data-dashboard-window={w.id}
         aria-label={title}
         data-active={active}
         data-dragging={!!preview}

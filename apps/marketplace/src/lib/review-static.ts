@@ -737,6 +737,7 @@ export function assessPluginRisk(
       "voice",
       "presence",
       "modals",
+      "dashboardActions",
       "uiControl",
       "vaultRead",
       "vaultCreate",
@@ -807,6 +808,7 @@ export function assessPluginRisk(
     Boolean(manifest.setup?.commands?.length) ||
     Boolean(manifest.setup?.uninstall?.length) ||
     hasPermissionValue("messages") ||
+    hasPermissionValue("dashboardActions") ||
     hasPermissionValue("uiControl") ||
     hasPermissionValue("vaultRead") ||
     hasPermissionValue("vaultCreate") ||

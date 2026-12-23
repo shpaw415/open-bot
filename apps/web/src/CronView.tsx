@@ -27,6 +27,7 @@ import { api, type DesktopStatus, type Me } from "./api"
 import { patchSearch, usePaneNav } from "./back-nav"
 import { PluginBadge } from "./ConfigList"
 import { type CronResult, CronResultsDialog } from "./CronResults"
+import { SelectedDestination } from "./dashboard-arrival"
 import { Chip } from "./chip"
 import { describeCronError } from "./cron-errors"
 import { cronError } from "./cron-validation"
@@ -1286,6 +1287,7 @@ export function CronView({
   return (
     <>
       <Stack spacing={1.5} className="automation-page">
+        {!loading && !loadError && <SelectedDestination page="automations" id={addOpen ? editId : null} />}
         {feedback && <output>{feedback}</output>}
         {error && !deleteTarget ? (
           <Alert severity="error" onClose={() => setError("")}>

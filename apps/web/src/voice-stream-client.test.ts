@@ -8,7 +8,7 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-function fixture() {
+function fixture(approval?: string) {
   jest.useFakeTimers()
   const sent: (ArrayBuffer | string)[] = []
   const partials: string[] = []
@@ -25,7 +25,7 @@ function fixture() {
     bufferedAmount = 0
     onmessage!: (event: { data: string }) => void
     onclose!: () => void
-    constructor(url: string) { socket = this; urls.push(url) }
+    constructor(url: string, readonly protocols?: string[]) { socket = this; urls.push(url) }
     send(data: ArrayBuffer | string) { sent.push(data) }
     close() { this.readyState = 3 }
   }
@@ -64,7 +64,7 @@ function fixture() {
     })
     Object.defineProperty(globalThis, key, { configurable: true, value })
   }
-  const client = startVoiceStream(stream, (text) => partials.push(text))
+  const client = startVoiceStream(stream, (text) => partials.push(text), approval)
   restore.push(client.cancel)
   return {
     ...client, sent, partials, urls, port,
@@ -283,4 +283,11 @@ test('worklet packs clipped PCM16 LE across quanta and flushes the exact tail', 
   expect(new Uint8Array(messages[1] as ArrayBuffer)).toEqual(Uint8Array.of(255, 127, 0, 192, 0, 64))
   expect(messages[2]).toBe('flushed')
   expect(pcm.process([[Float32Array.of(1)]])).toBe(false)
+})
+
+test('approved streaming carries the speech token only in the selected websocket subprotocol', async () => {
+  const f = fixture('review-token')
+  await f.config('realtime')
+  expect(f.urls).toEqual(['/api/voice', 'wss://example.test:9443/api/stt/stream'])
+  expect(f.socket.protocols).toEqual(['ob-speech.review-token'])
 })

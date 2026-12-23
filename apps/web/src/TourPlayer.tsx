@@ -1,3 +1,4 @@
+import { coordinatedCapture } from "./dashboard-microphone"
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import Markdown from 'react-markdown'
 import type {GuideChoice} from '../../../packages/ai/src/guide-names'
@@ -659,7 +660,7 @@ function Questions({fr,step,tour,live}:{fr:boolean;step:string;tour:Tour;live?:b
     const {signal}=life.current
     let stream:MediaStream|undefined
     try{
-      stream=await navigator.mediaDevices.getUserMedia({audio:true})
+      stream=await coordinatedCapture({audio:true})
       if(signal.aborted){stream.getTracks().forEach(t=>t.stop());return}
       const r=recorder.current=new MediaRecorder(stream)
       r.ondataavailable=async e=>{

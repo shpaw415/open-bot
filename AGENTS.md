@@ -1,5 +1,8 @@
 # open-bot
 
+## Plugin dashboard actions (2026-12-23)
+
+See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 ## Offline desktop storage copy
 
 See [Stage 2b](docs/node-supervision.md#offline-storage-copy). Keep the CLI separate from startup and placement changes. Require a stopped reserved source, a verified backup, exclusive operator control, read-only source storage and a fresh private target. Keep the original offline and quarantine incomplete copies. Recheck physical exclusion and OpenViking independently before releasing capacity. Run the Linux storage tests and Stage 2a suites in the guide. Ship the tool with matching DB and control code. No new migration, image or production deployment.
