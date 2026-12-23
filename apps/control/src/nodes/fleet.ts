@@ -23,7 +23,7 @@ export type DesktopNode = Host & {
 
 // Canonicalize IPv6 for duplicate checks. Require an explicit IPv4 literal
 // for mapped destinations so one endpoint cannot be listed in both families.
-function endpoint(address: string, port: number) {
+export function fleetEndpoint(address: string, port: number) {
   if (typeof address !== "string" || address.includes("%")) throw unavailable()
   const family = isIP(address)
   if (!family) throw unavailable()
@@ -78,7 +78,7 @@ export function desktopInventory(
   } of inventory) {
     claim(nodes, node)
     if (!entries.length || typeof user !== "string") throw unavailable()
-    claim(endpoints, endpoint(address, port))
+    claim(endpoints, fleetEndpoint(address, port))
     claimPath(knownHosts)
     function peer(identity: string) {
       claimPath(identity)

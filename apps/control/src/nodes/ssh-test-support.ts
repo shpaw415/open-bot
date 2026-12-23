@@ -286,6 +286,14 @@ export function leaseKeys(
   for (const file of [script, dir, process.execPath])
     if (!/^\/[A-Za-z0-9./@_-]+$/.test(file))
       throw Error("unsupported fixture path")
+  forcedKeys(dir, `${process.execPath} --no-env-file ${script} ${dir}`)
+  writeFileSync(join(dir, `${kind}.json`), JSON.stringify(grant), {
+    mode: 0o600,
+  })
+  writeFileSync(join(dir, `${kind}.lock`), digest, { mode: 0o600 })
+}
+
+export function forcedKeys(dir: string, command: string) {
   for (const name of ["host", "key"])
     run(
       "/usr/bin/ssh-keygen",
@@ -300,10 +308,6 @@ export function leaseKeys(
   const pub = readFileSync(join(dir, "key.pub"), "utf8").trim()
   writeFileSync(
     join(dir, "authorized_keys"),
-    `restrict,command="${process.execPath} --no-env-file ${script} ${dir}" ${pub}\n`,
+    `restrict,command="${command}" ${pub}\n`,
   )
-  writeFileSync(join(dir, `${kind}.json`), JSON.stringify(grant), {
-    mode: 0o600,
-  })
-  writeFileSync(join(dir, `${kind}.lock`), digest, { mode: 0o600 })
 }
