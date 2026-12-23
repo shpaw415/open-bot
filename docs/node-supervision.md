@@ -434,6 +434,37 @@ A new reservation returns `created: true`. On a retry inspect the returned state
 3. Call `db.placement.commitMove({ ...plan, sourceRemoved: true, detached, destinationVerified: true }, freshReadyNodes)`. The registry rechecks the source, complete volume set, quota, destination eligibility and capacity. One transaction retires the source and creates a pending destination placement at revision zero. A failed transaction keeps both reservations. A successful replay returns `created: false`.
 4. Provision a fresh grant directory, lock and keys for the new generation. Independently review the destination binding and use the new coordinator to start and probe the desktop. Verify a known personal memory, the workspace, tools and browser profile before approving dashboard traffic. No source approval transfers. Keep recovery material offline until verification completes.
 
+### Offline storage copy
+
+Use [the Stage 2b command](../scripts/copy-desktop-storage.ts) between steps 1 and 2 of [Verify and commit](#verify-and-commit) for a cold copy. Skip it when reattaching the same retained volumes. Run it from a trusted checkout on one isolated Linux transfer host with Bun, procfs, GNU `/usr/bin/sync` and a patched `/usr/bin/rsync` with ACL and xattr support. Use a compatible case-sensitive Linux filesystem with nanosecond timestamps and enough space for an uncompressed copy. The operator needs permission to read and preserve all ownership, ACLs and attributes, normally root for mixed UIDs. Keep both trees inaccessible to guests and mount with `nosuid,nodev,noexec`. Never execute copied files on the transfer host.
+
+1. Verify a separate backup and fence all writers. Keep exclusive control of the scheduler, mounts, database path and approval throughout the operation. Prevent cancellation, commit, remounts and other transfers until it finishes. The command checks the reservation repeatedly but cannot enforce physical exclusion. Use the existing control database at a canonical absolute path outside both trees. Never copy the control DB into a desktop.
+2. Prepare separate operator-owned `0700` directories with canonical absolute paths and trusted parents. Under `sourceRoot`, mount the frozen source read-only with exactly one directory per logical volume ID. Independently match each device, account and mount role to the approved reservation. Keep browser state and plugin settings in home. Use an empty `targetRoot` on the destination storage. Confirm the actual filesystem before writing. A directory name alone cannot identify a device.
+3. Write a private operator-owned JSON file (mode `0400` or `0600`, at most 64 KiB) outside the trees. Include the exact reserved row returned by `reserveMove`. For external or managed team memory use the approved two-volume row with `personalMemory: null` and omit the personal index directory. Never copy a shared index.
+
+```json
+{
+  "move": {
+    "source": "first", "node": "a", "owner": "alice", "revision": 1,
+    "generation": "second", "destination": "b", "state": "reserved",
+    "home": "profile", "usrLocal": "tools", "personalMemory": "viking"
+  },
+  "sourceRoot": "/mnt/offline/source",
+  "targetRoot": "/mnt/offline/staging"
+}
+```
+
+```sh
+bun --no-env-file scripts/copy-desktop-storage.ts copy /srv/pilot/control.sqlite /run/private/move.json
+bun --no-env-file scripts/copy-desktop-storage.ts verify /srv/pilot/control.sqlite /run/private/move.json
+```
+
+`copy` creates `targetRoot/<generation>/<volume-id>` for each role, flushes the target filesystem and runs the same comparison as `verify`. It never overwrites a stage. Both commands require the exact reserved move and terminal stop acknowledgement. Each volume needs at least one nonempty regular file. Keep links as links. Remove transient sockets from the source before freezing it. Special files, non-UTF-8 names, nested mounts and hard links outside a volume are unsupported. The comparison uses a checksum dry run with numeric ownership, permissions, timestamps, links, ACLs, rsync-supported extended attributes (including its own user attributes) and detection of extra entries. Hard-link groups must match exactly. Check filesystem-specific metadata outside these guarantees separately. No comparison deletes data.
+
+Success prints `{"ok":true,"volumes":3}` (or 2). Exit 2 reports a generic failure without identifying paths or users. On interruption or failure keep the reservation and source offline. Quarantine any partial stage. Recheck the mounts, authority and backup, then use a fresh empty target and new approval for a new attempt. Use `verify` for a read-only recheck of a completed stage while still reserved. A match cannot prove detachment, grant permission to start, or validate OpenViking index compatibility. Unmount the transfer paths, recheck exclusion, map the verified directories to their original logical IDs on the destination and complete the remaining checks above. Retain the original offline until the replacement is validated.
+
+Ship the operator tool with the matching DB package and control checkout. Keep migration 0061. No new migration, image, production route or provider operation is involved. For rollback stop using the tool, preserve both trees and follow the recovery process below. Run `TEST_NODE_STORAGE=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/storage-copy.test.ts` on Linux with the dependencies above, Python 3, mkfifo and user xattrs enabled, plus the handoff suites below. These tests use temporary local directories and synthetic records.
+
 ### Recovery, tests and rollback
 
 After a restart use `db.placement.pendingMoves()` to find reserved moves. If the commit reply was lost, use `db.placement.moveByGeneration(plan.generation)` to check its durable state and mount roles. Check actual mounts, running groups, identity and stop evidence again. If the destination is offline, draining or unverifiable, keep the hold. To abandon a reservation, independently confirm all destination work has ceased and no mount or container can use the volumes there. Then call `db.placement.cancelMove({ ...plan, destinationUnused: true })`. This releases only the destination capacity. It leaves source stop intent and volume ownership in place. A cancelled generation stays consumed. Retry with a new generation after confirming the original stop. A committed move requires a separate recovery operation.

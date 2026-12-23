@@ -1,5 +1,9 @@
 # open-bot
 
+## Offline desktop storage copy
+
+See [Stage 2b](docs/node-supervision.md#offline-storage-copy). Keep the CLI separate from startup and placement changes. Require a stopped reserved source, a verified backup, exclusive operator control, read-only source storage and a fresh private target. Keep the original offline and quarantine incomplete copies. Recheck physical exclusion and OpenViking independently before releasing capacity. Run the Linux storage tests and Stage 2a suites in the guide. Ship the tool with matching DB and control code. No new migration, image or production deployment.
+
 ## Cold desktop handoff
 
 See [Stage 2a](docs/node-supervision.md#cold-desktop-handoff). Ship DB migration 0061 and the matching controller together. Keep one scheduler and use the trusted placement API only. Reserve capacity before moving an unpinned desktop. Require the terminal stop acknowledgement, removal, independent detach evidence and verified destination storage before committing. Never reuse a cancelled generation or authorize traffic from a reservation. Keep migration 0061 on rollback and resolve every pending move before running older placement code. Run the DB and SSH suites in the guide. No production routing, cloud provisioning or image change.

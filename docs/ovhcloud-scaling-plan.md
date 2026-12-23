@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 2b · offline storage copy.** The [operator command](node-supervision.md#offline-storage-copy) copies home, installed tools and optional personal OpenViking storage from a stopped, reserved desktop into a fresh staging directory. It compares the contents and metadata before reporting success. The operator still controls the mounts, writer exclusion and final handoff. Physical node migration, live OpenViking validation and cloud provisioning remain open.
+
 **Stage 2a · cold desktop handoff.** The [placement registry](node-supervision.md#cold-desktop-handoff) now reserves destination capacity across restarts, blocks a competing resume and atomically transfers the placement and exclusive volume ownership of an unpinned desktop after independent verification. Migration 0061 records moves and consumed generation IDs. The trial retains Docker volumes on a single host. Copying or attaching storage across physical machines, validating real OpenViking indexes and automating provider operations remain open. The earlier pilots retain their existing restrictions.
 
 **Stage 1r · desktop read gateway.** Operators can now [run the isolated loopback API](node-supervision.md#desktop-read-gateway) against their reviewed fleet. Approved logins can read their own chat history and personal OpenViking results from running desktops. The command leaves normal startup unchanged. The exercise uses two SSH endpoints on one Docker host. Real multi-host verification, dashboard sign-in on the gateway, remote writes and cloud provisioning remain separate work.
