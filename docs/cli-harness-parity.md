@@ -35,6 +35,16 @@ The Assistant allows all desktop skills by default. Built-in personas allow the 
 
 A scoped session failure never retries through a less restrictive transport. These settings curate discovery and tool access. All four providers retain the desktop shell, workspace and permission to read files as the desktop user. A persona is not a filesystem sandbox. OpenCode's own subagent implementation and providers' native tools can differ.
 
+## Plugin Creator reviews
+
+Start a council from a creator chat using Codex, Claude Code or a native OpenCode model. Control checks the creator thread, desktop selection and Team chat in that order. A locked Team member uses only Team chat. Muse and Antigravity remain ineligible. The daily guard keeps its native reviewer and text-only fallback. The marketplace runs its own review on publish.
+
+Control sends each CLI reviewer to a dedicated model ID hidden from the chat picker. It checks the desktop catalog before creating sessions. A missing route requires an updated desktop or a different model. There is no retry through ordinary CLI chat. After a failed attempt, wait for idle, resolve the sign-in or version problem and run `ob-plugin council resume DIR` without editing the checkout.
+
+OpenCode reads the checklist, manifest, applicable directive and decoded skill index under the council’s read-only permissions. Each step sends the brief and read history to a fresh CLI process. This uses the selected subscription and can repeat input tokens for large checkouts. The CLI can return a report or request up to twelve more reads. Only OpenCode performs those reads. Control checks the recorded model, prompt, completed reads and final JSON against the same revision before approval.
+
+Codex requires app-server 0.179.0 or later with isolated dynamic tools, empty environments and a read-only sandbox. Claude Code requires safe mode, restricted mode, strict MCP configuration and an empty tool list. Never enable ordinary chat transports as a fallback.
+
 ## Verification and deployment
 
 Run the suites in separate processes because some desktop and UI tests install process-wide mocks.
@@ -42,6 +52,9 @@ Run the suites in separate processes because some desktop and UI tests install p
 ```sh
 bun test images/opencode/tool-guards.test.ts
 bun scripts/verify-harness-transfer.ts
+bun scripts/verify-plugin-cli-reviews.ts
+bun test apps/control/src/plugin-council.test.ts
+bun test apps/control/src/plugin-guard.test.ts
 TEST_CODEX_OFFLINE=1 bun test apps/control/src/cli-bridge
 bun test apps/control/src/{harness-steps,events,messages-sync,messages-trim,personas,thread-post,prompt-send,threads}.test.ts
 bun test apps/control/src/mcp.test.ts
@@ -53,6 +66,8 @@ bun run --cwd apps/web build
 ```
 
 The transfer check uses the local `open-bot-opencode:local` Docker image with external networking disabled. It runs the real OpenCode server with the checkout’s bridge and plugin, local provider fixtures, all 20 ordered provider switches, a bridge restart and compaction.
+
+The plugin review check runs the installed Codex and Claude Code executables against local model fixtures in a Docker container with external networking disabled. Set `TEST_DESKTOP_IMAGE` to test a specific local desktop build. It checks the model requests for disabled tools, requires source reads and a closed approval, and retries one invalid Directive report. A signed-in check also needs an account on each subscription.
 
 The optional Codex check uses a temporary home and local test servers. It needs the Codex binary. For a signed-in smoke test, start a conversation with a restricted persona, run two tools, reload while one is running and check that each call has one step. Change the persona instructions and effort, then disable all skills and servers. Verify the next turn uses the new settings. Repeat on each provider.
 

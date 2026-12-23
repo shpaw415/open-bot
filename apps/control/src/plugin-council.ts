@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto"
 import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
 import type { ManifestPurpose, PluginManifest } from "@open-bot/plugin-kit"
-import { isCliProviderId } from "./cli-bridge/providers"
+import {
+  CLI_BRIDGE_URL,
+  cliReviewId,
+  isCliProviderId,
+  REVIEW_PREFIX,
+} from "./cli-bridge/providers"
+import { reviewCard as card, reviewEnvelope } from "./cli-bridge/review"
+import { retiredChatModel } from "./model-lifecycle"
 import { createSession } from "./cron"
 import {
   lastTurnEnd,
@@ -340,13 +347,17 @@ export async function approvedSource(
   return { ...source, ...(row.creatorId ? { creatorId: row.creatorId } : {}) }
 }
 
-// No caller-supplied reviewer instructions, verdicts or member ids. Only the
-// control-created, one-turn sessions can issue a receipt. CLI harnesses run
-// an independent tool loop and cannot honor OpenCode's read-only rules.
-export function nativeReviewModel(
+// The daily guard has its own prompt and remains native-only. Interactive
+// councils can request a tool-free CLI process through a dedicated alias.
+export function nativeReviewModel(db: Db, user: User, from?: string) {
+  return selectReviewModel(db, user, from, false)
+}
+
+export function selectReviewModel(
   db: Db,
   user: User,
-  from?: string,
+  from: string | undefined,
+  interactive: boolean,
 ): { providerID: string; modelID: string } | null {
   const desktop = db.desktop(user.id)
   const team = getTeamConfig(db)
@@ -361,23 +372,65 @@ export function nativeReviewModel(
   ]
   for (const pair of locked ? picks.slice(2) : picks) {
     const [providerID, modelID] = pair ?? []
-    if (providerID && modelID && !isCliProviderId(providerID))
-      return { providerID, modelID }
+    if (!providerID || !modelID || retiredChatModel(providerID, modelID))
+      continue
+    if (!isCliProviderId(providerID)) return { providerID, modelID }
+    const alias = interactive && cliReviewId(providerID, modelID)
+    if (alias) return { providerID, modelID: alias }
   }
   return null
 }
 
-function modelForReview(db: Db, user: User, from: string) {
-  const pick = nativeReviewModel(db, user, from)
-  if (pick) return pick
-  throw new HttpError(
-    409,
-    "Select a native OpenCode model for read-only review; CLI providers cannot enforce tool permissions",
-    "review_model",
+type ReviewModel = { providerID: string; modelID: string }
+
+async function modelForReview(
+  db: Db,
+  user: User,
+  from: string,
+  daemon: Daemon,
+) {
+  const pick = selectReviewModel(db, user, from, true)
+  if (!pick)
+    throw new HttpError(
+      409,
+      "Select Codex, Claude Code or a native OpenCode model for read-only review",
+      "review_model",
+    )
+  if (!isCliProviderId(pick.providerID)) return pick
+  // Before creating any members, verify that the running desktop knows this
+  // exact alias and maps it to the local bridge, without a wire ID override.
+  const res = await fetch(`${daemon.base}/provider`, {
+    headers: daemon.headers,
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => null)
+  const catalog = res?.ok ? await res.json().catch(() => null) : null
+  if (!Array.isArray(catalog?.all))
+    throw new HttpError(
+      502,
+      "Could not check the desktop review models. Retry after the desktop is ready.",
+      "review_catalog",
+    )
+  const provider = catalog.all.find(
+    (p: { id: string }) => p?.id === pick.providerID,
   )
+  const entry = provider?.models?.[pick.modelID]
+  const api = entry?.api
+  if (
+    api?.id !== pick.modelID ||
+    api?.url !== CLI_BRIDGE_URL ||
+    api?.npm !== "@ai-sdk/openai-compatible" ||
+    [provider?.options?.baseURL, entry?.options?.baseURL].some(
+      (url) => url !== undefined && url !== CLI_BRIDGE_URL,
+    )
+  )
+    throw new HttpError(
+      409,
+      "Isolated reviews are unavailable for this CLI model. Update and restart the desktop or select a native OpenCode model.",
+      "review_model",
+    )
+  return pick
 }
 
-const card = "/home/agent/.config/opencode/skills/plugin-creator"
 export function reviewPermissions(root: string, viewDir?: string): ScopeRule[] {
   // OpenCode 1.19.6 checks read paths relative to the worktree ("/" on
   // non-Git desktops), but checks external_directory with absolute paths.
@@ -468,6 +521,40 @@ type Daemon = Extract<
   Awaited<ReturnType<typeof resolveDesktopDaemon>>,
   { ready: true }
 >
+async function dispatchReview(
+  daemon: Daemon,
+  member: Member,
+  model: ReviewModel,
+  source: PluginRevision,
+  focus?: string,
+  viewDir?: string,
+  previous?: ReviewDiagnostic,
+) {
+  const { role, sessionId } = member
+  const system = reviewerSystem(role, previous)
+  const result = await fetch(
+    `${daemon.base}/session/${encodeURIComponent(sessionId)}/prompt_async`,
+    {
+      method: "POST",
+      headers: daemon.headers,
+      signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({
+        model,
+        system: isCliProviderId(model.providerID)
+          ? reviewEnvelope({
+              system,
+              root: source.path,
+              viewDir,
+              directive: role === "Directive",
+            })
+          : system,
+        parts: [{ type: "text", text: brief(source, role, focus, viewDir) }],
+      }),
+    },
+  )
+  if (!result.ok) throw new Error("review dispatch refused")
+}
+
 async function start(
   db: Db,
   user: User,
@@ -490,7 +577,7 @@ async function start(
   if (!ok || !resolved.creator)
     refusal(resolved.warning ?? "Provide a live coordinating chat session")
   const creatorId = resolved.creator
-  const model = modelForReview(db, user, creatorId)
+  const model = await modelForReview(db, user, creatorId, daemon)
   const previous = reviews(db, user.id).find((r) => r.path === source.path)
   if (previous && db.councilById(previous.councilId, user.id))
     refusal(
@@ -571,24 +658,9 @@ async function start(
       ...(viewDir ? { viewDir } : {}),
     }
     const sent = await Promise.allSettled(
-      members.map(async ({ sessionId, role }) => {
-        const result = await fetch(
-          `${base}/session/${encodeURIComponent(sessionId)}/prompt_async`,
-          {
-            method: "POST",
-            headers,
-            signal: AbortSignal.timeout(30000),
-            body: JSON.stringify({
-              model,
-              system: reviewerSystem(role),
-              parts: [
-                { type: "text", text: brief(source, role, focus, viewDir) },
-              ],
-            }),
-          },
-        )
-        if (!result.ok) throw new Error("review dispatch refused")
-      }),
+      members.map((member) =>
+        dispatchReview(daemon, member, model, source, focus, viewDir),
+      ),
     )
     if (sent.some((result) => result.status === "rejected")) {
       // If at least one reviewer started, save the review record and keep
@@ -1074,7 +1146,7 @@ async function resumeMissingRoles(
     }).catch(() => null)
     if (resolved?.creator) creatorId = resolved.creator
   }
-  const model = modelForReview(db, user, creatorId ?? "")
+  const model = await modelForReview(db, user, creatorId ?? "", daemon)
   const existingCouncil = db.councilById(row.councilId, user.id)
   let councilId = row.councilId
   let name = row.name
@@ -1126,27 +1198,17 @@ async function resumeMissingRoles(
       recordDelegation(db, user.id, "council", creatorId, sessionId, councilId)
   }
   const sent = await Promise.allSettled(
-    created.map(async ({ sessionId, role }) => {
-      const result = await fetch(
-        `${base}/session/${encodeURIComponent(sessionId)}/prompt_async`,
-        {
-          method: "POST",
-          headers,
-          signal: AbortSignal.timeout(30000),
-          body: JSON.stringify({
-            model,
-            system: reviewerSystem(
-              role,
-              row.lastAttempt?.diagnostics.find((d) => d.role === role),
-            ),
-            parts: [
-              { type: "text", text: brief(source, role, row.focus, viewDir) },
-            ],
-          }),
-        },
-      )
-      if (!result.ok) throw new Error("review dispatch refused")
-    }),
+    created.map((member) =>
+      dispatchReview(
+        daemon,
+        member,
+        model,
+        source,
+        row.focus,
+        viewDir,
+        row.lastAttempt?.diagnostics.find((d) => d.role === member.role),
+      ),
+    ),
   )
   if (sent.some((r) => r.status === "rejected"))
     throw new HttpError(
@@ -1419,15 +1481,34 @@ async function finish(
   const fetched = await Promise.all(
     resolvedMembers.map(async (member) => {
       if (member.useReceipt || member.missingReason)
-        return { ...member, messages: null as unknown, bound: false }
+        return {
+          ...member,
+          messages: null as unknown,
+          bound: false,
+          modelMismatch: false,
+        }
       const res = await fetch(
         `${base}/session/${encodeURIComponent(member.sessionId)}/message`,
         { headers, signal: AbortSignal.timeout(10000) },
       ).catch(() => null)
       const messages = res?.ok ? await res.json().catch(() => null) : null
       const prompt = brief(source, member.role, row.focus, row.viewDir)
-      const bound = messageBoundToPrompt(messages, prompt)
-      return { ...member, messages, bound }
+      const picked = db.threadModel(user.id, member.sessionId)
+      const modelMismatch =
+        Array.isArray(messages) &&
+        messages.some((m) => {
+          const info = m?.info
+          if (info?.role !== "assistant") return false
+          if (!isCliProviderId(picked?.providerId))
+            return isCliProviderId(info.providerID)
+          return (
+            !picked?.modelId?.startsWith(REVIEW_PREFIX) ||
+            info.providerID !== picked.providerId ||
+            info.modelID !== picked.modelId
+          )
+        })
+      const bound = !modelMismatch && messageBoundToPrompt(messages, prompt)
+      return { ...member, messages, bound, modelMismatch }
     }),
   )
 
@@ -1483,9 +1564,10 @@ async function finish(
         role: m.role,
         sessionId: m.sessionId,
         status: "unbound",
-        reason: "prompt_mismatch",
-        detail:
-          m.reboundFrom !== undefined
+        reason: m.modelMismatch ? "model_mismatch" : "prompt_mismatch",
+        detail: m.modelMismatch
+          ? "reviewer did not use the recorded isolated model"
+          : m.reboundFrom !== undefined
             ? "replacement member first prompt does not match the pinned revision brief"
             : "first user message does not match the pinned revision brief",
         ...(m.reboundFrom ? { reboundFrom: m.reboundFrom } : {}),
