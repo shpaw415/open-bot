@@ -1,13 +1,8 @@
 import { expect, test } from "bun:test"
+import { leaseLine, leaseStopped } from "./node-lease"
 import { runTeamGroup } from "./supervise-team"
 import { verifyTeamContainer } from "./team-engine"
-import {
-  type TeamGrant,
-  teamDigest,
-  teamLine,
-  teamMembers,
-  teamStopped,
-} from "./team-grant"
+import { type TeamGrant, teamDigest, teamMembers } from "./team-grant"
 
 const grant: TeamGrant = {
   assignment: {
@@ -140,7 +135,7 @@ test("Docker declarations and actual mounts must both match the complete read-on
 
 test("Team challenges accept fragmentation and reject oversized, trailing and unfinished messages", async () => {
   const line = (...parts: string[]) =>
-    teamLine(
+    leaseLine(
       new ReadableStream<Uint8Array>({
         start(controller) {
           for (const part of parts) controller.enqueue(Buffer.from(part))
@@ -161,7 +156,7 @@ test("Team challenges accept fragmentation and reject oversized, trailing and un
 
 test("a stop receipt requires the matching challenge followed by EOF", async () => {
   const check = (...chunks: string[]) =>
-    teamStopped(
+    leaseStopped(
       new ReadableStream<Uint8Array>({
         start(controller) {
           for (const chunk of chunks) controller.enqueue(Buffer.from(chunk))

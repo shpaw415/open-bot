@@ -15,13 +15,13 @@ import {
 } from "./env"
 import { createSseParser, type EventHub, type HubEvent } from "./events"
 import { HttpError } from "./http-error"
-import { broadcastUpdatedDraftsSince } from "./thread-drafts"
 import { type McpEntry, readMcpConfig } from "./mcp"
 import { mcpDenyRules, type PersonaView, type ScopeRule } from "./personas"
 import { isBusyStatusType, sandboxBusyTracker } from "./session-busy"
 import { parseSessionStatusMap } from "./session-state"
 import { docker, sh } from "./shell"
 import { TAIL_MESSAGES } from "./stale-wake"
+import { broadcastUpdatedDraftsSince } from "./thread-drafts"
 
 // Sandbox threads (docs/sandbox-threads-spec.md): an untrusted prompt runs
 // in an ephemeral, capability-scoped container. The boundary is the
@@ -606,6 +606,20 @@ export function sandboxRunArgs(args: {
     `open-bot-user=${userKey(args.userId)}`,
     "--label",
     `open-bot-sandbox=${args.id}`,
+    ...sandboxIsolationArgs(profile, args.opencodePassword),
+    "-v",
+    `${n.volume}:/workspace`,
+    sandboxImage,
+  ]
+}
+
+// A node can supply the password through the Docker CLI environment so
+// that it never appears in a command line or leaves the assigned machine.
+export function sandboxIsolationArgs(
+  profile: SandboxProfile,
+  password?: string,
+) {
+  return [
     "--memory",
     `${profile.limits.memoryMb}m`,
     "--cpus",
@@ -623,19 +637,18 @@ export function sandboxRunArgs(args: {
     "/home/sandbox:rw,size=256m,mode=1777",
     "--tmpfs",
     "/tmp:rw,size=256m,mode=1777",
-    "-v",
-    `${n.volume}:/workspace`,
     "-u",
     "sandbox",
     "-e",
     "HOME=/home/sandbox",
     "-e",
-    `OPENCODE_SERVER_PASSWORD=${args.opencodePassword}`,
+    password === undefined
+      ? "OPENCODE_SERVER_PASSWORD"
+      : `OPENCODE_SERVER_PASSWORD=${password}`,
     "-e",
     "OPENCODE_SERVER_USERNAME=opencode",
     "-e",
     "OPENCODE_DISABLE_AUTOUPDATE=1",
-    sandboxImage,
   ]
 }
 

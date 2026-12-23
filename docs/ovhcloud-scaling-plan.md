@@ -8,9 +8,11 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 3d · Scheduled job claims.** The [scheduler](#scheduled-job-claims) records a due occurrence in SQLite before waking a desktop or starting a delivery. Migration 0063 applies to normal startup. Interrupted dispatches report an uncertain outcome. Routing automation to remote desktops, cross-node storage and sandbox placement remain open.
+**Stage 3e · Sandbox lifecycle.** The [node exercise](node-supervision.md#sandbox-lifecycle) reserves separate sandbox capacity and starts a network-off daemon over SSH. It checks approved copy-in, idle expiry, revocation and scratch cleanup. Remote model access through the restricted broker, live prompts, automation routing and cross-node storage remain open.
 
-**Stage 3c · Team project notes.** The [shared memory exercise](node-supervision.md#team-project-notes) lets two supervised accounts create and read project notes through control's OpenViking gateway. A local server verifies sharing and revocation on one host. Desktop UI integration, shared storage across nodes, remote automation and sandbox placement remain open.
+**Stage 3d · Scheduled job claims.** The [scheduler](#scheduled-job-claims) records a due occurrence in SQLite before waking a desktop or starting a delivery. Migration 0063 applies to normal startup. Interrupted dispatches report an uncertain outcome.
+
+**Stage 3c · Team project notes.** The [shared memory exercise](node-supervision.md#team-project-notes) lets two supervised accounts create and read project notes through control's OpenViking gateway. A local server verifies sharing and revocation on one host. Desktop UI integration and shared storage across nodes remain open.
 
 **Stage 3b · Team desktop supervision.** The [one-node exercise](node-supervision.md#team-desktop-supervision) verifies mounts, checks membership during use and stops disposable groups on withdrawal or disconnect. It uses offline containers and a separate one-use SSH grant. Live desktop integration, cross-node project storage and host failure recovery remain open.
 

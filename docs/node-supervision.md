@@ -699,6 +699,34 @@ bun run typecheck
 
 Ship pilot control only. On rollback, withdraw the memory approval, abort the session, discard note handles, verify group shutdown and reconcile in-flight writes. Preserve the existing service data and migration 0062. No migration, image change or production startup change.
 
+## Sandbox lifecycle
+
+Stage 3e exercises [sandbox placement](../apps/control/src/nodes/sandbox-session.ts) on a trusted Linux node with a dedicated Docker administrator. Use one controller, synchronized clocks, a disposable database and synthetic data. Keep normal control and the local sandbox scheduler off this database. The pilot starts the real OpenCode daemon with networking disabled. It has no prompt route, model access, MCP secrets or personal desktop fallback. The restricted broker and live activity tracking remain separate work.
+
+1. Register sandbox capacity and set a separate sandbox quota. Pass only healthy, approved node IDs to `reserveNodeSandbox` with a current owner session, a region, a positive disk budget, a reviewed local sandbox image ID and the built-in `locked` or `code` profile. Control counts active local and assigned sandboxes against the instance and user caps. Each reservation charges the profile CPU and memory plus one scratch slot. Disk is a reservation only. Limit and monitor storage separately on the host.
+2. Set an absolute expiry more than five seconds and at most 120 seconds away. Control requests shutdown five seconds early. Idle time runs from the first healthy response for 1–60 seconds. Optionally supply one operator-reviewed UTF-8 snapshot of up to 8192 bytes from a permitted copy-in path. Neither side opens that path. Review the bytes independently for secrets. The grant binds the content digest. Only the initial approved reply carries the bytes, always to `/workspace/input.txt`.
+3. In a fresh private directory owned by the node account, write the exact serialized grant to `sandbox.json` and its `sandboxDigest` to `sandbox.lock` without a newline. Use mode 0600 for both. Never reset a lock. Provision a dedicated key restricted to the [sandbox supervisor](../apps/control/src/nodes/supervise-sandbox.ts) and pin the host key. For example, use this authorized key prefix with absolute paths.
+
+```text
+restrict,command="/opt/bun/bin/bun --no-env-file /opt/open-bot/apps/control/src/nodes/supervise-sandbox.ts /srv/open-bot/sandbox/run-1"
+```
+
+4. Call `runNodeSandbox` with the grant, owner login, pinned peer, approved digest, same snapshot, a live approval callback for that exact node and grant, and an abort signal. Control consumes the pending placement before connecting. Both ends recheck authority at each renewal. The node uses a fresh anonymous volume, tmpfs home and a random daemon password confined to the node. Readiness requires an authenticated loopback health response. No broker credential is issued.
+5. Stop by withdrawing approval or aborting. The supervisor attempts removal on stop, lost renewal, disconnect and expiry. Timeouts and host failure can delay or prevent cleanup. Control releases the slot only after a matching stop receipt, EOF and successful SSH exit. On uncertainty retain the reservation, withdraw keys, fence the node and inspect containers by `open-bot-sandbox-lease=<generation>`. Verify the container and its anonymous workspace are gone before manually reconciling placement. If a volume cannot be identified, quarantine the disposable host. Never retry a consumed grant.
+
+Run the following on a disposable host with Bun 1.5.0, SSH, Docker and a reviewed sandbox image. The local benchmark needs the desktop image and removes containers carrying the sandbox role. Keep other sandboxes off this host. The tests cover input validation, quota rollback, real daemon readiness, idle expiry, revocation, disconnect, lost create and cleanup replies, and replay. Repeat the Team SSH checks above for the shared lease protocol.
+
+```sh
+export TEST_NODE_SANDBOX_IMAGE="${REVIEWED_SANDBOX_IMAGE_ID:?supply the reviewed sha256 image ID}"
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 120000 apps/control/src/nodes/sandbox-*.test.ts
+bun --no-env-file test apps/control/src/sandbox.test.ts
+bun --no-env-file test apps/control/src/llm-sandbox.test.ts
+SANDBOX_IMAGE="$TEST_NODE_SANDBOX_IMAGE" bun run bench:sandbox
+bun run typecheck
+```
+
+Rebuild the [sandbox image](../images/sandbox/Dockerfile) with OpenCode 1.19.6 before rollout. The former floating installer can select 2.x, which returns HTTP 405 on session creation. Verify the new image ID with the benchmark and node tests. Ship pilot control and matching node commands together. Drain sessions, revoke keys and reconcile retained reservations before rollback. Retain a verified 1.x image and migration 0063. No new migration, production route or startup change.
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.
