@@ -1,3 +1,5 @@
+import { retiredModel } from "./model-lifecycle";
+import { matchSpeechSchema, type SpeechProfile } from "./voice-profile";
 import { voiceModelSpec, voiceProviderForKind } from "./voice-catalog";
 import {
   videoModelLooksLikeImage,
@@ -21,7 +23,13 @@ export type InventoryRequest = {
   baseUrl?: string | null;
 };
 
-type Model = {
+export type Model = {
+  retired?: boolean;
+  retiresAt?: number;
+  speech?: SpeechProfile;
+  checkedAt?: number;
+  maxChars?: number;
+  pendingSchema?: boolean;
   id: string;
   name?: string;
   deprecated?: boolean;
@@ -45,6 +53,15 @@ function source({
     headers: { authorization: `Bearer ${apiKey}` },
   });
   switch (`${kind}:${provider}`) {
+    case "image:xai-gateway":
+    case "video:xai-gateway": {
+      if (!accountId || !/^[a-zA-Z0-9_-]{1,64}$/.test(accountId))
+        throw Error("Invalid Cloudflare account");
+      return bearer(
+        `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai`,
+        "/models?author=xai&page=1&per_page=50",
+      );
+    }
     case "image:cloudflare-workers-ai":
     case "embedding:cloudflare-workers-ai":
     case "vlm:cloudflare-workers-ai":
@@ -252,7 +269,11 @@ function workersModel(kind: InventoryRequest["kind"], row: Row, model: Model) {
     case "watchdog":
       return task === "textgeneration";
     case "vlm":
-      if (model.id === "@cf/google/gemma-4-26b-a4b-it" && task === "textgeneration") return true;
+      if (
+        model.id === "@cf/google/gemma-4-26b-a4b-it" &&
+        task === "textgeneration"
+      )
+        return true;
       if (task === "imagetotext" || task === "visualquestionanswering")
         return true;
       if (task === "visionlanguage" || task === "visionlanguagemodel")
@@ -273,6 +294,15 @@ function workersModel(kind: InventoryRequest["kind"], row: Row, model: Model) {
 
 function matches({ provider, kind }: InventoryRequest, row: Row, model: Model) {
   const { id } = model;
+  if (provider === "xai-gateway") {
+    const family =
+      kind === "image"
+        ? /^grok-(?:imagine-)?image(?:-|$)/
+        : /^grok-imagine-video(?:-|$)/;
+    if (!family.test(id)) return false;
+    if (row.modality !== "text-to-" + kind) model.unsupported = true;
+    return true;
+  }
   if (id.startsWith("@")) return workersModel(kind, row, model);
   if (provider === "replicate") {
     // gen-image/video POST to the official unversioned predictions endpoint.
@@ -386,13 +416,16 @@ function parse(
   const { kind, provider } = input;
   const google = provider === "google" || provider === "gemini";
   const meta = provider === "fal" ? object(row.metadata) : row;
-  let id = google
-    ? text(row.name).replace(/^models\//, "")
-    : workers || provider === "cohere"
-      ? text(row.name)
-      : provider === "replicate"
-        ? `${text(row.owner)}/${text(row.name)}`
-        : text(provider === "fal" ? row.endpoint_id : row.id);
+  let id =
+    provider === "xai-gateway"
+      ? text(row.model_id).slice(4)
+      : google
+        ? text(row.name).replace(/^models\//, "")
+        : workers || provider === "cohere"
+          ? text(row.name)
+          : provider === "replicate"
+            ? `${text(row.owner)}/${text(row.name)}`
+            : text(provider === "fal" ? row.endpoint_id : row.id);
   if (provider === "jina") id = id.replace(/^jina-ai\//, "");
   if (google) check(/^[\w.-]+$/.test(id));
   if (provider === "replicate") check(/^[\w-]+\/[\w-]+$/.test(id));
@@ -406,16 +439,31 @@ function parse(
   );
   check(workers === id.startsWith("@"));
   const model: Model = { id };
+  if (workers && retiredModel(id)) {
+    model.unsupported = true;
+    model.retired = true;
+  }
   if (!matches(input, row, model)) return null;
   const name =
     meta.display_name ?? meta.displayName ?? (google ? undefined : meta.name);
   if (typeof name === "string" && name !== id) model.name = name.slice(0, 160);
+  const date = (value: unknown) => {
+    if (
+      typeof value === "string" &&
+      /^\d{4}-\d{2}-\d{2}(?:T.*Z)?$/.test(value)
+    ) {
+      const at = Date.parse(value);
+      if (Number.isFinite(at) && at > 0) model.retiresAt = at;
+    }
+  };
+  date(meta.deprecation_date ?? row.retires_at);
   if (workers && Array.isArray(row.properties)) {
     for (const property of row.properties) {
       if (!property || typeof property !== "object" || Array.isArray(property))
         continue;
       const { property_id, value } = property as Row;
       if (!value || value === "false") continue;
+      if (property_id === "deprecation_date") date(value);
       if (property_id === "deprecated" || property_id === "deprecation_date")
         model.deprecated = true;
       if (property_id === "beta" || property_id === "preview")
@@ -466,16 +514,21 @@ function parse(
   return model;
 }
 
+// Concurrent projections of the same credential and destination share only
+// in-flight pages. Raw provider payloads never enter the durable cache.
+export type PagePool = Map<string, Promise<Row>>;
 export async function fetchInventory(
   input: InventoryRequest,
   signal: AbortSignal,
+  shared?: { pool: PagePool; scope: string; previous?: readonly Model[] },
 ): Promise<Model[] | null> {
   const api = source(input);
   const base = input.baseUrl?.trim().replace(/\/$/, "");
   if (!api) return null;
   check(input.apiKey.trim());
   const url = new URL(api.base + api.path);
-  const workers = url.hostname === "api.cloudflare.com";
+  const cloudflare = url.hostname === "api.cloudflare.com";
+  const workers = cloudflare && input.provider !== "xai-gateway";
   const clefPrefix = `${api.base}/run/@cf/cloudflare/`;
   const savedClef =
     input.provider === "cloudflare-clef" &&
@@ -490,13 +543,106 @@ export async function fetchInventory(
     return null;
   const { provider } = input;
   const models = new Map<string, Model>();
+  const disabled = new Set<string>();
+  async function complete() {
+    const { kind } = input;
+    if (workers && (kind === "stt" || kind === "tts")) {
+      const previous = new Map(shared?.previous?.map((m) => [m.id, m]));
+      const pending: Model[] = [];
+      const now = Date.now();
+      for (const model of models.values()) {
+        const builtIn =
+          shared && kind === "tts" && model.id.startsWith("@cf/deepgram/aura-");
+        if (
+          disabled.has(model.id) ||
+          (!builtIn && !model.unsupported) ||
+          model.retired ||
+          !/^@cf\/[a-z0-9_-]+\/[a-z0-9._-]+$/i.test(model.id)
+        )
+          continue;
+        const old = previous.get(model.id);
+        if (
+          old?.checkedAt &&
+          now >= old.checkedAt &&
+          now - old.checkedAt < 86_400_000
+        ) {
+          model.checkedAt = old.checkedAt;
+          if (old.maxChars) model.maxChars = old.maxChars;
+          if (old.speech) {
+            model.speech = old.speech;
+            delete model.unsupported;
+          }
+          if (old.pendingSchema) model.pendingSchema = true;
+          if (now - old.checkedAt < 900_000) continue;
+        } else if (model.unsupported) model.pendingSchema = true;
+        pending.push(model);
+      }
+      // Oldest first so a large catalog cannot starve new models. Schema
+      // availability is independent of the permission to list models.
+      pending.sort((a, b) => (a.checkedAt ?? 0) - (b.checkedAt ?? 0));
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+      for (const model of pending.slice(0, 12)) {
+        if (deadline.aborted) break;
+        const endpoint = new URL(api!.base + "/models/schema");
+        endpoint.searchParams.set("model", model.id);
+        try {
+          const schema = await readPage(endpoint, api!.headers, deadline);
+          if (schema.success !== true || !schema.result) {
+            model.checkedAt = now;
+            continue;
+          }
+          if (!model.unsupported && !model.speech) {
+            const fields = object(
+              object(object(schema.result).input).properties,
+            );
+            const field = object(fields.text);
+            const limit = field.maxLength;
+            if (
+              field.type === "string" &&
+              typeof limit === "number" &&
+              Number.isSafeInteger(limit) &&
+              limit > 0
+            )
+              model.maxChars = Math.min(2000, limit);
+            model.checkedAt = now;
+            continue;
+          }
+          const speech = matchSpeechSchema(kind, model.id, schema);
+          model.checkedAt = now;
+          delete model.pendingSchema;
+          if (speech) {
+            model.speech = speech;
+            delete model.unsupported;
+          } else {
+            delete model.speech;
+            model.unsupported = true;
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!model.checkedAt) model.checkedAt = now;
+          if (error instanceof Error && /\((401|403|429)\)/.test(error.message))
+            break;
+        }
+      }
+    }
+    return [...models.values()];
+  }
   const cursors = new Set<string>();
   const workersIds = new Set<string>();
   let count = 0,
     total: number | undefined,
     pages: number | undefined;
   for (let page = 1; page <= 20; page++) {
-    const body = await readPage(url, api.headers, signal);
+    const pageKey = shared?.scope + ":" + url.href;
+    let pending = shared?.pool.get(pageKey);
+    if (!pending) {
+      pending = readPage(url, api.headers, signal).finally(() =>
+        shared?.pool.delete(pageKey),
+      );
+      shared?.pool.set(pageKey, pending);
+    }
+    const body = await pending;
+    signal.throwIfAborted();
     check(
       !body.error &&
         !body.partial &&
@@ -505,7 +651,7 @@ export async function fetchInventory(
         !(body.links && object(body.links).next) &&
         body.success !== false,
     );
-    const rows = workers
+    const rows = cloudflare
       ? body.result
       : provider === "xai"
         ? (body.models ?? body.data)
@@ -515,15 +661,16 @@ export async function fetchInventory(
     check(Array.isArray(rows));
     check(
       rows.length > 0 ||
-        (workers && page > 1 && total === undefined && pages === undefined),
+        (cloudflare && page > 1 && total === undefined && pages === undefined),
     );
     count += rows.length;
     check(count <= 5000);
     for (const row of rows) {
-      if (workers) {
-        const id = text(object(row).name);
+      if (cloudflare) {
+        const id = text(workers ? object(row).name : object(row).model_id);
         check(!workersIds.has(id));
         workersIds.add(id);
+        if (!workers && !/^xai\/[a-zA-Z0-9._-]+$/.test(id)) continue;
       }
       const item = object(row);
       if (
@@ -538,10 +685,17 @@ export async function fetchInventory(
         }
       }
       const model = parse(input, item, workers);
+      if (
+        model &&
+        (item.active === false ||
+          item.status === "disabled" ||
+          item.unsupported)
+      )
+        disabled.add(model.id);
       if (model) models.set(model.id, model);
       check(models.size <= 5000);
     }
-    if (workers) {
+    if (cloudflare) {
       check(
         body.success === true &&
           !(Array.isArray(body.errors) && body.errors.length),
@@ -572,11 +726,11 @@ export async function fetchInventory(
             infoPage === page &&
             infoCount === rows.length,
         );
-        if (!rows.length) return [...models.values()];
+        if (!rows.length) return complete();
       }
       if (pages !== undefined && total !== undefined)
         check((page === pages) === (count === total));
-      if (page === pages || count === total) return [...models.values()];
+      if (page === pages || count === total) return complete();
       url.searchParams.set("page", String(page + 1));
       continue;
     }

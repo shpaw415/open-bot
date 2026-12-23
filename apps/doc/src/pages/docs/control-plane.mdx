@@ -44,7 +44,7 @@ All under `/api` (full index in the [configuration reference](/docs/configuratio
 - **plugins** — install/publish/validate/review/settings/policy, marketplace key, notices.
 - **media** — vault albums/items CRUD (`media.changed` events).
 - **reports** — product report queue read/review.
-- **voice** — `GET/PUT/DELETE /api/voice` per-user STT/TTS; `POST /api/stt` (multipart, 25 MB cap); `POST /api/tts` (`{text}`, 4000-char cap). Keys are never returned to the browser.
+- **voice** — `GET/PUT/DELETE /api/voice` per-user STT/TTS; `POST /api/stt` (multipart, 25 MB cap); `POST /api/tts` (`{text}`, Cloudflare splits up to 16,000 characters into at most 16 requests and returns one audio file, other providers retain a 4,000-character cap). Keys are never returned to the browser.
 - **keys / providers / models / image / video / model3d / system1 / viking / skills** — per-user config surfaces.
 - **backup & reset** — `GET/PUT /api/backup/config`, `POST /api/backup/config/test`, `GET /api/backup`, `GET/DELETE /api/backup/:id`, `POST /api/backup/run`, `POST /api/backup/:id/restore` (password + `RESTORE` confirmation for control DB; agents must go through `/api/reset-requests` dashboard approval), `POST /api/backup/:id/upload`, `GET /api/backup/remote`, `POST /api/backup/remote/:id/pull`, `GET/POST /api/reset-requests*`, `GET /api/reset-ops/:id`, `POST /api/desktop/reset`, `POST /api/factory-reset`, and `POST /api/admin/team/viking/restore`.
 - **admin** — settings, users (disable/reset), usage, improvements, invites.

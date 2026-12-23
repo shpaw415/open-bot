@@ -1,3 +1,4 @@
+import { retiredModel } from "./model-lifecycle"
 // Shared shape for the single-provider catalogs (image, video, model3d,
 // system1, watchdog) — the same treatment the voice catalog gets in
 // voice-catalog.ts: each provider declares the credential fields it takes,
@@ -111,6 +112,7 @@ export function normalizeCatalogModel(spec: CatalogSpec, model: string) {
 
 export function modelAllowed(spec: CatalogSpec, model: string): boolean {
   const wanted = model.trim()
+  if (spec.vaultSlug === "cloudflare" && retiredModel(wanted)) return false
   if (!wanted) return true
   return spec.allowCustomModel || Boolean(catalogModel(spec, wanted))
 }

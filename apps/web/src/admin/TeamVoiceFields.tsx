@@ -15,6 +15,7 @@ import {
   type VoiceKind,
   type VoiceSpec,
   voiceModelOptions,
+  withInventorySpeech,
 } from "../voice-catalog"
 import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
 
@@ -82,16 +83,17 @@ function TeamVoiceSide({
   const apiKeyField = `${side}ApiKey`
   const modelField = `${side}Model`
   const providerId = canonicalVoiceProviderId(values[providerField] ?? "")
-  const spec = specFor(providers, side, providerId)
-  const model = spec
-    ? normalizeVoiceModel(spec, values[modelField] ?? "")
+  const base = specFor(providers, side, providerId)
+  const model = base
+    ? normalizeVoiceModel(base, values[modelField] ?? "")
     : (values[modelField] ?? "")
   const [initial] = useState(values)
   const savedProvider = canonicalVoiceProviderId(initial[providerField] ?? "")
   const inventory = draftInventory(
-    useInventory("team", side, providerId, !!spec),
+    useInventory("team", side, providerId, !!base),
     credentialsChanged(values, providerId === savedProvider ? initial : {}, [accountField, apiKeyField]),
   )
+  const spec = withInventorySpeech(base, inventory.models)
   const source = credentialSource(inventory, providerId === savedProvider && secrets?.[apiKeyField] ? "saved" : "none")
   const keyStored = source === "saved"
   const hasVaultKey = !!inventory.hasVaultKey || source === "vault"
@@ -235,6 +237,7 @@ function TeamVoiceSide({
             }}
           />
         )}
+        {model === "@cf/myshell-ai/melotts" && <small>MeloTTS has retired. Choose an Aura model for your team.</small>}
         <Requirements missing={missing} part={side} onValidity={onValidity} />
         {spec && spec.models.length > 0 ? (
           <InventoryPicker

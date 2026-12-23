@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { createHash } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { generatePluginMedia } from "./seed/plugin-media"
 
@@ -398,14 +399,52 @@ async function probeModel(
   }
 }
 
+async function availableModels(
+  provider: string,
+  auth: Auth | null,
+): Promise<string[] | null> {
+  if (!auth?.token) return null
+  const list = await readJson<{
+    binding: string
+    updatedAt: number
+    ids: string[]
+  }>(`${configDir}/video-inventory.json`)
+  if (
+    !list ||
+    !Number.isSafeInteger(list.updatedAt) ||
+    !Array.isArray(list.ids) ||
+    list.ids.length > 5000
+  )
+    return null
+  const age = Date.now() - list.updatedAt
+  if (age < 0 || age >= 24 * 60 * 60_000) return null
+  const binding = createHash("sha256")
+    .update(JSON.stringify([provider, auth.accountId || "", auth.token]))
+    .digest("hex")
+  if (binding !== list.binding) return null
+  return list.ids.filter(
+    (id) =>
+      typeof id === "string" &&
+      /^[\w@][\w@.:+~/-]{0,255}$/.test(id) &&
+      !id.includes("..") &&
+      !id.includes("//") &&
+      !IMAGE_MODEL_PATTERN.test(id) &&
+      PROVIDER_VIDEO_PATTERN[provider]?.test(id),
+  )
+}
+
 async function listModels() {
   const marker = await readJson<Marker>(`${configDir}/video.json`)
   if (!marker?.provider || !marker.model) {
     fail("no video provider configured on the config page")
   }
   const provider = marker.provider
-  const catalog = MODEL_CATALOG[provider]
-  if (!catalog) fail(`unsupported video provider: ${provider}`)
+  if (!Object.hasOwn(MODEL_CATALOG, provider))
+    fail(`unsupported video provider: ${provider}`)
+  const builtins = MODEL_CATALOG[provider]!
+  const auth = await readJson<Auth>(`${configDir}/video-auth.json`)
+  const discovered = await availableModels(provider, auth)
+  const catalog = discovered ?? builtins
   const probe = process.argv.includes("--probe")
   console.log(`provider ${provider}`)
   if (IMAGE_MODEL_PATTERN.test(marker.model)) {
@@ -422,16 +461,16 @@ async function listModels() {
   }
   if (!probe) {
     console.log(
-      "run 'gen-video models --probe' to test them against the provider",
+      "run 'gen-video models --probe' to test listed built-ins with real generation requests",
     )
     return
   }
-  const auth = await readJson<Auth>(`${configDir}/video-auth.json`)
   if (!auth?.token) fail("missing video credentials for probing")
+  // A larger catalog must never expand the billable --probe operation.
   console.log(
-    "probe results (an available model starts a real test generation):",
+    "probe results (listed built-ins only, each available model starts a real test generation):",
   )
-  for (const model of catalog) {
+  for (const model of builtins.filter((id) => catalog.includes(id))) {
     const verdict = await probeModel(provider, model, auth)
     console.log(`  ${model}  ${verdict}`)
   }
@@ -461,7 +500,10 @@ async function main() {
   if (prompt.trim() === "") usage()
   const plugin = await generatePluginMedia("video", prompt)
   if (plugin) {
-    if (override || seconds) console.error("plugin video uses the selected model and provider duration")
+    if (override || seconds)
+      console.error(
+        "plugin video uses the selected model and provider duration",
+      )
     return saveVideo(plugin.bytes, out)
   }
   const marker = await readJson<Marker>(`${configDir}/video.json`)

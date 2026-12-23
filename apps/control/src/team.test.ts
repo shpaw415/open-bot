@@ -714,3 +714,24 @@ test("sharedViking config validates, redacts externalRootKey, and tracks active 
     fields: { externalRootKey: true },
   })
 })
+
+test("team chat validates merged selections and preserves old retired pins until replaced", () => {
+  const db = freshDb()
+  const provider = "cloudflare-workers-ai"
+  const model = "@cf/meta/llama-3.2-1b-instruct"
+  saveTeamConfig(db, { providers: { chat: { provider, model: "@cf/example/new" } } })
+  expect(() => saveTeamConfig(db, { providers: { chat: { model } } })).toThrow("retired")
+  db.setSetting("team_config", JSON.stringify({ providers: { chat: { provider, model } } }))
+  expect(getTeamConfig(db).providers.chat?.model).toBe(model)
+  expect(saveTeamConfig(db, { providers: { chat: { model: "@cf/example/new" } } }).providers.chat?.model).toBe("@cf/example/new")
+})
+
+test("a retired team image pin can be repaired independently of other providers",()=>{
+  const db=freshDb()
+  const image={provider:"cloudflare-workers-ai" as const,model:"@cf/stabilityai/stable-diffusion-xl-base-1.0"}
+  expect(()=>saveTeamConfig(db,{providers:{image}})).toThrow("unsupported model")
+  db.setSetting("team_config",JSON.stringify({...getTeamConfig(db),providers:{image}}))
+  const cfg=saveTeamConfig(db,{providers:{voice:{ttsProvider:"cloudflare-tts",ttsModel:"@cf/deepgram/aura-2-en"}}})
+  expect(cfg.providers.image?.model).toBe(image.model)
+  db.close()
+})

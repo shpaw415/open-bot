@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 marker_dir="${HOME}/.config/open-bot"
 mkdir -p "$marker_dir"
 payload=$(cat)
@@ -13,7 +14,7 @@ token=$(printf '%s' "$payload" | jq -r '.token // empty')
 model=$(printf '%s' "$payload" | jq -r '.model // empty')
 
 clear_all() {
-  rm -f "$marker_dir/video.json" "$marker_dir/video-auth.json"
+  rm -f "$marker_dir/video.json" "$marker_dir/video-auth.json" "$marker_dir/video-inventory.json"
 }
 
 if [ -z "$token" ]; then
@@ -26,6 +27,8 @@ if [ -z "$provider" ]; then
 fi
 
 write_marker() {
+  printf '%s' "$payload" | jq -c '.inventory // null' > "$marker_dir/video-inventory.json.tmp"
+  mv "$marker_dir/video-inventory.json.tmp" "$marker_dir/video-inventory.json"
   jq -n --arg provider "$provider" --arg model "$model" '{provider:$provider, model:$model}' > "$marker_dir/video.json"
 }
 

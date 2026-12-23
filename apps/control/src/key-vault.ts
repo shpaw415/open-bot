@@ -25,6 +25,7 @@ import {
   teamMode,
   vikingOverlayFromProvider,
 } from "./team"
+import { videoInventory } from "./video-inventory-sync"
 import { videoProviderById } from "./video-providers"
 import {
   embedCatalogById,
@@ -622,6 +623,8 @@ export function ensureTeamVikingOverlay(db: Db): boolean {
 }
 
 export function resolveDesktopProviders(db: Db, userId: string) {
+  const video = resolveVideoProvider(db, userId)?.value
+  const inventory = video && videoInventory(db, userId, video)
   const mode = teamMode(db)
   const teamAuth =
     mode === "team"
@@ -634,7 +637,7 @@ export function resolveDesktopProviders(db: Db, userId: string) {
     viking: resolveVikingProvider(db, userId)?.value ?? null,
     image: resolveImageProvider(db, userId)?.value ?? null,
     system1: resolveSystem1(db, userId)?.value ?? null,
-    video: resolveVideoProvider(db, userId)?.value ?? null,
+    video: video && inventory ? { ...video, inventory } : video ?? null,
     model3d: resolveModel3dProvider(db, userId)?.value ?? null,
     chatKeys: resolveChatKeys(db, userId),
     teamOpencodeAuth: teamAuth,
