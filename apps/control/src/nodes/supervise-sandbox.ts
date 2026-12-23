@@ -15,6 +15,7 @@ import {
   sandboxProfile,
   sandboxSnapshot,
 } from "./sandbox-grant"
+import { sandboxRelay } from "./sandbox-relay"
 import { dockerCLI, dockerEnv } from "./supervisor"
 
 function docker(args: string[], stdin?: string, password?: string) {
@@ -97,6 +98,7 @@ async function runSandbox(grant: SandboxGrant, renew: Renew) {
     ),
   )
   let volume: string | undefined
+  let relay: Awaited<ReturnType<typeof sandboxRelay>> | undefined
   try {
     volume = docker([
       "container",
@@ -125,14 +127,18 @@ async function runSandbox(grant: SandboxGrant, renew: Renew) {
     const home = "/home/sandbox/.config/opencode"
     if (!(await renew("starting"))) return
     docker(["exec", id, "mkdir", "-p", home, "/home/sandbox/.open-bot"])
-    // No broker authority or network in the lifecycle exercise.
+    // A local token only. No provider key or control credential enters Docker.
     if (!(await renew("starting"))) return
     write(
       `${home}/opencode.json`,
       JSON.stringify(
         sandboxOpencodeConfig(profile, {
-          brokerBase: "http://127.0.0.1:1",
-          brokerToken: "disabled",
+          brokerBase: grant.completion
+            ? "http://127.0.0.1:4097/v1"
+            : "http://127.0.0.1:1",
+          brokerToken: grant.completion
+            ? randomBytes(32).toString("hex")
+            : "disabled",
           mcp: {},
         }),
       ),
@@ -144,6 +150,10 @@ async function runSandbox(grant: SandboxGrant, renew: Renew) {
       write("/workspace/input.txt", input)
     }
     if (!(await renew("starting"))) return
+    if (grant.completion) {
+      relay = await sandboxRelay(id, grant.completion.requestHash)
+      if (!(await renew("starting"))) return
+    }
     docker(["exec", id, "touch", "/home/sandbox/.open-bot/ready"])
     let ready = false
     for (;;) {
@@ -163,10 +173,15 @@ async function runSandbox(grant: SandboxGrant, renew: Renew) {
         )
         ready = status === "200"
       }
-      if (!(await renew(ready ? "running" : "starting"))) return
+      const allowed =
+        ready && relay
+          ? await relay.renew(renew)
+          : await renew(ready ? "running" : "starting")
+      if (!allowed) return
       await Bun.sleep(400)
     }
   } finally {
+    relay?.close()
     removeSandbox(id, volume)
   }
 }

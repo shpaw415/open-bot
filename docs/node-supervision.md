@@ -701,7 +701,7 @@ Ship pilot control only. On rollback, withdraw the memory approval, abort the se
 
 ## Sandbox lifecycle
 
-Stage 3e exercises [sandbox placement](../apps/control/src/nodes/sandbox-session.ts) on a trusted Linux node with a dedicated Docker administrator. Use one controller, synchronized clocks, a disposable database and synthetic data. Keep normal control and the local sandbox scheduler off this database. The pilot starts the real OpenCode daemon with networking disabled. It has no prompt route, model access, MCP secrets or personal desktop fallback. The restricted broker and live activity tracking remain separate work.
+Stage 3e exercises [sandbox placement](../apps/control/src/nodes/sandbox-session.ts) on a trusted Linux node with a dedicated Docker administrator. Use one controller, synchronized clocks, a disposable database and synthetic data. Keep normal control and the local sandbox scheduler off this database. The pilot starts the real OpenCode daemon with networking disabled. It has no prompt route, model access, MCP secrets or personal desktop fallback. Stage 3f adds a separate [restricted completion](#restricted-sandbox-completion).
 
 1. Register sandbox capacity and set a separate sandbox quota. Pass only healthy, approved node IDs to `reserveNodeSandbox` with a current owner session, a region, a positive disk budget, a reviewed local sandbox image ID and the built-in `locked` or `code` profile. Control counts active local and assigned sandboxes against the instance and user caps. Each reservation charges the profile CPU and memory plus one scratch slot. Disk is a reservation only. Limit and monitor storage separately on the host.
 2. Set an absolute expiry more than five seconds and at most 120 seconds away. Control requests shutdown five seconds early. Idle time runs from the first healthy response for 1–60 seconds. Optionally supply one operator-reviewed UTF-8 snapshot of up to 8192 bytes from a permitted copy-in path. Neither side opens that path. Review the bytes independently for secrets. The grant binds the content digest. Only the initial approved reply carries the bytes, always to `/workspace/input.txt`.
@@ -726,6 +726,25 @@ bun run typecheck
 ```
 
 Rebuild the [sandbox image](../images/sandbox/Dockerfile) with OpenCode 1.19.6 before rollout. The former floating installer can select 2.x, which returns HTTP 405 on session creation. Verify the new image ID with the benchmark and node tests. Ship pilot control and matching node commands together. Drain sessions, revoke keys and reconcile retained reservations before rollback. Retain a verified 1.x image and migration 0063. No new migration, production route or startup change.
+
+## Restricted sandbox completion
+
+Stage 3f adds one optional model request to the [sandbox lifecycle](#sandbox-lifecycle). Use a disposable account and reviewed synthetic input. Keep SSH, Docker and the pilot database private. There is no dashboard route or general OpenCode conversation support. Run the ordinary local sandbox path for normal threads.
+
+1. On control, supply the same `completion` approval to [reservation and launch](../apps/control/src/nodes/sandbox-session.ts). It contains the trusted instance `ai` configuration, a `model` alias of `chat` or `small`, and a reviewed plain text `prompt` of at most 2048 UTF-8 bytes. The serialized grant binds the model description, a random process-local provider identity and the exact request by digest. Use the same live controller, instance configuration object, API object and chat method from reservation through delivery. A restart or provider replacement requires a fresh reservation after reconciliation. Keep the provider and its credentials on control. Verify the current API configuration, user, node and grant in the operator approval callback. A model ID alone cannot identify a provider. Leave `completion` out on both calls to keep the listener disabled.
+2. Use the pinned image built from this revision. A fresh loopback token in the sandbox's tmpfs OpenCode config authenticates only the [one-use listener](../images/sandbox/completion.ts) on 127.0.0.1 port 4097. Keep Docker networking disabled. Inside the container send one POST to `/v1/chat/completions` with the bearer token, content type `application/json` and the exact JSON bytes from [completionBody](../apps/control/src/nodes/sandbox-completion.ts). Supply the approved text separately to this client. The test uses a disposable Bun client. Changing whitespace, adding fields or choosing a different model invalidates the request.
+3. Treat the entire sandbox as the same untrusted caller. Anyone in it may consume the grant. Only a fixed request marker leaves the sandbox for the node. Control sends its own approved message to the instance provider after rechecking the session, placement and blocking quota. It requests at most 512 tokens and records provider-reported usage for the owner. No provider route, file, tool, stream or arbitrary prompt can be selected from the container. The broker rejects explicit non-stop finish reasons and tool calls. A successful reply includes only the assistant's text, limited to 8192 bytes, in a fresh response envelope.
+4. Renewal continues while the model runs, with a 15-second provider deadline and the original hard lease expiry. Approval loss stops delivery. A call already dispatched may still incur usage. Never replay it on timeout, cancellation or a lost response. A stopped lease confirms cleanup only. Inspect uncertain resources as in Stage 3e.
+
+Rebuild the sandbox image, record its reviewed ID and repeat the Stage 3e checks. Include [the broker tests](../apps/control/src/nodes/sandbox-completion.test.ts) with no skips. These exercise Docker, SSH and the real loopback listener against an in-process fake provider. Run the Team SSH and quota tests, workspace types and a separate type check for the image script.
+
+```sh
+TEST_NODE_SANDBOX_IMAGE="${REVIEWED_SANDBOX_IMAGE_ID:?supply the reviewed sha256 image ID}" TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 120000 apps/control/src/nodes/sandbox-completion.test.ts
+bun --no-env-file test apps/control/src/team.test.ts
+bunx tsc --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck --noEmit --types bun --strict images/sandbox/completion.ts
+```
+
+Ship the image, node commands and pilot control together. Drain and revoke existing grants before changing versions. On rollback disable completion approvals, stop sessions and verify removal before reverting all three components. Keep migration 0063. Production startup, the public Worker hold and local broker routing are unchanged.
 
 ## Rollout and rollback
 
