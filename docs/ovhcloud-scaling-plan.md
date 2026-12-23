@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 1l · assigned workspace downloads.** The [export pilot](node-supervision.md#workspace-export-pilot) serves approved files, images, videos and 3D models from a running personal desktop through the existing dashboard links. Reads are confined to a dedicated export directory and expire on sleep. Uploads, general folder browsing, automatic media snapshots and plugin file handoffs remain separate work.
+**Stage 1m · assigned chat attachments.** The [attachment pilot](node-supervision.md#dashboard-attachment-pilot) delivers approved dashboard files to the running desktop before posting the turn. Control checks the exact bytes, uses a separate write key and preserves inline images and PDFs within the event limit. This covers joined files in personal chat. General workspace writes, queued turns and plugin handoffs remain separate work.
+
+**Stage 1l · assigned workspace downloads.** The [export pilot](node-supervision.md#workspace-export-pilot) serves approved files, images, videos and 3D models from a running personal desktop through the existing dashboard links. Reads are confined to a dedicated export directory and expire on sleep. General folder browsing, automatic media snapshots and plugin file handoffs remain separate work.
 
 **Stage 1k · reversible desktop sleep.** The [sleep pilot](node-supervision.md#reversible-sleep-pilot) can stop an assigned desktop, including personal memory and screen, and resume it on the same node. Recovery honors the saved intent. Each transition invalidates older requests and streams. Sleeping keeps the reservation, mounts and capacity. Reclaiming hardware still requires the separate storage handoff and removal steps below.
 
@@ -18,7 +20,7 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 **Stage 1h · personal OpenViking.** The [memory pilot](node-supervision.md#personal-memory-pilot) routes the companion’s personal recall and the dashboard’s search health check to the assigned memory sidecar. Only the scoped user credential travels over the approved stream. Memory writes, shared gateways and storage moves remain outside this pilot.
 
-**Stage 1g · dashboard prompts.** The [prompt pilot](node-supervision.md#dashboard-prompt-pilot) can send one approved text turn to an existing idle conversation on a running assigned desktop. Control checks the session and thread, pins the model and spends the approval before dispatch. The isolated listener stays read-only by default. Full chat support still needs remote preparation for attachments, scoped tools and reviews, plus queue and wake handling.
+**Stage 1g · dashboard prompts.** The [prompt pilot](node-supervision.md#dashboard-prompt-pilot) can send one approved text turn to an existing idle conversation on a running assigned desktop. Control checks the session and thread, pins the model and spends the approval before dispatch. The isolated listener stays read-only by default. Full chat support still needs remote preparation for scoped tools and reviews, plus queue and wake handling.
 
 **Stage 1f · conversation history.** The [history pilot](node-supervision.md#dashboard-history-pilot) reads sessions, status and paged messages from an assigned desktop. Incremental sync runs on control. These reads never wake a desktop. The history adapter alone refuses OpenCode writes.
 

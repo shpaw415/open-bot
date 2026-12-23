@@ -6,6 +6,7 @@ import { wakeableSessionRow } from "../delegations"
 import { DEFAULT_STEPS_AGENT } from "../effort"
 import { HttpError } from "../http-error"
 import { isInternalPrompt } from "../internal-prompt"
+import { JOINED_REPLY } from "../join-file"
 import { middlewareEnabled } from "../message-middleware"
 import { retiredChatModel } from "../model-lifecycle"
 import { sha256 } from "../passwords"
@@ -16,6 +17,12 @@ import { teamMode } from "../team"
 import type { desktopCoordinator } from "./coordinator"
 import { unavailable } from "./protocol"
 import { sessionRows, sessionStatus } from "./session-snapshot"
+import {
+  type Attachment,
+  attachmentApproval,
+  joinedTurn,
+  maxPromptBytes,
+} from "./uploads"
 
 type Model = { providerID: string; modelID: string }
 type Target = {
@@ -25,7 +32,13 @@ type Target = {
   tokenHash: string
 }
 type Approval = Target &
-  Model & { revision: number; digest: string; expires: number; used: boolean }
+  Model & {
+    attachments: ReturnType<typeof attachmentApproval>
+    revision: number
+    digest: string
+    expires: number
+    used: boolean
+  }
 type Controller = Pick<
   ReturnType<typeof desktopCoordinator>,
   "history" | "prompt"
@@ -44,7 +57,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
 }
 
-function textOnly(value: unknown, grant: Approval) {
+function approvedTurn(value: unknown, grant: Approval) {
   if (
     !record(value) ||
     Object.keys(value).some((k) => k !== "parts" && k !== "model")
@@ -58,19 +71,27 @@ function textOnly(value: unknown, grant: Approval) {
       value.model.modelID !== grant.modelID)
   )
     return null
-  if (!Array.isArray(value.parts) || value.parts.length !== 1) return null
-  const part = value.parts[0]
-  if (
-    !record(part) ||
-    part.type !== "text" ||
-    Object.keys(part).length !== 2 ||
-    typeof part.text !== "string" ||
-    !part.text.trim() ||
-    isInternalPrompt(part.text) ||
-    /(?:^|\s)@[a-z0-9][a-z0-9_-]*\//i.test(part.text)
-  )
-    return null
-  return sha256(JSON.stringify(part.text)) === grant.digest ? part.text : null
+  const count = grant.attachments.approved.length
+  if (!Array.isArray(value.parts)) return null
+  const parts = value.parts
+  let text = ""
+  if (parts.length === count + 1) {
+    const part = parts[count]
+    if (
+      !record(part) ||
+      part.type !== "text" ||
+      Object.keys(part).length !== 2 ||
+      typeof part.text !== "string" ||
+      !part.text.trim() ||
+      (count && part.text.trim() !== part.text) ||
+      isInternalPrompt(part.text) ||
+      /(?:^|\s)@[a-z0-9][a-z0-9_-]*\//i.test(part.text)
+    )
+      return null
+    text = part.text
+  } else if (!count || parts.length !== count) return null
+  if (sha256(JSON.stringify(text)) !== grant.digest) return null
+  return joinedTurn(parts, grant.attachments)
 }
 
 // Only plain, personal, unbound threads in disposable pilot accounts. Never
@@ -115,7 +136,8 @@ export function promptPilot(
     providerID,
     modelID,
     text,
-  }: Target & Model & { text: string }) {
+    attachments = [],
+  }: Target & Model & { text: string; attachments?: readonly Attachment[] }) {
     const placement = db.placement.activeByGeneration(generation)
     const login = db.sessionByHash(tokenHash)
     if (
@@ -145,6 +167,7 @@ export function promptPilot(
       tokenHash,
       providerID,
       modelID,
+      attachments: attachmentApproval(attachments),
       digest: sha256(JSON.stringify(text)),
       expires: Math.min(login.expiresAt, Date.now() + 300000),
       used: false,
@@ -182,16 +205,16 @@ export function promptPilot(
       req.headers.has("x-open-bot-message-approval")
     )
       return refuse(400, "unsupported_prompt")
-    let text: string | null
+    let turn: ReturnType<typeof approvedTurn>
     try {
       const bytes = await readBoundedBytes(
         req,
-        32768,
+        32768 + grant.attachments.encoded,
         undefined,
         undefined,
         signal,
       )
-      text = textOnly(
+      turn = approvedTurn(
         JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
         grant,
       )
@@ -201,7 +224,7 @@ export function promptPilot(
         "invalid_prompt",
       )
     }
-    if (!text) return refuse(400, "unsupported_prompt")
+    if (!turn) return refuse(400, "unsupported_prompt")
     const current = () =>
       grants.get(owner) === grant &&
       db.placement.activeByGeneration(generation)?.revision ===
@@ -231,19 +254,35 @@ export function promptPilot(
       if (Object.hasOwn(status, thread) && status[thread].type !== "idle")
         return refuse(409, "remote_thread_busy")
       const model = { providerID: grant.providerID, modelID: grant.modelID }
-      const system = everydayAssistant(db, owner)
+      const system = [
+        everydayAssistant(db, owner),
+        turn.batch.length ? JOINED_REPLY : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n")
       const body = JSON.stringify({
-        parts: [{ type: "text", text }],
+        parts: turn.parts,
         model,
         agent: DEFAULT_STEPS_AGENT,
         ...(system ? { system } : {}),
       })
+      if (
+        Buffer.byteLength(body) > (turn.batch.length ? maxPromptBytes : 49152)
+      )
+        return refuse(413, "invalid_prompt")
       if (grant.used || !source.current()) throw unavailable()
-      // Spend before the POST. A lost response can mean the turn already
+      // Spend before the first write, including the upload. A lost response can mean the turn already
       // started. The operator must reconcile it before approving a new turn.
       grant.used = true
       try {
-        await controller.prompt(target, current, signal, thread, body)
+        await controller.prompt(
+          target,
+          current,
+          signal,
+          thread,
+          body,
+          turn.batch,
+        )
         if (!source.current()) throw unavailable()
         return new Response(null, {
           status: 204,

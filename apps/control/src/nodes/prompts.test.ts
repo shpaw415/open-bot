@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { createServer } from "../server"
 import { desktopCoordinator } from "./coordinator"
 import { account } from "./event-test-support"
 import { fixture } from "./fixture.test-support"
 import { desktopHistory } from "./history"
 import { submitPrompt } from "./service-http"
+import type { Attachment } from "./uploads"
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -24,6 +26,9 @@ function setup() {
   const state = {
     generation: "wake1",
     approved: true,
+    uploads: [] as Buffer[],
+    uploadAck: "OK\n",
+    onUpload: () => {},
     sessions: [{ id: "ses_demo", title: "Chat" }] as unknown,
     status: {} as unknown,
     ack: 204,
@@ -37,7 +42,23 @@ function setup() {
     },
     password: () => "fixture",
     routes: {
-      async open() {
+      async open({ service }) {
+        if (service === "uploads") {
+          let ack = state.uploadAck
+          return {
+            async write(bytes: Uint8Array) {
+              state.uploads.push(Buffer.from(bytes))
+              state.onUpload()
+            },
+            async read() {
+              if (!ack) return null
+              const chunk = Buffer.from(ack[0])
+              ack = ack.slice(1)
+              return chunk
+            },
+            close() {},
+          }
+        }
         const ready = Promise.withResolvers<void>()
         let bytes = Buffer.alloc(0)
         let sent = false
@@ -90,7 +111,12 @@ function setup() {
     historyPilot: pilot,
   })
   const origin = `http://127.0.0.1:${server.port}`
-  const approve = (selection = model) =>
+  const approve = (
+    selection: typeof model & {
+      attachments?: Attachment[]
+      text?: string
+    } = model,
+  ) =>
     pilot.approvePrompt?.({
       owner: "alice",
       generation: "wake1",
@@ -471,4 +497,162 @@ test("a sleep cycle invalidates both pending bodies and unused turn approvals", 
   expect(requests).toEqual([])
   approve()
   expect((await send()).status).toBe(204)
+})
+
+function joined(filename: string, bytes: Buffer, mime = "text/plain") {
+  const descriptor = {
+    filename,
+    mime,
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }
+  const file = {
+    type: "file",
+    filename,
+    mime,
+    url: `data:${mime};base64,${bytes.toString("base64")}`,
+  }
+  return { descriptor, file, bytes }
+}
+
+test("ordered approvals bind every attachment, including non-inline files, before any node work", async () => {
+  const { send, approve, requests, state } = setup()
+  const note = joined("draft.txt", Buffer.from("a"))
+  const pdf = joined("copy.pdf", Buffer.from("%PDF-1.7\n"), "application/pdf")
+  const { file } = note
+  const parts = [file, pdf.file, part]
+  approve()
+  expect((await send({ parts })).status).toBe(400)
+  const attachments = [{ ...note.descriptor }, pdf.descriptor]
+  approve({ ...model, attachments })
+  attachments[0].filename = "other.txt"
+  attachments.reverse()
+  for (const changed of [
+    [part],
+    [file, part],
+    [pdf.file, file, part],
+    [part, file, pdf.file],
+    [file, pdf.file],
+    [file, pdf.file, { ...part, text: "different" }],
+    ...[
+      { filename: "other.txt" },
+      { filename: "../draft.txt" },
+      { mime: "image/png" },
+      { url: "data:text/plain;base64,Yg==" },
+      { url: "data:text/plain;base64,YR==" },
+      { url: "data:text/plain;base64,YQ= " },
+      { url: "file:///etc/hosts" },
+      { url: "https://example.test" },
+      { source: {} },
+      { type: "text" },
+    ].map((patch) => [{ ...file, ...patch }, pdf.file, part]),
+  ])
+    expect((await send({ parts: changed })).status).toBe(400)
+  expect(requests).toHaveLength(0)
+  expect(state.uploads).toHaveLength(0)
+  expect((await send({ model, parts })).status).toBe(204)
+  expect((await send({ model, parts })).status).toBe(403)
+  const [manifest, first, second, commit] = state.uploads
+  const [[name, size, digest], [copy]] = JSON.parse(manifest.toString())
+  expect(name).toMatch(/^[a-f0-9]{16}-draft\.txt$/)
+  expect([size, digest]).toEqual([1, note.descriptor.sha256])
+  expect(copy).toMatch(/^[a-f0-9]{16}-copy\.pdf$/)
+  expect([first, second, commit.toString()]).toEqual([
+    note.bytes,
+    pdf.bytes,
+    "!",
+  ])
+  const outbound = JSON.parse(requests[2].split("\r\n\r\n")[1])
+  expect(outbound.parts).toEqual([
+    pdf.file,
+    {
+      type: "text",
+      text: `${text}\n\nJoined file: /home/agent/workspace/uploads/${name}\nJoined file: /home/agent/workspace/uploads/${copy}`,
+    },
+  ])
+  expect(outbound.system).toContain("Joined file")
+})
+
+test("attachment-only turns accept up to 4 MiB total with a bounded envelope and chunked writes", async () => {
+  const { send, approve, state, requests } = setup()
+  const max = joined(
+    "max.bin",
+    Buffer.alloc(4194304, 255),
+    "application/octet-stream",
+  )
+  const { descriptor } = max
+  for (const patch of [
+    { filename: "../file" },
+    { filename: ".secret" },
+    { filename: "a\nb" },
+    { mime: "text/plain;foo" },
+    { sha256: "bad" },
+    { size: 0 },
+    { size: 0.5 },
+    { size: 4194305 },
+  ])
+    expect(() =>
+      approve({ ...model, attachments: [{ ...descriptor, ...patch }] }),
+    ).toThrow()
+  expect(() =>
+    approve({ ...model, attachments: [descriptor, descriptor] }),
+  ).toThrow()
+  expect(() =>
+    approve({
+      ...model,
+      attachments: Array(6).fill({ ...descriptor, size: 1 }),
+    }),
+  ).toThrow()
+  approve({ ...model, text: "", attachments: [descriptor] })
+  expect(
+    (await send({ parts: [max.file], extra: "a".repeat(32768) })).status,
+  ).toBe(413)
+  expect((await send({ parts: [max.file] })).status).toBe(204)
+  expect(state.uploads).toHaveLength(66)
+  expect(state.uploads.every((chunk) => chunk.length <= 65536)).toBe(true)
+  expect(
+    JSON.parse(requests[2].split("\r\n\r\n")[1]).parts[0].text,
+  ).toStartWith("Joined file: ")
+  expect(requests[2].length).toBeLessThan(2048)
+})
+
+test("busy preflight, withdrawal during upload and uncertain acknowledgements never send the prompt", async () => {
+  const { descriptor, file } = joined("demo.txt", Buffer.alloc(70000))
+  const body = { parts: [file, part] }
+  for (const outcome of ["busy", "revoked", "lost", "extra", "stale"]) {
+    const { send, approve, requests, state } = setup()
+    const revoke = approve({ ...model, attachments: [descriptor] })
+    if (outcome === "busy") state.status = { ses_demo: { type: "busy" } }
+    if (outcome === "revoked")
+      state.onUpload = () => {
+        if (state.uploads.length === 2) revoke?.()
+      }
+    if (outcome === "stale")
+      state.onUpload = () => {
+        if (state.uploads.length === 4) state.generation = "new"
+      }
+    if (outcome === "lost") state.uploadAck = ""
+    if (outcome === "extra") state.uploadAck = "OK\nextra"
+    expect((await send(body)).status).toBe(outcome === "busy" ? 409 : 502)
+    expect(state.uploads).toHaveLength(
+      outcome === "busy" ? 0 : outcome === "revoked" ? 2 : 4,
+    )
+    if (outcome !== "busy") expect((await send(body)).status).toBe(403)
+    expect(requests).toHaveLength(2)
+  }
+})
+
+test("inline image and PDF bytes stay within the assigned event envelope", async () => {
+  const { approve, send, requests } = setup()
+  const pdf = joined("large.pdf", Buffer.alloc(640 * 1024), "application/pdf")
+  const extra = joined("extra.png", Buffer.from("x"), "image/png")
+  expect(() =>
+    approve({ ...model, attachments: [pdf.descriptor, extra.descriptor] }),
+  ).toThrow()
+  approve({ ...model, attachments: [pdf.descriptor] })
+  expect((await send({ parts: [pdf.file, part] })).status).toBe(204)
+  expect(Buffer.byteLength(requests[2])).toBeLessThan(1024 * 1024)
+  expect(JSON.parse(requests[2].split("\r\n\r\n")[1]).parts[0]).toEqual(
+    pdf.file,
+  )
 })

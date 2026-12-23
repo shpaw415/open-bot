@@ -52,6 +52,14 @@ test("the forced key binds a fixed service to one intact generation", () => {
   expect(target).toMatchObject({ port: 4096, id: grant.agent })
   expect(() => routeTarget(dir, line, "memory")).toThrow()
   const files = routeCommand(placement, "files").line
+  const uploads = routeCommand(placement, "uploads").line
+  expect(() => routeTarget(dir, uploads, "files")).toThrow()
+  expect(() => routeTarget(dir, files, "uploads")).toThrow()
+  expect(routeTarget(dir, uploads, "uploads")).toMatchObject({
+    port: null,
+    id: grant.agent,
+    service: "uploads",
+  })
   expect(() => routeTarget(dir, line, "files")).toThrow()
   expect(() => routeTarget(dir, files, "chat")).toThrow()
   expect(routeTarget(dir, files, "files")).toMatchObject({

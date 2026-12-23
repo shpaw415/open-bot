@@ -4,6 +4,7 @@ import { exportReader } from "./export-reader"
 import { unavailable } from "./protocol"
 import { parseRoute, services } from "./route-protocol"
 import { dockerCLI, dockerEnv, readGrant, verifyRunning } from "./supervisor"
+import { uploadWriter } from "./upload-writer"
 
 // Connect inside the approved container's namespace. This avoids publishing
 // ports or resolving a host address that could be reused after a restart.
@@ -51,7 +52,7 @@ export function routeTarget(directory: string, line: string, allowed: string) {
     if (readGrant(directory, op).grant[role] !== id) throw unavailable()
   }
   check()
-  return { id, port, nonce: op.nonce, check }
+  return { id, service: op.service, port, nonce: op.nonce, check }
 }
 
 async function serve() {
@@ -78,7 +79,9 @@ async function serve() {
       "python3",
       "-IS",
       "-c",
-      ...(files ? [exportReader] : [relay, String(target.port)]),
+      ...(files
+        ? [target.service === "uploads" ? uploadWriter : exportReader]
+        : [relay, String(target.port)]),
       target.nonce,
     ],
     {
