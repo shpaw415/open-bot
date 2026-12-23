@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 2e · personal desktop transfer exercise.** A [disposable test](node-supervision.md#personal-desktop-transfer-exercise) checks a real Chrome cookie and local storage, a workspace export, an installed executable, plugin settings and scoped OpenViking recall after the same verified three-volume copy. It uses fresh containers on one host. Physical handoff, disconnected-node recovery and provider automation remain open.
+
 **Stage 2d · live destination check.** After a personal desktop move the [operator check](node-supervision.md#live-destination-check) inspects the running replacement, probes chat, screen and memory, then checks a workspace export and scoped OpenViking search against independent source fingerprints. The pilot keeps traffic approval separate. Physical multi-host migration, browser state validation and provider automation remain open.
 
 **Stage 2c · personal OpenViking transfer check.** The [offline check](node-supervision.md#personal-openviking-transfer-check) compares the approved embedding provider, model and dimension with both copies of the personal index. A disposable test starts a second OpenViking server on the copy and checks scoped retrieval with a local model fixture. Real provider validation, physical handoff and automatic provisioning remain open.

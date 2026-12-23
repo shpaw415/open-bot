@@ -546,6 +546,23 @@ Only exit zero with `{"ok":true}` confirms the probes passed. Exit 2 reports a g
 
 Ship the CLI with matching control and DB code. No migration, image rebuild or production startup change. On rollback withdraw the approval and keep traffic closed until equivalent verification is complete. Run the [disposable OpenViking exercise](#disposable-transfer-exercise) for the real search response and the SSH handoff suites below for the live route checks. The latter use service doubles with real SSH and Docker volumes on one host.
 
+### Personal desktop transfer exercise
+
+Stage 2e adds a disposable [three-volume test](../apps/control/src/nodes/storage-copy.test.ts). Use the [storage test host](#disposable-transfer-exercise) and reviewed local image IDs in `sha256:…` form. Run as a non-root user with Docker access. The desktop image needs Python 3, Google Chrome, the plugin configuration helper and the Chromium sync script. The temporary filesystem must support executable files, rsync metadata and private directories. Check that the full personal move and OpenViking cases both run with zero skips.
+
+```sh
+TEST_NODE_STORAGE=1 TEST_NODE_VIKING=1 TEST_NODE_PROFILE=1 \
+  TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" \
+  TEST_NODE_VIKING_IMAGE="$REVIEWED_VIKING_IMAGE_ID" \
+  bun --no-env-file test --timeout 240000 apps/control/src/nodes/storage-copy.test.ts
+```
+
+The source writes a workspace export, installs an executable in `/usr/local/bin`, applies a synthetic plugin setting and saves a persistent cookie and local storage in headless Chrome. Chrome runs without its sandbox only in the isolated test container with external networking disabled. It visits a fixed loopback origin. The source syncs the canonical profile and removes its thread directory to match a purged screen session. It returns five distinct digests. The [OpenViking exercise](#disposable-transfer-exercise) seeds a personal record in the same generation. After both source containers are removed, the test reserves the move in a temporary registry, copies the three trees, repeats `verify-memory` and commits the simulated handoff.
+
+Fresh containers must retrieve the scoped memory and reproduce the five digests without receiving the original desktop markers. The desktop check executes the tool, checks plugin file mode 0600 and opens a fresh Chrome thread through the image's profile sync script. Relaxing the plugin file permissions, removing the tool's execute bit and clearing browser state on the disposable destination must each fail with the expected category.
+
+This is a single-host test of retained storage with simulated placement observations. It does not start the full desktop stack, exercise the vault or prove physical detachment, recovery from node loss or cross-host access control. Keep the [live destination check](#live-destination-check) and independent operator checks for actual moves. Never use customer profiles for this exercise. Tests and docs only. No startup, image, migration or deployment change. On rollback keep the previous handoff checks in place.
+
 ### Recovery, tests and rollback
 
 After a restart use `db.placement.pendingMoves()` to find reserved moves. If the commit reply was lost, use `db.placement.moveByGeneration(plan.generation)` to check its durable state and mount roles. Check actual mounts, running groups, identity and stop evidence again. If the destination is offline, draining or unverifiable, keep the hold. To abandon a reservation, independently confirm all destination work has ceased and no mount or container can use the volumes there. Then call `db.placement.cancelMove({ ...plan, destinationUnused: true })`. This releases only the destination capacity. It leaves source stop intent and volume ownership in place. A cancelled generation stays consumed. Retry with a new generation after confirming the original stop. A committed move requires a separate recovery operation.
