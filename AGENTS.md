@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Manual fleet registration
+
+See [Stage 5b](docs/node-supervision.md#manual-fleet-registration). Keep the probe separate from workload keys and the setup preview read-only. Require fresh SSH checks and a single transaction on an empty isolated registry. Keep new nodes drained. Run the listed registration, placement, setup, fleet, SSH and type checks. Ship the operator scripts and node helpers together. No migration, automatic provisioning or production change.
+
 ## Scaling plan preview
 
 See [Stage 5a](docs/ovhcloud-scaling-plan.md#preview-capacity-and-cost). Keep `--scaling-plan FILE` read-only, independent of quick start, Docker, provider credentials and installed packages. Use explicit operator estimates, integer millionths and a strict budget threshold. Run the scaling plan, setup config, installer, placement and repository guide tests plus workspace type checks. Ship setup, the planner and example together. No migration, provisioning or runtime change.

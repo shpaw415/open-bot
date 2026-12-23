@@ -54,6 +54,11 @@ function inventory(nodes: unknown): DesktopNode[] {
 }
 
 export function operatorFile(path: string) {
+  const { bytes, current } = operatorInput(path)
+  return { value: parseOperatorJson(bytes), current }
+}
+
+export function operatorInput(path: string) {
   if (!isAbsolute(path)) invalid()
   const fd = openSync(
     path,
@@ -72,7 +77,7 @@ export function operatorFile(path: string) {
     const bytes = Buffer.alloc(Number(file.size))
     if (readSync(fd, bytes) !== bytes.length) invalid()
     return {
-      value: parseOperatorJson(bytes),
+      bytes,
       current() {
         const now = lstatSync(path, { bigint: true })
         return (

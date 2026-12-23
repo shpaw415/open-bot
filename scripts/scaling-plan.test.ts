@@ -146,6 +146,8 @@ test("both manual and pooled capacity need room for the permitted workload types
     { cpuMillis: 2 ** 31 },
     { kinds: ["worker"], memoryMiB: 511 },
     { kinds: ["desktop"], volumeSlots: 1 },
+    { kinds: ["desktop"], cpuMillis: 999 },
+    { kinds: ["desktop"], memoryMiB: 1023 },
     { kinds: ["sandbox"], cpuMillis: 999 },
     { kinds: ["memory"], volumeSlots: 0 },
   ]) {
