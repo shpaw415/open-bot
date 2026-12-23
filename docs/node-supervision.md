@@ -7,7 +7,7 @@ Stage 1b of the [deployment plan](ovhcloud-scaling-plan.md) connects the placeme
 Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The final command also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
 
 ```sh
-bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
 bun --no-env-file test apps/web/src/{conversation-store,message-page}.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 ```
@@ -102,6 +102,17 @@ Stage 1g adds one opt-in write to the isolated history listener. Use a disposabl
 Use existing ordinary root threads only. The pilot excludes sandbox, council, persona, screen and project-bound conversations, waiting questions, local queues, message middleware, custom effort or agent settings, CLI harnesses, plugin models and file uploads. Do not use this path for plugin commands or team work. Those flows still need their own remote preparation and permission checks.
 
 Run the [prompt tests](../apps/control/src/nodes/prompts.test.ts) and the SSH and Docker check above. The latter uses a test HTTP service in the assigned container and verifies a Unicode send, rejected replay and history readback. It does not run a live model. Ship control only, with no migration or image change. To roll back, withdraw approvals, stop the pilot, reconcile pending sends and restart without the prompts option.
+
+## Personal memory pilot
+
+Stage 1h lets a signed-in dashboard check and search the personal OpenViking service on its assigned node. Enable it with `desktopHistory(db, coordinator, generationFor, { memory: true })` on the isolated loopback listener. Prompt approval remains independent. Use a disposable personal account with configured embedding and language models, a dedicated OpenViking key and an approved assignment with a personal memory volume. Keep normal startup and customer traffic on the existing installation.
+
+- The companion sends a same-origin POST to `/api/companion/context` with `{"name":"memory_recall","args":{"query":"preferred language"}}`. Control accepts up to 8 KiB of JSON and 400 query characters. It fixes the target to `viking://user/agent/memories/` and returns at most six personal hits with scrubbed excerpts of up to 300 characters each.
+- The dashboard calls `GET /api/viking/health`. Sleeping or starting assignments return their state without a wake. A running assignment gets one scoped semantic search. This can incur an embedding charge. The result reports search availability without reading administrative component data. An empty index can pass without testing the embedding provider.
+- Control checks the cookie session, account, personal configuration, generation and placement approval through delivery. Each search uses a fresh memory stream, the desktop’s derived user key and actor peer. The search budget is ten seconds and the JSON response limit is 1 MiB. The history listener’s overall request deadline and concurrency limit still apply. A failed search never falls back to the local desktop.
+- While enabled, the pilot reserves the companion context endpoint for recall and blocks other Viking routes, including rebuild, team administration, thread project bindings, shared REST and MCP, plus Skills, Experiences, the persona skill catalog and setup profile saves. Other dashboard features can still use local services. Use a separate normal installation for those workflows. The loopback pilot does not move data or change a memory index.
+
+Run the [memory tests](../apps/control/src/nodes/memory.test.ts) and the SSH and Docker check above. The [loopback exercise](../apps/control/src/nodes/event-test-support.ts) uses a test HTTP server inside the assigned container and verifies scoped health and Unicode recall. Run `bun --no-env-file test apps/control/src/{companion,viking-health,experiences,skills-routes}.test.ts` and run the Viking health server, team server and gateway suites separately. Verify a known record against a disposable live index before rollout. Ship control only. No migration or image rebuild. To roll back, stop the isolated listener, shut down its coordinator and restart the pilot without the memory option.
 
 ## Rollout and rollback
 

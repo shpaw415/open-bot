@@ -3,11 +3,12 @@ import { csrfErrorForCookieMutation } from "../backup-api"
 import { pageMessages, parseMessagePageQuery } from "../messages-page"
 import { readSyncRequest, syncMessages } from "../messages-sync"
 import { trimDashboardMessages } from "../messages-trim"
-import type { HistoryQuery } from "./chat-http"
 import type { desktopCoordinator } from "./coordinator"
 import { desktopEventHub } from "./event-hub"
+import { memoryPath, readPersonalMemory } from "./memory"
 import { promptPilot } from "./prompts"
 import { unavailable } from "./protocol"
+import type { HistoryQuery } from "./service-http"
 import { sessionRows, sessionStatus } from "./session-snapshot"
 
 function json(value: unknown, status = 200) {
@@ -82,11 +83,13 @@ export function desktopHistory(
   db: Db,
   coordinator: Pick<
     ReturnType<typeof desktopCoordinator>,
-    "events" | "history" | "prompt"
+    "events" | "history" | "prompt" | "memory"
   >,
   generationFor: (owner: string) => string | null,
-  options?: { prompts: true },
+  options?: { prompts?: true; memory?: true },
 ) {
+  const handlesMemory = (path: string) =>
+    options?.memory === true && memoryPath(path)
   const prompts = options?.prompts
     ? promptPilot(db, coordinator, generationFor)
     : null
@@ -110,8 +113,15 @@ export function desktopHistory(
       /^\/api\/opencode\/session\/(ses_[\w-]{1,128})\/prompt_async$/.exec(
         url.pathname,
       )
-    const query: HistoryQuery | { kind: "prompt"; session: string } | null =
-      send ? { kind: "prompt", session: send[1] } : queryFor(req, url)
+    const query:
+      | HistoryQuery
+      | { kind: "memory" }
+      | { kind: "prompt"; session: string }
+      | null = handlesMemory(url.pathname)
+      ? { kind: "memory" }
+      : send
+        ? { kind: "prompt", session: send[1] }
+        : queryFor(req, url)
     if (!query) return json({ error: "unsupported history request" }, 400)
     if (csrfErrorForCookieMutation(req, url, origin))
       return json({ error: "forbidden" }, 403)
@@ -138,6 +148,18 @@ export function desktopHistory(
       }
       if (!authorized()) return json({ error: "forbidden" }, 403)
 
+      if (query.kind === "memory") {
+        holdOpen()
+        return await readPersonalMemory(
+          db,
+          coordinator,
+          { owner, generation },
+          req,
+          url,
+          signal,
+          authorized,
+        )
+      }
       if (query.kind === "prompt") {
         if (!prompts) throw unavailable()
         holdOpen()
@@ -185,6 +207,8 @@ export function desktopHistory(
         messages: trimDashboardMessages(page.messages, undefined, live),
       })
     } catch {
+      if (query.kind === "memory")
+        return json({ ok: false, error: "memory_unavailable" }, 502)
       if (send) return json({ error: "prompt preflight unavailable" }, 502)
       // A 404/410 on sync instructs browser storage to erase its local copy.
       // A failed node read never proves that a conversation was deleted.
@@ -193,5 +217,5 @@ export function desktopHistory(
       active--
     }
   }
-  return { db, hub, serve, approvePrompt: prompts?.approve }
+  return { db, hub, serve, handlesMemory, approvePrompt: prompts?.approve }
 }

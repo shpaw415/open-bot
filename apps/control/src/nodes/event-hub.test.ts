@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
 import { createSseParser } from "../events"
-import { connectEvents } from "./chat-http"
 import { desktopCoordinator } from "./coordinator"
 import { desktopEventHub } from "./event-hub"
 import { account } from "./event-test-support"
 import { fixture } from "./fixture.test-support"
+import { connectEvents } from "./service-http"
 
 const head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
 const frame = (file: string) =>

@@ -12,16 +12,17 @@ type Stream = Awaited<ReturnType<ReturnType<typeof desktopRoutes>["open"]>>
 // approved SSH channel. No DNS, TCP listener, redirects or connection reuse.
 async function request(
   stream: Stream,
-  password: string,
+  credential: string | { key: string; peer: string },
   signal: AbortSignal,
   path: string,
   accept: "text/event-stream" | "application/json",
-  prompt?: { body: string; current: () => boolean },
+  post?: { body: string; current: () => boolean },
 ) {
+  const memory = typeof credential !== "string"
   let wrote = false
   async function writeChunk(bytes: Uint8Array) {
     wrote = false
-    if (prompt && (!prompt.current() || signal.aborted)) throw unavailable()
+    if (post && (!post.current() || signal.aborted)) throw unavailable()
     await stream.write(bytes)
     wrote = true
   }
@@ -49,7 +50,11 @@ async function request(
     headersTimeout: 10000,
     bodyTimeout: 60000,
     maxHeaderSize: 16384,
-    maxResponseSize: accept === "application/json" ? maxHistoryBytes : -1,
+    maxResponseSize: memory
+      ? maxMemoryBytes
+      : accept === "application/json"
+        ? maxHistoryBytes
+        : -1,
     connect(_options, done) {
       // The connector expects a net.Socket, but HTTP/1.1 consumes only
       // the Duplex interface. Complete asynchronously like a real connect.
@@ -66,42 +71,53 @@ async function request(
     void client.destroy().catch(() => {})
   }
   try {
-    if (!password || signal.aborted) throw unavailable()
-    const auth = Buffer.from(`opencode:${password}`).toString("base64")
+    if (signal.aborted || !(memory ? credential.key : credential))
+      throw unavailable()
+    const headers: Record<string, string> = { accept }
+    if (memory) {
+      headers.authorization = `Bearer ${credential.key}`
+      headers["x-api-key"] = credential.key
+      headers["x-openviking-actor-peer"] = credential.peer
+    } else {
+      headers.authorization = `Basic ${Buffer.from(`opencode:${credential}`).toString("base64")}`
+    }
+    if (post) headers["content-type"] = "application/json"
     const response = await client.request({
       path,
-      method: prompt ? "POST" : "GET",
+      method: post ? "POST" : "GET",
       idempotent: false,
-      ...(prompt ? { body: prompt.body } : {}),
-      headers: {
-        authorization: `Basic ${auth}`,
-        accept,
-        ...(prompt ? { "content-type": "application/json" } : {}),
-      },
+      ...(post ? { body: post.body } : {}),
+      headers,
       signal,
     })
     // Refusals and revocation can destroy an unread body before its async
     // iterator takes ownership. Keep disposal errors local to the stream.
     response.body.on("error", () => {})
-    if (prompt) {
+    if (post) {
       // A peer can answer while the headers are still being written. A 204
       // only acknowledges a turn after the entire queued body was flushed.
       if (
         !wrote ||
         socket.writableLength !== 0 ||
+        signal.aborted ||
+        !post.current()
+      )
+        throw unavailable()
+    }
+    if (post && !memory) {
+      if (
         response.statusCode !== 204 ||
         response.headers["transfer-encoding"] !== undefined ||
         (response.headers["content-length"] !== undefined &&
-          response.headers["content-length"] !== "0") ||
-        signal.aborted ||
-        !prompt.current()
+          response.headers["content-length"] !== "0")
       )
         throw unavailable()
-      return { body: response.body, close }
+      return { status: response.statusCode, body: response.body, close }
     }
     const mime = response.headers["content-type"]
     if (
-      response.statusCode !== 200 ||
+      (response.statusCode !== 200 &&
+        !(memory && response.statusCode >= 400 && response.statusCode < 600)) ||
       typeof mime !== "string" ||
       mime.split(";")[0].trim().toLowerCase() !== accept ||
       response.headers["content-encoding"] !== undefined ||
@@ -114,7 +130,7 @@ async function request(
       response.body.destroy()
       throw unavailable()
     }
-    return { body: response.body, close }
+    return { status: response.statusCode, body: response.body, close }
   } catch {
     close()
     throw unavailable()
@@ -134,6 +150,7 @@ export type HistoryQuery =
   | { kind: "status" }
   | { kind: "messages"; session: string }
 
+const maxMemoryBytes = 1024 * 1024
 const maxHistoryBytes = 16 * 1024 * 1024
 
 export async function readHistory(
@@ -151,19 +168,45 @@ export async function readHistory(
           ? "/session/status"
           : null
   if (!path) throw unavailable()
-  const { body, close } = await request(
-    stream,
-    password,
+  return readJson(
+    await request(stream, password, signal, path, "application/json"),
     signal,
-    path,
-    "application/json",
+    maxHistoryBytes,
   )
+}
+
+export async function findMemory(
+  stream: Stream,
+  credential: { key: string; peer: string },
+  signal: AbortSignal,
+  body: string,
+  current: () => boolean,
+) {
+  const reply = await request(
+    stream,
+    credential,
+    signal,
+    "/api/v1/search/find",
+    "application/json",
+    { body, current },
+  )
+  return {
+    status: reply.status,
+    body: await readJson(reply, signal, maxMemoryBytes),
+  }
+}
+
+async function readJson(
+  { body, close }: Awaited<ReturnType<typeof request>>,
+  signal: AbortSignal,
+  limit: number,
+) {
   try {
     let size = 0
     const chunks: Buffer[] = []
     for await (const chunk of body) {
       size += chunk.length
-      if (size > maxHistoryBytes || signal.aborted) throw unavailable()
+      if (size > limit || signal.aborted) throw unavailable()
       chunks.push(chunk)
     }
     const text = new TextDecoder("utf-8", { fatal: true }).decode(

@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned personal OpenViking
+
+See [Stage 1h](docs/node-supervision.md#personal-memory-pilot). Keep companion recall and dashboard search health on the isolated loopback listener. Require a current personal assignment, its memory volume and the scoped user credential. Never wake the desktop or forward a root key, browser headers or provider errors. Run the memory, companion, health and SSH checks in the guide. Ship control only. No migration or image change.
+
 ## Assigned desktop prompts
 
 See [Stage 1g](docs/node-supervision.md#dashboard-prompt-pilot). Keep remote sends opt-in on the isolated history listener. Require a one-use approval for the exact login, generation, thread, text and model. Never wake a desktop, enqueue locally or retry an uncertain send. Run the prompt, history and real SSH and Docker checks in the guide. Ship control only. No migration or image change.
