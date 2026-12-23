@@ -11,7 +11,7 @@ Browser speech-to-text and read-aloud, added 2026-10-09 (`voice-providers.ts` + 
 
 Settings → Voice has separate **Transcription language** and **Playback language** controls. Automatic transcription detects the spoken language. Playback can use the provider default or a supported language. These settings do not translate text.
 
-Migration `0058` adds a nullable `desktops.stt_language` override. Existing accounts keep using `voice_language` for both services until they choose different languages. The dashboard reads and writes `sttLanguage` and `ttsLanguage` independently. A legacy `language` write sets both. The legacy read returns the playback language.
+Migration `0059` adds a nullable `desktops.stt_language` override. Existing accounts keep using `voice_language` for both services until they choose different languages. The dashboard reads and writes `sttLanguage` and `ttsLanguage` independently. A legacy `language` write sets both. The legacy read returns the playback language.
 
 ```text
 GET  /api/voice      # keys are never returned to the browser

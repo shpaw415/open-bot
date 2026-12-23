@@ -1,0 +1,111 @@
+# Deploying a scalable Open Bot instance on OVHcloud
+
+**Architecture proposal · 2026-12-23.** Deploy one Open Bot installation whose capacity grows and shrinks across machines. People keep one dashboard, account, conversation history, desktop, memory and set of permissions. Apps keep their existing Open Bot APIs and origins. The operator configures OVHcloud once. App authors and users need no cloud account.
+
+**First milestone.** Run two users on different machines behind the same dashboard. Each can chat, use a Linux desktop, retrieve personal OpenViking memories and use installed plugins. A team can share its authorized projects and memory. A hosted application stays available while its owner's desktop sleeps. Move a sleeping desktop to replacement capacity and verify its files and memory before releasing the old machine.
+
+This is a deployment design. The [current Compose installation](../deploy/compose.yml) still manages one Docker host. Keep that path as the default. Existing release restrictions apply in every topology, including the [isolated Worker pilot](../images/worker/README.md#limited-rollout-and-release-decision).
+
+## Implementation status
+
+**Stage 1a · placement tests only.** Migration 0058 adds the [registry](../packages/db/src/placement.ts) to control SQLite. No nodes or quotas are configured by default. The existing Docker launcher and the [desktop request builder](../apps/control/src/desktop-placement.ts) share CPU and RAM limits. Normal startup still uses local Docker directly. No new listener, configuration flag, credentials or cloud resources are required.
+
+Run the following tests from the repository root with Bun 1.5.0. They use temporary databases and synthetic node observations. The two-process test races for the final slot. The desktop scenario confirms that a new generation can reserve the same volume IDs on a different node after removal. It does not move data or validate a real detach.
+
+```sh
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/desktop-placement.test.ts
+```
+
+The internal API accepts trusted controller inputs only. Register immutable node IDs with allocatable capacity after host overhead, eligible workload kinds and region. Configure instance and per-owner quotas for each kind. Pass currently ready node IDs at reservation time. Draining excludes new reservations without interrupting active work. Use globally unique workload IDs within each kind and one stable, never reused generation ID per wake attempt. A replay returns the existing state. Only a newly created reservation starts a new operation. Inspect active rows after a restart and reconcile them with the node before acting. A stop request retains every resource until the controller verifies removal and storage detachment.
+
+Each volume ID denotes exclusive storage. Shared project mounts require separate access checks. The pilot retains removed generations for retry detection. Before enabling live traffic, define retention and account deletion handling, require fresh node authentication after restore, and implement the supervisor and routing described below. Roll back the binary with the additive tables intact. No desktop image change is required.
+
+## What the operator deploys
+
+| Component | Responsibility | Scaling rule |
+| --- | --- | --- |
+| Dashboard and site gateways | TLS, dashboard API, streaming, previews, site aliases and live connections | Preserve separate dashboard, plugin and site origins. Start with one active gateway for each existing listener. |
+| Control plane | Accounts, authentication, permissions, vault, model routing, schedules, billing records, notifications, placement and recovery | One active controller and scheduler initially. Keep capacity reserved for them during spikes. |
+| Desktop nodes | OpenCode, CLI providers, Linux screen and noVNC, browser, local tools, plugin pages and personal OpenViking | Add machines for concurrent users. Keep one user's desktop components together. |
+| Memory and project storage | Personal and shared OpenViking data, workspaces, project files and indexes | Retain data independently of compute. Scale personal memory across users and place managed team memory on stable capacity. |
+| Worker nodes | Execute Open Bot Worker API handlers for approved apps and websites | Add capacity for eligible queued work independently of desktops. Serve static files without launching a runner. |
+| Sandbox nodes | Restricted conversations and temporary files | Schedule independently with their own network, expiry and resource limits. |
+| Persistent services | Control SQLite, plugin and Team Pack databases, site builds, room state, receipts, media and backups | Keep one authorized writer per store. Measure storage and write pressure separately from compute. |
+
+A **node** is a machine. A **Worker** is the Open Bot application API and its deployed handler. A **runner** executes that handler in the pinned runtime. These roles can share hardware where isolation permits. A node provisioned for desktop demand does not automatically gain authority to run a Worker or read a team's memory.
+
+## Deployment choices
+
+- **Single host.** Preserve the current setup, update and recovery workflows. Implement the local Docker backend first so the same scheduler can exercise the existing behavior.
+- **Fully hosted.** Provision a stable OVHcloud control VM, private network, retained storage and a pool of replaceable compute VMs in one region. Reserve baseline capacity for shared services. Allow extra compute to return to zero when empty.
+- **Hybrid.** Keep the current host as controller and first compute node. Join extra machines over a mutually authenticated private connection. Existing local volumes stay on their host until explicitly migrated. New eligible users can start on cloud storage immediately. A local disk cannot follow a desktop to a cloud VM by changing a route.
+
+Use [OVHcloud Public Cloud instances](https://www.ovhcloud.com/en-ca/public-cloud/compute/) for the first implementation. They let the node supervisor manage the existing Docker workload types. Use [vRack networking](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/vrack) where available and an authenticated encrypted tunnel for other hosts. Follow the [block storage attachment rules](https://docs.ovhcloud.com/en/guides/public-cloud/compute/create-and-configure-an-additional-disk-on-an-instance) for the selected region and volume class. Verify quota, attachment limits and detach behavior before admitting a node. The [Serverless offering](https://docs.ovhcloud.com/en/guides/public-cloud/serverless/serverless-faq) is a possible later option for individual handlers. The instance must work without it.
+
+## Delivery sequence
+
+### 1. Give control a complete view of the instance
+
+Add a durable registry for nodes, workload assignments, volume IDs, placement generations, capacity reservations and pending operations. Record desired and observed state separately. Give each create, attach, wake, sleep, drain and delete operation a stable ID so a restart can resume it safely. Use a single scheduler to reserve CPU, memory, disk, volume slots and workload quotas atomically across the installation.
+
+Introduce a small node supervisor for approved lifecycle operations and authenticated streams. Only that supervisor uses the node's local Docker socket. Authenticate both ends, rotate node credentials and scope requests to the assigned workload and generation. Keep cloud provisioning credentials outside workloads. Never expose Docker, OpenViking, VNC or browser debugging ports publicly.
+
+Replace host-local assumptions in [desktop wake](../apps/control/src/desktop-wake.ts), [Docker lifecycle](../apps/control/src/docker.ts), [proxy target caching](../apps/control/src/desktop-proxy-target.ts) and [background recovery](../apps/control/src/index.ts). Route dashboard traffic to the assigned node, and provide scoped callbacks for model requests, uploads, tools and events. Invalidate streams and cached targets on reassignment. Route provider login helpers to the correct network namespace. Preserve separate protected website sign-in and vault handling.
+
+**Acceptance test.** Race a manual wake, scheduled task and restart for one account. Only one desktop starts. Reconnecting chat, browser control, preview, file transfer, CLI activity and plugin pages reach that user's current node. A stale connection cannot reach a reassigned desktop.
+
+### 2. Make the desktop and OpenViking portable together
+
+Store each user's home, browser profile, installed tools under `/usr/local` and personal OpenViking data on retained storage. Preserve ownership, permissions and the embedding configuration. Keep the memory volume separately mountable when memory maintenance needs to run without the desktop. Recreate X11 sockets, temporary display state and private networks on wake. A cold move preserves persistent state. It cannot preserve a running process, live browser tab or unsaved in-memory edits.
+
+1. Resolve the user's storage location, memory mode, shared project mounts and allowed regions before choosing a node. Reserve room for the complete group, including the memory process and screen sidecar.
+2. For an existing local account, stop writes and take a verified backup. Copy data to the destination, verify integrity and retain the original offline until validation. Do not redirect a busy desktop.
+3. For a subsequent move, drain active turns, tools, screen holds and indexing. Flush and stop writers, unmount, confirm detachment, then attach to a compatible node. An expired heartbeat alone is insufficient. When ownership is uncertain, prevent the old node from writing and verify storage exclusion before starting another writer.
+4. Start the correct OpenViking service, check index compatibility and query a known record. Start the desktop and screen, restore permitted mounts, verify the agent and proxy, then publish the new generation. On failure, keep the account paused and its data intact. Never substitute an empty home or memory index.
+
+Preserve [personal, managed team and external OpenViking routing](../apps/control/src/viking-target.ts). Keep shared memory optional and use one managed writer per shared index. Keep external endpoints and identity mapping intact. Preserve account, project and user isolation through the [memory gateway](../apps/control/src/viking-gateway.ts). Additional desktop nodes cannot increase the throughput of a single shared index. Measure indexing backlog, query latency and model limits before resizing or partitioning that service.
+
+**Acceptance test.** Wake on node A, create a file, install a tool and save a memory. Sleep, release A and wake on B. Verify the file, tool, browser profile, plugin settings and memory survive. Repeat with a disconnected node and confirm no double mount or cross-account access.
+
+### 3. Preserve Team features, automation and sandboxes
+
+[Shared projects](../apps/control/src/shared-projects.ts) currently use Docker volumes. Initially place users needing the same writable project on the same node, accounting for overlapping project memberships. If the group cannot fit, report the constraint. For cross-node teams, add a shared filesystem for project files with tested locking, ownership, rename semantics, backup and access revocation. Keep control, plugin, pack and memory databases out of those shared directories.
+
+Keep [Team Pack databases](pack-shared-databases.md), plugin grants, model permissions, private service calls and notification policy under control. Route desktop-local hooks and page servers to the owning node. Schedule jobs once per instance and journal claims before delivery. Preserve existing wake rules for cron, hooks, always-on pages and agent activity. A desktop wake and a Worker request are different operations.
+
+Move [sandbox lifecycle](../apps/control/src/sandbox.ts) behind the same node interface with separate capacity and credentials. Preserve network-off profiles, the restricted broker, allowed copy-in, idle expiry and cleanup. Never fall back to a personal desktop. Keep jobs with required host devices or local resources on eligible machines.
+
+**Acceptance test.** Two users on different nodes share a permitted file and team memory while private content stays isolated. Revoke access during use. Run one scheduled task across a controller restart and expire a sandbox without leaving its volume or credentials behind. Cross-node project support must pass before lifting the initial placement restriction.
+
+### 4. Scale the Open Bot Workers API independently
+
+Preserve the [Worker contracts](open-bot-workers-plan.md), application routes and [site gateway](standalone-sites.md). Keep domain and viewer checks, grants, the broker, SQLite commits, room ownership, replay, alarms and WebSockets on the authoritative host initially. Only approved execution moves. Keep normal hosting static-only and production Worker ingress and marketplace distribution closed until their existing release decisions change.
+
+- Extend the [Runner interface](../apps/control/src/workers/runner.ts) through the [pool launch hook](../apps/control/src/workers/pool.ts). Verify the pinned Linux image, isolation and `ack-v1` on each host. Keep site and plugin placements separate. Obtain distinct approval for remote source and input processing, bound to owner, revision, audience, destination and image. A site DB binding can send the full notes snapshot.
+- Preserve [shared reservations](../apps/control/src/workers/resources.ts) across all nodes. Four runners per control process, two per account, one active call per member and the [site budgets](../apps/control/src/sites/runtime.ts) still apply initially. Moving an allowed runner frees local resources. Increasing total throughput needs measured quota changes. A single busy handler needs a separate bounded concurrency design for independent reads.
+- Keep guests offline. Bind calls to placement generation, invocation ID and deadline. Recheck authority before dispatch and accepting results. Preserve [one-shot response ordering](../images/worker/README.md#one-shot-response-ordering). Never replay an uncertain invocation. Reject stale results and retain failed cleanup reservations until reconciled.
+
+**Acceptance test.** In the isolated pilot, run an HTTP-only [Field Notes](../examples/sites/field-notes-live/open-bot.app.json) variant with synthetic data and a freshly reviewed digest. Exercise the mixed live build separately. Test orders, plugin calls, room replay, revocation and node loss around acknowledgement. Require zero desktop wakes, no duplicate effects and continued static delivery. A cloud outage must never turn a failed handler into a desktop action.
+
+### 5. Automate deployment, scale-out and scale-in
+
+Add a repeatable infrastructure definition for the stable control host, network, storage, backup destination and node bootstrap. Separate retained resources from the replaceable VM lifecycle. Extend [setup](../scripts/setup.ts) with deployment mode, region, permitted workload types, size limits, warm capacity and spend controls. Provide a plan preview with expected persistent charges. Support manually registered nodes through the same interface.
+
+- **Start small.** Prove two manually registered hosts first. Then permit one extra automatic VM. Register only verified images and healthy nodes. Extend [updates](../scripts/update.ts) to stage compatible images, drain one node at a time and stop on failed readiness. Keep a compatible rollback image.
+- **Grow on eligible demand.** Use pending desktop wakes and full-group reservations, memory pressure, sandbox queue time and Worker wait time separately. Count cloud machines already starting. Do not add VMs for policy denials, exhausted account quotas, shared database contention or a saturated model provider. Show provisioning progress for a desktop. Keep warm headroom for HTTP traffic because VM boot cannot fit inside the ten-second Worker deadline.
+- **Shrink safely.** Stop assignments, wait for active work, preserve memory services still in use and detach retained volumes. Verify the node has no remaining owners before deleting the managed VM. Never delete a registered personal host, control host or retained data during scale-in. Reconcile provider inventory after timeouts. [Stopped instances remain billable](https://docs.ovhcloud.com/en/guides/public-cloud/compute/suspend-or-pause-an-instance).
+- **Control spend.** Enforce node and size ceilings before provisioning. Track running, booting and draining compute, retained disks, backups and networking against [regional rates](https://www.ovhcloud.com/en-ca/public-cloud/prices/). Alert on projected overspend, freeze new capacity at the configured threshold and preserve existing work. Expose placement reasons, queue time, node health, costs, drain and emergency stop to administrators without logging guest content.
+
+**Acceptance test.** Fill the baseline host, wake another eligible account, observe one new VM and confirm the same dashboard serves both users. Let the extra user sleep, verify VM deletion and retained data, then wake on replacement capacity. Repeat with quota exhaustion, delayed creation, a controller restart and a failed detach.
+
+### 6. Recover and scale the control plane
+
+Extra compute nodes do not remove the dependency on the active controller. Keep SQLite on an exclusive local filesystem. Do not launch independent copies of the current controller against a shared file. It owns live sessions and starts cron, backup, recovery and supervision loops.
+
+1. Extend [instance backups](../apps/control/src/backup.ts) to inventory every node and capture a consistent restore point for databases, media, desktop volumes, project files, OpenViking and Worker ledgers. Record external memory recovery separately. Protect vault recovery material independently. Verify off-host restoration on a clean machine. Treat missing required volumes as a failed migration.
+2. Add a standby with an independent mechanism to exclude the former controller before promotion. Reconcile node generations, mounts, job claims and receipts before admitting traffic. Restore sensitive deployments paused with fresh authority. Measure recovery time and possible data loss against the operator's targets.
+3. If gateway or control throughput becomes limiting, split request serving from scheduling. Move shared control metadata to a transactional service supporting multiple clients, coordinate leases and event delivery across gateways, and retain explicit ownership for live rooms, schedules and each SQLite-backed store. Test session revocation, reconnect, ordering and failover before adding active replicas.
+
+**Release gate.** Rehearse installation, upgrade, node loss, controller failure, backup recovery and rollback on a disposable deployment. Record warm and cold latency, queue times, memory and storage pressure, error rates, wakes and total cost under simultaneous desktop startup, memory indexing and app traffic. Run the [site verifier](standalone-sites.md#hosting-operations-and-release-checks), [Worker preflight](../images/worker/README.md#collect-local-evidence) and [concurrent startup check](../images/worker/README.md#concurrent-startup-check). Keep the incident review, external DNS and TLS checks, warm p95 below 100 ms and [supervised 24-hour Worker trial](../images/worker/README.md#monitor-one-owner) separate from infrastructure acceptance.
+
+**Rollback.** Freeze provisioning and new remote assignments. Drain or isolate affected nodes, preserve volumes and receipts, and verify the last writer has stopped. Return workloads only to compatible hosts with their latest verified state and enough capacity. Never resume a stale pre-migration copy after newer writes. Keep unresolved workloads paused. Restore a retained static build where necessary and verify provider inventory before ending the rollback.

@@ -111,7 +111,7 @@ function user(
 }
 
 describe("drizzle migrations", () => {
-  test("0058 preserves shared speech languages and a split survives restart and reset", () => {
+  test("0059 preserves shared speech languages and a split survives restart and reset", () => {
     const path = join(mkdtempSync(join(tmpdir(), "ob-speech-")), "bot.sqlite")
     const db = openDatabase(path)
     db.createUser(user({ id: "a", email: "a@localhost", role: "user" }))
