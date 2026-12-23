@@ -1,8 +1,15 @@
 import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import journal from "../drizzle/meta/_journal.json"
 import {
   type CronJob,
   DEFAULT_AGENT_STEP_CAP,
@@ -13,6 +20,7 @@ import {
   validDiskGb,
   validMemoryMb,
 } from "./index"
+import { applyMigrations } from "./migrate"
 
 describe("desktop limit validators", () => {
   test("cpu caps accept 0.5 cores and up", () => {
@@ -111,38 +119,72 @@ function user(
 }
 
 describe("drizzle migrations", () => {
-  test("0059 preserves shared speech languages and a split survives restart and reset", () => {
-    const path = join(mkdtempSync(join(tmpdir(), "ob-speech-")), "bot.sqlite")
-    const db = openDatabase(path)
-    db.createUser(user({ id: "a", email: "a@localhost", role: "user" }))
-    db.ensureDesktop({
-      userId: "a",
-      llmToken: "tok",
-      opencodePassword: "p",
-      vikingKey: "v",
-      selectedProvider: null,
-      selectedModel: null,
-      thinkingEffort: null,
-      lastActiveAt: 1,
-    })
-    const prior = { ...db.getVoiceConfig("a"), language: "fr-CA", ttsVoice: "nova" }
-    db.setVoiceConfig("a", prior)
-    db.close()
-    // Re-create the previous schema in this disposable database.
-    const old = new Database(path)
-    old.exec("ALTER TABLE desktops DROP COLUMN stt_language")
-    old.exec("DELETE FROM __drizzle_migrations WHERE created_at = 1797992050287")
-    old.close()
-    const upgraded = openDatabase(path)
-    expect(upgraded.getVoiceConfig("a")).toEqual(prior)
-    upgraded.setVoiceLanguages("a", { language: "fr-CA", sttLanguage: "es" })
-    upgraded.close()
-    const reopened = openDatabase(path)
-    expect(reopened.getVoiceConfig("a")).toEqual({ ...prior, sttLanguage: "es" })
-    reopened.clearVoiceConfig("a")
-    expect(reopened.getVoiceConfig("a").language).toBe("")
-    expect(reopened.getVoiceConfig("a").sttLanguage).toBeUndefined()
-    reopened.close()
+  test("0059 and 0060 preserve speech languages and desktop placement across upgrade", () => {
+    // Build the actual 0058 schema. Later migrations must run exactly once.
+    const dir = mkdtempSync(join(tmpdir(), "ob-speech-"))
+    const path = join(dir, "bot.sqlite")
+    try {
+      const entries = journal.entries.filter(({ idx }) => idx <= 58)
+      mkdirSync(join(dir, "meta"))
+      writeFileSync(
+        join(dir, "meta/_journal.json"),
+        JSON.stringify({ entries }),
+      )
+      for (const { tag } of entries)
+        symlinkSync(
+          join(import.meta.dir, "../drizzle", `${tag}.sql`),
+          join(dir, `${tag}.sql`),
+        )
+      const old = new Database(path)
+      try {
+        applyMigrations(old, dir)
+        old.exec(`
+          INSERT INTO users (id,email,password_hash,role,created_at)
+            VALUES ('a','a@localhost','hash','user',1);
+          INSERT INTO desktops (user_id,llm_token,opencode_password,viking_key,last_active_at,voice_language,tts_voice)
+            VALUES ('a','tok','p','v',1,'fr-CA','nova');
+          INSERT INTO placement_nodes VALUES ('node','east','["desktop"]',4000,8192,10000,4,0);
+          INSERT INTO placements VALUES ('g','node','desktop','a','a',2000,1024,500,'["home","local"]','east','node','running','running');
+        `)
+      } finally {
+        old.close()
+      }
+      const upgraded = openDatabase(path)
+      const prior = {
+        ...upgraded.getVoiceConfig("missing"),
+        language: "fr-CA",
+        ttsVoice: "nova",
+      }
+      try {
+        expect(upgraded.placement.activeByGeneration("g")).toMatchObject({
+          revision: 0,
+          desired: "running",
+          observed: "running",
+          volumes: ["home", "local"],
+        })
+        expect(upgraded.getVoiceConfig("a")).toEqual(prior)
+        upgraded.setVoiceLanguages("a", {
+          language: "fr-CA",
+          sttLanguage: "es",
+        })
+      } finally {
+        upgraded.close()
+      }
+      const reopened = openDatabase(path)
+      try {
+        expect(reopened.getVoiceConfig("a")).toEqual({
+          ...prior,
+          sttLanguage: "es",
+        })
+        reopened.clearVoiceConfig("a")
+        expect(reopened.getVoiceConfig("a").language).toBe("")
+        expect(reopened.getVoiceConfig("a").sttLanguage).toBeUndefined()
+      } finally {
+        reopened.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("opens a pre-drizzle database without recreating tables", () => {
@@ -2232,7 +2274,9 @@ describe("thread drafts", () => {
     expect((afterPersona?.updatedAt ?? 0) > futureTs).toBe(true)
     // Persona-only draft became meaningless -> auto-tombstoned!
     expect(db.threadDraftById("u1", "d_persona_only")).toBeNull()
-    expect(db.threadDraftById("u1", "d_persona_only", true)?.deletedAt).not.toBeNull()
+    expect(
+      db.threadDraftById("u1", "d_persona_only", true)?.deletedAt,
+    ).not.toBeNull()
 
     db.deleteThreadDir("dir-1", "u1")
     expect(db.threadDraftById("u1", "d_cascade123")?.dirId).toBeNull()
