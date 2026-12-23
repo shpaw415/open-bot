@@ -3,15 +3,24 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { forcedKeys, startListener } from "./ssh-test-support"
 import { type WorkerGrant, workerDigest } from "./worker-grant"
+import { type Failure, failures } from "./worker-loss-fixture"
 
-export async function workerNode() {
+export async function workerNode(failure?: Failure) {
   const dir = mkdtempSync(join(homedir(), ".ob-worker-node-"))
   try {
-    const script = join(import.meta.dir, "supervise-worker.ts")
+    if (failure !== undefined && !failures.includes(failure))
+      throw Error("Invalid test failure")
+    const script = join(
+      import.meta.dir,
+      failure ? "worker-loss-fixture.ts" : "supervise-worker.ts",
+    )
     for (const path of [dir, script, process.execPath])
       if (!/^\/[A-Za-z0-9./@_-]+$/.test(path))
         throw Error("Unsupported test path")
-    forcedKeys(dir, `${process.execPath} --no-env-file ${script} ${dir}`)
+    forcedKeys(
+      dir,
+      `${process.execPath} --no-env-file ${script} ${dir}${failure ? ` ${failure}` : ""}`,
+    )
     const listener = await startListener(dir)
     return {
       dir,

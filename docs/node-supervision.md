@@ -947,7 +947,7 @@ arm(hashes, current)
 5. A new order consumes its matching approval once. A committed duplicate reads its receipt locally under fresh authorization. Changing the input under that event ID conflicts. Missing approval, withdrawn authority, loss of contact or missing cleanup prevents further dispatch. No handler falls back to a desktop or local runner. Withdrawal after SQLite has received a write can leave a committed order with a lost acknowledgement. Inspect receipts and the ledger before considering another attempt. Never rearm uncertain work or reset a lock.
 6. Close the listener, await `assignedOrders.shutdown()` and shut down the deployment service. Follow [recovery](#delivery-and-recovery) for both placements, including any unused grant. Retire both keys and reconcile before rollback. Ship pilot control with the Stage 4a node command. No migration or image change. Keep public Worker routes and marketplace distribution closed.
 
-Run the following on a disposable Stage 4a host. The [integration tests](../apps/control/src/nodes/assigned-orders.test.ts) use the real loopback HTTP listener with simulated proxy headers, two SSH listeners and one Docker daemon. Verify all four order tests ran. This does not verify public TLS, physical node separation or cloud failover.
+Run the following on a disposable Stage 4a host. The [integration tests](../apps/control/src/nodes/assigned-orders.test.ts) use the real loopback HTTP listener with simulated proxy headers, two SSH listeners and one Docker daemon. Verify all eight order tests ran, including the four [loss cases](#assigned-worker-loss). This does not verify public TLS, physical node separation or cloud failover.
 
 ```sh
 export TEST_WORKER_IMAGE="$(bun run images --worker)"
@@ -989,6 +989,27 @@ bun --no-env-file scripts/verify-workers.ts
 bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/workers/{pool,ack}.test.ts
 bun run typecheck
 ```
+
+## Assigned Worker loss
+
+Stage 4e exercises the [order broker](#assigned-order-broker) with real loopback SSH, Docker and synthetic orders. Only the second node uses a [test relay](../apps/control/src/nodes/worker-loss-fixture.ts). Never install the relay on a node. It withholds one message from the real supervisor or returns a failing SSH status after the last message.
+
+| Last step reached on the ledger node | Evidence missing on control | Retained observation |
+| --- | --- | --- |
+| Runner ready | Request for input | Partial |
+| Proposal returned and runner removed | Proposal | Running |
+| Controller requested stop | Cleanup receipt | Running |
+| Cleanup receipt forwarded | Clean exit | Running |
+
+Both concurrent deliveries and the retry must return 503. Check that the approval files were consumed, the containers are gone and the uncertain placement remains charged. The tests reopen the database and listener in the same process, retry again and require zero receipts, ledger rows, change notifications and desktop calls. Each case uses its own process because a failed cleanup stays charged even after the listener closes. Never release a placement based on the fixture marker. Follow [delivery and recovery](#delivery-and-recovery).
+
+On a disposable Linux host with the [Stage 4a prerequisites](#assigned-worker-invocation) and local desktop and OpenViking images, run the Stage 4d checks and this additional command separately. Use the same reviewed Worker image ID.
+
+```sh
+bun --no-env-file scripts/bench-worker-desktop.ts --assigned-overlap
+```
+
+The [startup check](../scripts/assigned-worker-overlap.ts) starts a separate disposable desktop. It launches the commit and withdrawal tests after Docker reports the agent running and requires both to finish before the initial wake completes. Inspect the offset, total order test duration including setup and teardown, and wake duration in milliseconds. A missing window, skipped case, failed order assertion or unhealthy shared memory fails the check. Keep the existing Worker deadlines. These one-host exercises do not establish physical failure recovery, cloud capacity or a latency guarantee. Test tools only. No migration, rollout or production routing change.
 
 ## Rollout and rollback
 

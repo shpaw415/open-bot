@@ -154,13 +154,16 @@ async function verifyBindings(
 }
 
 async function main(dir: string) {
+  const assigned = process.argv[2] === "--assigned-overlap"
   const overlap = process.argv[2] === "--overlap"
   const e2e = process.argv[2] === "--e2e"
   const verify = e2e || process.argv[2] === "--verify"
-  if (process.argv.length !== (verify || overlap ? 3 : 2))
-    throw Error("Expected no arguments, --verify, --overlap or --e2e")
+  if (process.argv.length !== (verify || overlap || assigned ? 3 : 2))
+    throw Error(
+      "Expected no arguments, --verify, --overlap, --assigned-overlap or --e2e",
+    )
   if (
-    (verify || overlap) &&
+    (verify || overlap || assigned) &&
     !/^sha256:[0-9a-f]{64}$/.test(process.env.TEST_WORKER_IMAGE ?? "")
   )
     throw Error("Set TEST_WORKER_IMAGE to the built image ID")
@@ -398,6 +401,17 @@ async function main(dir: string) {
       if (res.status !== 200 || (await res.json()).pong !== true)
         throw Error(`Invalid page response: ${res.status}`)
       return performance.now() - t
+    }
+    if (assigned) {
+      const { assignedOverlap } = await import("./assigned-worker-overlap")
+      const evidence = await assignedOverlap(
+        dir,
+        () => wakeDesktop(db, userId),
+        async () => (await dk.desktopDeathInfo(userId))?.running === true,
+      )
+      if (interrupted || !(await healthy()))
+        throw Error("Interrupted or unhealthy shared memory")
+      return { images, worker: process.env.TEST_WORKER_IMAGE, ...evidence }
     }
     const initial = performance.now()
     await wakeDesktop(db, userId)
