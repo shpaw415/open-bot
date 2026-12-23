@@ -36,10 +36,13 @@ export async function verifyDashboardEvents(
   db: Db,
   coordinator: ReturnType<typeof desktopCoordinator>,
 ) {
-  account(db, "alice", "pilot")
+  const login = account(db, "alice", "pilot")
   let selected = true
-  const historyPilot = desktopHistory(db, coordinator, () =>
-    selected ? "wake1" : null,
+  const historyPilot = desktopHistory(
+    db,
+    coordinator,
+    () => (selected ? "wake1" : null),
+    { prompts: true },
   )
   const { hub } = historyPilot
   const server = createServer(db, {} as never, "127.0.0.1", hub, {
@@ -72,7 +75,7 @@ export async function verifyDashboardEvents(
     ])
     expect(
       await (await fetch(`${session}/status`, { headers })).json(),
-    ).toEqual({ ses_demo: { type: "busy" } })
+    ).toEqual({ ses_demo: { type: "idle" } })
     const page = await (await fetch(`${messages}?limit=1`, { headers })).json()
     expect(page).toMatchObject({ total: 2, hasMore: true, nextBefore: "m2" })
     expect(page.messages[0].parts[0].state.output).toContain("truncated")
@@ -84,6 +87,30 @@ export async function verifyDashboardEvents(
     expect(await (await sync({ digest: cold.digest })).json()).toMatchObject({
       unchanged: true,
     })
+    const text = "Bonjour 🌍"
+    const model = { providerID: "fixture", modelID: "chat" }
+    historyPilot.approvePrompt?.({
+      owner: "alice",
+      generation: "wake1",
+      thread: "ses_demo",
+      tokenHash: login.sessionTokenHash,
+      ...model,
+      text,
+    })
+    const send = () =>
+      fetch(`${session}/ses_demo/prompt_async`, {
+        method: "POST",
+        headers: { ...headers, "x-open-bot-queue-if-busy": "1" },
+        body: JSON.stringify({ model, parts: [{ type: "text", text }] }),
+      })
+    const accepted = await send()
+    expect(accepted.status).toBe(204)
+    expect(accepted.headers.get("set-cookie")).toBeNull()
+    expect((await send()).status).toBe(403)
+    const latest = await (
+      await fetch(`${messages}?limit=1`, { headers })
+    ).json()
+    expect(latest.messages[0].parts).toEqual([{ type: "text", text }])
     const ws = new WS(`ws://127.0.0.1:${server.port}/api/events`, {
       headers: { origin, cookie: "ob_session=pilot" },
     })

@@ -3,14 +3,12 @@ import { csrfErrorForCookieMutation } from "../backup-api"
 import { pageMessages, parseMessagePageQuery } from "../messages-page"
 import { readSyncRequest, syncMessages } from "../messages-sync"
 import { trimDashboardMessages } from "../messages-trim"
-import { parseSessionStatusMap } from "../session-state"
 import type { HistoryQuery } from "./chat-http"
 import type { desktopCoordinator } from "./coordinator"
 import { desktopEventHub } from "./event-hub"
+import { promptPilot } from "./prompts"
 import { unavailable } from "./protocol"
-
-const sessionId = /^ses_[\w-]{1,128}$/
-const maxSessions = 10000
+import { sessionRows, sessionStatus } from "./session-snapshot"
 
 function json(value: unknown, status = 200) {
   return Response.json(value, {
@@ -77,44 +75,6 @@ function messagesFor(value: unknown, session: string): unknown[] {
   return value
 }
 
-function sessionsFor(db: Db, kind: "sessions" | "status", value: unknown) {
-  let ids: string[]
-  if (kind === "status") {
-    const status = parseSessionStatusMap(value)
-    if (!status) throw unavailable()
-    ids = Object.keys(status)
-  } else {
-    if (!Array.isArray(value) || value.length > maxSessions) throw unavailable()
-    ids = []
-    for (const row of value) {
-      if (
-        !row ||
-        (row.title !== undefined && typeof row.title !== "string") ||
-        (row.parentID !== undefined &&
-          (typeof row.parentID !== "string" ||
-            !sessionId.test(row.parentID))) ||
-        (row.time !== undefined &&
-          (!row.time ||
-            typeof row.time !== "object" ||
-            Array.isArray(row.time) ||
-            (row.time.created !== undefined &&
-              !Number.isFinite(row.time.created)) ||
-            (row.time.updated !== undefined &&
-              !Number.isFinite(row.time.updated))))
-      )
-        throw unavailable()
-      ids.push(row.id)
-    }
-  }
-  if (ids.length > maxSessions || new Set(ids).size !== ids.length)
-    throw unavailable()
-  for (const id of ids) {
-    if (typeof id !== "string" || !sessionId.test(id)) throw unavailable()
-  }
-  if (db.containsSandboxSession(ids)) throw unavailable()
-  return value
-}
-
 // One isolated control server shares the exact owner selection and event hub.
 // Intercept the entire OpenCode namespace so no miss can fall through to a
 // local daemon, including while a desktop moves or a grant is withdrawn.
@@ -122,10 +82,14 @@ export function desktopHistory(
   db: Db,
   coordinator: Pick<
     ReturnType<typeof desktopCoordinator>,
-    "events" | "history"
+    "events" | "history" | "prompt"
   >,
   generationFor: (owner: string) => string | null,
+  options?: { prompts: true },
 ) {
+  const prompts = options?.prompts
+    ? promptPilot(db, coordinator, generationFor)
+    : null
   const hub = desktopEventHub(db, coordinator, generationFor)
   let active = 0
   async function serve(
@@ -139,14 +103,22 @@ export function desktopHistory(
     if (!session || session.expiresAt <= Date.now())
       return json({ error: "unauthorized" }, 401)
     const { userId: owner, id: loginId } = session
-    const query = queryFor(req, url)
+    const send =
+      prompts &&
+      req.method === "POST" &&
+      !url.search &&
+      /^\/api\/opencode\/session\/(ses_[\w-]{1,128})\/prompt_async$/.exec(
+        url.pathname,
+      )
+    const query: HistoryQuery | { kind: "prompt"; session: string } | null =
+      send ? { kind: "prompt", session: send[1] } : queryFor(req, url)
     if (!query) return json({ error: "unsupported history request" }, 400)
     if (csrfErrorForCookieMutation(req, url, origin))
       return json({ error: "forbidden" }, 403)
     if (active >= 4) return json({ error: "history busy" }, 503)
     active++
     try {
-      const thread = query.kind === "messages" ? query.session : null
+      const thread = "session" in query ? query.session : null
       const generation = generationFor(owner)
       if (!generation) return json({ error: "desktop unavailable" }, 503)
       const signal = AbortSignal.any([req.signal, AbortSignal.timeout(30000)])
@@ -166,6 +138,16 @@ export function desktopHistory(
       }
       if (!authorized()) return json({ error: "forbidden" }, 403)
 
+      if (query.kind === "prompt") {
+        if (!prompts) throw unavailable()
+        holdOpen()
+        return await prompts.serve(
+          req,
+          { owner, generation, thread: query.session, tokenHash },
+          signal,
+          authorized,
+        )
+      }
       const source = coordinator.history({ owner, generation }, authorized)
       if (!source) return json({ error: "desktop_asleep" }, 503)
       holdOpen()
@@ -175,8 +157,8 @@ export function desktopHistory(
       if (!source.current()) throw unavailable()
       const value = await source.read(query, signal)
       if (!source.current()) throw unavailable()
-      if (query.kind !== "messages")
-        return json(sessionsFor(db, query.kind, value))
+      if (query.kind === "sessions") return json(sessionRows(db, value))
+      if (query.kind === "status") return json(sessionStatus(db, value))
       const messages = messagesFor(value, query.session)
       const live = hub.harnessSteps(owner)
       if (sync) {
@@ -203,6 +185,7 @@ export function desktopHistory(
         messages: trimDashboardMessages(page.messages, undefined, live),
       })
     } catch {
+      if (send) return json({ error: "prompt preflight unavailable" }, 502)
       // A 404/410 on sync instructs browser storage to erase its local copy.
       // A failed node read never proves that a conversation was deleted.
       return json({ error: "history unavailable" }, 502)
@@ -210,5 +193,5 @@ export function desktopHistory(
       active--
     }
   }
-  return { db, hub, serve }
+  return { db, hub, serve, approvePrompt: prompts?.approve }
 }

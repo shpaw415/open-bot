@@ -10,13 +10,21 @@ type Stream = Awaited<ReturnType<ReturnType<typeof desktopRoutes>["open"]>>
 
 // Undici handles chunked transfer encoding and response framing on the
 // approved SSH channel. No DNS, TCP listener, redirects or connection reuse.
-async function get(
+async function request(
   stream: Stream,
   password: string,
   signal: AbortSignal,
   path: string,
   accept: "text/event-stream" | "application/json",
+  prompt?: { body: string; current: () => boolean },
 ) {
+  let wrote = false
+  async function writeChunk(bytes: Uint8Array) {
+    wrote = false
+    if (prompt && (!prompt.current() || signal.aborted)) throw unavailable()
+    await stream.write(bytes)
+    wrote = true
+  }
   const socket = new Duplex({
     read() {
       void stream.read().then(
@@ -25,7 +33,7 @@ async function get(
       )
     },
     write(bytes, _encoding, done) {
-      void stream.write(bytes).then(
+      void writeChunk(bytes).then(
         () => done(),
         () => done(unavailable()),
       )
@@ -62,13 +70,35 @@ async function get(
     const auth = Buffer.from(`opencode:${password}`).toString("base64")
     const response = await client.request({
       path,
-      method: "GET",
-      headers: { authorization: `Basic ${auth}`, accept },
+      method: prompt ? "POST" : "GET",
+      idempotent: false,
+      ...(prompt ? { body: prompt.body } : {}),
+      headers: {
+        authorization: `Basic ${auth}`,
+        accept,
+        ...(prompt ? { "content-type": "application/json" } : {}),
+      },
       signal,
     })
     // Refusals and revocation can destroy an unread body before its async
     // iterator takes ownership. Keep disposal errors local to the stream.
     response.body.on("error", () => {})
+    if (prompt) {
+      // A peer can answer while the headers are still being written. A 204
+      // only acknowledges a turn after the entire queued body was flushed.
+      if (
+        !wrote ||
+        socket.writableLength !== 0 ||
+        response.statusCode !== 204 ||
+        response.headers["transfer-encoding"] !== undefined ||
+        (response.headers["content-length"] !== undefined &&
+          response.headers["content-length"] !== "0") ||
+        signal.aborted ||
+        !prompt.current()
+      )
+        throw unavailable()
+      return { body: response.body, close }
+    }
     const mime = response.headers["content-type"]
     if (
       response.statusCode !== 200 ||
@@ -96,11 +126,12 @@ export function connectEvents(
   password: string,
   signal: AbortSignal,
 ) {
-  return get(stream, password, signal, "/event", "text/event-stream")
+  return request(stream, password, signal, "/event", "text/event-stream")
 }
 
 export type HistoryQuery =
-  | { kind: "sessions" | "status" }
+  | { kind: "sessions" }
+  | { kind: "status" }
   | { kind: "messages"; session: string }
 
 const maxHistoryBytes = 16 * 1024 * 1024
@@ -120,7 +151,7 @@ export async function readHistory(
           ? "/session/status"
           : null
   if (!path) throw unavailable()
-  const { body, close } = await get(
+  const { body, close } = await request(
     stream,
     password,
     signal,
@@ -142,4 +173,27 @@ export async function readHistory(
   } finally {
     close()
   }
+}
+
+// Only accept the daemon's async acknowledgement. Never retry a POST or
+// propagate response headers, body or diagnostic text to the dashboard.
+export async function submitPrompt(
+  stream: Stream,
+  password: string,
+  signal: AbortSignal,
+  thread: string,
+  body: string,
+  current: () => boolean,
+) {
+  if (!/^ses_[\w-]{1,128}$/.test(thread) || Buffer.byteLength(body) > 49152)
+    throw unavailable()
+  const response = await request(
+    stream,
+    password,
+    signal,
+    `/session/${thread}/prompt_async`,
+    "application/json",
+    { body, current },
+  )
+  response.close()
 }

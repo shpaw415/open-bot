@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned desktop prompts
+
+See [Stage 1g](docs/node-supervision.md#dashboard-prompt-pilot). Keep remote sends opt-in on the isolated history listener. Require a one-use approval for the exact login, generation, thread, text and model. Never wake a desktop, enqueue locally or retry an uncertain send. Run the prompt, history and real SSH and Docker checks in the guide. Ship control only. No migration or image change.
+
 ## Assigned desktop history
 
 See [Stage 1f](docs/node-supervision.md#dashboard-history-pilot). Keep history on the isolated loopback server. Never wake a desktop on these reads, fall back to local Docker or report a failed sync as deletion. Preserve sandbox isolation and live session checks. Run the history, sync, event and SSH suites in the guide. Ship control and the DB package together. No migration or image change.
