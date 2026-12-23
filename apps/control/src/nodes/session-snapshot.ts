@@ -45,3 +45,39 @@ export function sessionRows(db: Db, value: unknown) {
   checkIds(db, ids)
   return value as { id: string; title?: string; parentID?: string }[]
 }
+
+// Fail the whole snapshot instead of letting the browser reconcile a partial
+// list as a deletion. A message response must belong to the requested thread.
+export function messagesFor(value: unknown, session: string): unknown[] {
+  if (!Array.isArray(value) || value.length > 100000) throw unavailable()
+  const ids = new Set<string>()
+  for (const row of value) {
+    const id = row?.info?.id
+    if (
+      typeof id !== "string" ||
+      !id ||
+      id.length > 256 ||
+      ids.has(id) ||
+      row.info.sessionID !== session ||
+      (row.info.role !== "user" && row.info.role !== "assistant") ||
+      !Array.isArray(row.parts)
+    )
+      throw unavailable()
+    for (const part of row.parts) {
+      if (
+        !part ||
+        typeof part !== "object" ||
+        Array.isArray(part) ||
+        typeof part.type !== "string" ||
+        !part.type.trim() ||
+        (part.type === "text" && typeof part.text !== "string") ||
+        (part.type === "reasoning" && typeof part.text !== "string") ||
+        (part.sessionID !== undefined && part.sessionID !== session) ||
+        (part.messageID !== undefined && part.messageID !== id)
+      )
+        throw unavailable()
+    }
+    ids.add(id)
+  }
+  return value
+}

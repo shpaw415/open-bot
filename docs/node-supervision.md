@@ -764,6 +764,25 @@ bunx tsc --target ES2022 --module ESNext --moduleResolution bundler --skipLibChe
 
 Ship pilot control, node commands and the rebuilt sandbox image together. For rollback stop issuing turn grants, drain every session, revoke keys and verify cleanup before reverting the components. Keep migration 0063. Production startup, public ingress and ordinary sandbox routes are unchanged.
 
+## Assigned deferred posts
+
+Stage 3h exercises a [single scheduler sweep](../apps/control/src/nodes/scheduled-posts.ts) against an assigned personal desktop. Use synthetic data, a disposable database on exclusive local storage and one trusted controller. Keep the normal scheduler, manual job handlers and other senders stopped. Block moves and drains for the duration of the sweep. There is no new listener or background timer.
+
+1. Set up the [fixed fleet](#fixed-desktop-inventory) and verify the assigned SSH host. Once the previous controller has stopped, call `db.recoverCronDispatches()` once at startup. Follow the [claim recovery rules](ovhcloud-scaling-plan.md#scheduled-job-claims) before repeating any work.
+2. Use `scheduleDeferredPost` for a one-time text post to an existing personal root thread. Keep Team accounts, projects, councils, both ends of a delegation, cron delivery threads (including plugin guards), queued sends, custom persona or effort, middleware, attachments, CLI models, scripts and sandbox jobs outside this exercise.
+3. Call `await sweepAssignedPosts(db, fleet, approve, signal)` once per tick. Wait for completion before the next tick. The synchronous operator callback receives a frozen copy of each supported due job. Review the entire snapshot, including owner, job ID, destination, message, creation and due times and attempt count. Return `null` to leave it unclaimed. For approval, return `generation`, exact placement `revision`, native `providerID` and `modelID`, explicit `resume`, `expiresAt` in epoch milliseconds within five minutes and a synchronous `current()` check. Recheck the exact approval, account authority and permitted provider endpoint each time. A browser session gives no scheduling authority.
+4. Control locks the thread and claims the occurrence before wake. A running assignment can be reconciled on its host. Only approve `resume: true` for an explicitly authorized wake. Resuming a confirmed sleeping desktop advances its revision. A wake already admitted can finish after revocation. Control rechecks the assignment, job claim and approval before sending. It never tries a local desktop.
+5. Inspect the returned counts, notices and transcript. A waiting question, busy thread or newer turn skips the post. An exact matching latest user turn dated at or after both creation and the scheduled time counts as delivery. An independent identical message can satisfy this check. A failed preflight with current authority can retry after two minutes, up to three attempts total. Approve each retry separately. Once submission starts, loss of authority or a missing receipt leaves the outcome uncertain. Check `lastError` on surviving rows and reconcile manually. Never replay an uncertain submission automatically.
+
+Run the Stage 3d suites and workspace type checks. The [scheduled post tests](../apps/control/src/nodes/scheduled-posts.test.ts) cover restart after a lost receipt and a real SSH wake with a simulated desktop service. Run the following without skips.
+
+```sh
+bun --no-env-file test --timeout 60000 apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory,screen,wake,files,preview,fleet}.test.ts
+TEST_NODE_AGENT_IMAGE="${REVIEWED_AGENT_IMAGE_ID:?supply the reviewed sha256 image ID}" TEST_NODE_SCREEN_IMAGE="${REVIEWED_SCREEN_IMAGE_ID:?supply the reviewed sha256 image ID}" TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 120000 apps/control/src/nodes/{ssh,scheduled-posts,fleet-ssh,read-gateway-ssh}.test.ts
+```
+
+Ship pilot control and the DB package together. On rollback stop new sweeps, drain admitted work, reconcile interrupted claims and keep migration 0063. No image rebuild, new migration or production scheduler change.
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.
