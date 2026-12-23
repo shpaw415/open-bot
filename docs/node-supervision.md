@@ -4,14 +4,14 @@ Stage 1b of the [deployment plan](ovhcloud-scaling-plan.md) connects the placeme
 
 ## Run the verification
 
-Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute and real placement transactions. The second also needs a disposable machine with local Docker access, a cached Alpine image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
+Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The second also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
 
 ```sh
-bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/supervisor.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes}.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 ```
 
-The [integration test](../apps/control/src/nodes/ssh.test.ts) generates throwaway host and client keys, starts a loopback SSH server and creates four network-disabled containers from the local image ID. It exercises a three-member grant, rejects a mismatched host key, unapproved identity and stale assignment, rotates the client key, verifies retirement and leaves the fourth container untouched. It removes its fixtures on exit. These containers run sleep. This checks the transport and lifecycle against Docker. It does not boot a real user environment, verify application readiness, migrate storage or test a physical second host.
+The [integration test](../apps/control/src/nodes/ssh.test.ts) generates throwaway host and client keys, starts a loopback SSH server and creates four network-disabled containers from the local image ID. It exercises a three-member grant, rejects a mismatched host key, unapproved identity and stale assignment, rotates the client key, verifies retirement and leaves the fourth container untouched. It removes its fixtures on exit. The [application routing pilot](#application-routing-pilot) uses small Python service doubles inside these containers. This checks the transport and lifecycle against Docker. It does not boot a real user environment, verify application readiness, migrate storage or test a physical second host.
 
 ## Trust and provisioning
 
@@ -30,6 +30,24 @@ An inspection can record `running`, `partial` or `inactive`. The last means all 
 
 Even after stop, containers and mounts can still exist. No pilot operation calls `removed`. Before explicitly releasing any placement, revoke access, ensure all old processes and commands are fenced, independently verify removal and detachment and preserve the retired record. Never trust restored node grants or controller state without fresh checks.
 
+## Application routing pilot
+
+Stage 1c adds a private [stream transport](../apps/control/src/nodes/routes.ts) for authenticated control adapters. It is separate from the lifecycle command. Each connection uses a fresh SSH session with a pinned host key, a dedicated service key and the exact approved placement. OpenSSH forwarding stays disabled. No port is published and there is no dashboard endpoint for opening raw streams.
+
+| Route | Approved container | Loopback service |
+| --- | --- | --- |
+| `chat` | Agent | OpenCode on 4096, including event streams |
+| `screen` | Screen sidecar | noVNC on 6080, including WebSocket upgrades |
+| `memory` | Personal memory | OpenViking on 1933. Unavailable with team or external memory. |
+
+For each enabled service, provision a separate restricted SSH key with the same operator controls as the lifecycle key. Its forced command runs Bun with `--no-env-file`, the [route entry point](../apps/control/src/nodes/serve-route.ts), the fixed grant directory and one literal route name. The container must provide Python 3 and allow an unprivileged process running as 65534 to connect to its own loopback service. The node validates the grant and running container ID, then launches a fixed relay through local Docker. No request chooses a host, port, container, executable or command arguments. The relay echoes a fresh nonce after connecting. The client waits for that confirmation before accepting application data.
+
+Create one `desktopRoutes` per controller. Its resolver selects the pinned peer by node, binding digest and service. Supply the authenticated owner, generation, service, abort signal and a synchronous authorization callback for the original session and requested service. Callers must keep their existing method, path, application credential and response policies. Never expose a channel or pass browser cookies directly to the remote service. The channel carries bytes, including sensitive service requests, under SSH. It grants access to the whole selected service, so keep keys on trusted control only.
+
+Read and write one chunk at a time, with writes up to 64 KiB. Close on disconnect. Each controller accepts 32 simultaneous streams with a 15-second handshake deadline and 15-minute connection lifetime. The controller rechecks permission and assignment during I/O and every 250 ms while idle. The node rechecks the grant and stop fence every 250 ms. Revoke active sessions through the authorization callback or abort signal as well as rotating keys. A stopped or replaced generation cannot be reused. Reconnect through fresh authorization. Never resend a potentially committed request on connection failure.
+
+The [loopback checks](../apps/control/src/nodes/route-test-support.ts) cover chat and memory requests, SSE, a binary WebSocket exchange, wrong-service credentials and revocation. All application responses come from fixtures. Full dashboard integration, reverse callbacks, previews and production recovery remain separate work.
+
 ## Rollout and rollback
 
-Ship control and the DB package together. The extra observed states use the existing text column in migration 0058. Keep the tables and indexes. No new migration, desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. Production routing still requires authenticated application streams, health checks, host failure handling and safe storage handoff.
+Ship control and the DB package together. The extra observed states use the existing text column in migration 0058. Keep the tables and indexes. No new migration, desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. Production still needs application adapters, health checks, host failure handling and safe storage handoff.

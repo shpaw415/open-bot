@@ -26,7 +26,6 @@ export function sshOptions(peer: Peer) {
     "-F",
     "/dev/null",
     "-T",
-    "-n",
     "-oBatchMode=yes",
     "-oIdentitiesOnly=yes",
     "-oIdentityAgent=none",
@@ -52,7 +51,7 @@ export function sshExchange(peer: Peer) {
   const options = sshOptions(peer)
   return async (request: string) => {
     parseCommand(request)
-    const child = Bun.spawn(["/usr/bin/ssh", ...options, request], {
+    const child = Bun.spawn(["/usr/bin/ssh", "-n", ...options, request], {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",

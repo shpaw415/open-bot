@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1c · isolated application streams.** The [routing pilot](node-supervision.md#application-routing-pilot) connects control to chat, screen and personal memory services on the approved node. The dashboard still uses the local path.
+
 **Stage 1b · isolated node supervision.** The [supervisor pilot](node-supervision.md) uses authenticated SSH to inspect, wake and stop a pre-approved desktop group. The real Docker test uses disposable containers on loopback. Normal desktop routing stays local.
 
 **Stage 1a · placement tests only.** Migration 0058 adds the [registry](../packages/db/src/placement.ts) to control SQLite. No nodes or quotas are configured by default. The existing Docker launcher and the [desktop request builder](../apps/control/src/desktop-placement.ts) share CPU and RAM limits. Normal startup still uses local Docker directly. No new listener, configuration flag, credentials or cloud resources are required.

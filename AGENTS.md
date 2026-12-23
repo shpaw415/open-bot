@@ -1,5 +1,9 @@
 # open-bot
 
+## Desktop application streams
+
+See [Stage 1c](docs/node-supervision.md#application-routing-pilot). Keep the isolated transport off the public router. Use one forced SSH key per service and retain application and session checks. Run the supervisor suites and the opt-in SSH test with local `python:3-alpine`. Ship the control and node code together. No new migration or image rebuild.
+
 ## Desktop node supervision pilot
 
 See [Stage 1b](docs/node-supervision.md) for the restricted SSH command, grant directory, tests and rollback. Keep this isolated from normal startup. Retain the stop fence and capacity after a stop. Ship DB and control together. Keep migration 0058. No new migration or desktop image change.
