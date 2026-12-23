@@ -195,6 +195,45 @@ function matches(metadata: Metadata | undefined, expected: Metadata) {
       if (metadata?.get(ref)?.[key] !== value) return false
   return true
 }
+// A status change alone does not justify interrupting a live daemon. Keep
+// only differences for models it actually serves. New IDs still require the
+// regular post-restart /provider confirmation.
+const workerProvider = "cloudflare-workers-ai"
+const badgeOverrides = new Map<string, Map<string, boolean>>()
+
+export function chatModelDeprecated(
+  userId: string,
+  provider: string,
+  model: string,
+  status?: string,
+) {
+  if (provider === workerProvider) {
+    const override = badgeOverrides.get(userId)?.get(provider + "/" + model)
+    if (override !== undefined) return override
+  }
+  return status === "deprecated"
+}
+
+function updateBadges(userId: string, served: ServedCatalog, probe: Probe) {
+  const next = new Map<string, boolean>()
+  for (const [ref, row] of probe.metadata) {
+    if (!served.models.has(ref) || (row.status !== "deprecated" && row.status !== "active"))
+      continue
+    const warning = row.status === "deprecated"
+    if ((served.metadata?.get(ref)?.status === "deprecated") !== warning)
+      next.set(ref, warning)
+  }
+  const previous = badgeOverrides.get(userId)
+  if (
+    next.size === (previous?.size ?? 0) &&
+    [...next].every(([ref, flag]) => previous?.get(ref) === flag)
+  )
+    return false
+  if (next.size) badgeOverrides.set(userId, next)
+  else badgeOverrides.delete(userId)
+  return true
+}
+
 const checking = new Set<string>()
 const confirming = new Set<string>()
 
@@ -290,6 +329,7 @@ export async function refreshUserModelCatalog(
     const probed = new Set<string>()
     const probedProviders: string[] = []
     const connected = new Set(served.connected)
+    if (!connected.has(workerProvider)) badgeOverrides.delete(userId)
     for (const providerId of connected) {
       if (unavailable?.has(providerId)) continue
       const result = await deps.probe(userId, providerId).catch(() => null)
@@ -306,11 +346,15 @@ export async function refreshUserModelCatalog(
       for (const ref of models) probed.add(ref)
       const target: Metadata = new Map()
       if (!Array.isArray(result)) {
+        if (providerId === workerProvider && updateBadges(userId, served, result))
+          hub?.emit(userId, { type: "models.changed" })
         for (const ref of sortedRefs(models)) {
           const live = served.metadata?.get(ref)
           const common = Object.fromEntries(
             Object.entries(result.metadata.get(ref) ?? {}).filter(
-              ([key]) => live?.[key] !== undefined,
+              ([key]) =>
+                live?.[key] !== undefined &&
+                !(providerId === workerProvider && key === "status"),
             ),
           )
           if (Object.keys(common).length) {

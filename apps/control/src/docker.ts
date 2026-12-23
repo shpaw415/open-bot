@@ -42,6 +42,7 @@ import { isUploadPath } from "./join-file"
 import { model3dAuthReady } from "./model3d-providers"
 import { docker, sh } from "./shell"
 import type { TeamMode } from "./team"
+import type { VideoInventory } from "./video-inventory-sync"
 import { videoAuthReady } from "./video-providers"
 import { resolveVikingEmbedding } from "./viking-embedding-catalog"
 import {
@@ -1586,7 +1587,7 @@ export async function startDesktop(
   viking: VikingProvider | null,
   image: ImageProvider | null = null,
   system1: System1Provider | null = null,
-  video: VideoProvider | null = null,
+  video: (VideoProvider & { inventory?: VideoInventory }) | null = null,
   model3d: Model3dProvider | null = null,
   chatKeys: ChatKeyEntry[] = [],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
@@ -1736,7 +1737,7 @@ async function startDesktopInner(
   viking: VikingProvider | null,
   image: ImageProvider | null,
   system1: System1Provider | null,
-  video: VideoProvider | null,
+  video: (VideoProvider & { inventory?: VideoInventory }) | null,
   model3d: Model3dProvider | null,
   chatKeys: ChatKeyEntry[],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null,
@@ -2005,6 +2006,7 @@ async function startDesktopInner(
               accountId: video.accountId,
               token: video.apiKey,
               model: video.model,
+              inventory: mode === "personal" ? video.inventory : undefined,
             }
           : null,
       )
@@ -2674,6 +2676,7 @@ export async function syncVideoAuth(
     accountId: string
     token: string
     model: string
+    inventory?: VideoInventory
   } | null,
 ) {
   const n = names(userId)
@@ -2685,6 +2688,7 @@ export async function syncVideoAuth(
           accountId: value.accountId,
           token: value.token,
           model: value.model,
+          inventory: value.inventory,
         }
       : {},
   )

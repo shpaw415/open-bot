@@ -90,14 +90,15 @@ describe("voice providers", () => {
       "@cf/deepgram/nova-3",
     ])
     expect(modelIds("cloudflare-tts")).toEqual([
-      "@cf/myshell-ai/melotts",
+      "@cf/deepgram/aura-2-en",
+      "@cf/deepgram/aura-2-es",
       "@cf/deepgram/aura-1",
     ])
     // xAI TTS takes no model at all.
     expect(modelIds("xai-tts")).toEqual([])
     expect(voiceProviderById("xai-tts")?.defaultModel).toBe("")
 
-    // Voices hang off the model: melotts has none, aura-1 has speakers.
+    // Retired speech models must never return in the offline catalog.
     const cfTts = voiceProviderById("cloudflare-tts")
     const melotts = cfTts?.models.find(
       (model) => model.id === "@cf/myshell-ai/melotts",
@@ -105,7 +106,8 @@ describe("voice providers", () => {
     const aura = cfTts?.models.find(
       (model) => model.id === "@cf/deepgram/aura-1",
     )
-    expect(melotts?.voices).toBeUndefined()
+    expect(melotts).toBeUndefined()
+    expect(cfTts?.defaultModel).toBe("@cf/deepgram/aura-2-en")
     expect(aura?.voices?.options.map((voice) => voice.id)).toContain("angus")
     expect(aura?.defaultVoice).toBe("angus")
     // xAI voices are presets plus custom cloned voice ids.
@@ -244,6 +246,7 @@ describe("voice providers", () => {
       apiKey: "k",
       accountId: "acc",
       model: "@cf/deepgram/aura-1",
+      maxChars: 2000,
       voice: "luna",
     })
     // A voice the model does not offer falls back to its default speaker.
@@ -593,27 +596,20 @@ describe("voice providers", () => {
     })
   })
 
-  test("runTts decodes workers ai melotts base64 audio", async () => {
-    const audio = await runTts({
-      config: {
-        provider: "cloudflare-tts",
-        apiKey: "tok",
-        accountId: "acc",
-        model: "@cf/myshell-ai/melotts",
-        voice: "",
-      },
-      language: "en",
-      text: "hi",
-      fetchImpl: async () =>
-        new Response(
-          JSON.stringify({
-            result: { audio: Buffer.from("mp3bytes").toString("base64") },
-          }),
-          { status: 200 },
-        ),
+  test("MeloTTS stays readable for repair while Aura uses a language-specific speaker", () => {
+    const saved = {
+      ...EMPTY_VOICE, ttsProvider: "cloudflare-tts", ttsAccountId: "acc",
+      ttsApiKey: "token", ttsModel: "@cf/myshell-ai/melotts",
+    }
+    expect(parseTtsConfig(saved)).toBeNull()
+    expect(applyVoicePatch(saved, { tts: { model: saved.ttsModel } }).error).toContain("unsupported")
+    const repaired = applyVoicePatch(saved, { tts: { model: "@cf/deepgram/aura-2-en" } })
+    expect(repaired.next.ttsVoice).toBe("luna")
+    expect(parseTtsConfig({ ...repaired.next, language: "fr-CA" })).toBeNull()
+    const spanish = applyVoicePatch(repaired.next, {
+      language: "es", tts: { model: "@cf/deepgram/aura-2-es" },
     })
-    expect(Buffer.from(audio.bytes).toString()).toBe("mp3bytes")
-    expect(audio.mime).toBe("audio/mp3")
+    expect(parseTtsConfig(spanish.next)).toMatchObject({ voice: "aquila", maxChars: 2000 })
   })
 
   test("runTts sends the aura-1 speaker shape and returns raw audio", async () => {
@@ -833,14 +829,14 @@ describe("voice providers", () => {
         provider: "cloudflare-tts",
         apiKey: "k".repeat(40),
         accountId: "b".repeat(32),
-        model: "@cf/myshell-ai/melotts",
-        voice: "",
+        model: "@cf/deepgram/aura-2-en",
+        voice: "luna",
       },
       language: "",
       text: "hello",
       fetchImpl: async () =>
         new Response(JSON.stringify({ success: false, errors: ["no quota"] }), {
-          status: 200,
+          status: 200, headers: { "content-type": "application/json" },
         }),
     }).then(
       () => null,

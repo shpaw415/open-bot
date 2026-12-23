@@ -9,6 +9,7 @@ import type {
 import { isCliProviderId } from "./cli-bridge/providers"
 import type { EventHub } from "./events"
 import { type ImageProviderId, imageProviders } from "./image-providers"
+import { retiredChatModel, retiredModel } from "./model-lifecycle"
 import { type Model3dProviderId, model3dProviders } from "./model3d-providers"
 import {
   type CatalogSpec,
@@ -32,6 +33,8 @@ import {
   voiceModelSpec,
   voiceProviderForKind,
 } from "./voice-catalog"
+import { incompatibleModel } from "./model-inventory-service"
+import { speechSelection } from "./voice-selection"
 import { type WatchdogProviderId, watchdogProviders } from "./watchdog-catalog"
 
 export type TeamMode = "personal" | "team"
@@ -552,6 +555,7 @@ const OVERLAY_CATALOGS: Record<string, readonly CatalogSpec[]> = {
 }
 
 function normalizeCatalogOverlay(
+  previous: Record<string, Record<string, string | null>>,
   providers: Record<string, Record<string, string | null>>,
 ): void {
   for (const [section, catalog] of Object.entries(OVERLAY_CATALOGS)) {
@@ -567,6 +571,8 @@ function normalizeCatalogOverlay(
       values.model = spec.defaultModel || null
       continue
     }
+    if (retiredModel(model) && previous[section]?.provider === spec.id &&
+        previous[section]?.model === model) continue
     if (!modelAllowed(spec, model)) {
       throw new Error(`unsupported model for ${spec.label}: ${model}`)
     }
@@ -580,6 +586,7 @@ function normalizeCatalogOverlay(
 // provider offers (blank takes its default). Keys/accounts stay optional —
 // the shared key set can supply them through the vault fallback instead.
 function normalizeVoiceOverlay(
+  db: Db, save: Array<() => void>,
   providers: Record<string, Record<string, string | null>>,
 ): void {
   const voice = providers.voice
@@ -591,15 +598,21 @@ function normalizeVoiceOverlay(
     if (!spec) throw new Error("unsupported speech provider")
     voice[`${side}Provider`] = spec.id
     const model = voice[`${side}Model`]
-    if (model === null || model === undefined || model === "") {
-      voice[`${side}Model`] = spec.defaultModel || null
+    if (!model && !spec.defaultModel) {
+      voice[`${side}Model`] = null
       continue
     }
     if (spec.models.length === 0) {
       throw new Error(`${spec.label} does not take a model`)
     }
-    const normalized = normalizeVoiceModel(spec, model)
-    if (!voiceModelSpec(spec, normalized)) {
+    const normalized = normalizeVoiceModel(spec, model ?? "")
+    if (spec.id === `cloudflare-${side}`) {
+      const selection = speechSelection(db, "", "team", side, {
+        model: normalized, apiKey: voice[`${side}ApiKey`], accountId: voice[`${side}AccountId`],
+      })
+      if (!selection) throw new Error("unsupported model for Cloudflare Workers AI")
+      if (selection.save) save.push(selection.save)
+    } else if (!voiceModelSpec(spec, normalized)) {
       throw new Error(`unsupported model for ${spec.label}: ${model}`)
     }
     voice[`${side}Model`] = normalized
@@ -783,6 +796,7 @@ export function saveTeamConfig(db: Db, patch: TeamConfigPatch): TeamConfig {
       true,
     )
   }
+  const saveProfiles: Array<() => void> = []
   if (patch.providers !== undefined) {
     const patchProviders = (parseProviders(patch.providers, true) ??
       {}) as Record<string, Record<string, string | null>>
@@ -801,11 +815,29 @@ export function saveTeamConfig(db: Db, patch: TeamConfigPatch): TeamConfig {
         merged[section] = base
       }
     }
-    normalizeCatalogOverlay(merged)
-    normalizeVoiceOverlay(merged)
+    const chat = merged.chat
+    if (patchProviders.chat && retiredChatModel(chat?.provider?.trim(), chat?.model?.trim()) &&
+        (chat?.provider !== current.providers?.chat?.provider || chat?.model !== current.providers?.chat?.model))
+      throw new Error("This chat model has retired. Choose another model.")
+    normalizeCatalogOverlay(current.providers as typeof merged, merged)
+    if (patchProviders.voice) normalizeVoiceOverlay(db, saveProfiles, merged)
     normalizeVikingOverlay(merged)
+    for (const kind of ["image","video","model3d","system1","watchdog","embedding","vlm"] as const) {
+      const viking=kind==="embedding" || kind==="vlm"
+      const section=viking?"viking":kind
+      const row=merged[section]
+      if (!row || !patchProviders[section] || (kind==="vlm" && row.vlmSource==="opencode")) continue
+      const field=kind==="embedding"?"embedModel":kind==="vlm"?"vlmModel":"model"
+      const providerField=viking?"embedProvider":"provider"
+      const old=(current.providers as typeof merged)[section]
+      if(old?.[providerField]===row[providerField] && old?.[field]===row[field]) continue
+      if(incompatibleModel(db,"","team",kind,row[providerField]??"",row[field]??"",{
+        apiKey:row.apiKey,accountId:viking?row.embedAccountId:row.accountId,
+      })) throw new Error("Choose a compatible model for "+kind)
+    }
     next.providers = merged as TeamProviderOverlay
   }
+  for (const save of saveProfiles) save()
   db.setSetting("team_config", JSON.stringify(next))
   if (patch.providers && "viking" in patch.providers) {
     db.setSetting(TEAM_VIKING_SEEDED_KEY, "1")

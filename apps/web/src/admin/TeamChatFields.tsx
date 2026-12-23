@@ -2,6 +2,7 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
 import Typography from "@shpaw415/mui-lite/Typography"
+import { retiredChatModel } from "../../../../packages/ai/src/model-lifecycle"
 import { useChatModelList } from "../chat-model-list"
 import Stack from "../stack"
 
@@ -15,6 +16,7 @@ export type OpencodeChatModel = {
   providerID: string
   modelID: string
   name?: string
+  deprecated?: boolean
 }
 
 /** Connected OpenCode provider ids, in the order /api/models returns them. */
@@ -48,8 +50,8 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
     if (id === providerId || (id && !providerIds.includes(id))) return
     onChange("provider", id)
     // The previous provider's model id is meaningless under the new one:
-    // take its first model (blank when clearing or it offers none).
-    onChange("model", chatModelsForProvider(all, id)[0]?.modelID ?? "")
+    // take its first current model, or leave the selection blank.
+    onChange("model", chatModelsForProvider(all, id).find((m) => !m.deprecated)?.modelID ?? "")
   }
 
   return (
@@ -98,12 +100,12 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
               ? []
               : [
                   <option disabled key={model} value={model}>
-                    {loaded && !modelsError ? `${model} (not in OpenCode setup)` : model}
+                    {retiredChatModel(providerId, model) ? `${model} (retired)` : loaded && !modelsError ? `${model} (not in OpenCode setup)` : model}
                   </option>,
                 ]),
             ...providerModels.map((item) => (
               <option key={item.modelID} value={item.modelID}>
-                {item.name ? `${item.name} (${item.modelID})` : item.modelID}
+                {item.name ? `${item.name} (${item.modelID})` : item.modelID}{item.deprecated && " · Deprecated"}
               </option>
             )),
           ]}

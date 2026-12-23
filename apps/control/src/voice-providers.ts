@@ -1,21 +1,35 @@
 import type { Db, VoiceConfig } from "@open-bot/db"
-import { effectiveUserKey, getTeamConfig, objectHasAnyField } from "./team"
-import { redactSecrets } from "./watchdog-rules"
 import {
-  AURA_TTS_MODEL,
+  readBoundedBytes,
+  readBoundedJson,
+  readBoundedText,
+} from "./body-limit"
+import { RetiredModelError, workersRetired } from "./model-lifecycle"
+import {
+  PCM_RATE,
+  SPEECH_MAX_BYTES,
+  speechChunks,
+  speechWav,
+} from "./speech-chunks"
+import { effectiveUserKey, getTeamConfig, objectHasAnyField } from "./team"
+import {
   canonicalVoiceProviderId,
   DEEPGRAM_STT_MODEL,
   defaultVoiceFor,
   languageCode,
   normalizeVoiceModel,
   type SttConfig,
+  selectedSpec,
   TTS_MAX_CHARS,
   type TtsConfig,
   type VoiceKind,
   voiceModelSpec,
   voiceProviderForKind,
   voiceVaultSlug,
+  withSpeechProfile,
 } from "./voice-catalog"
+import { resolvedSpeechProfiles, speechSelection } from "./voice-selection"
+import { redactSecrets } from "./watchdog-rules"
 
 export * from "./voice-catalog"
 
@@ -41,12 +55,13 @@ export function voiceSharedFieldsPresent(
 export function applyVoicePatch(
   current: VoiceConfig,
   body: Record<string, unknown>,
+  context?: { db: Db; userId: string; save: Array<() => void> },
 ): { next: VoiceConfig; error: string | null } {
   const section = (value: unknown) =>
     typeof value === "object" && value !== null && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : null
-  const next: VoiceConfig = { ...current }
+  let next: VoiceConfig = { ...current }
   for (const side of ["stt", "tts"] as const) {
     const raw = section(body[side])
     if (!raw) continue
@@ -79,34 +94,52 @@ export function applyVoicePatch(
           ? savedApiKey
           : ""
         : String(raw.apiKey ?? "").trim() || (sameProvider ? savedApiKey : "")
-    if (raw.model === undefined) {
-      next[`${side}Model`] = spec
-        ? normalizeVoiceModel(spec, sameProvider ? savedModel : "")
-        : ""
-    } else {
-      const wanted = String(raw.model ?? "").trim()
-      if (spec && wanted) {
-        if (spec.models.length === 0) {
+    const wanted =
+      raw.model === undefined
+        ? sameProvider
+          ? savedModel
+          : ""
+        : String(raw.model ?? "").trim()
+    const model = spec ? normalizeVoiceModel(spec, wanted) : ""
+    next[`${side}Model`] = model
+    if (spec && model) {
+      if (spec.models.length === 0)
+        return { next: current, error: `${spec.label} does not take a model` }
+      if (context && spec.id === `cloudflare-${side}`) {
+        const selection = speechSelection(
+          context.db,
+          context.userId,
+          "personal",
+          side,
+          {
+            model,
+            accountId: next[`${side}AccountId`],
+            apiKey: next[`${side}ApiKey`],
+          },
+        )
+        if (!selection)
           return {
             next: current,
-            error: `${spec.label} does not take a model`,
+            error: "Choose a supported Cloudflare speech model",
           }
-        }
-        if (!voiceModelSpec(spec, normalizeVoiceModel(spec, wanted))) {
-          return {
-            next: current,
-            error: `unsupported model for ${spec.label}: ${wanted}`,
-          }
+        if (selection.profile)
+          next = withSpeechProfile(next, side, model, selection.profile)
+        if (selection.save) context.save.push(selection.save)
+      } else if (!voiceModelSpec(spec, model) && raw.model !== undefined) {
+        return {
+          next: current,
+          error: `unsupported model for ${spec.label}: ${wanted}`,
         }
       }
-      next[`${side}Model`] = spec ? normalizeVoiceModel(spec, wanted) : ""
     }
     if (side === "tts") {
       next.ttsVoice =
-        raw.voice === undefined && sameProvider
+        raw.voice === undefined && sameProvider && model === savedModel
           ? current.ttsVoice
           : String(raw.voice ?? "").trim() ||
-            (spec ? defaultVoiceFor(spec, next.ttsModel) : "")
+            (spec
+              ? defaultVoiceFor(selectedSpec(spec, next), next.ttsModel)
+              : "")
     }
   }
   next.language =
@@ -158,13 +191,13 @@ export function resolveVoiceConfig(db: Db, userId: string): ResolvedVoice {
   const source = (key: string, vault: { apiKey: string } | null) =>
     key ? "setup" : vault?.apiKey ? "vault" : "missing"
   return {
-    value: {
+    value: resolvedSpeechProfiles(db, userId, overlay ? "team" : "personal", {
       ...merged,
       sttApiKey: merged.sttApiKey || sttVault?.apiKey || "",
       sttAccountId: merged.sttAccountId || sttVault?.accountId || "",
       ttsApiKey: merged.ttsApiKey || ttsVault?.apiKey || "",
       ttsAccountId: merged.ttsAccountId || ttsVault?.accountId || "",
-    },
+    }),
     sttSource: merged.sttProvider
       ? source(merged.sttApiKey, sttVault)
       : "missing",
@@ -181,7 +214,7 @@ async function providerError(
   kind: VoiceKind,
 ): Promise<string> {
   const detail = redactSecrets(
-    (await response.text().catch(() => "")).slice(0, 1024),
+    (await readBoundedText(response, 16_384).catch(() => "")).slice(0, 1024),
   ).slice(0, 200)
   if (response.status === 401 || response.status === 403) {
     return `${label} rejected the ${kind === "stt" ? "speech-to-text" : "text-to-speech"} API key (${response.status})`
@@ -201,7 +234,9 @@ async function providerFetch(
   try {
     return await fetchImpl(url, {
       ...init,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
     if (
@@ -283,6 +318,20 @@ function audioContentType(mime: string): string {
   return /^audio\/[a-z0-9.+-]+$/.test(base) ? base : "audio/webm"
 }
 
+async function cloudflareFailure(
+  response: Response,
+  model: string,
+  kind: VoiceKind,
+): Promise<never> {
+  if (response.status === 410) {
+    const body = await readBoundedJson(response, 16_384).catch(() => null)
+    if (workersRetired(response.status, body))
+      throw new RetiredModelError(model)
+    throw new Error("Cloudflare Workers AI failed (410)")
+  }
+  throw new Error(await providerError(response, "Cloudflare Workers AI", kind))
+}
+
 async function cloudflareStt(
   config: Extract<SttConfig, { provider: "cloudflare-stt" }>,
   input: SttInput,
@@ -328,10 +377,7 @@ async function cloudflareStt(
     },
     60_000,
   )
-  if (!response.ok)
-    throw new Error(
-      await providerError(response, "Cloudflare Workers AI", "stt"),
-    )
+  if (!response.ok) return cloudflareFailure(response, config.model, "stt")
   const body = await providerJson<{
     result?: {
       text?: unknown
@@ -456,6 +502,7 @@ export type TtsInput = {
   config: TtsConfig
   language: string
   text: string
+  signal?: AbortSignal
   fetchImpl?: FetchImpl
 }
 
@@ -465,69 +512,116 @@ async function cloudflareTts(
   config: Extract<TtsConfig, { provider: "cloudflare-tts" }>,
   input: TtsInput,
   fetchImpl: FetchImpl,
-  text: string,
 ): Promise<TtsAudio> {
-  const aura = config.model === AURA_TTS_MODEL
-  const response = await providerFetch(
-    fetchImpl,
-    "Cloudflare Workers AI",
-    cloudflareRunUrl(config.accountId, config.model),
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${config.apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(
-        aura
-          ? { text, speaker: config.voice || "angus", encoding: "mp3" }
-          : { prompt: text, lang: languageCode(input.language) || "en" },
-      ),
-    },
-    120_000,
-  )
-  if (!response.ok)
-    throw new Error(
-      await providerError(response, "Cloudflare Workers AI", "tts"),
-    )
-  if (aura) {
-    // Aura streams raw audio back; a JSON body here is the error envelope.
-    const contentType = response.headers.get("content-type") ?? ""
-    if (contentType.includes("json")) {
-      const body = await providerJson<{
-        errors?: unknown
-        success?: unknown
-      }>(response, "Cloudflare Workers AI")
-      const envelope = cloudflareEnvelopeError(body)
+  const chunks = speechChunks(
+    input.text,
+    config.maxChars ?? 2000,
+    languageCode(input.language),
+  ).filter((text) => text.trim())
+  const pcm = chunks.length > 1
+  const format = pcm
+    ? { encoding: "linear16", container: "none", sample_rate: PCM_RATE }
+    : { encoding: "mp3" }
+  const { model, accountId, apiKey, voice } = config
+  const url = cloudflareRunUrl(accountId, model)
+  const timeout = AbortSignal.timeout(300_000)
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, timeout])
+    : timeout
+  const parts: Uint8Array[] = []
+  let remaining = SPEECH_MAX_BYTES
+  for (const [index, text] of chunks.entries()) {
+    try {
+      signal.throwIfAborted()
+      const response = await providerFetch(
+        fetchImpl,
+        "Cloudflare Workers AI",
+        url,
+        {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            authorization: `Bearer ${apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            text,
+            speaker: voice || undefined,
+            ...format,
+          }),
+        },
+        120_000,
+      )
+      if (!response.ok) return await cloudflareFailure(response, model, "tts")
+      const mime = response.headers
+        .get("content-type")
+        ?.split(";")[0]
+        ?.trim()
+        .toLowerCase()
+      if (mime?.includes("json")) {
+        const body = await readBoundedJson(response, 16_384)
+        const message = cloudflareEnvelopeError(body)
+        throw new Error(
+          `Cloudflare Workers AI failed: ${message ?? "no audio returned"}`,
+        )
+      }
+      const bytes = await readBoundedBytes(
+        response,
+        remaining,
+        "audio_too_large",
+        "Speech audio too large",
+        signal,
+      )
+      if (!bytes.length)
+        throw new Error("Cloudflare Workers AI returned no audio")
+      if (!pcm) {
+        if (
+          mime &&
+          !["audio/mpeg", "audio/mp3", "application/octet-stream"].includes(
+            mime,
+          )
+        )
+          throw new Error("Cloudflare Workers AI returned invalid MP3 audio")
+        return { bytes, mime: "audio/mpeg" }
+      }
+      if (
+        bytes.length % 2 ||
+        (mime &&
+          ![
+            "audio/l16",
+            "audio/pcm",
+            "audio/raw",
+            "application/octet-stream",
+          ].includes(mime)) ||
+        (bytes.length >= 12 &&
+          Buffer.from(bytes.subarray(8, 12)).toString() === "WAVE" &&
+          Buffer.from(bytes.subarray(0, 4)).toString() === "RIFF")
+      )
+        throw new Error("Cloudflare Workers AI returned invalid PCM audio")
+      parts.push(bytes)
+      remaining -= bytes.length
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!pcm || error instanceof RetiredModelError) throw error
+      const message =
+        error instanceof Error ? error.message : "synthesis failed"
       throw new Error(
-        `Cloudflare Workers AI failed: ${envelope ?? "no audio returned"}`,
+        `Speech part ${index + 1} of ${chunks.length}: ${message}`,
       )
     }
-    return {
-      bytes: new Uint8Array(await response.arrayBuffer()),
-      mime: contentType.split(";")[0] || "audio/mpeg",
-    }
   }
-  const body = await providerJson<{
-    result?: { audio?: unknown }
-    errors?: unknown
-    success?: unknown
-  }>(response, "Cloudflare Workers AI")
-  const envelope = cloudflareEnvelopeError(body)
-  if (envelope) throw new Error(`Cloudflare Workers AI failed: ${envelope}`)
-  const audio = typeof body.result?.audio === "string" ? body.result.audio : ""
-  if (!audio) throw new Error("Cloudflare Workers AI returned no audio")
-  return {
-    bytes: new Uint8Array(Buffer.from(audio, "base64")),
-    mime: "audio/mp3",
-  }
+  return { bytes: speechWav(parts), mime: "audio/wav" }
 }
 
 export async function runTts(input: TtsInput): Promise<TtsAudio> {
   const fetchImpl = input.fetchImpl ?? fetch
-  const text = input.text.slice(0, TTS_MAX_CHARS)
-  if (text.trim() === "") throw new Error("text is required")
   const config = input.config
+  const text =
+    config.provider === "cloudflare-tts"
+      ? input.text
+      : input.text.slice(0, TTS_MAX_CHARS)
+  if (text.trim() === "") throw new Error("text is required")
   switch (config.provider) {
     case "openai-tts": {
       const response = await providerFetch(
@@ -584,7 +678,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
       }
     }
     case "cloudflare-tts":
-      return cloudflareTts(config, input, fetchImpl, text)
+      return cloudflareTts(config, input, fetchImpl)
     default: {
       const exhaustive: never = config
       throw new Error(`unsupported speech provider: ${String(exhaustive)}`)

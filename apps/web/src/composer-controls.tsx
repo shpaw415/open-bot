@@ -17,6 +17,7 @@ import {
   FAVORITES_EVENT,
   modelKey,
   modelTitle,
+  retiredChatRef,
   readFavorites,
   sortModels,
   toggleFavorite,
@@ -117,7 +118,11 @@ export function ComposerPickers({
     [models, model],
   )
   const selected = models.find((item) => modelKey(item) === model)
-  const modelLabel = selected ? modelTitle(selected) : model || "Model"
+  const retired = retiredChatRef(model)
+  const modelLabel = retired
+    ? `Retired · ${model} · Choose another model`
+    : selected ? modelTitle(selected) : model || "Model"
+  const modelName = selected?.name || selected?.modelID || model.split("/").pop() || "Modèle"
 
   // Filter off the critical path: the input stays live, the model list
   // recomputes at a lower priority so a long catalog can never block typing.
@@ -181,7 +186,7 @@ export function ComposerPickers({
         }}
       >
         <Box Element="span" className="ob-composer-picker-label">
-          {selected?.name || selected?.modelID || model.split('/').pop() || 'Modèle'}
+          {retired ? "Modèle retiré" : selected?.deprecated ? `Obsolète · ${modelName}` : modelName}
         </Box>
       </Button>
       <Menu

@@ -937,6 +937,7 @@ const MessageBubble = memo(function MessageBubble({
   splitDisabled,
 }: BubbleViewProps) {
   const message = entry.message
+  const reading = speechKey === bubbleKey || speechKey === message.lastMessageId
   const role = message.info?.role ?? "message"
   const visit = role==='assistant' && message.text.trim().match(/\[\[ob-tour:([a-z0-9.-]+)(?:\/([a-z0-9-]+))?(?::(highlight|continue))?\]\]$/)
   const mine = role === "user"
@@ -1160,31 +1161,25 @@ const MessageBubble = memo(function MessageBubble({
               </IconButton>
             </Tip>
           )}
-          <Tip
-            title={speechKey === bubbleKey ? "Stop reading" : "Read out loud"}
-          >
+          <Tip title={reading ? "Stop reading" : "Read out loud"}>
             <span>
               <IconButton
                 size="small"
-                aria-label={
-                  speechKey === bubbleKey ? "Stop reading" : "Read out loud"
-                }
+                aria-label={reading ? "Stop reading" : "Read out loud"}
                 disabled={
-                  sending ||
-                  stopping ||
-                  (speechLoading !== null && speechLoading !== bubbleKey)
+                  !reading && (sending || stopping || speechLoading !== null)
                 }
                 onClick={() => {
-                  if (speechKey === bubbleKey && speechLoading !== bubbleKey) {
+                  if (reading) {
                     onStopSpeak()
                     return
                   }
                   onSpeak(bubbleKey, message.text)
                 }}
               >
-                {speechLoading === bubbleKey ? (
+                {reading && speechLoading ? (
                   <CircularProgress size={1.1} />
-                ) : speechKey === bubbleKey ? (
+                ) : reading ? (
                   <StopIcon width={15} height={15} />
                 ) : (
                   <VolumeUpIcon width={15} height={15} />
@@ -4985,9 +4980,12 @@ export function Workspace({
   )
   const [speakingKey, setSpeakingKey] = useState<string | null>(null)
   const [speechLoadingKey, setSpeechLoadingKey] = useState<string | null>(null)
-  const speechInFlightRef = useRef(false)
+  const speechInFlightRef = useRef<AbortController | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const stopSpeaking = useCallback(() => {
+    speechInFlightRef.current?.abort()
+    speechInFlightRef.current = null
+    setSpeechLoadingKey(null)
     const audio = audioRef.current
     if (audio) {
       audio.pause()
@@ -4996,16 +4994,20 @@ export function Workspace({
     }
     setSpeakingKey(null)
   }, [])
+  useEffect(() => stopSpeaking, [stopSpeaking, sessionId])
   const speakText = useCallback(
     async (key: string, rawText: string) => {
       if (speechInFlightRef.current) return
-      const text = speakableText(rawText).slice(0, 4000)
+      const text = speakableText(rawText)
       if (!text) return
       stopSpeaking()
-      speechInFlightRef.current = true
+      const request = new AbortController()
+      speechInFlightRef.current = request
+      setSpeakingKey(key)
       setSpeechLoadingKey(key)
       try {
         const response = await fetch("/api/tts", {
+          signal: request.signal,
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ text }),
@@ -5017,6 +5019,7 @@ export function Workspace({
           throw new Error(body.error ?? "read-aloud failed")
         }
         const blob = await response.blob()
+        if (request.signal.aborted) return
         const audio = new Audio(URL.createObjectURL(blob))
         audioRef.current = audio
         audio.addEventListener("ended", () => {
@@ -5025,14 +5028,16 @@ export function Workspace({
           audioRef.current = null
           setSpeakingKey(null)
         })
-        setSpeakingKey(key)
         await audio.play()
       } catch (caught) {
+        if (request.signal.aborted) return
         stopSpeaking()
         setError(caught instanceof Error ? caught.message : "read-aloud failed")
       } finally {
-        speechInFlightRef.current = false
-        setSpeechLoadingKey(null)
+        if (speechInFlightRef.current === request) {
+          speechInFlightRef.current = null
+          setSpeechLoadingKey(null)
+        }
       }
     },
     [stopSpeaking],

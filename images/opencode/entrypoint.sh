@@ -233,32 +233,12 @@ run "bun /opt/open-bot/heal-stale-tools.ts" || true
 (while true; do chmod 777 /tmp/.X11-unix/X* 2>/dev/null || true; sleep 2; done) &
 run "ttyd -p 7681 -W -b /desktop/term bash" &
 /opt/open-bot/apply-model.sh
-# models.dev sets Workers AI output limits equal to the context window, so
-# opencode sends max_tokens = context and Cloudflare rejects every request.
-# Once the provider catalog cache exists, clamp output to context - 2048 via
-# per-model config overrides, then restart opencode to pick them up.
-(
-  cache=/home/agent/.cache/opencode/models.json
-  cfg=/home/agent/.config/opencode/opencode.json
-  flag=/home/agent/.config/opencode/.workers-ai-limits
-  while [ ! -f "$flag" ]; do
-    if [ -f "$cache" ] && jq -e '."cloudflare-workers-ai".models' "$cache" >/dev/null 2>&1; then
-      jq --slurpfile cat "$cache" '
-        .provider["cloudflare-workers-ai"].models =
-          ($cat[0]["cloudflare-workers-ai"].models
-          | to_entries
-          | map(.value.limit.output =
-              ([.value.limit.output, .value.limit.context - 12288] | min))
-          | from_entries)' "$cfg" > /tmp/oc-limits.json \
-        && mv /tmp/oc-limits.json "$cfg" \
-        && chown agent:agent "$cfg" \
-        && touch "$flag" \
-        && chown agent:agent "$flag" \
-        && pkill -TERM -f "opencode serve" || true
-    fi
-    sleep 2
-  done
-) &
+# Prepare the selected provider on cold homes before serving the first turn.
+# If offline, the next successful catalog sweep retries through the usual drain.
+if [ "${OPEN_BOT_MODEL_PROVIDER:-}" = cloudflare-workers-ai ] && [ ! -s "$HOME/.cache/opencode/models.json" ]; then
+  run "timeout -k 2 10 opencode models --refresh >/dev/null 2>&1" || true
+fi
+run "bun /opt/open-bot/workers-ai-limits.ts" || true
 # Serve supervisor: restart opencode when it crashes, but exit cleanly (taking
 # the container down) when docker stops us. setsid puts serve in its own
 # process group so the TERM below reaches node, not just the su wrapper.

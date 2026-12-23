@@ -9,6 +9,7 @@ import {
   FAVORITES_EVENT,
   modelKey,
   modelTitle,
+  retiredChatRef,
   readFavorites,
   sortModels,
   toggleFavorite,
@@ -143,6 +144,7 @@ export function ModelSelect({
     })
     if (
       value &&
+      !retiredChatRef(value) &&
       value !== leadingId &&
       !choices.some((item) => item.id === value)
     ) {
@@ -169,7 +171,7 @@ export function ModelSelect({
   }, [models, ids, value, leadingId, leadingTitle])
 
   const selected = options.find((item) => item.id === value)
-  const display = selected?.title ?? ""
+  const display = selected?.title ?? (retiredChatRef(value) ? `Retired · ${value} · Choose another model` : "")
 
   useEffect(() => {
     const input = document.getElementById(inputId)

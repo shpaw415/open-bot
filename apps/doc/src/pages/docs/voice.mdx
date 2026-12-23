@@ -17,7 +17,7 @@ PUT  /api/voice
 DELETE /api/voice
 ```
 
-The Config page's **Voice** tab (`VoiceProvider.tsx`) renders the form from the server catalog (`voiceProvidersPublic()`): pick a provider per side and only the fields, models and voices that provider takes are shown — Cloudflare asks for an Account ID + API token, everyone else just an API key, xAI TTS takes no model, and voices hang off the selected model (MeloTTS has none, Aura 1 has speakers, xAI accepts custom cloned voice IDs). Storage stays the flat `desktops` columns; `parseSttConfig`/`parseTtsConfig` turn a row into a discriminated per-provider config (or `null` when a required field or model is missing), which is the only shape `runStt`/`runTts` accept. Providers can fall back to a configured vault entry: Workers AI reuses the `cloudflare` slug, xAI → `xai`, OpenAI → `openai`.
+The Config page's **Voice** tab (`VoiceProvider.tsx`) renders the form from the server catalog (`voiceProvidersPublic()`): pick a provider per side and only the fields, models and voices that provider takes are shown — Cloudflare asks for an Account ID + API token, everyone else just an API key, xAI TTS takes no model, and voices hang off the selected model (Aura models have their own speakers, xAI accepts custom cloned voice IDs). Storage stays the flat `desktops` columns; `parseSttConfig`/`parseTtsConfig` turn a row into a discriminated per-provider config (or `null` when a required field or model is missing), which is the only shape `runStt`/`runTts` accept. Providers can fall back to a configured vault entry: Workers AI reuses the `cloudflare` slug, xAI → `xai`, OpenAI → `openai`.
 
 | Provider id | Kind | Models | Fields |
 | --- | --- | --- | --- |
@@ -27,7 +27,7 @@ The Config page's **Voice** tab (`VoiceProvider.tsx`) renders the form from the 
 | `cloudflare-stt` | STT | `@cf/openai/whisper-large-v3-turbo`, `@cf/deepgram/nova-3` | Account ID + API token |
 | `openai-tts` | TTS | `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd` + voice list | API key |
 | `xai-tts` | TTS | none (`POST /v1/tts`) + voices / custom voice ID | API key |
-| `cloudflare-tts` | TTS | `@cf/myshell-ai/melotts`, `@cf/deepgram/aura-1` (speakers) | Account ID + API token |
+| `cloudflare-tts` | TTS | `@cf/deepgram/aura-2-en`, `@cf/deepgram/aura-2-es`, `@cf/deepgram/aura-1` and compatible discovered models | Account ID + API token |
 
 Rows saved under the pre-consolidation ids (`workers-ai-stt`, `deepgram-stt`, `workers-ai-tts`) canonicalize to the `cloudflare-*` providers on read and are rewritten canonical on the next save; no migration.
 
@@ -38,7 +38,19 @@ The default Workers AI STT model is `@cf/openai/whisper-large-v3-turbo` (upgrade
 ## Endpoints
 
 - `POST /api/stt` — multipart field `audio`, hard cap **25 MB**, returns `{text}`.
-- `POST /api/tts` — JSON `{text}`, hard cap **4000 chars**, returns audio bytes.
+- `POST /api/tts` — JSON `{text}`, returns one audio file. Other providers and plugin services retain the 4,000-character cap.
+
+### Long messages on Cloudflare
+
+Read-aloud automatically splits text at the model's request limit (up to 2,000 characters for built-in Aura models, or less when Cloudflare specifies a smaller limit). It keeps sentences together where possible and uses whole words or Unicode character boundaries for longer sentences. Each part uses the same voice and incurs a separate provider request.
+
+A single part returns MP3. For longer messages the server joins the samples into one WAV file and playback starts after the final part arrives. **Stop reading** cancels outstanding synthesis. If a part fails, the server reports its position and discards the partial audio. It does not retry earlier parts.
+
+Open Bot allows up to **16,000 Unicode code points and 16 parts** per Cloudflare message. Over-limit messages return HTTP 413 before synthesis. Split them into shorter messages. If a saved setting still names the retired MeloTTS model, choose a compatible model and speaker in **Config → Providers**.
+
+### Approved replacements
+
+Cloudflare speech stays pinned by default. When compatible alternatives appear, choose them in priority order and click **Save replacements**. If the current model retires, the next request can use the first approved choice that still supports your language, speaker and streaming mode. Prices may differ. Clear the choices and save to turn off automatic replacement.
 
 ## UI
 

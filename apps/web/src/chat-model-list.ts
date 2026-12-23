@@ -6,6 +6,7 @@ type Model = {
   providerID: string
   modelID: string
   name?: string
+  deprecated?: boolean
   variants?: string[]
 }
 

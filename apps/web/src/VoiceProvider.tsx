@@ -22,6 +22,7 @@ import {
   specFor,
   type VoiceKind,
   type VoiceSpec,
+  withInventorySpeech,
   voiceModelOptions,
   voicesFor,
 } from "./voice-catalog"
@@ -232,18 +233,24 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
     ttsDraft,
     language,
   })
-  const sttSpec = specFor(providers, "stt", sttDraft.provider)
-  const ttsSpec = specFor(providers, "tts", ttsDraft.provider)
+  const sttBase = specFor(providers, "stt", sttDraft.provider)
+  const ttsBase = specFor(providers, "tts", ttsDraft.provider)
   const {
     state: stt,
     inventory: sttInventory,
     vault: sttVault,
-  } = useVoiceInventory("stt", sttDraft, !!sttSpec && !shared, initial.stt?.accountId)
+  } = useVoiceInventory("stt", sttDraft, !!sttBase && !shared, initial.stt?.accountId)
   const {
     state: tts,
     inventory: ttsInventory,
     vault: ttsVault,
-  } = useVoiceInventory("tts", ttsDraft, !!ttsSpec && !shared, initial.tts?.accountId)
+  } = useVoiceInventory("tts", ttsDraft, !!ttsBase && !shared, initial.tts?.accountId)
+
+  const sttSpec = withInventorySpeech(sttBase, sttInventory.models)
+  const ttsSpec = withInventorySpeech(ttsBase, ttsInventory.models)
+  const ttsProfile = modelFor(ttsSpec, tts.model)
+  const mismatch = ttsProfile?.language && language !== "auto" &&
+    language.toLowerCase().split("-")[0] !== ttsProfile.language
 
   function pickProvider(
     kind: VoiceKind,
@@ -273,7 +280,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
     state: SideState,
     set: (next: SideState) => void,
   ) {
-    const spec = specFor(providers, kind, state.provider)
+    const spec = kind === "stt" ? sttSpec : ttsSpec
     const voices = voicesFor(spec, id)
     set({
       ...state,
@@ -343,7 +350,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
     )
   }
   const incomplete =
-    !shared &&
+    mismatch || !shared &&
     (missingRequired(stt, sttSpec, sttInventory).length > 0 ||
       missingRequired(tts, ttsSpec, ttsInventory).length > 0)
 
@@ -384,8 +391,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
         {shared ? (
           <Alert severity="info">
             Managed by your admin — the team's shared speech providers apply to
-            everyone. Your voice and language stay yours. The saved providers
-            below may differ from the team providers used for tests.
+            everyone. Your voice and language stay yours. Contact your admin to change a model.
           </Alert>
         ) : null}
         <Typography variant="subtitle2">Speech to text (microphone)</Typography>
@@ -399,6 +405,16 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
         <VoiceSide
           {...sideProps("tts", tts, setTts, ttsSpec, ttsVault)}
         />
+        {tts.model === "@cf/myshell-ai/melotts" && (
+          <Alert severity="warning">
+            MeloTTS has retired. {shared ? "Ask your admin to replace it." : "Choose an Aura model and speaker for your language."}
+          </Alert>
+        )}
+        {mismatch && (
+          <Alert severity="warning">
+            This voice speaks {ttsProfile?.language}. Choose a matching language or speech model.
+          </Alert>
+        )}
         <Select
           {...tourTarget('voice.language')}
           name="voice-language"
