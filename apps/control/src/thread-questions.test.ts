@@ -1601,7 +1601,120 @@ test("a request nobody answered is raised again after ten minutes, then hourly",
   }
 })
 
-test("first website sign-in accepts private credentials before opening Chrome and never assumes a saved login", async () => {
+test("website discovery fences stale turns, duplicate selections, replaced fields and interrupted sessions", async () => {
+  const chrome = await import("./website-browser")
+  const { protectedVault } = await import("./protected-vault")
+  const vault = spyOn(protectedVault, "website").mockReturnValue(null)
+  const handle = crypto.randomUUID()
+  let clicks = 0,
+    closed = false,
+    changed = false
+  const launch = spyOn(chrome, "startWebsiteBrowser").mockImplementation(
+    () => ({
+      close() {
+        closed = true
+      },
+      closed: () => closed,
+      async run(cmd): Promise<import("./website-browser").WebsiteView> {
+        if (cmd.action === "discover")
+          return { phase: "unknown", entries: [{ label: "sign_in", handle }] }
+        if (cmd.action === "enter") {
+          clicks++
+          await Bun.sleep(20)
+        }
+        if (cmd.action === "verify" && changed) return { phase: "credentials" }
+        return { phase: "username", identifier: "email" }
+      },
+    }),
+  )
+  const w = world()
+  const origin = "https://discovery.example.org"
+  const post = (params: object) =>
+    fetch(w.base + "/api/ask", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer agent",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ session: SESSION, kind: "website", ...params }),
+    })
+  const send = async (mode: string, params: object = {}) =>
+    (
+      await post({
+        version: 2,
+        operation: crypto.randomUUID(),
+        mode,
+        ...params,
+      })
+    ).json()
+  const now = Date.now()
+  w.daemon.tail = [said("msg_one", now - 4000), step("msg_ask", now - 3000)]
+  try {
+    expect((await post({ origin })).status).toBe(400)
+    const first = await send("discover", { origin })
+    expect(first.state).toBe("choice_required")
+    expect(launch).toHaveBeenCalledTimes(1)
+    const select = {
+      discovery: first.discovery,
+      revision: first.revision,
+      handle,
+    }
+    const results = await Promise.all([
+      send("select", select),
+      send("select", select),
+    ])
+    const ready = results.find((r) => r.state === "form_ready")
+    expect(ready.mapping.password).toBeUndefined()
+    expect(results.some((r) => r.reason === "stale")).toBe(true)
+    expect(clicks).toBe(1)
+    changed = true
+    const { discovery, revision, mapping } = ready
+    expect(
+      (await send("request", { discovery, revision, mapping })).reason,
+    ).toBe("stale")
+    expect(closed).toBe(true)
+    closed = false
+    changed = false
+    const abandoned = await send("discover", { origin })
+    w.daemon.tail.push(
+      said("msg_two", now - 2000),
+      step("msg_second", now - 1000),
+    )
+    expect(
+      (
+        await send("select", {
+          discovery: abandoned.discovery,
+          revision: abandoned.revision,
+          handle,
+        })
+      ).reason,
+    ).toBe("expired")
+    expect(clicks).toBe(1)
+    expect(closed).toBe(true)
+    expect(w.db.threadQuestion("u", SESSION)).toBeFalsy()
+    expect(vault).not.toHaveBeenCalled()
+    expect(w.emit).not.toHaveBeenCalled()
+    closed = false
+    const operation = crypto.randomUUID()
+    const receipt = await send("auto", { origin, operation })
+    expect(receipt.waiting).toBe(true)
+    expect(await send("auto", { origin, operation })).toEqual(receipt)
+    expect(
+      (await send("auto", { origin, operation, path: "/other" })).reason,
+    ).toBe("conflict")
+    expect(w.emit).toHaveBeenCalledTimes(1)
+    expect(clicks).toBe(2)
+    closed = true
+    remindPendingQuestions(w.db, w.hub)
+    expect(w.db.userQuestion(receipt.question, "u")?.state).toBe("rejected")
+  } finally {
+    launch.mockRestore()
+    vault.mockRestore()
+    await w.close()
+  }
+})
+
+test("first website sign-in verifies the live form before asking and only accepts the current fields", async () => {
   const chrome = await import("./website-browser")
   const { protectedVault } = await import("./protected-vault")
   const website = spyOn(protectedVault, "website").mockReturnValue(null)
@@ -1612,8 +1725,8 @@ test("first website sign-in accepts private credentials before opening Chrome an
     async (
       _cmd: Record<string, unknown>,
     ): Promise<import("./website-browser").WebsiteView> => ({
-      phase: "unknown",
-      image: "empty",
+      phase: "credentials",
+      image: "form",
     }),
   )
   const launch = spyOn(chrome, "startWebsiteBrowser").mockReturnValue({
@@ -1624,6 +1737,24 @@ test("first website sign-in accepts private credentials before opening Chrome an
   try {
     const now = Date.now()
     w.daemon.tail = [said("msg_user", now - 2000), step("msg_ask", now - 1000)]
+    run.mockResolvedValueOnce({ phase: "unknown" })
+    const missing = await w.ask([
+      "website",
+      "--session",
+      SESSION,
+      "--origin",
+      origin,
+    ])
+    expect(JSON.parse(missing.stdout)).toMatchObject({
+      state: "blocked",
+      reason: "no_form",
+      waiting: false,
+    })
+    expect(w.db.threadQuestion("u", SESSION)).toBeFalsy()
+    run.mockResolvedValueOnce({
+      phase: "unknown",
+      entries: [{ label: "facebook", handle: "first" }],
+    })
     const filed = await w.ask([
       "website",
       "--session",
@@ -1657,32 +1788,27 @@ test("first website sign-in accepts private credentials before opening Chrome an
       { ...login, saved: true },
       { ...login, username: " " },
     ])
-      expect((await owner("start", ready.revision, invalid)).error).toBe(
+      expect((await owner("login", ready.revision, invalid)).error).toBe(
         "invalid",
       )
-    expect(launch).not.toHaveBeenCalled()
-
-    // Never fill an unrecognized page or a form the owner has not approved.
-    run.mockResolvedValueOnce({ phase: "unsupported", image: "form" })
-    const blocked = await owner("start", ready.revision, login)
-    expect(blocked.state).toBe("unsupported")
-    expect(blocked.canSave).toBe(false)
-    expect(run.mock.calls).toEqual([
-      [{ action: "open", origin, path: "/login" }],
+    expect(launch).toHaveBeenCalledTimes(2)
+    expect(run.mock.calls.slice(1)).toEqual([
+      [{ action: "discover", origin, path: "/login" }],
+      [{ action: "enter", handle: "first" }],
+      [{ action: "verify" }],
+      [{ action: "verify" }],
     ])
-    const reset = await owner("correct", blocked.revision)
-
+    expect(ready.fields).toBe("credentials")
+    expect((await owner("start", ready.revision, login)).error).toBe("invalid")
     run
-      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
       .mockResolvedValueOnce({ phase: "account", image: "account" })
       .mockResolvedValueOnce({
         phase: "account",
         clean: true,
         image: "profile",
       })
-    const review = await owner("start", reset.revision, login)
-    expect(run.mock.calls.slice(1)).toEqual([
-      [{ action: "open", origin, path: "/login" }],
+    const review = await owner("login", ready.revision, login)
+    expect(run.mock.calls.slice(-2)).toEqual([
       [{ action: "login", ...login }],
       [{ action: "review" }],
     ])
@@ -1691,25 +1817,47 @@ test("first website sign-in accepts private credentials before opening Chrome an
       canSave: true,
       saved: false,
     })
-    expect((await owner("start", reset.revision, login)).state).toBe("stale")
+    expect((await owner("login", ready.revision, login)).state).toBe("stale")
     expect(w.db.userQuestion(id, "u")?.state).toBe("pending")
     expect(w.send).not.toHaveBeenCalled()
     expect(save).not.toHaveBeenCalled()
 
-    const another = await owner("correct", review.revision)
+    const landing = {
+      phase: "unknown" as const,
+      entries: [{ label: "facebook" as const, handle: "retry" }],
+    }
     run
+      .mockResolvedValueOnce(landing)
       .mockResolvedValueOnce({ phase: "username", image: "name" })
+    const another = await owner("correct", review.revision)
+    expect(another.fields).toBe("username")
+    expect((await owner("login", another.revision, login)).error).toBe(
+      "invalid",
+    )
+    expect((await owner("username", another.revision, login)).error).toBe(
+      "invalid",
+    )
+    run
       .mockResolvedValueOnce({ phase: "password", image: "pass" })
       .mockResolvedValueOnce({ phase: "unknown", image: "spinner" })
       .mockResolvedValueOnce({ phase: "unknown", image: "loading" })
       .mockResolvedValueOnce({ phase: "code", image: "mfa" })
-    const spinner = await owner("start", another.revision, login)
+    const password = await owner("username", another.revision, {
+      username: login.username,
+    })
+    expect(password.state).toBe("password")
+    expect((await owner("login", password.revision, login)).error).toBe(
+      "invalid",
+    )
+    const spinner = await owner("login", password.revision, {
+      password: login.password,
+    })
     const loading = await owner("observe", spinner.revision)
     expect(loading.state).toBe("checking")
     const mfa = await owner("observe", loading.revision)
     expect(mfa.state).toBe("code")
     expect(run.mock.calls.slice(-5)).toEqual([
-      [{ action: "open", origin, path: "/login" }],
+      [{ action: "enter", handle: "retry" }],
       [{ action: "username", username: login.username }],
       [{ action: "login", ...login }],
       [{ action: "read" }],
@@ -1736,7 +1884,9 @@ test("first website sign-in accepts private credentials before opening Chrome an
       repeatedCodeError: "Invalid verification code.",
     }
     run.mockResolvedValueOnce(repeated).mockResolvedValueOnce(repeated)
-    const pendingCode = await owner("code", invalidCode.revision, { code: "333333" })
+    const pendingCode = await owner("code", invalidCode.revision, {
+      code: "333333",
+    })
     expect(pendingCode.state).toBe("checking")
     expect(pendingCode.siteError).toBeUndefined()
     const codeDeadline = spyOn(Date, "now").mockReturnValue(Date.now() + 7000)
@@ -1757,6 +1907,7 @@ test("first website sign-in accepts private credentials before opening Chrome an
         image: "failure",
         siteError: "Your session expired.",
       })
+    run.mockResolvedValueOnce(landing)
     const checking = await owner("code", (await owner("status")).revision, {
       code: "222222",
     })
@@ -1772,34 +1923,41 @@ test("first website sign-in accepts private credentials before opening Chrome an
     })
     expect(failure.image).toBeUndefined()
     expect((await owner("status")).siteError).toBe(failure.siteError)
-    expect(run.mock.calls.slice(-3).map(([cmd]) => cmd.action)).toEqual([
-      "code", "read", "read",
+    expect(run.mock.calls.slice(-5).map(([cmd]) => cmd.action)).toEqual([
+      "code",
+      "read",
+      "read",
+      "discover",
+      "enter",
     ])
-    expect(launch.mock.calls.length).toBe(launches)
     expect((await owner("start", checking.revision, login)).state).toBe("stale")
     run
-      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
       .mockResolvedValueOnce({ phase: "account", image: "account" })
-      .mockResolvedValueOnce({ phase: "account", clean: true, image: "profile" })
-    const retried = await owner("start", failure.revision, login)
+      .mockResolvedValueOnce({
+        phase: "account",
+        clean: true,
+        image: "profile",
+      })
+    const retried = await owner("login", failure.revision, login)
     expect(launch.mock.calls.length).toBe(launches + 1)
     expect(retried.state).toBe("review")
     expect(retried.siteError).toBeUndefined()
     // A site can silently return the login form. Check once more after the
     // deadline, without posting again or reporting an unverified account.
+    run.mockResolvedValueOnce(landing)
     const again = await owner("correct", retried.revision)
     run
-      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
       .mockResolvedValueOnce({ phase: "credentials", image: "pending" })
       .mockResolvedValueOnce({ phase: "credentials", image: "still here" })
-    const silent = await owner("start", again.revision, login)
+    run.mockResolvedValueOnce(landing)
+    const silent = await owner("login", again.revision, login)
     expect(silent.state).toBe("checking")
     const future = spyOn(Date, "now").mockReturnValue(Date.now() + 15000)
     try {
       const timeout = await owner("observe", silent.revision)
       expect(timeout.state).toBe("rejected")
       expect(timeout.siteError).toBeUndefined()
-      expect(run.mock.calls.at(-1)?.[0]).toEqual({ action: "read" })
+      expect(run.mock.calls.at(-3)?.[0]).toEqual({ action: "read" })
     } finally {
       future.mockRestore()
     }
@@ -1843,7 +2001,8 @@ test("website vault defaults on without a site catalog, requires private owner r
       if (cmd.agent) return { text: "Signed in", controls: [] }
       if (cmd.action === "confirm") return { confirmed: true }
       const phases = {
-        open: "username",
+        discover: "username",
+        verify: "username",
         username: "password",
         login: "code",
         code: "device",
@@ -1956,15 +2115,15 @@ test("website vault defaults on without a site catalog, requires private owner r
     ).toBe(400)
     const ready = await owner("status")
     expect(ready.saved).toBe(false)
-    expect(launch).not.toHaveBeenCalled()
+    expect(launch).toHaveBeenCalledTimes(1)
     expect(ready.loginPath).toBe(loginPath)
-    const opened = await owner("open", ready.revision)
+    const opened = ready
     expect(run.mock.calls[0]?.[0]).toEqual({
-      action: "open",
+      action: "discover",
       origin,
       path: loginPath,
     })
-    expect(opened.state).toBe("username")
+    expect(opened.fields).toBe("username")
     expect((await owner("share", opened.revision)).error).toBe("invalid")
     const credentials = {
       username: "private-user",
@@ -1986,7 +2145,7 @@ test("website vault defaults on without a site catalog, requires private owner r
     expect((await owner("login", first.revision, credentials)).state).toBe(
       "stale",
     )
-    expect(run).toHaveBeenCalledTimes(3)
+    expect(run).toHaveBeenCalledTimes(5)
     expect((await agent(["read"])).status).toBe(403)
     const mfa = await owner("code", login.revision, { code: "754630" })
     expect(mfa.state).toBe("device")
@@ -2078,6 +2237,10 @@ test("website vault defaults on without a site catalog, requires private owner r
     expect((await agent(["read"])).status).toBe(403)
     w.daemon.busy = true
     w.daemon.tail = [said("msg_u2", now), step("msg_ask2", now + 1)]
+    run
+      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
+      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
+      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
     const second = JSON.parse((await ask(origin)).stdout).question
     const route2 = "/api/questions/" + second + "/website"
     const again = async (action: string, revision?: string, data?: object) =>
@@ -2089,18 +2252,17 @@ test("website vault defaults on without a site catalog, requires private owner r
     run
       .mockResolvedValueOnce({ phase: "credentials", image: "form" })
       .mockResolvedValueOnce({ phase: "account", image: "account" })
+    expect(
+      (await again("open", saved.revision, { path: "/override", saved: true }))
+        .error,
+    ).toBe("invalid")
     const next = await again("open", saved.revision, {
-      path: "/override",
       saved: true,
     })
     expect(next.state).toBe("review")
     expect(next.canSave).toBe(false)
     expect(run.mock.calls.at(-2)?.[0]).toMatchObject(credentials)
-    expect(run.mock.calls.at(-3)?.[0]).toEqual({
-      action: "open",
-      origin,
-      path: "/",
-    })
+    expect(run.mock.calls.at(-3)?.[0]).toEqual({ action: "verify" })
     w.db.createSession({
       id: "same-user",
       userId: "u",
@@ -2131,8 +2293,8 @@ test("website vault defaults on without a site catalog, requires private owner r
     // Both pages of a saved login load late. Each field is submitted once.
     const before = run.mock.calls.length
     run
-      .mockResolvedValueOnce({ phase: "unknown", image: "loading" })
       .mockResolvedValueOnce({ phase: "username", image: "name" })
+      .mockResolvedValueOnce({ phase: "unknown", image: "loading" })
       .mockResolvedValueOnce({ phase: "username", image: "name" })
       .mockResolvedValueOnce({ phase: "password", image: "password" })
       .mockResolvedValueOnce({ phase: "account", image: "profile" })
@@ -2143,8 +2305,14 @@ test("website vault defaults on without a site catalog, requires private owner r
     const profile = await again("observe", waiting.revision)
     expect(profile.state).toBe("review")
     expect(run.mock.calls.slice(before).map(([cmd]) => cmd.action)).toEqual([
-      "open", "read", "username", "read", "login", "review",
+      "verify",
+      "username",
+      "read",
+      "read",
+      "login",
+      "review",
     ])
+    run.mockResolvedValueOnce({ phase: "credentials", image: "form" })
     const reset = await again("correct", profile.revision)
     const wait = Promise.withResolvers<{ image: string }>()
     run.mockResolvedValueOnce({ phase: "credentials", image: "form" })
@@ -2894,3 +3062,146 @@ test("ob-config switches an ordinary chat or its account default only after a cu
     rmSync(bin, { recursive: true, force: true })
   }
 })
+
+for (const [route, language, width] of [
+  ["direct", "en", "1120"],
+  ["popup", "fr", "360"],
+  ["direct", "fr", "1120"],
+  ["popup", "en", "360"],
+] as const) {
+  test.skipIf(process.env.TEST_WEBSITE_WIZARD !== "1")(
+    "isolated provider sign-in through CLI, real control, wizard and private Chrome: " +
+      [route, language, width].join(" "),
+    async () => {
+      const chrome = await import("./website-browser")
+      const { isolatedLogin } = await import("./website-discovery-fixture")
+      const { mkdtempSync, rmSync, chmodSync } = await import("node:fs")
+      const tmp = mkdtempSync("/tmp/ob-login-cli-")
+      const driver = isolatedLogin()
+      const launch = spyOn(chrome, "startWebsiteBrowser").mockReturnValue(
+        driver,
+      )
+      const { protectedVault } = await import("./protected-vault")
+      const vault = spyOn(protectedVault, "website").mockReturnValue(null)
+      const w = world()
+      const now = Date.now()
+      w.daemon.tail = [
+        said("msg_user", now - 2000),
+        step("msg_ask", now - 1000),
+      ]
+      try {
+        await Bun.write(join(tmp, "ob-ask"), Bun.file(script))
+        chmodSync(join(tmp, "ob-ask"), 0o755)
+        const ask = async (...args: string[]) => {
+          const result = await cli(
+            Number(new URL(w.base).port),
+            "agent",
+            ["--session", SESSION, "login", ...args],
+            join(import.meta.dir, "../../../images/opencode/ob-chrome.sh"),
+            tmp,
+          )
+          expect(result.code).toBe(0)
+          return JSON.parse(result.stdout)
+        }
+        const service = "https://business.example.org/" + route
+        const choice = await ask("discover", service)
+        expect(choice.state).toBe("choice_required")
+        expect(choice.choices[0].label).toBe("facebook")
+        expect(w.db.threadQuestion("u", SESSION)).toBeFalsy()
+        w.daemon.tail.push(step("msg_select", Date.now()))
+        const form = await ask(
+          "select",
+          choice.discovery,
+          choice.revision,
+          choice.choices[0].handle,
+        )
+        expect(form.state).toBe("form_ready")
+        expect(form.identifier).toBe("email_or_phone")
+        expect(form.mapping.password).toBeUndefined()
+        expect(w.db.threadQuestion("u", SESSION)).toBeFalsy()
+        expect(vault).not.toHaveBeenCalled()
+        const filed = await ask(
+          "request",
+          form.discovery,
+          form.revision,
+          "--identifier",
+          form.mapping.identifier,
+          "--submit",
+          form.mapping.submit,
+        )
+        expect(filed.waiting).toBe(true)
+        expect((await ask("status", filed.operation)).question).toBe(
+          filed.question,
+        )
+        expect((await ask("status", choice.operation)).question).toBe(
+          filed.question,
+        )
+        expect(w.emit).toHaveBeenCalledTimes(1)
+        expect(w.db.threadQuestion("u", SESSION)?.id).toBe(filed.question)
+        expect(launch).toHaveBeenCalledTimes(1)
+        const proc = Bun.spawn(
+          [
+            "node",
+            "scripts/verify-website-login.cjs",
+            "--integration",
+            w.base,
+            filed.question,
+            language,
+            width,
+          ],
+          {
+            cwd: join(import.meta.dir, "../../.."),
+            stderr: "inherit",
+            stdout: "inherit",
+          },
+        )
+        expect(await proc.exited).toBe(0)
+        expect(w.db.userQuestion(filed.question, "u")?.state).toBe("answered")
+        expect(
+          vault.mock.calls.every(
+            ([, host]) => host === "https://vault.example.org",
+          ),
+        ).toBe(true)
+        expect(
+          JSON.stringify(w.db.userQuestion(filed.question, "u")),
+        ).not.toMatch(/vault.example.org|fixture|123456/)
+        w.daemon.busy = false
+        w.daemon.tail = [
+          said("msg_user", now - 2000),
+          step("msg_ask", now - 1000),
+          step("msg_select", now - 50, "stop"),
+        ]
+        resumeThreadAnswers(w.db, w.hub)
+        await until(
+          () => w.db.userQuestion(filed.question, "u")?.state === "resumed",
+        )
+        const command = async (action: string) =>
+          fetch(w.base + "/api/ask", {
+            method: "POST",
+            headers: {
+              authorization: "Bearer agent",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              kind: "website-action",
+              id: filed.question,
+              session: SESSION,
+              args: [action],
+            }),
+          })
+        expect((await (await command("read")).json()).text).toContain(
+          "Business owner",
+        )
+        expect((await command("close")).ok).toBe(true)
+        expect((await command("read")).status).toBe(403)
+      } finally {
+        driver.close()
+        launch.mockRestore()
+        vault.mockRestore()
+        await w.close()
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    },
+    75000,
+  )
+}

@@ -210,3 +210,86 @@ function publicAddress(){return false}
   },
   85000,
 )
+
+test.skipIf(process.env.TEST_LOGIN_DOCKER !== "1")(
+  "ordinary Chrome waits for delayed fields, rejects replaced inputs and blocks unapproved providers",
+  async () => {
+    const { isolatedLogin } = await import("./website-discovery-fixture")
+    const driver = isolatedLogin(false)
+    const discover = (path: string) =>
+      driver.run({
+        action: "discover",
+        origin: "https://business.example.org",
+        path,
+      })
+    try {
+      const entry = await discover("/local")
+      expect(entry.entries?.map((e) => e.label)).toEqual(["sign_in"])
+      const form = await driver.run({
+        action: "enter",
+        handle: entry.entries?.[0].handle,
+      })
+      expect(form.phase).toBe("credentials")
+      expect((await driver.run({ action: "verify" })).identifier).toBe("email")
+      expect((await discover("/change")).phase).toBe("credentials")
+      await Bun.sleep(1650)
+      expect((await driver.run({ action: "verify" })).unavailable).toBe(true)
+      expect((await discover("/replace")).phase).toBe("credentials")
+      expect(
+        (
+          await driver.run({
+            action: "login",
+            username: "owner",
+            password: "fixture",
+          })
+        ).refused,
+      ).toBe(true)
+      const unknown = await discover("/popup")
+      expect(unknown.phase).toBe("unsupported")
+      expect(unknown.entries).toEqual([])
+    } finally {
+      driver.close()
+    }
+  },
+  45000,
+)
+
+test("a late or mismatched Chrome reply closes the pipe and fences queued commands", async () => {
+  const { spawn } = await import("node:child_process")
+  const { websitePipe } = await import("./website-browser")
+  const child = spawn(
+    "node",
+    [
+      "-e",
+      `
+    const lines=require("node:readline").createInterface({input:process.stdin})
+    lines.on("line",line=>{
+      const {requestId}=JSON.parse(line)
+      if(requestId===1)console.log(JSON.stringify({requestId,phase:"username"}))
+      else console.log(JSON.stringify({requestId:1,phase:"credentials"}))
+    })
+  `,
+    ],
+    { stdio: ["pipe", "pipe", "ignore"] },
+  )
+  let stops = 0
+  const driver = websitePipe(child, () => {
+    stops++
+    child.kill()
+  })
+  try {
+    const outcomes = await Promise.allSettled(
+      ["discover", "verify", "read"].map((action) => driver.run({ action })),
+    )
+    expect(outcomes[0]).toMatchObject({
+      status: "fulfilled",
+      value: { phase: "username" },
+    })
+    expect(outcomes[1].status).toBe("rejected")
+    expect(outcomes[2].status).toBe("rejected")
+    expect(driver.closed?.()).toBe(true)
+    expect(stops).toBe(1)
+  } finally {
+    driver.close()
+  }
+})

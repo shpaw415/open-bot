@@ -7,6 +7,10 @@ import { publicAddress } from "./secret-requests"
 import { docker } from "./shell"
 
 export type WebsiteView = {
+  ambiguous?: boolean
+  entries?: { handle: string; label: "sign_in" | "facebook" }[]
+  identifier?: "email" | "phone" | "email_or_phone" | "username"
+  recipient?: string
   external?: boolean
   restored?: boolean
   phase?:
@@ -77,7 +81,7 @@ export function startWebsiteBrowser(): WebsiteBrowser {
       opencodeImage,
       "-k",
       "2",
-      "900",
+      "960",
       "node",
       "-e",
       'const { isIPv4 } = require("node:net")\n' +
@@ -87,6 +91,19 @@ export function startWebsiteBrowser(): WebsiteBrowser {
     ],
     { stdio: ["pipe", "pipe", "ignore"] },
   )
+  return websitePipe(child, () => {
+    void docker(["rm", "-f", name], undefined, 5000).catch(() => {})
+  })
+}
+
+export function websitePipe(
+  child: import("node:child_process").ChildProcessByStdio<
+    import("node:stream").Writable,
+    import("node:stream").Readable,
+    null
+  >,
+  destroy: () => void,
+): WebsiteBrowser {
   const lines = createInterface({ input: child.stdout })
   let stopped = false
   const close = () => {
@@ -94,34 +111,48 @@ export function startWebsiteBrowser(): WebsiteBrowser {
     stopped = true
     lines.close()
     child.stdin.end()
-    void docker(["rm", "-f", name], undefined, 5000).catch(() => {})
+    destroy()
   }
   child.on("error", close)
   child.stdin.on("error", close)
   child.on("exit", close)
+  let queue = Promise.resolve()
+  let seq = 0
   return {
     close,
     closed: () => stopped,
     run(cmd) {
-      if (stopped) return Promise.reject(Error())
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(close, 20000)
-        function failed() {
-          clearTimeout(timer)
-          reject(Error())
-        }
-        lines.once("close", failed)
-        lines.once("line", (line) => {
-          clearTimeout(timer)
-          lines.off("close", failed)
-          try {
-            resolve(JSON.parse(line))
-          } catch {
-            reject(Error())
-          }
-        })
-        child.stdin.write(JSON.stringify(cmd) + "\n")
-      })
+      const id = ++seq
+      const operation = queue.then(
+        () =>
+          new Promise<WebsiteView>((resolve, reject) => {
+            if (stopped) return reject(Error())
+            const timer = setTimeout(close, 20000)
+            function failed() {
+              clearTimeout(timer)
+              reject(Error())
+            }
+            lines.once("close", failed)
+            lines.once("line", (line) => {
+              clearTimeout(timer)
+              lines.off("close", failed)
+              try {
+                const { requestId, ...view } = JSON.parse(line)
+                if (requestId !== id) throw Error()
+                resolve(view)
+              } catch {
+                close()
+                reject(Error())
+              }
+            })
+            child.stdin.write(JSON.stringify({ ...cmd, requestId: id }) + "\n")
+          }),
+      )
+      queue = operation.then(
+        () => {},
+        () => {},
+      )
+      return operation
     },
   }
 }

@@ -1,4 +1,5 @@
 import type { AgentQuestion, Db, QuestionSpec } from "@open-bot/db"
+import { rediscover, type Verified } from "./website-discovery"
 import type { EventHub } from "./events"
 import { protectedVault } from "./protected-vault"
 import {
@@ -12,6 +13,10 @@ type Login = {
   thread: string
   origin: string
   loginPath: string
+  fields: Verified["fields"]
+  identifier?: WebsiteView["identifier"]
+  recipient: string
+  route: string[]
   expires: number
   browser?: string
   chrome?: WebsiteBrowser
@@ -37,7 +42,7 @@ type Login = {
   siteError?: string
   triedProfile?: boolean
   canBack?: boolean
-  attempt?: "saved" | "manual"
+  attempt?: "saved"
   shared?: boolean
   image?: string
 }
@@ -94,19 +99,41 @@ export function websiteRequest(origin: unknown, loginPath: unknown = "/") {
   }
   return { spec, loginPath }
 }
-export function registerWebsite(q: AgentQuestion, loginPath: string) {
-  const origin = q.spec.signIn?.origin
-  if (!origin) return
-  logins.set(q.id, {
-    owner: q.userId,
-    thread: q.threadId,
-    origin,
-    loginPath,
-    expires: q.expiresAt,
-    revision: crypto.randomUUID(),
-    saved: protectedVault.website(q.userId, origin)?.revision ?? null,
-  })
-  setTimeout(() => close(q.id), Math.max(0, q.expiresAt - Date.now())).unref()
+export function hasWebsiteBrowser(id: string) {
+  const chrome = logins.get(id)?.chrome
+  return !!chrome && !chrome.closed?.()
+}
+export function websiteOccupancy(owner: string, origin: string) {
+  for (const [id, r] of logins)
+    if (r.owner === owner && r.chrome?.closed?.()) close(id)
+  const active = [...logins.values()].filter(
+    (r) => r.owner === owner && r.chrome,
+  )
+  return active.some((r) => r.origin === origin) ? 2 : active.length
+}
+export function prepareWebsite(
+  owner: string,
+  loginPath: string,
+  verified: Verified,
+) {
+  // Read the vault only after verifying the form and before inserting a row.
+  const saved =
+    protectedVault.website(owner, verified.recipient)?.revision ?? null
+  return (q: AgentQuestion) => {
+    const origin = q.spec.signIn?.origin
+    if (!origin) return
+    logins.set(q.id, {
+      ...verified,
+      owner: q.userId,
+      thread: q.threadId,
+      origin,
+      loginPath,
+      expires: q.expiresAt,
+      revision: crypto.randomUUID(),
+      saved,
+    })
+    setTimeout(() => close(q.id), Math.max(0, q.expiresAt - Date.now())).unref()
+  }
 }
 
 function authorized(db: Db, owner: string, browser: string) {
@@ -132,7 +159,7 @@ function valid(db: Db, id: string, row: Login) {
     q?.threadId === row.thread &&
     q.spec.signIn?.chrome === true &&
     q.spec.signIn.origin === row.origin &&
-    (protectedVault.website(row.owner, row.origin)?.revision ?? null) ===
+    (protectedVault.website(row.owner, row.recipient)?.revision ?? null) ===
       row.saved
   )
 }
@@ -253,7 +280,7 @@ export async function websiteOwner(
       protectedVault.updateWebsite(owner, input.origin, revision, null)
     ) {
       for (const [key, r] of logins)
-        if (r.owner === owner && r.origin === input.origin) close(key)
+        if (r.owner === owner && r.recipient === input.origin) close(key)
       return reply("deleted")
     }
     return reply("stale", 409)
@@ -273,22 +300,30 @@ export async function websiteOwner(
     return reply("cancelled")
   }
   const row = logins.get(id)
-  if (!row || row.owner !== owner || row.origin === dashboard)
+  if (
+    !row ||
+    row.owner !== owner ||
+    row.origin === dashboard ||
+    row.recipient === dashboard
+  )
     return reply("interrupted", 409)
   if (row.browser && row.browser !== browser) return reply("otherDevice", 409)
-  const current = protectedVault.website(owner, row.origin)
+  const current = protectedVault.website(owner, row.recipient)
   if ((current?.revision ?? null) !== row.saved)
     return reply("interrupted", 409)
   const status = (error?: string) =>
     reply(row.busy ? "busy" : (row.phase ?? "ready"), 200, {
       revision: row.revision,
       loginPath: row.loginPath,
+      fields: row.fields,
+      identifier: row.identifier,
+      recipient: row.recipient,
       saved: !!current,
       canSave: !!row.submitted && !!row.credentials,
       submitted: !!row.submitted,
       siteError: row.siteError,
       hint:
-        !row.chrome && current
+        (!row.phase || row.phase === "rejected") && current
           ? Array.from(current.username)[0] + "••••"
           : undefined,
       image:
@@ -303,19 +338,42 @@ export async function websiteOwner(
     close(id)
     return reply("interrupted", 409)
   }
-  if (action === "status") return status()
+  if (action === "status") {
+    if (!row.browser && row.chrome) {
+      row.browser = browser
+      row.busy = true
+      const view = await row.chrome.run({ action: "verify" }).catch(() => null)
+      row.busy = false
+      if (!valid(db, id, row)) return reply("interrupted", 409)
+      if (
+        view?.phase !== row.fields ||
+        view.identifier !== row.identifier ||
+        (view.recipient ?? row.origin) !== row.recipient
+      )
+        row.phase = "unsupported"
+    }
+    return status()
+  }
+  if (!row.browser) return reply("stale", 409)
   if (row.busy || row.revision !== revision) return reply("stale", 409)
   const pending = () =>
     valid(db, id, row) && db.userQuestion(id, owner)?.state === "pending"
-  const reset = (phase?: "rejected", siteError?: string) => {
+  const reset = async (phase?: "rejected", siteError?: string) => {
     row.chrome?.close()
+    let chrome: WebsiteBrowser
+    try {
+      chrome = startWebsiteBrowser()
+    } catch {
+      close(id)
+      return reply("interrupted", 409)
+    }
     Object.assign(row, {
-      chrome: undefined,
+      chrome,
       credentials: undefined,
       submitted: false,
       phase,
       siteError,
-      busy: false,
+      busy: true,
       username: undefined,
       image: undefined,
       canBack: false,
@@ -325,36 +383,46 @@ export async function websiteOwner(
       attempt: undefined,
       revision: crypto.randomUUID(),
     })
+    const view = await rediscover(
+      { origin: row.origin, path: row.loginPath },
+      row.route,
+      chrome,
+      row.recipient,
+      pending,
+    ).catch(() => undefined)
+    if (!pending()) {
+      chrome.close()
+      return reply("interrupted", 409)
+    }
+    row.busy = false
+    if (view) {
+      row.fields = view.phase
+      row.identifier = view.identifier
+    } else row.phase = "unsupported"
     return status()
   }
-  if (action === "correct" && row.chrome && pending()) return reset()
+  if (!row.chrome || !pending()) return reply("interrupted", 409)
+  if (action === "correct") {
+    if (limited(owner + row.recipient + "correct")) return status("limited")
+    return reset()
+  }
+  const entry = !row.phase || row.phase === "rejected"
+  const stage = entry ? row.fields : row.phase
+  const only = (...names: string[]) =>
+    Object.keys(input).every((k) =>
+      ["action", "revision", ...names].includes(k),
+    )
   let cmd: Record<string, unknown> = { action }
-  if (action === "open" || action === "start") {
-    if (row.chrome || (input.saved && !current)) return status("invalid")
-    const manual = action === "start"
-    if (
-      manual &&
-      (input.saved ||
-        !validName(input.username) ||
-        !validPassword(input.password))
-    )
-      return status("invalid")
-    const active = [...logins.values()].filter(
-      (r) => r.owner === owner && r.chrome,
-    )
-    if (active.length >= 2 || active.some((r) => r.origin === row.origin))
-      return status("occupied")
-    row.browser = browser
-    row.siteError = undefined
-    row.chrome = startWebsiteBrowser()
-    // Never include credentials in a navigation command. They may be used once
-    // after Chrome identifies and revalidates the site's form.
-    if (manual)
-      row.credentials = { username: input.username, password: input.password }
-    row.attempt = manual ? "manual" : input.saved === true ? "saved" : undefined
-    cmd = { action: "open", origin: row.origin, path: row.loginPath }
-  } else if (!row.chrome || !pending()) return reply("interrupted", 409)
-  else if (action === "share" && row.phase === "review" && row.submitted)
+  if (
+    action === "open" &&
+    entry &&
+    current &&
+    input.saved === true &&
+    only("saved")
+  ) {
+    row.attempt = "saved"
+    cmd = { action: "verify" }
+  } else if (action === "share" && row.phase === "review" && row.submitted)
     cmd = { action: "confirm" }
   else if (
     action === "inspect" &&
@@ -369,31 +437,38 @@ export async function websiteOwner(
     return status()
   } else if (
     action === "username" &&
-    row.phase === "username" &&
+    stage === "username" &&
+    only("username") &&
     !row.submitted
   ) {
     if (!validName(input.username)) return status("invalid")
-    if (limited(owner + row.origin + action)) return status("limited")
+    if (limited(owner + row.recipient + action)) return status("limited")
     row.username = input.username
     cmd.username = row.username
   } else if (
     action === "login" &&
     !row.submitted &&
-    (row.phase === "credentials" || row.phase === "password")
+    ((stage === "credentials" && only("username", "password")) ||
+      (stage === "password" && only("password")))
   ) {
     const username = row.phase === "password" ? row.username : input.username
     if (!validName(username) || !validPassword(input.password))
       return status("invalid")
-    if (limited(owner + row.origin + action)) return status("limited")
+    if (limited(owner + row.recipient + action)) return status("limited")
     row.credentials = { username, password: input.password }
     cmd = { action, ...row.credentials }
-  } else if (action === "code" && row.submitted && row.phase === "code") {
+  } else if (
+    action === "code" &&
+    only("code") &&
+    row.submitted &&
+    row.phase === "code"
+  ) {
     if (
       typeof input.code !== "string" ||
       !/^[-a-zA-Z0-9]{4,16}$/.test(input.code)
     )
       return status("invalid")
-    if (limited(owner + row.origin + action)) return status("limited")
+    if (limited(owner + row.recipient + action)) return status("limited")
     row.siteError = undefined
     cmd.code = input.code
     row.codeUntil = Date.now() + 6000
@@ -423,6 +498,7 @@ export async function websiteOwner(
       return status("invalid")
   } else return status("invalid")
 
+  row.siteError = undefined
   if (action !== "observe") row.until = Date.now() + 12000
   row.busy = true
   row.revision = crypto.randomUUID()
@@ -454,14 +530,14 @@ export async function websiteOwner(
           if (
             !protectedVault.updateWebsite(
               owner,
-              row.origin,
+              row.recipient,
               row.saved,
               row.credentials,
             )
           )
             throw Error()
           row.saved =
-            protectedVault.website(owner, row.origin)?.revision ?? null
+            protectedVault.website(owner, row.recipient)?.revision ?? null
         }
         const resolved = db.answerQuestion(id, owner, "Chrome")
         if (!resolved) throw Error()
@@ -474,6 +550,12 @@ export async function websiteOwner(
         resume(resolved)
         return reply("shared")
       }
+      if (
+        cmd.action === "verify" &&
+        (view.phase !== row.fields ||
+          (view.recipient ?? row.origin) !== row.recipient)
+      )
+        return finish("unsupported")
       if (view.restored) {
         row.canBack = false
         return finish("inspect")
@@ -507,6 +589,11 @@ export async function websiteOwner(
             phase === "password" ||
             phase === "username")) ||
         (!!row.username && phase === "username")
+      if (
+        row.username &&
+        (phase === "code" || phase === "device" || phase === "account")
+      )
+        row.submitted = true
       if (phase === "device" && row.submitted) {
         if (row.phase !== "device") row.until = Date.now() + 300000
         return finish("device")
@@ -527,14 +614,15 @@ export async function websiteOwner(
           phase === "password" ||
           phase === "username")
       ) {
+        if (row.username && phase === "credentials") return reset("rejected")
         if (phase === "username" && row.username) {
           // A delayed first step is observed, never submitted twice.
         } else if (row.attempt) {
-          const account = row.attempt === "manual" ? row.credentials : current
+          const account = current
           if (!account || (phase === "password" && !row.username))
             return finish("unsupported")
           const next = phase === "username" ? "username" : "login"
-          if (limited(owner + row.origin + next))
+          if (limited(owner + row.recipient + next))
             return finish("unsupported", "limited")
           row.username = account.username
           cmd = { action: next, username: account.username }

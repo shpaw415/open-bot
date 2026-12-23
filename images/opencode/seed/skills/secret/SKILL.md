@@ -28,7 +28,7 @@ For chat model switches, STT or TTS setup, independent speech languages, voice s
 
 ## Website accounts
 
-Use the website vault by default for a new website login. Load `desktop`, find the login page on the intended site yourself, then use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once with its path and no query, fragment or secrets. The owner chooses whether to reuse or save credentials, completes MFA and approves access to a temporary private Chrome session. Point to the card and end the turn. Only the owner can manage these accounts in Settings → API Keys. Never request a website password via `ob-secret`, an API slot, a plugin, chat or a generic question. Only a matching one-time report listed in the prompt uses `ob-chrome ... sign-in`.
+Use the website vault by default for a new website login. Load `desktop`, find the login page on the intended site yourself, then use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once with its path and no query, fragment or secrets. The owner chooses whether to reuse or save credentials, completes MFA and approves access to a temporary private Chrome session. Follow the desktop skill for choices and verified field handles. Point to the card and end the turn only when waiting=true. Explain blockers without a shared-screen login. Only the owner can manage these accounts in Settings → API Keys. Never request a website password via `ob-secret`, an API slot, a plugin, chat or a generic question. Only a matching one-time report listed in the prompt uses `ob-chrome ... sign-in`.
 
 ## Core flow
 

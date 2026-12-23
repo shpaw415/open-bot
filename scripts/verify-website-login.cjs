@@ -15,11 +15,11 @@ import { useState } from "react"
 import "../src/app.css"
 import { WebsiteLogin, WebsiteAccess } from "../src/WebsiteLogin"
 import { AccessibleDialog } from "../src/AccessibleDialog"
-const item={id:"q1",label:"Review the account",spec:{signIn:{origin:"https://shop.example.org"}},expiresAt:Date.now()+900000}
+const item={id:window.testID||"q1",label:"Review the account",spec:{signIn:{origin:window.testID?"https://business.example.org":"https://shop.example.org"}},expiresAt:Date.now()+900000}
 function App(){
   const [complete,setComplete]=useState(false)
   const [center,setCenter]=useState(false)
-  const card=<WebsiteLogin en item={item} answered={()=>setComplete(true)}/>
+  const card=<WebsiteLogin en={!window.french} item={item} answered={()=>setComplete(true)}/>
   return <><WebsiteAccess thread="ses_a" en/>
     {!complete && card}
     <button onClick={()=>setCenter(true)}>Requests</button>
@@ -44,6 +44,63 @@ execFileSync("bun", [
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
   })
   try {
+    if (process.argv[2] === "--integration") {
+      const [, , , base, id, language] = process.argv
+      assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
+      const fr = language === "fr"
+      const page = await browser.newPage({
+        viewport: { width: Number(process.argv[6]), height: 740 },
+      })
+      page.setDefaultTimeout(15000)
+      await page
+        .context()
+        .addCookies([{ url: base, name: "ob_session", value: "phone" }])
+      await page.addInitScript(
+        ([id, fr]) => {
+          window.testID = id
+          window.french = fr
+        },
+        [id, fr],
+      )
+      await page.route(base + "/", (r) =>
+        r.fulfill({
+          contentType: "text/html",
+          body: "<meta charset=utf-8><link rel=stylesheet href=/wizard.css><div id=root></div><script src=/wizard.js></script>",
+        }),
+      )
+      for (const file of ["wizard.js", "wizard.css"])
+        await page.route(base + "/" + file, (r) =>
+          r.fulfill({ path: path.join(dir, file) }),
+        )
+      await page.goto(base)
+      await page
+        .getByText("https://vault.example.org", { exact: true })
+        .waitFor()
+      const submit = async (name, value) => {
+        const field = page.locator("form input[name=" + name + "]")
+        await field.fill(value)
+        assert.equal(await page.locator("form input").count(), 1)
+        await page.locator("form button[type=submit]").click()
+      }
+      await submit("username", "owner")
+      await page
+        .getByRole("button", {
+          name: fr ? "Modifier l’identifiant" : "Change email or phone",
+        })
+        .waitFor()
+      await page.reload()
+      await submit("password", "fixture")
+      await submit("code", "123456")
+      await page
+        .getByRole("button", {
+          name: fr
+            ? "Confirmer ce compte et autoriser l’agent"
+            : "Confirm account and grant access",
+        })
+        .click()
+      await page.locator(".ob-web-login").waitFor({ state: "detached" })
+      return
+    }
     for (const width of [360, 1120]) {
       const page = await browser.newPage({ viewport: { width, height: 740 } })
       const errors = [],
@@ -56,6 +113,7 @@ execFileSync("bun", [
         c.height = 720
         return c.toDataURL("image/jpeg").split(",")[1]
       })
+      let fields = "username"
       let saved = false
       let active = false,
         phase = "ready"
@@ -96,9 +154,14 @@ execFileSync("bun", [
         phase =
           {
             open: "username",
-            start: phase === "ready" ? "rejected" : "review",
+
             username: "password",
-            login: "code",
+            login:
+              fields === "username"
+                ? "code"
+                : phase === "ready"
+                  ? "rejected"
+                  : "review",
             code: "checking",
             observe: "review",
             inspect: "inspect",
@@ -108,12 +171,14 @@ execFileSync("bun", [
             cancel: "cancelled",
           }[action] ?? phase
         // The server processed the password but the phone lost its response.
-        if (width === 360 && action === "login") return route.abort()
+        if (fields === "username" && width === 360 && action === "login")
+          return route.abort()
         return route.fulfill({
           json: {
             state: phase,
             revision: String(calls.length),
             saved,
+            fields,
             hint: saved ? "a••••" : undefined,
             siteError:
               phase === "rejected"
@@ -136,9 +201,8 @@ execFileSync("bun", [
         .getByText("No saved login for this site.")
         .waitFor({ timeout: 2000 })
       assert.equal(await page.locator("input[name=username]").count(), 1)
-      assert.equal(await page.locator("input[name=password]").count(), 1)
-      assert.ok(!calls.some((c) => c.action === "open" || c.action === "start"))
-      await button("Check the sign-in page first").click()
+      assert.equal(await page.locator("input[name=password]").count(), 0)
+      assert.ok(!calls.some((c) => c.action === "open" || c.action === "login"))
       await page.locator("input[name=username]").fill("owner")
       assert.equal(await page.locator("input").count(), 1)
       await button("Continue").click()
@@ -183,7 +247,6 @@ execFileSync("bun", [
       await button("Stop access").waitFor({ state: "hidden" })
       assert.equal(active, false)
       for (const action of [
-        "open",
         "username",
         "login",
         "code",
@@ -194,6 +257,7 @@ execFileSync("bun", [
       ])
         assert.equal(calls.filter((c) => c.action === action).length, 1, action)
       phase = "ready"
+      fields = "credentials"
       saved = width === 1120
       await page.reload()
       if (saved) await button("Use another account").click()
@@ -201,15 +265,15 @@ execFileSync("bun", [
       await page.locator("input[name=password]").fill("fixture")
       await button("Sign in privately").click()
       await button("Try again").waitFor()
-      await page.getByText("Step 1/3").waitFor()
+      await button("Try again").waitFor()
       await page.getByText("/login", { exact: true }).waitFor()
-      await button("Check the sign-in page first").waitFor()
+
       if (saved) {
         await button("Back to saved account").click()
         await button("Sign in with saved account").waitFor()
         await button("Use another account").click()
         await button("Try again").waitFor()
-        assert.equal(calls.filter((c) => c.action === "open").length, 1)
+        assert.equal(calls.filter((c) => c.action === "open").length, 0)
       }
       const alert = page.getByRole("alert")
       assert.match(
@@ -219,7 +283,10 @@ execFileSync("bun", [
       assert.equal(await alert.locator("b").count(), 0)
       assert.equal(await page.locator("input[name=password]").inputValue(), "")
       assert.equal(await button("Confirm account and grant access").count(), 0)
-      assert.equal(calls.filter((c) => c.action === "start").length, 1)
+      assert.equal(
+        calls.filter((c) => c.action === "login" && !!c.username).length,
+        1,
+      )
       await page.locator("input[name=username]").fill("first-user")
       await page.locator("input[name=password]").fill("corrected")
       await button("Try again").click()
@@ -228,7 +295,7 @@ execFileSync("bun", [
       assert.equal(await alert.count(), 0)
       assert.equal(active, false)
       assert.equal(await page.locator("input[name=save]").isChecked(), false)
-      const direct = calls.filter((c) => c.action === "start")
+      const direct = calls.filter((c) => c.action === "login" && !!c.username)
       assert.equal(direct.length, 2)
       assert.equal(direct[1].password, "corrected")
       assert.equal(direct[0].username, "first-user")

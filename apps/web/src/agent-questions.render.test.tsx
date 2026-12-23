@@ -1056,6 +1056,7 @@ test("a vault request uses the protected owner surface and requires review befor
     return Response.json({
       state: states[body.action],
       loginPath: "/blog/wp-login.php",
+      fields: "credentials",
       revision: String(calls.length),
       saved: true,
       image: body.action === "open" ? "abcd" : undefined,
