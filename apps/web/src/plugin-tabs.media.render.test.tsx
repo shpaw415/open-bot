@@ -5,7 +5,7 @@ if (!GlobalRegistrator.isRegistered)
   GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { French } from "./plugin-handoff"
@@ -213,7 +213,73 @@ function buildFetch(build: string): typeof fetch {
   }) as unknown as typeof fetch
 }
 
+// happy-dom grants every permission by default. Start with a fresh site.
+let restorePermissions: () => void
+beforeEach(() => {
+  restorePermissions = patchNavigator("permissions", {
+    query: async () => ({ state: "prompt" }),
+  })
+})
+afterEach(() => restorePermissions())
+
 describe("AppTab — media-blocked banner", () => {
+  test("a combined request needs both grants and an explicit app denial still wins", async () => {
+    let camera = "prompt"
+    const queried: string[] = []
+    patchNavigator("permissions", {
+      query: async ({ name }: PermissionDescriptor) => {
+        queried.push(name)
+        return { state: name === "camera" ? camera : "granted" }
+      },
+    })
+    const view = mount()
+    try {
+      await view.open()
+      const sent: unknown[] = []
+      view.stubFrameWindow({ postMessage: (msg) => sent.push(msg) })
+      const both = { audio: true, video: true }
+      await view.requestMedia({ id: "first", ...both })
+      expect(queried.sort()).toEqual(["camera", "microphone"])
+      expect(view.dialog()?.textContent).toContain("camera and microphone")
+      await view.requestMedia({ id: "queued", ...both })
+      camera = "granted"
+      await view.answer("Deny")
+      expect(sent.at(-1)).toMatchObject({ id: "queued", type: "media-denied", error: "user denied" })
+      await view.requestMedia({ id: "again", ...both })
+      expect(view.dialog()).toBeNull()
+      expect(sent.at(-1)).toMatchObject({ id: "again", type: "media-denied", error: "user denied" })
+    } finally {
+      view.close()
+    }
+  })
+
+  test("a late grant cannot open a released request or its replacement", async () => {
+    const pending = Promise.withResolvers<{ state: string }>()
+    let calls = 0
+    patchNavigator("permissions", {
+      query: () => ++calls === 1 ? pending.promise : Promise.reject(new TypeError("unsupported")),
+    })
+    let captures = 0
+    const restore = patchNavigator("mediaDevices", {
+      getUserMedia() { captures++ },
+    })
+    const view = mount()
+    try {
+      await view.open()
+      const camera = { id: "same", video: true, audio: false }
+      await view.requestMedia(camera)
+      expect(view.dialog()).toBeNull()
+      await view.send({ type: "media-release", id: camera.id })
+      await view.requestMedia(camera)
+      await act(async () => pending.resolve({ state: "granted" }))
+      expect(view.dialog()?.textContent).toContain("your camera")
+      expect(captures).toBe(0)
+    } finally {
+      view.close()
+      restore()
+    }
+  })
+
   test("the French prompt identifies the app, explains scope and protects approval", async () => {
     const view = mount()
     try {

@@ -20,7 +20,7 @@ import AccessibleDialog, {
 } from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { DevicePermission, captureIssue, type DeviceIssue, type DeviceRequest } from "./DevicePermission"
-import { MediaRelay } from "./plugin-media"
+import { browserAllowsCapture, MediaRelay } from "./plugin-media"
 import { AppPages } from "./app-pages"
 import {
   type AppRecent,
@@ -379,8 +379,8 @@ export function appTabFrameProps(isolated: boolean) {
 // asks the shell to capture, and the shell relays the live tracks over an
 // in-page WebRTC loopback, so an opaque-origin frame gets a real MediaStream
 // without being a secure context. Location fixes and clipboard writes cross
-// the same bridge as plain messages. The shell owns every permission (its
-// own trusted origin); the user confirms per app tab and kind.
+// the same bridge as plain messages. The shell checks browser grants for
+// camera and microphone and remembers explicit choices per app tab and kind.
 function mediaConstraints(value: unknown): boolean | MediaTrackConstraints {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as MediaTrackConstraints
   return value === true
@@ -1107,6 +1107,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const voiceBusy = useFrameVoice(frameRef, phase === "ready" ? src : "", isolated, tab.pluginId,
     voice, frameVisible && (!desk || desk.active))
   const frameExpanded = surface?.kind !== "floating" || surface.expanded
+  const canReuseMediaGrant = useRef(false)
+  canReuseMediaGrant.current = !passive && !isolated && frameVisible && frameExpanded && !blocked
   const paneKind: "primary" | "secondary" | "modal" | "widget" =
     surface?.kind === "modal"
       ? "modal"
@@ -1184,10 +1186,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   }
   const cancelMedia = (req: MediaAsk, reason?: string) => {
     if (captureIds.current.get(req.id) !== req) return
-    if (askRef.current === req) {
-      askRef.current = askQueue.current.shift() ?? null
-      setMediaAsk(askRef.current)
-    } else {
+    if (askRef.current === req) advanceAsk()
+    else {
       askQueue.current = askQueue.current.filter(item => item !== req)
     }
     if (retryRef.current === req) setMediaDenied(null)
@@ -1359,16 +1359,19 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       req.deadline = setTimeout(() => cancelMedia(req, "device request expired"), timeout)
       if (req.relay === 2) postToFrame({ source: "open-bot-shell", type: "media-pending", id: req.id })
     }
+    reviewAsk(req)
+  }
+  const advanceAsk = () => {
+    askRef.current = null
+    setMediaAsk(null)
+    // A choice made while a request was queued can settle it immediately.
+    while (!askRef.current && askQueue.current.length) reviewAsk(askQueue.current.shift()!)
+  }
+  const reviewAsk = (req: MediaAsk) => {
     // The browser's screen picker needs a new user activation every time.
     const prior = decisions.current.get(askKey(req))
-    if (prior === true && !req.display) {
-      if (req.kind === "geo") startGeo(req)
-      else if (req.kind === "midi") void startMidi(req)
-      else void startBridge(req)
-      return
-    }
-    if (prior === false) {
-      denyPost(req, "user denied")
+    if (prior === false || (prior === true && !req.display)) {
+      applyDecision(req, prior)
       return
     }
     if (askRef.current) {
@@ -1377,14 +1380,30 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       return
     }
     askRef.current = req
-    setMediaAsk(req)
+    // Reserve the prompt slot during the lookup so cancellation, ordering and
+    // Desktop's single-request limit also apply while the browser responds.
+    if (req.kind !== "media" || req.display || !canReuseMediaGrant.current || document.hidden) {
+      setMediaAsk(req)
+      return
+    }
+    void browserAllowsCapture(req).then((granted) => {
+      if (askRef.current !== req || captureIds.current.get(req.id) !== req) return
+      if (!granted || !canReuseMediaGrant.current || document.hidden || !mayApproveDevice()) {
+        setMediaAsk(req)
+        return
+      }
+      void startBridge(req)
+      advanceAsk()
+    })
   }
   const resolveAsk = (allow: boolean) => {
     const req = askRef.current
     if (!req) return
     decisions.current.set(askKey(req), allow)
-    askRef.current = askQueue.current.shift() ?? null
-    setMediaAsk(askRef.current)
+    applyDecision(req, allow)
+    advanceAsk()
+  }
+  const applyDecision = (req: MediaAsk, allow: boolean) => {
     if (!allow) {
       denyPost(req, "user denied")
       return

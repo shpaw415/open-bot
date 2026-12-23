@@ -200,6 +200,16 @@ test("one attested document owns the window and a hidden frame cannot open a dia
     // Dragging leaves the same window focused and visible. Device authority
     // must still end, even if the browser completes a prompt after the drag.
     const media = Object.getOwnPropertyDescriptor(navigator, "mediaDevices")
+    const permissions = Object.getOwnPropertyDescriptor(navigator, "permissions")
+    let camera = "granted"
+    Object.defineProperty(navigator, "permissions", {
+      configurable: true,
+      value: {
+        query: async ({ name }: PermissionDescriptor) => ({
+          state: name === "camera" ? camera : "prompt",
+        }),
+      },
+    })
     const pending = Promise.withResolvers<unknown>()
     let opened = 0
     let stopped = 0
@@ -220,13 +230,21 @@ test("one attested document owns the window and a hidden frame cannot open a dia
         trustedClick(container.querySelector('.ob-device-confirm')!),
       )
     try {
+      await send({ id: "cam", type: "media-request", video: true })
+      expect(container.textContent).not.toContain("Allow access")
+      expect(opened).toBe(1)
+      await send({ id: "cam", type: "media-release" })
+      camera = "prompt"
+      await send({ id: "revoked", type: "media-request", video: true })
+      expect(container.textContent).toContain("Allow access to your camera")
+      await send({ id: "revoked", type: "media-release" })
       await send({ id: "mic", type: "media-request", audio: true })
       document.body.append(dialog)
       allow()
-      expect(opened).toBe(0)
+      expect(opened).toBe(1)
       dialog.remove()
       allow()
-      expect(opened).toBe(1)
+      expect(opened).toBe(2)
       host.desktop = { ...host.desktop!, interactive: false }
       await render()
       expect(messages.find((m) => m.id === "mic")).toMatchObject({
@@ -238,7 +256,7 @@ test("one attested document owns the window and a hidden frame cannot open a dia
       await act(async () => {
         pending.resolve({ getTracks: () => [{ stop: () => stopped++ }] })
       })
-      expect(stopped).toBe(1)
+      expect(stopped).toBe(2)
       expect(messages.some((m) => m.type === "media-offer")).toBe(false)
       await send({ id: "mic2", type: "media-request", audio: true })
       expect(container.textContent).toContain("Allow access")
@@ -252,6 +270,8 @@ test("one attested document owns the window and a hidden frame cannot open a dia
       })
     } finally {
       dialog.remove()
+      if (permissions) Object.defineProperty(navigator, "permissions", permissions)
+      else Reflect.deleteProperty(navigator, "permissions")
       if (media) Object.defineProperty(navigator, "mediaDevices", media)
       else Reflect.deleteProperty(navigator, "mediaDevices")
     }

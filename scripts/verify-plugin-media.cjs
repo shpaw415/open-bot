@@ -56,7 +56,6 @@ async function verifyMicrophone(page) {
       window.mic = stream
     })
   })
-  await page.getByRole("button", { name: "Allow", exact: true }).click()
   await frame.waitForFunction(() => window.mic)
   const peak = await frame.evaluate(async () => {
     const ctx = new AudioContext({ sampleRate: 48000 })
@@ -96,7 +95,6 @@ async function verifyMicrophone(page) {
         window.combined = stream
       })
   })
-  await page.getByRole("button", { name: "Allow", exact: true }).click()
   await frame.waitForFunction(() => window.combined)
   assert.ok(
     await frame.evaluate(() => {
@@ -158,8 +156,8 @@ async function verifyCreatorExamples(page) {
     ["screen", ["video"]],
   ]) {
     await app.locator("#" + button).click()
-    const name = button === "screen" ? "Choose source…" : "Allow"
-    await page.getByRole("button", { name, exact: true }).click()
+    if (button === "screen")
+      await page.getByRole("button", { name: "Choose source…" }).click()
     await app.getByRole("status").filter({ hasText: "active" }).waitFor()
     assert.deepEqual(
       await page.evaluate(() => tracks.map((t) => t.kind).sort()),
@@ -189,10 +187,7 @@ async function verifyCreatorExamples(page) {
 async function verify() {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
-    args: [
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-    ],
+    args: ["--use-fake-device-for-media-stream"],
   })
   try {
     const page = await browser.newPage()
@@ -253,8 +248,6 @@ async function verify() {
           },
         )
     })
-    const allow = () =>
-      page.getByRole("button", { name: "Allow", exact: true }).click()
     const prompt = page.getByRole("dialog", {
       name: "Test Allow access to your camera and microphone?",
     })
@@ -287,8 +280,9 @@ async function verify() {
       "Allow",
     )
     await page.keyboard.press("Enter")
+    // Simulate fixing site permissions while the original request is pending.
+    await page.context().grantPermissions(["camera", "microphone"])
     await page.getByRole("button", { name: "Retry" }).click()
-    await allow()
     await frame.waitForFunction(() => window.received || window.failure)
     assert.equal(await frame.evaluate(() => window.failure), undefined)
     assert.equal(await page.evaluate(() => requested.video.width.ideal), 320)
@@ -308,11 +302,12 @@ async function verify() {
       sources.every((t) => t.readyState === "ended"),
     )
     console.log(
-      "PASS opaque frame, permission retry, constraints, WebRTC and independent track release",
+      "PASS permission retry without a second Allow, constraints, WebRTC and independent track release",
     )
 
     // Advance just the shim's consent timer. Expiry must dismiss the host
     // prompt as well as reject the request, without opening the source.
+    await page.context().clearPermissions()
     await frame.evaluate(() => {
       const timer = window.setTimeout
       window.setTimeout = (fn, ms, ...args) => {
@@ -334,6 +329,7 @@ async function verify() {
     console.log("PASS timeout cancels the outstanding prompt")
 
     // Reject the offer in the actual recipient before an answer can exist.
+    await page.context().grantPermissions(["camera", "microphone"])
     await frame.evaluate(() => {
       const original = RTCPeerConnection.prototype.setRemoteDescription
       RTCPeerConnection.prototype.setRemoteDescription = async () => {
@@ -344,7 +340,6 @@ async function verify() {
         window.rejected = e.message
       })
     })
-    await allow()
     await frame.waitForFunction(() => window.rejected)
     assert.match(
       await frame.evaluate(() => window.rejected),
