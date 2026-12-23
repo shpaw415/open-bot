@@ -86,6 +86,16 @@ export function launch(
   image: string,
   group: Prepared,
 ): Runner {
+  return launchMembers(instance, image, group.slots)
+}
+
+// The isolated node receives only reviewed slot keys and compiled source.
+// Placement, bindings and effect authority remain on control.
+export function launchMembers(
+  instance: string,
+  image: string,
+  slots: readonly { key: string; source: string }[],
+): Runner {
   if (!/^sha256:[a-f0-9]{64}$/.test(image) || process.arch !== "x64")
     throw unavailable()
   const label = owner(instance)
@@ -229,7 +239,7 @@ export function launch(
     child.stdin.on("error", failed)
     void read(child.stdout).catch(failed)
     await send(incarnation, {
-      members: group.slots.map(({ key, source }) => ({ key, source })),
+      members: slots.map(({ key, source }) => ({ key, source })),
     })
   }
   const ready = start().catch(() => {
