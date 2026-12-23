@@ -543,3 +543,60 @@ test("a real conflict says what differs and leaves the personal install alone", 
   })
   expect(managedPlugin(db, "member", pin.id)).toBeNull()
 })
+
+test("a frozen Team Pack carries the exact dashboard declaration through restore and retirement", async () => {
+  const result = validatePluginManifest({
+    ...published,
+    compatibility: {minApiVersion: "1.7.0"},
+    permissions: {dashboardActions: ["chat.dictate"]},
+    dashboard: {
+      pages: {entry:"server.ts"}, tabs:[{id:"talk",title:"Talk",kind:"app"}],
+      nativeCommands:[{id:"talk",action:"chat.dictate"}],
+      contributions:[{command:"talk",slot:"chat.composer.actions"}],
+    },
+    files: [{ name: "server.ts", source: "server.ts", exec: false }],
+  })
+  if (!result.ok) throw Error(JSON.stringify(result.issues))
+  const source = result.manifest
+  const loaded = {
+    manifest: source,
+    path: "/home/agent/plugins-create/weather-pro",
+    readme: null,
+  }
+  db.createInstalledPlugin({
+    id: "own",
+    userId: "admin",
+    pluginId: pin.id,
+    version: pin.version,
+    manifest: JSON.stringify(source),
+    source: "local",
+    localPath: loaded.path,
+    readme: null,
+    applied: "{}",
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  })
+  spyOn(local, "readLocalPluginManifest").mockResolvedValue(loaded)
+  spyOn(revision, "checkoutRevision").mockResolvedValue({
+    ...loaded,
+    files: new Map(),
+    revision: "rev",
+    snapshot: "/tmp/frozen",
+  })
+  spyOn(local, "readLocalPluginConfigGuide").mockResolvedValue(null)
+  const file = { name: "server.ts", content: "original", exec: false }
+  spyOn(local, "readLocalPluginFiles").mockResolvedValue([file])
+  const frozen = await snapshotPlugin(db, "admin", pin.id)
+  grantPack([frozen])
+  spyOn(docker, "syncPluginTools").mockResolvedValue(true)
+  await syncPackPlugins(db,"member",[frozen])
+  await reapplyPluginSetup(db,"member")
+  const row = db.installedPlugin("member",pin.id)!
+  expect(row.manifest).toMatchObject({compatibility:source.compatibility, permissions:{dashboardActions:["chat.dictate"]},
+    dashboard:{nativeCommands:source.dashboard!.nativeCommands}})
+  expect(row.manifest).not.toHaveProperty("token")
+  releasePack()
+  await syncPackPlugins(db,"member",[])
+  expect(db.installedPlugin("member",pin.id)?.enabled).toBe(false)
+})

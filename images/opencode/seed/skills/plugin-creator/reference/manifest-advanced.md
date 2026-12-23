@@ -15,6 +15,7 @@ Read only when your plugin declares `providers[]`, `textbox`, `opencode` extensi
 ## Optional permissions
 
 - `desktopTools: true` / `opencode: true`: opt-in desktop tool / OpenCode runtime access.
+- `dashboardActions` (API 1.7.0, page server and app tab) grants individual navigation, speech and draft actions. See [dashboard actions](../dashboard-actions.md).
 - `voice: true` (requires `dashboard.pages.entry`): live mic/transcripts with per-session consent (`openbot.voice`).
 - `uiControl: "read" | "act"` (requires `dashboard.pages.entry`): dashboard UI control (`openbot.ui`).
 - `messages: { read: true, events: [...], modify?, cancel?, stream? }` (requires `dashboard.pages.entry`; `"message.stream"` requires `stream: true`): valid wire events are `message.beforeSend`, `message.beforeQueue`, `message.beforeDispatch`, `message.afterSend`, `message.received`, `message.stream`, `message.beforeRender`, `message.error`, `thread.created`, `thread.idle`, `thread.deleted`.

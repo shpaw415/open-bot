@@ -173,6 +173,7 @@ import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
 import { RetiredModelError, retiredModel, retiredChatModel } from "./model-lifecycle"
+import { dashboardApproval, checkSpeechApproval } from "./dashboard-approval"
 import { effectiveSpeech } from "./speech-auto"
 import { queueInventoryRefresh } from "./model-inventory-refresh"
 import { incompatibleModel, isRetired, markRetired } from "./model-inventory-service"
@@ -1968,6 +1969,10 @@ export function createServer(
         if (ws.data.kind === "assigned-screen") return ws.data.open(ws)
         if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
+          if (!checkSpeechApproval(db, ws.data.userId, ws.data.approval ?? null, "stt", "check")) {
+            ws.close(1008, "stale_context")
+            return
+          }
           ws.data.stream = openDictation(ws, ws.data)
           return
         }
@@ -2112,8 +2117,14 @@ export function createServer(
       message(ws, message) {
         if (ws.data.kind === "assigned-screen") return ws.data.message(message)
         if (ws.data.kind === "worker-room") return ws.data.message(message)
-        if (ws.data.kind === "dictation")
+        if (ws.data.kind === "dictation") {
+          if (!checkSpeechApproval(db, ws.data.userId, ws.data.approval ?? null, "stt", "check")) {
+            ws.data.stream?.close()
+            ws.close(1008, "stale_context")
+            return
+          }
           return ws.data.stream?.message(message)
+        }
         if (ws.data.kind === "companion")
           return ws.data.stream?.message(message)
         if (ws.data.kind === "events") {
@@ -4899,6 +4910,14 @@ async function api(
     if (!updated) return json({ error: "not found" }, 404)
     return json({ ok: true, finding: findingPublic(updated) })
   }
+  if (url.pathname === "/api/dashboard-actions" && req.method === "POST") {
+    const input = await readJson(req)
+    try {
+      const review = dashboardApproval(db, user.id, input)
+      if (review) return Response.json(review, { headers: { "cache-control": "no-store" } })
+    } catch { /* Never include provider configuration in a refusal. */ }
+    return json({ error: "unavailable" }, 409)
+  }
   const streamStt = url.pathname === "/api/stt/stream" && req.method === "GET"
   if (streamStt || (url.pathname === "/api/stt" && req.method === "POST")) {
     if (
@@ -4907,6 +4926,10 @@ async function api(
     ) {
       return json({ error: "invalid origin" }, 403)
     }
+    const protocol = streamStt ? req.headers.get("sec-websocket-protocol") : null
+    const approval = protocol?.startsWith("ob-speech.") ? protocol.slice(10) : req.headers.get("x-ob-speech-approval")
+    if (!checkSpeechApproval(db, user.id, approval, "stt", streamStt ? "stream" : "post"))
+      return json({error: "stale_context"}, 409)
     const service = voiceService(db, user.id, "stt")
     if (service === "stale")
       return json(
@@ -4945,8 +4968,10 @@ async function api(
         return json({ error: "streaming unavailable" }, 400)
       if (
         server?.upgrade(req, {
+          ...(protocol && approval && { headers: { "sec-websocket-protocol": protocol } }),
           data: {
             kind: "dictation",
+            approval,
             userId: user.id,
             config: sttConfig,
             language: sttLanguage,
@@ -4957,6 +4982,8 @@ async function api(
       return json({ error: "websocket required" }, 400)
     }
     const form = await req.formData().catch(() => null)
+    if (!checkSpeechApproval(db, user.id, approval, "stt", "check"))
+      return json({error: "stale_context"}, 409)
     const file = form?.get("audio")
     if (!(file instanceof File)) {
       return json({ error: "audio file is required" }, 400)
@@ -4983,6 +5010,8 @@ async function api(
       }
     }
     const audio = new Uint8Array(await file.arrayBuffer())
+    if (!checkSpeechApproval(db, user.id, approval, "stt", "check"))
+      return json({error: "stale_context"}, 409)
     try {
       const text = await runStt({
         config: sttConfig!,
@@ -5012,6 +5041,8 @@ async function api(
     const body = (await readJson(req)) as Record<string, unknown>
     const text = String(body.text ?? "")
     if (!text.trim()) return json({ error: "text is required" }, 400)
+    if (!checkSpeechApproval(db, user.id, req.headers.get("x-ob-speech-approval"), "tts", "post"))
+      return json({error: "stale_context"}, 409)
     const service = voiceService(db, user.id, "tts")
     if (service === "stale")
       return json(

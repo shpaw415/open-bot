@@ -1,4 +1,6 @@
 import { isBlockedDashboardRoute } from "@open-bot/nav-dom/routes"
+import { flushSync } from "react-dom"
+import type { DashboardSearchEntry } from "./dashboard-placements"
 import Avatar from "@shpaw415/mui-lite/Avatar"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -735,7 +737,7 @@ function SearchResults({
   groups: SearchGroup[]
   flat: SearchEntry[]
   activeIndex: number
-  onPickIndex: (index: number) => void
+  onPickIndex: (index: number, event: Event) => void
   onHoverIndex: (index: number) => void
   data: SearchDataState
   onRetry: () => void
@@ -781,7 +783,7 @@ function SearchResults({
                 aria-selected={active}
                 className={`ob-search-row${active ? " ob-search-active" : ""}`}
                 onMouseEnter={() => onHoverIndex(index)}
-                onClick={() => onPickIndex(index)}
+                onClick={event => onPickIndex(index, event.nativeEvent)}
               >
                 <span className="ob-search-row-icon" aria-hidden>
                   {searchEntryIcon(entry)}
@@ -957,9 +959,13 @@ function SearchControl({
   const protectedResult = !!destination && isBlockedDashboardRoute(destination)
 
   const pick = useCallback(
-    (index: number) => {
-      const entry = flat[index]
+    (index: number, event: Event) => {
+      const entry = flat[index] as DashboardSearchEntry | undefined
       if (!entry) return
+      if (entry.activate) {
+        flushSync(close)
+        return entry.activate(event)
+      }
       close()
       if (entry.run) return entry.run()
       if (entry.newThread) {
@@ -985,7 +991,7 @@ function SearchControl({
       setActiveIndex((index) => moveSearchSelection(index, -1, flat.length))
     } else if (event.key === "Enter") {
       event.preventDefault()
-      if (!protectedResult || event.isTrusted) pick(selected)
+      if (!protectedResult || event.isTrusted) pick(selected, event.nativeEvent)
     } else if (event.key === "Escape") {
       if (!isOpen) return
       event.preventDefault()
@@ -1179,6 +1185,7 @@ export type AppHeaderProps = {
   me: Me
   mobile: boolean
   pageContext: string
+  pageActions?: React.ReactNode
   themeMode: "dark" | "light"
   onToggleTheme: () => void
   /** Mobile: open the nav drawer. Desktop: toggle the collapsed rail. */
@@ -1202,6 +1209,7 @@ export function AppHeader({
   me,
   mobile,
   pageContext,
+  pageActions,
   themeMode,
   onToggleTheme,
   onToggleNav,
@@ -1342,6 +1350,7 @@ export function AppHeader({
         </Box>
         {/* Required order, left to right: Profile · Theme · Notifications · Search. */}
         <Box className="ob-header-right">
+          {pageActions}
           <ProfileButton me={me} go={go} onLogout={onLogout} />
           <Tip title={themeLabel} placement="bottom">
             <IconButton

@@ -5967,3 +5967,24 @@ body.ob-home-dragging iframe {
 }
 .ob-renderer-bar button:hover { background: rgba(127, 127, 127, 0.15); }
 .ob-renderer summary { cursor: pointer; font-size: 12px; }
+
+.ob-dashboard-action,
+.ob-dashboard-actions summary {
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  border: 1px solid var(--ob-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: min(16rem, 60vw);
+}
+
+.ob-dashboard-action:focus-visible,
+.ob-dashboard-actions summary:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}

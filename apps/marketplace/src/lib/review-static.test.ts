@@ -665,3 +665,10 @@ describe("scanVendorAsset", () => {
     expect(res.verdict).toBe("block")
   })
 })
+
+test("dashboard requests require review even for small diffs", () => {
+  expect(assessPluginRisk({...MANIFEST,
+    permissions: {...MANIFEST.permissions, dashboardActions:["open.help"]}},
+    {reviewedPayloadChars:200,staticSignalsCount:0,isDiffReview:true,
+      securitySurfaceChanged:false,modifiedExecutableOrEntryFiles:0})).toMatchObject({tier:"medium"})
+})

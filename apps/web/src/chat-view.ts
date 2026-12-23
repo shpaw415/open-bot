@@ -128,6 +128,8 @@ const COUNCIL_LINE =
 export type VisibleMessage = ChatMessage & {
   /** Synthetic or mixed-role output must never reach assistant renderers. */
   rendererExcluded?: true
+  /** Original identities of a merged bubble. Never trust role promotion for speech. */
+  speechSources?: { id: string; role?: string; completed?: number; text: string }[]
   text: string
   images: string[]
   handoff: boolean
@@ -983,6 +985,11 @@ export function visibleMessages(
       continue
     out.push({
       ...message,
+      speechSources: [{
+        id: messageId, role: message.info?.role,
+        completed: message.info?.error ? undefined : message.info?.time?.completed,
+        text: council.text,
+      }],
       text: council.text,
       images,
       handoff: parsed.handoff,
@@ -1329,6 +1336,7 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
       prev.council = prev.council || message.council
       prev.councils = [...new Set([...prev.councils, ...message.councils])]
       if (role !== "assistant") prev.rendererExcluded = true
+      prev.speechSources?.push(...(message.speechSources ?? []))
       prev.lastMessageId = message.lastMessageId
       if (message.previewPath) prev.previewPath = message.previewPath
       if (prev.sentAt == null && message.sentAt != null)
@@ -1338,6 +1346,7 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
     }
     const bubble: VisibleMessage = {
       ...message,
+      speechSources: message.speechSources?.slice(),
       text: message.text,
       images: [...message.images],
       handoff: message.handoff,

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parsePluginManifest } from "@open-bot/plugin-kit"
 import {
   originalRuntimeDigest,
+  previousRuntimeDigest,
   reactBuilder,
   runtimeDigest,
 } from "../../../packages/plugin-build/src/runtime"
@@ -47,9 +48,18 @@ test("archive, streaming installer and local builder agree, failed refresh prese
     const expected = reactReceipt(manifest, files)
     verifyReceipt(expected, reactReceipt(manifest, streamed.files))
     expect(expected.runtimeDigest).toBe(runtimeDigest)
-    expect(reactBuilder().catalog).toBe("react-v2.json")
+    expect(reactBuilder().catalog).toBe("react-v3.json")
+    expect(reactBuilder(previousRuntimeDigest).catalog).toBe("react-v2.json")
     expect(reactBuilder(originalRuntimeDigest).catalog).toBe("react-v1.json")
     expect(() => reactBuilder("unknown")).toThrow()
+    const legacy = await extractPluginFilesAsync(
+      archive,
+      manifest.files!,
+      "ui/index.html",
+      "server.ts",
+      { ...args[4], reactPin: previousRuntimeDigest },
+    )
+    expect(legacy.files).toEqual(streamed.files)
     const cli = Bun.spawnSync([
       process.execPath,
       join(import.meta.dir, "../../../packages/plugin-build/src/cli.ts"),
@@ -90,6 +100,58 @@ test("archive, streaming installer and local builder agree, failed refresh prese
         "/snapshot/server.ts",
       ),
     ).rejects.toThrow()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("archive builds keep bun:sqlite in the server and respect the previous compiler pin", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-react-server-"))
+  try {
+    const src = join(dir, "source")
+    scaffold(src, "react-dashboard", "stock", "test", "test/stock", "schema")
+    const path = join(src, "open-bot.plugin.json")
+    const raw = await Bun.file(path).json()
+    raw.files.push({ name: "db.ts", source: "server/db.ts", exec: false })
+    writeFileSync(path, JSON.stringify(raw))
+    writeFileSync(
+      join(src, "server/db.ts"),
+      'import { Database } from "bun:sqlite"; export const db = new Database()',
+    )
+    writeFileSync(join(src, "server/server.ts"), 'export { db } from "./db"')
+    const result = parsePluginManifest(JSON.stringify(raw))
+    if (!result.ok) throw Error(JSON.stringify(result.issues))
+    const archive = join(dir, "artifact.tgz")
+    expect(
+      Bun.spawnSync(["tar", "czf", archive, "-C", dir, "source"]).success,
+    ).toBe(true)
+    const args = [
+      archive,
+      result.manifest.files!,
+      "ui/index.html",
+      "server.ts",
+    ] as const
+    const options = {
+      expectedManifest: result.manifest,
+      requireManifestMatch: true,
+    }
+    const files = extractPluginFiles(...args, options)
+    expect((await extractPluginFilesAsync(...args, options)).files).toEqual(
+      files,
+    )
+    expect(files.find((f) => f.name === "server.ts")?.content).toContain(
+      "bun:sqlite",
+    )
+    expect(files.find((f) => f.name === "ui.html")?.content).not.toContain(
+      "bun:sqlite",
+    )
+    const legacy = { ...options, reactPin: previousRuntimeDigest }
+    expect(() => extractPluginFiles(...args, legacy)).toThrow(
+      "unsupported React import bun:sqlite",
+    )
+    await expect(extractPluginFilesAsync(...args, legacy)).rejects.toThrow(
+      "unsupported React import bun:sqlite",
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

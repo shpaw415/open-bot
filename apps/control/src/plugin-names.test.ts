@@ -425,3 +425,28 @@ test("reserve natural names first, keep overrides through reorder and prune on r
   reconcilePluginNames(db, "u")
   expect(inspectPluginNames(db, "u").history).toEqual([])
 })
+
+test("native-only commands reserve keyboard and dock names alongside ordinary shortcuts", () => {
+  const db = openDatabase(":memory:")
+  installShell(db,"first",1)
+  install(db,"second",2)
+  db.updateInstalledPlugin("u","second",{
+    version:"1.0.1",readme:null,
+    manifest:JSON.stringify({
+      compatibility:{minApiVersion:"1.7.0"},
+      permissions:{dashboardActions:["open.chat"]},
+      dashboard:{
+        pages:stock.dashboard.pages,tabs:stock.dashboard.tabs,
+        nativeCommands:[{id:"jump",action:"open.chat",shortcut:"Alt+Shift+N"}],
+        contributions:[{slot:"workspace.dock",command:"jump"}],
+      },
+    }),
+  })
+  reconcilePluginNames(db,"u")
+  const rows = inspectPluginNames(db,"u").names
+  expect(rows.find(r=>r.kind==="keyboard" && r.pluginId==="second")).toMatchObject({index:0,name:"Alt+Shift+J"})
+  expect(rows.find(r=>r.kind==="dock")?.choices).toContain("second:jump")
+  db.setInstalledPluginEnabled("u","second",false)
+  reconcilePluginNames(db,"u")
+  expect(inspectPluginNames(db,"u").names.find(r=>r.kind==="dock")?.choices ?? []).not.toContain("second:jump")
+})

@@ -79,11 +79,13 @@ test("late album response cannot replace a retried deep link; original deletion 
     await render("?album=slow")
     await render("?album=demo&item=doc")
     expect(changes).toEqual([])
+    expect(host.querySelector("[data-dashboard-ready]")).toBeNull()
     retry = true
     await click("Réessayer")
     await act(async () =>
       slow.resolve(Response.json({ album: { id: "slow" }, items: [] })),
     )
+    expect(host.querySelector("[data-dashboard-ready]")).toBeTruthy()
     expect(host.querySelector(".mv-view")?.textContent).toContain("doc.pdf")
     await click("Supprimer doc.pdf")
     const check = () =>

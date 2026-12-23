@@ -97,8 +97,10 @@ function declarations(rows: InstalledPlugin[]) {
           add("command", index, item.command.replace(/^\//, ""))
       })
     }
-    if (Array.isArray(dashboard?.commands)) {
-      dashboard.commands.forEach((cmd, index) => {
+    if (dashboard) {
+      const shortcuts = [...(Array.isArray(dashboard.commands) ? dashboard.commands : []),
+        ...(Array.isArray(dashboard.nativeCommands) ? dashboard.nativeCommands : [])]
+      shortcuts.forEach((cmd, index) => {
         if (!valid("keyboard", cmd?.shortcut)) return
         claims.push({
           key: `${row.id}:keyboard:${cmd.id}`,
@@ -131,7 +133,8 @@ function declarations(rows: InstalledPlugin[]) {
       for (const entry of dashboard.contributions) {
         if (
           entry.slot === "workspace.dock" &&
-          dashboard.commands?.some((cmd) => cmd.id === entry.command)
+          (dashboard.commands?.some((cmd) => cmd.id === entry.command) ||
+            dashboard.nativeCommands?.some((cmd) => cmd.id === entry.command))
         )
           dock.push(`${row.pluginId}:${entry.command}`)
       }

@@ -130,6 +130,12 @@ Edit `ui/Inventory.tsx` and `ui/model.ts`. Keep the generated HTML and `dashboar
 
 Review your checkout before running tests. Use [the CLI](/docs/ob-plugin) to validate, test and preview the approved snapshot. Refresh after a new review to pick up local changes. Both control and desktop need the matching runtime. See the [React author guide](https://github.com/shpaw415/open-bot/blob/main/images/opencode/seed/skills/plugin-creator/react.md) for component usage and troubleshooting.
 
+## Dashboard navigation and speech (API 1.7.0)
+
+[Voice Tools](https://github.com/shpaw415/open-bot/tree/main/examples/voice-tools) can ask you to open a conversation, dictate into the draft or read a completed reply. You review the recipient before audio or text goes to the configured speech service. You decide when to send. Automatic reading ends after ten minutes or when the conversation changes.
+
+Developers can request each destination and chat operation separately with `permissions.dashboardActions`. Use `dashboard.nativeCommands` for host controls on a message, in the composer, or in navigation. Opening a page shares no history or draft text with the app. See the [dashboard actions guide](https://github.com/shpaw415/open-bot/blob/main/docs/plugin-dashboard-actions.md) for compatible placements, supported pages, mock receipts and example code.
+
 ## Dashboard commands and themes
 
 Search for a command with **Ctrl/Cmd+K**. Right-click a conversation or tap its **…** menu on mobile to use actions on that thread. The chat toolbox also works without a keyboard. The host chooses a free alternative for duplicate plugin shortcuts. If all 36 are taken, the command still appears in search. Shortcuts are inactive while typing or using an editor or dialog.

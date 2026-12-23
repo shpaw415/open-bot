@@ -9,7 +9,8 @@ COPY packages/plugin-ui/src/ packages/plugin-ui/src/
 COPY packages/plugin-kit/ packages/plugin-kit/
 COPY images/opencode/react-runtime/bun.lock packages/plugin-build/bun.lock
 RUN cd packages/plugin-build && bun install --frozen-lockfile --ignore-scripts \
-    && bun src/runtime.ts /build/react-v2.json \
+    && bun src/runtime.ts /build/react-v3.json \
+    && bun src/runtime.ts /build/react-v2.json --previous \
     && /opt/open-bot/react-v1/bun src/runtime.ts /build/react-v1.json
 RUN bun build packages/plugin-build/src/cli.ts --target=bun --outfile react-build.js \
     && bun build packages/plugin-build/src/dialog.ts --target=bun --outfile react-dialog.js \
@@ -169,6 +170,7 @@ RUN python3 -m venv /opt/gpio-3d/venv \
     && chmod -R a+rX /opt/gpio-3d
 
 COPY images/opencode/seed /opt/open-bot/seed
+COPY examples/voice-tools/open-bot.plugin.json examples/voice-tools/main.tsx examples/voice-tools/index.html examples/voice-tools/server.ts /opt/open-bot/seed/skills/plugin-creator/examples/voice-tools/
 COPY examples/agent-dialogs/design.json examples/agent-dialogs/preview.tsx examples/agent-dialogs/preview.html /opt/open-bot/seed/skills/ui/examples/
 # Ship only the reviewed starter files. A checkout can contain local build archives.
 COPY examples/workers/intake/open-bot.plugin.json examples/workers/intake/worker.ts /opt/open-bot/seed/skills/worker/examples/intake/
@@ -212,7 +214,7 @@ COPY examples/inference-runtime/ /opt/open-bot/templates/provider-agent/
 COPY packages/plugin-kit/src/connector.ts /opt/open-bot/templates/provider-adapter/connector.ts
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
 COPY --from=react-v1 /usr/local/bin/bun /opt/open-bot/react-v1/bun
-COPY --from=plugin-dev-build /build/react-v1.json /build/react-v2.json /build/react-build.js /build/react-dialog.js /build/react-new.js /opt/open-bot/
+COPY --from=plugin-dev-build /build/react-v1.json /build/react-v2.json /build/react-v3.json /build/react-build.js /build/react-dialog.js /build/react-new.js /opt/open-bot/
 COPY packages/plugin-build/starter/ /opt/open-bot/starter/
 COPY packages/plugin-react/src/ /opt/open-bot/plugin-react/src/
 COPY packages/plugin-ui/src/ /opt/open-bot/plugin-ui/src/

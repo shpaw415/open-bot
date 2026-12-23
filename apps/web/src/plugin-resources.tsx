@@ -45,6 +45,7 @@ export const ResourcePane = createContext<Pane>(1)
 type Destination = { cmd: Command; mode: "open" | "send" }
 type DocumentSource =
   | { name: string; from: Pane; path: string }
+  | { name: string; from: Pane; media: string; bytes: number }
   | { name: string; from: Pane; file: FileResource; valid?: () => boolean }
 type Request =
   | {
@@ -131,6 +132,36 @@ export function workspaceEntries(body: unknown, dir: string) {
       (item.isDir ||
         (extension(item.name) && agentFilePath(item.path) === item.path)),
   )
+}
+
+// Build the link from the host item. Never read the original desktop path
+// or trust the item's download URL. Fetch the saved copy only after review.
+async function readMedia(doc: Extract<DocumentSource, {media: string}>, signal: AbortSignal) {
+  const response = await fetch(`/api/media/items/${encodeURIComponent(doc.media)}/${encodeURIComponent(doc.name)}`, {
+    redirect: "error", mode: "same-origin", cache: "no-store", signal,
+  })
+  if (!response.ok || !response.body || doc.bytes > RESOURCE_MAX_BYTES)
+    throw new Error("Unavailable media")
+  // The decoded size can differ from Content-Length, or it can be absent.
+  const reader = response.body.getReader()
+  const buffer = new Uint8Array(doc.bytes)
+  let offset = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (offset + value.length > buffer.length) {
+        await reader.cancel()
+        throw new Error("Oversized media")
+      }
+      buffer.set(value, offset)
+      offset += value.length
+    }
+  } finally { reader.releaseLock() }
+  if (offset !== doc.bytes) throw new Error("Unavailable media")
+  const file = offeredFile("media", { name: doc.name, bytes: buffer.buffer, mime: response.headers.get("content-type")?.split(";")[0] })
+  if (!file) throw new Error("Unavailable media")
+  return file
 }
 
 async function readFile(
@@ -434,7 +465,9 @@ export function ResourceProvider({
       const file =
         item.kind === "choose" && "file" in item.doc
           ? item.doc.file
-          : await readFile(path, controller.signal, item.kind !== "choose" ? item.headers : undefined)
+          : item.kind === "choose" && "media" in item.doc
+            ? await readMedia(item.doc, controller.signal)
+            : await readFile(path, controller.signal, item.kind !== "choose" ? item.headers : undefined)
       if (controller.signal.aborted) return
       if (item.kind !== "choose") return close(item, file)
       if (!target || !latest.current.includes(target.cmd))
@@ -693,6 +726,19 @@ export function usePreferredViewer() {
     },
     [broker, from],
   )
+}
+
+export function MediaFileActions({ item }: {item: {id: string; name: string; bytes: number}}) {
+  const broker = useContext(Resources)
+  const from = useContext(ResourcePane)
+  const fr = useContext(French)
+  const {id, name, bytes} = item
+  if (!broker || !/^[a-z0-9_-]+$/i.test(id) || !Number.isSafeInteger(bytes) ||
+    bytes <= 0 || bytes > RESOURCE_MAX_BYTES || name !== baseName(name) ||
+    !destinations(broker.commands, name).length) return null
+  return <button type="button" onClick={() =>
+    broker.request({ kind:"choose", doc:{name, from, media:id, bytes} })
+  }>{fr ? "Ouvrir avec / Envoyer à…" : "Open with / Send to…"}</button>
 }
 
 export function FileActions({ path }: { path: string }) {
