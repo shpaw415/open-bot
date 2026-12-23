@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## One OpenCode sandbox turn
+
+See [Stage 3g](docs/node-supervision.md#one-opencode-sandbox-turn). Use one approved prompt, a fresh locked sandbox and no copy-in. Return only the control-held answer after cleanup and final authorization. Never replay ambiguous work. Rebuild the sandbox image, run the pinned SSH and benchmark suites and check both image scripts. Ship pilot control, node commands and image together. No migration or production route change.
+
 ## Restricted sandbox completion
 
 See [Stage 3f](docs/node-supervision.md#restricted-sandbox-completion). Allow one reviewed instance completion per grant. Keep provider credentials and usage accounting on control and networking off. Never retry an ambiguous call. Repeat Stage 3e verification with the rebuilt sandbox image, check the image script separately and run the Team quota tests. Ship pilot control, node commands and image together. No migration or production ingress change.

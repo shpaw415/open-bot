@@ -8,6 +8,7 @@ import { type SandboxGrant, sandboxSnapshot } from "./sandbox-grant"
 
 export type CompletionApproval = {
   ai: AiConfig
+  turn?: true
   model: "chat" | "small"
   prompt: string
 }
@@ -49,6 +50,7 @@ function providerIdentity(ai: AiConfig) {
 }
 
 export function completionPin(approval: CompletionApproval) {
+  if (approval.turn !== undefined && approval.turn !== true) throw unavailable()
   const requestHash = sandboxSnapshot(completionBody(approval)).inputHash
   const model = approval.ai.models[approval.model]
   if (
@@ -58,6 +60,7 @@ export function completionPin(approval: CompletionApproval) {
   )
     throw unavailable()
   return {
+    ...(approval.turn ? { turn: true as const } : {}),
     requestHash,
     modelHash: sandboxSnapshot(
       JSON.stringify([providerIdentity(approval.ai), model]),

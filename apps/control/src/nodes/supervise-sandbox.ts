@@ -16,6 +16,7 @@ import {
   sandboxSnapshot,
 } from "./sandbox-grant"
 import { sandboxRelay } from "./sandbox-relay"
+import { sandboxTurn } from "./sandbox-turn"
 import { dockerCLI, dockerEnv } from "./supervisor"
 
 function docker(args: string[], stdin?: string, password?: string) {
@@ -151,7 +152,9 @@ async function runSandbox(grant: SandboxGrant, renew: Renew) {
     }
     if (!(await renew("starting"))) return
     if (grant.completion) {
-      relay = await sandboxRelay(id, grant.completion.requestHash)
+      relay = grant.completion.turn
+        ? sandboxTurn(id, grant.completion.requestHash)
+        : await sandboxRelay(id, grant.completion.requestHash)
       if (!(await renew("starting"))) return
     }
     docker(["exec", id, "touch", "/home/sandbox/.open-bot/ready"])

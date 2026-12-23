@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 3f · Restricted sandbox completion.** The [one-use broker](node-supervision.md#restricted-sandbox-completion) handles a single approved instance model call with networking disabled. Control holds the prompt, provider access and usage ledger. The exercise uses a disposable client and a simulated provider. OpenCode turn routing, remote automation and shared storage across nodes remain open.
+**Stage 3g · One OpenCode sandbox turn.** The [isolated turn exercise](node-supervision.md#one-opencode-sandbox-turn) runs a reviewed message through the pinned daemon and releases the answer after cleanup and a final account and placement check. Tests use a simulated provider. Dashboard conversations, remote automation and shared storage across nodes remain open.
+
+**Stage 3f · Restricted sandbox completion.** The [one-use broker](node-supervision.md#restricted-sandbox-completion) handles a single approved instance model call with networking disabled. Control holds the prompt, provider access and usage ledger. The exercise uses a disposable client and a simulated provider.
 
 **Stage 3e · Sandbox lifecycle.** The [node exercise](node-supervision.md#sandbox-lifecycle) reserves separate sandbox capacity and starts a network-off daemon over SSH. It checks approved copy-in, idle expiry, revocation and scratch cleanup.
 

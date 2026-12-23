@@ -9,7 +9,14 @@ import { join } from "node:path"
 import { lockSidecar } from "../workers/lease"
 import { unavailable } from "./protocol"
 
-export type Phase = "start" | "starting" | "running" | "completion"
+export type Phase =
+  | "start"
+  | "starting"
+  | "running"
+  | "completion"
+  | "turn"
+  | "confirmed"
+  | "failed"
 export type Renew = (
   phase: Phase,
   receive?: (payload: string) => void,
@@ -66,6 +73,7 @@ export async function runNodeLease(
       )
     }
     let stopNonce: string | undefined
+    let confirmed = false
     async function ask(phase: Phase, receive?: (payload: string) => void) {
       if (!current()) throw unavailable()
       const nonce = crypto.randomUUID()
@@ -83,6 +91,7 @@ export async function runNodeLease(
         ])
         if (reply === `stop ${nonce}`) {
           stopNonce = nonce
+          confirmed = kind === "sandbox" && phase === "confirmed"
           return false
         }
         if (
@@ -101,13 +110,21 @@ export async function runNodeLease(
     }
     try {
       await run(ask)
+      if (!stopNonce) throw unavailable()
+      // A revoked grant can still prove cleanup. Only an independently
+      // current node approval permits delivery of a confirmed answer.
+      let status = "stopped"
+      if (confirmed) {
+        try {
+          if (current()) status = "confirmed-stopped"
+        } catch {}
+      }
+      const receipt = `${status} ${stopNonce}\n`
+      if (writeSync(1, receipt) !== receipt.length) throw unavailable()
     } finally {
       for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const)
         process.off(signal, interrupt)
     }
-    if (!stopNonce) throw unavailable()
-    const receipt = `stopped ${stopNonce}\n`
-    if (writeSync(1, receipt) !== receipt.length) throw unavailable()
   } finally {
     lease.release()
   }
@@ -133,10 +150,14 @@ export async function leaseLine(
 export async function leaseStopped(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   nonce: string,
+  allowConfirmation = false,
 ) {
+  const line = await leaseLine(reader)
+  const confirmed = allowConfirmation && line === `confirmed-stopped ${nonce}`
   if (
-    (await leaseLine(reader)) !== `stopped ${nonce}` ||
+    (!confirmed && line !== `stopped ${nonce}`) ||
     !(await reader.read()).done
   )
     throw unavailable()
+  return confirmed
 }
