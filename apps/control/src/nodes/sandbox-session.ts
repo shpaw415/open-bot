@@ -5,6 +5,11 @@ import { builtinSandboxProfile } from "../sandbox"
 import { leaseLine, leaseStopped } from "./node-lease"
 import { unavailable } from "./protocol"
 import {
+  type CompletionApproval,
+  completionBroker,
+  completionPin,
+} from "./sandbox-completion"
+import {
   type SandboxGrant,
   type SandboxInput,
   sandboxDigest,
@@ -33,6 +38,7 @@ export function reserveNodeSandbox(
   plan: Pick<SandboxGrant, "profile" | "image" | "expiresAt" | "idleMs"> & {
     region: string
     diskMiB: number
+    completion?: CompletionApproval
     input?: SandboxInput
   },
   ready: readonly string[],
@@ -81,6 +87,9 @@ export function reserveNodeSandbox(
       expiresAt,
       idleMs,
       inputHash: sandboxInput(plan.input).inputHash,
+      ...(plan.completion
+        ? { completion: completionPin(plan.completion) }
+        : {}),
     }
     sandboxProfile(grant)
     return grant
@@ -96,6 +105,7 @@ export async function runNodeSandbox(
     peer: Peer
     digest: string
     current: (node: string) => boolean
+    completion?: CompletionApproval
     input?: SandboxInput
   },
   signal: AbortSignal,
@@ -109,6 +119,16 @@ export async function runNodeSandbox(
   const { owner, sessionTokenHash } = approval
   const options = sshOptions(approval.peer)
   const store = db.placement
+  const lifetime = new AbortController()
+  const completion = approval.completion
+  const broker = completion
+    ? completionBroker(
+        db,
+        grant,
+        completion,
+        AbortSignal.any([signal, lifetime.signal]),
+      )
+    : undefined
   let expected = row
   function authorized() {
     try {
@@ -117,6 +137,8 @@ export async function runNodeSandbox(
         inputHash === grant.inputHash &&
         approval.digest === digest &&
         approval.current(node) &&
+        approval.completion === completion &&
+        (broker ? broker.current() : grant.completion === undefined) &&
         currentLogin(db, { owner, sessionTokenHash }) &&
         isDeepStrictEqual(expected, store.activeByGeneration(generation)) &&
         !signal.aborted &&
@@ -147,23 +169,37 @@ export async function runNodeSandbox(
     let launched = false
     let idleUntil = Infinity
     for (;;) {
-      const match = /^(start|starting|running) ([a-f0-9-]{36})$/.exec(
-        await leaseLine(reader),
-      )
+      const match =
+        /^(start|starting|running|completion) ([a-f0-9-]{36})$/.exec(
+          await leaseLine(reader),
+        )
       if (
         !match ||
         (match[1] === "start") === launched ||
-        (expected.observed === "running" && match[1] !== "running")
+        (match[1] === "completion" &&
+          (!broker || expected.observed !== "running")) ||
+        (expected.observed === "running" && match[1] === "starting")
       )
         throw unavailable()
       const [, phase, nonce] = match
-      const allow = authorized() && performance.now() < idleUntil
+      let allow = authorized() && performance.now() < idleUntil
+      let data = allow && !launched && payload ? ` ${payload}` : ""
+      if (allow && phase === "completion") {
+        const reply = broker?.poll()
+        if (!reply) allow = false
+        else {
+          data = ` ${reply}`
+          idleUntil = performance.now() + idleMs
+        }
+      }
       if (allow && phase === "running" && expected.observed !== "running") {
         expected = store.started(node, generation)
         idleUntil = performance.now() + idleMs
       }
-      if (!allow) store.stop(node, generation)
-      const data = allow && !launched && payload ? ` ${payload}` : ""
+      if (!allow) {
+        lifetime.abort()
+        store.stop(node, generation)
+      }
       launched = true
       await child.stdin.write(`${allow ? "allow" : "stop"} ${nonce}${data}\n`)
       await child.stdin.flush()
@@ -175,6 +211,7 @@ export async function runNodeSandbox(
       }
     }
   } catch {
+    lifetime.abort()
     try {
       child?.kill("SIGKILL")
       await child?.exited

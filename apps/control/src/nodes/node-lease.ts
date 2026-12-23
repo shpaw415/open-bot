@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { lockSidecar } from "../workers/lease"
 import { unavailable } from "./protocol"
 
-export type Phase = "start" | "starting" | "running"
+export type Phase = "start" | "starting" | "running" | "completion"
 export type Renew = (
   phase: Phase,
   receive?: (payload: string) => void,

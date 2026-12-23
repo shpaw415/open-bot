@@ -9,6 +9,7 @@ export type SandboxGrant = {
   image: string
   expiresAt: number
   idleMs: number
+  completion?: { requestHash: string; modelHash: string }
   inputHash: string | null
 }
 
@@ -61,6 +62,12 @@ export function sandboxProfile(grant: SandboxGrant) {
   } = grant
   const selected = builtinSandboxProfile(profile)
   if (
+    (grant.completion !== undefined &&
+      (!grant.completion ||
+        typeof grant.completion.requestHash !== "string" ||
+        !/^[a-f0-9]{64}$/.test(grant.completion.requestHash) ||
+        typeof grant.completion.modelHash !== "string" ||
+        !/^[a-f0-9]{64}$/.test(grant.completion.modelHash))) ||
     !selected ||
     selected.network !== "off" ||
     selected.mcpSecrets ||

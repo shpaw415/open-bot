@@ -50,6 +50,7 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0" \
 COPY images/opencode/seed/skills /opt/open-bot/seed/skills
 # Test fixture: an offline echo MCP server (escape battery, spec §11).
 COPY images/sandbox/echo-mcp.ts /opt/open-bot/echo-mcp.ts
+COPY images/sandbox/completion.ts /opt/open-bot/completion.ts
 COPY images/sandbox/entrypoint.sh /opt/open-bot/entrypoint.sh
 
 RUN chmod 755 /opt/open-bot/entrypoint.sh \

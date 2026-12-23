@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 3e · Sandbox lifecycle.** The [node exercise](node-supervision.md#sandbox-lifecycle) reserves separate sandbox capacity and starts a network-off daemon over SSH. It checks approved copy-in, idle expiry, revocation and scratch cleanup. Remote model access through the restricted broker, live prompts, automation routing and cross-node storage remain open.
+**Stage 3f · Restricted sandbox completion.** The [one-use broker](node-supervision.md#restricted-sandbox-completion) handles a single approved instance model call with networking disabled. Control holds the prompt, provider access and usage ledger. The exercise uses a disposable client and a simulated provider. OpenCode turn routing, remote automation and shared storage across nodes remain open.
+
+**Stage 3e · Sandbox lifecycle.** The [node exercise](node-supervision.md#sandbox-lifecycle) reserves separate sandbox capacity and starts a network-off daemon over SSH. It checks approved copy-in, idle expiry, revocation and scratch cleanup.
 
 **Stage 3d · Scheduled job claims.** The [scheduler](#scheduled-job-claims) records a due occurrence in SQLite before waking a desktop or starting a delivery. Migration 0063 applies to normal startup. Interrupted dispatches report an uncertain outcome.
 
