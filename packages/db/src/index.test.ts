@@ -119,7 +119,7 @@ function user(
 }
 
 describe("drizzle migrations", () => {
-  test("0059 and 0060 preserve speech languages and desktop placement across upgrade", () => {
+  test("0059 through 0061 preserve speech languages and desktop placement across upgrade", () => {
     // Build the actual 0058 schema. Later migrations must run exactly once.
     const dir = mkdtempSync(join(tmpdir(), "ob-speech-"))
     const path = join(dir, "bot.sqlite")
@@ -156,6 +156,7 @@ describe("drizzle migrations", () => {
         ttsVoice: "nova",
       }
       try {
+        expect(upgraded.placement.pendingMoves()).toEqual([])
         expect(upgraded.placement.activeByGeneration("g")).toMatchObject({
           revision: 0,
           desired: "running",
