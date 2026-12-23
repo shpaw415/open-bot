@@ -15,6 +15,7 @@ import {
 import * as hooks from "../plugin-hooks"
 import * as pages from "../plugin-pages"
 import { createServer } from "../server"
+import { assignedOrderPilot } from "./assigned-orders"
 import { workerAudit } from "./audit"
 import { fixture, input, required, setup, user } from "./fixtures.test-support"
 
@@ -37,6 +38,7 @@ export const ref = (s: WorkerStatus) => ({
 export function harness(
   enabled = true,
   options: Parameters<typeof setup>[1] & {
+    assigned?: true
     objects?: true
     sockets?: true
   } = {},
@@ -44,6 +46,9 @@ export function harness(
   const { db, service, close, dir, instance } = setup(undefined, options)
   const account = options.account ?? user
   const audit = workerAudit()
+  const assignedOrders = options.assigned
+    ? assignedOrderPilot(db, service, account)
+    : undefined
   const previous = pluginDbRoot()
   setPluginDbRootForTests(join(dir, "plugin-db"))
   const lifecycle = spyOn(hooks, "dispatchPluginLifecycle").mockResolvedValue(
@@ -92,6 +97,7 @@ export function harness(
     workerPilot: enabled
       ? {
           audit,
+          assignedOrders,
           objects: options.objects,
           sockets: options.sockets,
           owner: account,
@@ -194,6 +200,7 @@ export function harness(
   }
   async function cleanup(keep = false) {
     server.stop(true)
+    await assignedOrders?.shutdown()
     stopPluginDatabases()
     setPluginDbRootForTests(previous)
     const calls = spies.map((s) => s.mock.calls.length)
@@ -202,6 +209,7 @@ export function harness(
     expect(calls).toEqual(spies.map(() => 0))
   }
   return {
+    assignedOrders,
     audit,
     instance,
     dir,

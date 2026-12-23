@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 4c · Assigned order broker.** The [isolated order exercise](node-supervision.md#assigned-order-broker) runs the intake and provider through two restricted SSH invocations. Control authenticates each event and owns the receipt, replay and database write. The tests use one Docker host. Remote room execution, grouped runners, physical node failure tests and production routing remain open.
+
 **Stage 4b · Assigned site HTTP handlers.** The [site pilot](node-supervision.md#assigned-site-http-handlers) sends one approved HTTP request and its reviewed data snapshot through the assigned Worker path. Control keeps access checks, shared limits and static delivery. The mixed live example still runs locally. Remote rooms, broker integration, grouped runners, multi-host testing and production routing remain open.
 
 **Stage 4a · Assigned Worker invocation.** The [one-call pilot](node-supervision.md#assigned-worker-invocation) routes a reviewed plugin handler through the shared pool to a pinned offline Supabase container over SSH. Control validates the proposal after confirmed cleanup. Site handlers, rooms, grouped runners, production routing and physical multi-host verification remain open. Stage 3 storage and automation restrictions remain in force.

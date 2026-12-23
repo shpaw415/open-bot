@@ -447,6 +447,14 @@ export function deploymentService(
         stopped,
         authorize,
       ),
+    // An assigned runner must use the same verified active bundle as a
+    // dedicated local slot, without opening a local serving connection.
+    assignedPlacement(binding: Binding) {
+      stopped.throwIfAborted()
+      const id = key(binding.user, binding.plugin)
+      if (open.has(id) || cleanupFailures.has(id)) throw unavailable()
+      return roster([binding])
+    },
     placementKey: (bindings: Binding[], group?: string) =>
       prepare(roster(bindings, group), image).key,
     install(operationId: string, decision: Decision, authorize?: () => void) {

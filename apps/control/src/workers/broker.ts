@@ -4,6 +4,7 @@ import type { EventHub } from "../events"
 import { HttpError, RetryableError } from "../http-error"
 import { workerLedger } from "../plugin-db"
 import { type ReceiptResult, validReceiptRow } from "../plugin-db-engine"
+import type { AssignedOrders } from "./assigned-orders"
 import { auditBinding, auditDispatch, queued, stageObserver } from "./audit"
 import type { deploymentService } from "./deployments"
 import { digest, unavailable } from "./placement"
@@ -24,6 +25,9 @@ type Dispatch = Pick<
   ReturnType<typeof deploymentService>,
   "image" | "dispatch" | "onChange" | "stopped"
 >
+export const validEventId = (value: string) =>
+  typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value)
+
 const busy = () =>
   new RetryableError(503, "Worker unavailable", "worker_unavailable", 1)
 const invalid = () => new HttpError(400, "Invalid Worker event", "worker_input")
@@ -40,6 +44,7 @@ export function workerBroker(
   db: Db,
   runtime: Dispatch,
   hub: Pick<EventHub, "emit">,
+  assigned?: AssignedOrders,
 ) {
   const registry = workerRegistry(db, runtime.image)
   // At most one entry per admitted writer. Only share a completion signal,
@@ -85,8 +90,7 @@ export function workerBroker(
     const { source, target, route, service, spec, fields, grantId, check } =
       registry.resolve(user, consumer, path)
     if (
-      typeof eventId !== "string" ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(eventId) ||
+      !validEventId(eventId) ||
       !matchesWorkerValue(route.input ?? route.target.request, input) ||
       !validReceiptRow(route.input ?? fields, input)
     )
@@ -140,6 +144,7 @@ export function workerBroker(
       )
         job.abort.abort()
     })
+    let session: ReturnType<AssignedOrders["begin"]> | undefined
     const authorize = () => {
       if (
         combined.aborted ||
@@ -147,8 +152,10 @@ export function workerBroker(
         !pending.has(job)
       )
         throw unavailable()
+      session?.check()
       request.ingressCheck?.()
       check()
+      if (combined.aborted || performance.now() >= deadline) throw unavailable()
     }
     const key = JSON.stringify([grantId, receipt])
     const prior = lookup ? undefined : writing.get(key)
@@ -194,12 +201,19 @@ export function workerBroker(
       // A failed or cancelled writer may have left no durable answer.
       // Never turn a waiting duplicate into an implicit retry.
       if (prior) throw busy()
+      // A replay is a local ledger read. Claim remote authority only for
+      // the writer, and keep it in the ledger's authorization chain.
+      let executeHandler = runtime.dispatch
+      if (assigned) {
+        session = assigned.begin({ user, grantId, eventId, input: message })
+        executeHandler = session.dispatch
+      }
       // One private hop and one terminal effect. The first slot is released
       // before acquiring the second. Neither action can delegate recursively.
       const dispatch = async (endpoint: Endpoint, value: unknown) => {
         authorize()
         auditDispatch(endpoint === source ? 1 : 2)
-        const action = await runtime.dispatch(
+        const action = await executeHandler(
           { user, plugin: endpoint.plugin, revision: endpoint.revision },
           value,
           combined,
@@ -257,6 +271,7 @@ export function workerBroker(
             writing.delete(key)
             writer.resolve()
           }
+          session?.finish()
           unsubscribe()
           pending.delete(job)
           job.done.resolve()
@@ -328,11 +343,17 @@ export function workerBroker(
         throw busy()
       // The body may arrive after a drain and a fresh placement of the
       // same revisions under the same grant. Never transfer that request.
+      const epoch = assigned?.epoch()
       const from = placement(source),
         to = placement(target)
       return () => {
         check()
-        if (placement(source) !== from || placement(target) !== to) throw busy()
+        if (
+          assigned?.epoch() !== epoch ||
+          placement(source) !== from ||
+          placement(target) !== to
+        )
+          throw busy()
       }
     },
     async deliveries(
