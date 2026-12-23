@@ -119,7 +119,7 @@ function user(
 }
 
 describe("drizzle migrations", () => {
-  test("0059 through 0062 preserve speech languages and desktop placement across upgrade", () => {
+  test("0059 through 0063 preserve speech, placement and due automations across upgrade", () => {
     // Build the actual 0058 schema. Later migrations must run exactly once.
     const dir = mkdtempSync(join(tmpdir(), "ob-speech-"))
     const path = join(dir, "bot.sqlite")
@@ -143,6 +143,8 @@ describe("drizzle migrations", () => {
             VALUES ('a','a@localhost','hash','user',1);
           INSERT INTO desktops (user_id,llm_token,opencode_password,viking_key,last_active_at,voice_language,tts_voice)
             VALUES ('a','tok','p','v',1,'fr-CA','nova');
+          INSERT INTO cron_jobs (id,user_id,name,message,kind,created_at,next_run_at)
+            VALUES ('existing','a','reminder','hello','at',100,200);
           INSERT INTO placement_nodes VALUES ('node','east','["desktop"]',4000,8192,10000,4,0);
           INSERT INTO placements VALUES ('g','node','desktop','a','a',2000,1024,500,'["home","local"]','east','node','running','running');
         `)
@@ -156,6 +158,9 @@ describe("drizzle migrations", () => {
         ttsVoice: "nova",
       }
       try {
+        const [due] = upgraded.dueCronJobs(200)
+        expect(due?.id).toBe("existing")
+        expect(upgraded.claimCronOccurrence(due, 200, null)).toBeString()
         expect(upgraded.placement.pendingMoves()).toEqual([])
         expect(upgraded.placement.activeByGeneration("g")).toMatchObject({
           teamStorage: null,
@@ -174,6 +179,11 @@ describe("drizzle migrations", () => {
       }
       const reopened = openDatabase(path)
       try {
+        expect(reopened.dueCronJobs(201)).toEqual([])
+        expect(reopened.recoverCronDispatches()).toBe(1)
+        expect(reopened.cronJobById("existing", "a")?.lastError).toContain(
+          "interrupted",
+        )
         expect(reopened.getVoiceConfig("a")).toEqual({
           ...prior,
           sttLanguage: "es",
@@ -743,6 +753,73 @@ describe("cron store", () => {
       ...partial,
     }
   }
+
+  test("only one sweep owns a due occurrence and only its receipt closes it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-claims-"))
+    const path = join(dir, "control.sqlite")
+    const first = openDatabase(path)
+    const second = openDatabase(path)
+    try {
+      const job = cron({ id: "task", userId: "alice" })
+      first.createCronJob(job)
+      const [snapshot] = second.dueCronJobs(2000)
+      expect(first.claimCronOccurrence(job, 1999, 3000)).toBeNull()
+      expect(first.claimCronOccurrence(job, 2000, 2000)).toBeNull()
+      expect(
+        first.claimCronOccurrence({ ...job, userId: "bob" }, 2000, 3000),
+      ).toBeNull()
+      const claim = first.claimCronOccurrence(job, 2000, 3000)
+      if (!claim) throw Error("Unclaimed due job")
+      expect(second.claimCronOccurrence(snapshot, 2000, 3000)).toBeNull()
+      expect(second.dueCronJobs(3000)).toEqual([])
+      second.finishCronDispatch(job, "wrong")
+      second.finishCronDispatch({ ...job, userId: "bob" }, claim)
+      expect(first.dueCronJobs(3000)).toEqual([])
+      first.finishCronDispatch(job, claim)
+      const [next] = second.dueCronJobs(3000)
+      expect(next).toEqual({ ...snapshot, nextRunAt: 3000 })
+      const nextId = second.claimCronOccurrence(next, 3000, 4000)
+      if (!nextId) throw Error("Unclaimed next run")
+      first.finishCronDispatch(job, claim)
+      expect(first.dueCronJobs(4000)).toEqual([])
+      second.finishCronDispatch(next, nextId)
+      expect(first.recoverCronDispatches()).toBe(0)
+      expect(first.dueCronJobs(4000)).toHaveLength(1)
+    } finally {
+      first.close()
+      second.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("stale sweeps cannot undo edits, cancellation or a newer retry", () => {
+    const db = openDatabase(":memory:")
+    try {
+      const job = cron({ id: "edit", userId: "alice" })
+      db.createCronJob(job)
+      db.updateCronJob(job.id, job.userId, { message: "changed" })
+      expect(db.claimCronOccurrence(job, 2000, 3000)).toBeNull()
+      const [edited] = db.dueCronJobs(2000)
+      db.updateCronJob(job.id, job.userId, { enabled: false })
+      expect(db.claimCronOccurrence(edited, 2000, 3000)).toBeNull()
+      db.updateCronJob(job.id, job.userId, { enabled: true })
+      const id = db.claimCronOccurrence(edited, 2000, 3000)
+      if (!id) throw Error("Unclaimed edited job")
+      db.setCronNextRun(job.id, 3500)
+      db.finishCronDispatch(edited, id, true)
+      expect(db.dueCronJobs(3499)).toEqual([])
+      expect(db.dueCronJobs(3500)[0]).toMatchObject({
+        message: "changed",
+        lastError: expect.stringContaining("interrupted"),
+      })
+      db.setCronNextRun(job.id, 2000)
+      expect(db.dueCronJobs(3500)).toHaveLength(1)
+      db.deleteCronJob(job.id, job.userId)
+      expect(db.claimCronOccurrence(edited, 2000, 3000)).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
 
   test("creates, lists, updates, and deletes jobs per user", () => {
     const db = openDatabase(

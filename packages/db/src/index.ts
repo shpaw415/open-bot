@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 import {
   and,
   asc,
@@ -1178,6 +1179,18 @@ function mapUser(row: typeof users.$inferSelect | undefined): User | null {
     disabled: row.disabled,
     marketplaceApiKey: row.marketplaceApiKey ?? null,
   }
+}
+
+const interruptedDispatch =
+  "Scheduled dispatch interrupted. Check the destination before running again."
+
+// Enabling an old one-shot or restoring its original schedule must not
+// resurrect a consumed occurrence or erase an already scheduled retry.
+function unclaimedTime(next: number | null) {
+  if (next === null) return null
+  return sql<
+    number | null
+  >`CASE WHEN ${cronJobs.claimedDueAt} >= ${next} THEN ${cronJobs.nextRunAt} ELSE ${next} END`
 }
 
 function mapCronJob(
@@ -4516,7 +4529,12 @@ function databaseClient(sqlite: Database, path: string) {
         .where(
           and(
             eq(cronJobs.enabled, true),
+            isNull(cronJobs.dispatchId),
             isNotNull(cronJobs.nextRunAt),
+            or(
+              isNull(cronJobs.claimedDueAt),
+              gt(cronJobs.nextRunAt, cronJobs.claimedDueAt),
+            ),
             lte(cronJobs.nextRunAt, now),
           ),
         )
@@ -4533,13 +4551,86 @@ function databaseClient(sqlite: Database, path: string) {
         .get()
       return row?.userId ?? null
     },
-    setCronNextRun(id: string, nextRunAt: number | null) {
-      orm.update(cronJobs).set({ nextRunAt }).where(eq(cronJobs.id, id)).run()
+    // Compare the complete sweep snapshot inside the same immediate write
+    // transaction that advances the schedule. No external work holds the lock.
+    claimCronOccurrence(job: CronJob, now: number, nextRunAt: number | null) {
+      const due = job.nextRunAt
+      if (
+        !job.enabled ||
+        due === null ||
+        !Number.isSafeInteger(due) ||
+        !Number.isSafeInteger(now) ||
+        due > now ||
+        (nextRunAt !== null &&
+          (!Number.isSafeInteger(nextRunAt) || nextRunAt <= now))
+      )
+        return null
+      return this.atomic(() => {
+        const current = this.cronJobById(job.id, job.userId)
+        if (
+          !current ||
+          !isDeepStrictEqual(current, {
+            ...job,
+            targetSessionId: job.targetSessionId ?? null,
+          })
+        )
+          return null
+        const dispatchId = crypto.randomUUID()
+        const result = orm
+          .update(cronJobs)
+          .set({ claimedDueAt: due, dispatchId, nextRunAt })
+          .where(
+            and(
+              eq(cronJobs.id, job.id),
+              eq(cronJobs.userId, job.userId),
+              isNull(cronJobs.dispatchId),
+              or(isNull(cronJobs.claimedDueAt), lt(cronJobs.claimedDueAt, due)),
+            ),
+          )
+          .returning({ id: cronJobs.id })
+          .get()
+        return result ? dispatchId : null
+      })
     },
-    recordCronRun(id: string, error: string | null) {
+    finishCronDispatch(job: CronJob, dispatchId: string, interrupted = false) {
+      // A spent or replaced one-shot may already have removed its own row.
       orm
         .update(cronJobs)
         .set({
+          dispatchId: null,
+          ...(interrupted ? { lastError: interruptedDispatch } : {}),
+        })
+        .where(
+          and(
+            eq(cronJobs.id, job.id),
+            eq(cronJobs.userId, job.userId),
+            eq(cronJobs.dispatchId, dispatchId),
+          ),
+        )
+        .run()
+    },
+    // Only the exclusive scheduler calls this at startup, never DB readers.
+    recoverCronDispatches() {
+      return orm
+        .update(cronJobs)
+        .set({ dispatchId: null, lastError: interruptedDispatch })
+        .where(isNotNull(cronJobs.dispatchId))
+        .returning({ id: cronJobs.id })
+        .all().length
+    },
+    setCronNextRun(id: string, nextRunAt: number | null) {
+      orm
+        .update(cronJobs)
+        .set({ nextRunAt: unclaimedTime(nextRunAt) })
+        .where(eq(cronJobs.id, id))
+        .run()
+    },
+    recordCronRun(id: string, error: string | null, retryAt?: number) {
+      orm
+        .update(cronJobs)
+        .set({
+          // Persist a deferred retry and its attempt count in one write.
+          nextRunAt: retryAt === undefined ? undefined : unclaimedTime(retryAt),
           lastRunAt: Date.now(),
           runCount: sql`${cronJobs.runCount} + 1`,
           lastError: error,
@@ -4579,7 +4670,9 @@ function databaseClient(sqlite: Database, path: string) {
           message: changes.message ?? job.message,
           enabled: changes.enabled ?? job.enabled,
           nextRunAt:
-            changes.nextRunAt !== undefined ? changes.nextRunAt : job.nextRunAt,
+            changes.nextRunAt === undefined
+              ? undefined
+              : unclaimedTime(changes.nextRunAt),
           providerId:
             changes.providerId !== undefined
               ? changes.providerId

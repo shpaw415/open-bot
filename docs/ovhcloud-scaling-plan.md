@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 3c · Team project notes.** The [shared memory exercise](node-supervision.md#team-project-notes) lets two supervised accounts create and read project notes through control's OpenViking gateway. A local server verifies sharing and revocation on one host. Desktop UI integration, shared storage across nodes, scheduled work and sandbox placement remain open.
+**Stage 3d · Scheduled job claims.** The [scheduler](#scheduled-job-claims) records a due occurrence in SQLite before waking a desktop or starting a delivery. Migration 0063 applies to normal startup. Interrupted dispatches report an uncertain outcome. Routing automation to remote desktops, cross-node storage and sandbox placement remain open.
+
+**Stage 3c · Team project notes.** The [shared memory exercise](node-supervision.md#team-project-notes) lets two supervised accounts create and read project notes through control's OpenViking gateway. A local server verifies sharing and revocation on one host. Desktop UI integration, shared storage across nodes, remote automation and sandbox placement remain open.
 
 **Stage 3b · Team desktop supervision.** The [one-node exercise](node-supervision.md#team-desktop-supervision) verifies mounts, checks membership during use and stops disposable groups on withdrawal or disconnect. It uses offline containers and a separate one-use SSH grant. Live desktop integration, cross-node project storage and host failure recovery remain open.
 
@@ -128,6 +130,27 @@ Keep [Team Pack databases](pack-shared-databases.md), plugin grants, model permi
 Move [sandbox lifecycle](../apps/control/src/sandbox.ts) behind the same node interface with separate capacity and credentials. Preserve network-off profiles, the restricted broker, allowed copy-in, idle expiry and cleanup. Never fall back to a personal desktop. Keep jobs with required host devices or local resources on eligible machines.
 
 **Acceptance test.** Two users on different nodes share a permitted file and team memory while private content stays isolated. Revoke access during use. Run one scheduled task across a controller restart and expire a sandbox without leaving its volume or credentials behind. Cross-node project support must pass before lifting the initial placement restriction.
+
+#### Scheduled job claims
+
+Keep **one active scheduler** with the control database on exclusive local storage. Stage 3d changes [scheduled dispatch](../apps/control/src/cron.ts) on the default installation. Desktop startup, approvals, guard checks, Team grants and Open Bot Worker ingress keep their existing rules. Manual runs remain explicit requests outside the scheduled claim.
+
+- A sweep reads due jobs and rechecks each complete job against SQLite under an immediate transaction. If a user edited, disabled or replaced a job, a later sweep reads the current version. The transaction records the due time and a fresh dispatch ID and advances the schedule together. The lock ends before any network or Docker work.
+- A surviving job retains only the most recently claimed time. A dispatch ID marks an unfinished handler. A matching completion clears it. Spent one-shots are still removed under the existing rules. The two columns add no prompt text, credentials or payloads. Job responses omit both columns.
+- Deferred posts keep the existing three-attempt limit and transcript check. A failed attempt and its later retry time commit in one update. Disabling and enabling the job preserves that retry. A retry has its own later due time.
+- On restart the scheduler flags unfinished rows in `lastError` and clears their dispatch IDs. The consumed time stays closed. A later recurrence or already committed retry remains eligible. Check the destination, notices and transcript before manually repeating any interrupted work. A later run can replace the error. This provides at most one scheduled dispatch per due time on a retained job. A crash before delivery can lose that occurrence, and a crash after delivery can lose its receipt. External effects cannot be guaranteed exactly once.
+
+**Upgrade and recovery.** Stop the previous scheduler, drain active runs and back up SQLite before deploying control and DB together with [migration 0063](../packages/db/drizzle/0063_cron_occurrences.sql). Existing rows start with empty claim fields. No desktop image change. On rollback stop the scheduler first, reconcile unfinished dispatches and retain both columns. Older control versions ignore them. After restoring an older backup, keep scheduling offline until you have reconciled any later deliveries and adjusted affected due times. Never run an older scheduler alongside the new one.
+
+Run the following checks separately under Bun 1.5.0. The deferred post test kills a child controller after a simulated destination receives a prompt, reopens SQLite and verifies that the same occurrence cannot wake a desktop again.
+
+```sh
+bun --no-env-file test --timeout 60000 packages/db/src
+for suite in cron thread-post cron-notices-server agent-questions plugin-guard pack-resources team-packs plugins-apply plugins backup backup-api backup-crypto backup-plugin-db reset; do
+  bun --no-env-file test --timeout 60000 "apps/control/src/$suite.test.ts" || exit 1
+done
+bun run typecheck
+```
 
 ### 4. Scale the Open Bot Workers API independently
 
