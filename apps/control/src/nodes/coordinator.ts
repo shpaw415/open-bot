@@ -1,6 +1,7 @@
 import type { Db } from "@open-bot/db"
 import type { RoutedEvents } from "../events"
 import { desktopSupervisor, type Exchange } from "./controller"
+import { readExport } from "./files"
 import { type Assignment, binding, unavailable } from "./protocol"
 import { probeDesktop } from "./readiness"
 import { requireService, type Service } from "./route-protocol"
@@ -87,7 +88,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
     const authorized = () => current().observed === "running"
     const access = { owner, generation, authorized }
-    const services: Service[] = ["chat", "screen"]
+    const services: Exclude<Service, "files">[] = ["chat", "screen"]
     if (row.volumes.length === 3) services.push("memory")
     for (const service of services) {
       if (!authorized()) throw unavailable()
@@ -242,6 +243,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     authorized,
   }: Route) {
     const request = { owner, generation }
+    if (service === "files") throw unavailable() // Passive export adapter only.
     if (signal.aborted || authorized() !== true) throw unavailable()
     const { row, digest, key } = target(request)
     requireService(row, service) // Reject unsupported services before any wake.
@@ -305,6 +307,23 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       }
     }
     return { generation, current, request }
+  }
+
+  async function file(
+    target: Target,
+    authorized: () => boolean,
+    signal: AbortSignal,
+    relative: string,
+  ) {
+    const source = observe("files", target, authorized)
+    if (!source) throw unavailable()
+    return source.request(signal, async (stream) => {
+      try {
+        return await readExport(stream, relative, signal, source.current)
+      } finally {
+        stream.close()
+      }
+    })
   }
 
   function events(
@@ -461,6 +480,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     ensure: (request: Target) => ensure(request),
     open,
     events,
+    file,
     history,
     memory,
     screen,

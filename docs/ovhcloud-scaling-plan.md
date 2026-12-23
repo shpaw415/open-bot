@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1l · assigned workspace downloads.** The [export pilot](node-supervision.md#workspace-export-pilot) serves approved files, images, videos and 3D models from a running personal desktop through the existing dashboard links. Reads are confined to a dedicated export directory and expire on sleep. Uploads, general folder browsing, automatic media snapshots and plugin file handoffs remain separate work.
+
 **Stage 1k · reversible desktop sleep.** The [sleep pilot](node-supervision.md#reversible-sleep-pilot) can stop an assigned desktop, including personal memory and screen, and resume it on the same node. Recovery honors the saved intent. Each transition invalidates older requests and streams. Sleeping keeps the reservation, mounts and capacity. Reclaiming hardware still requires the separate storage handoff and removal steps below.
 
 **Stage 1j · dashboard wake.** The [wake pilot](node-supervision.md#dashboard-wake-pilot) lets an approved personal login start its assigned desktop and poll readiness through the dashboard. Startup recovery and dashboard requests share the same inspection, repair and service checks. This requires an existing reservation with running intent. Automatic placement, node provisioning and production integration remain open.

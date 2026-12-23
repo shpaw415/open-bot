@@ -5,6 +5,7 @@ import { readSyncRequest, syncMessages } from "../messages-sync"
 import { trimDashboardMessages } from "../messages-trim"
 import type { desktopCoordinator } from "./coordinator"
 import { desktopEventHub } from "./event-hub"
+import { type FileApproval, filePilot } from "./files"
 import { memoryPath, readPersonalMemory } from "./memory"
 import { promptPilot } from "./prompts"
 import { unavailable } from "./protocol"
@@ -86,6 +87,7 @@ export function desktopHistory(
   coordinator: Pick<
     ReturnType<typeof desktopCoordinator>,
     | "events"
+    | "file"
     | "history"
     | "prompt"
     | "memory"
@@ -98,6 +100,7 @@ export function desktopHistory(
   options?: {
     wake?: WakeApproval
     power?: PowerApproval
+    files?: FileApproval
     prompts?: true
     memory?: true
     viewer?: ReadonlyMap<string, Uint8Array>
@@ -113,6 +116,9 @@ export function desktopHistory(
       )
     : undefined
   const generationFor = wake?.readyGeneration ?? selectGeneration
+  const files = options?.files
+    ? filePilot(db, coordinator, selectGeneration, options.files)
+    : undefined
   const screen = options?.viewer
     ? screenPilot(db, coordinator, generationFor, options.viewer)
     : undefined
@@ -261,6 +267,7 @@ export function desktopHistory(
     hub,
     serve,
     screen,
+    files,
     wake,
     handlesMemory,
     approvePrompt: prompts?.approve,

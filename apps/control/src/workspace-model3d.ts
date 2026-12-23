@@ -1,3 +1,5 @@
+import { workspaceBytes } from "./workspace-bytes"
+
 const WORKSPACE = "/home/agent/workspace/"
 const MODEL3D_EXT = /\.glb$/i
 const MAX_MODEL3D_BYTES = 50 * 1024 * 1024
@@ -38,19 +40,8 @@ export function decodeWorkspaceModel3d(payload: unknown): {
   bytes: Uint8Array
   mime: string
 } | null {
-  if (!payload || typeof payload !== "object") return null
-  const body = payload as {
-    type?: unknown
-    content?: unknown
-    encoding?: unknown
-  }
-  if (body.type !== "binary" || body.encoding !== "base64") return null
-  if (typeof body.content !== "string" || !body.content) return null
-  const content = body.content.replace(/\s/g, "")
-  if (content.length > Math.ceil((MAX_MODEL3D_BYTES * 4) / 3) + 8) return null
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(content)) return null
-  const bytes = new Uint8Array(Buffer.from(content, "base64"))
-  if (bytes.length === 0 || bytes.length > MAX_MODEL3D_BYTES) return null
+  const bytes = workspaceBytes(payload, MAX_MODEL3D_BYTES)
+  if (!bytes) return null
   if (!glbMagic(bytes)) return null
   return { bytes, mime: "model/gltf-binary" }
 }
