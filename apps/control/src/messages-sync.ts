@@ -4,6 +4,8 @@ import {
   type SyncReply,
   type SyncRequest,
 } from "../../../packages/message-sync"
+import { readBoundedBytes } from "./body-limit"
+import { HttpError } from "./http-error"
 import type { HarnessSteps } from "./harness-steps"
 import { trimDashboardMessages } from "./messages-trim"
 
@@ -118,33 +120,10 @@ export async function serveMessageSync(
   screenOutcome?: ScreenOutcomeSync | null,
   live?: HarnessSteps,
 ): Promise<Response> {
+  const request = await readSyncRequest(req)
+  if (request instanceof Response) return request
   const json = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { "cache-control": "no-store" } })
-  let request: SyncRequest
-  try {
-    if (Number(req.headers.get("content-length")) > MAX_BODY)
-      return json({ error: "sync manifest too large" }, 413)
-    const reader = req.body?.getReader()
-    const chunks: Uint8Array[] = []
-    let size = 0
-    if (reader) {
-      for (;;) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        size += chunk.value.byteLength
-        if (size > MAX_BODY) {
-          await reader.cancel().catch(() => {})
-          return json({ error: "sync manifest too large" }, 413)
-        }
-        chunks.push(chunk.value)
-      }
-    }
-    request = parseSyncRequest(
-      JSON.parse(await new Blob(chunks as BlobPart[]).text()),
-    )
-  } catch {
-    return json({ error: "invalid message sync request" }, 400)
-  }
   try {
     const upstream = await fetch(
       new URL(`/session/${encodeURIComponent(sessionId)}/message`, base),
@@ -163,5 +142,21 @@ export async function serveMessageSync(
     return json(await syncMessages(messages, request, screenOutcome, live))
   } catch {
     return json({ error: "message sync failed" }, 502)
+  }
+}
+
+export async function readSyncRequest(
+  req: Request,
+  signal?: AbortSignal,
+): Promise<SyncRequest | Response> {
+  try {
+    const bytes = await readBoundedBytes(req, MAX_BODY, undefined, undefined, signal)
+    return parseSyncRequest(JSON.parse(new TextDecoder().decode(bytes)))
+  } catch (error) {
+    const tooLarge = error instanceof HttpError && error.status === 413
+    return Response.json(
+      { error: tooLarge ? "sync manifest too large" : "invalid message sync request" },
+      { status: tooLarge ? 413 : 400, headers: { "cache-control": "no-store" } },
+    )
   }
 }

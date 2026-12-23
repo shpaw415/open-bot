@@ -1,7 +1,7 @@
 import type { Db } from "@open-bot/db"
 import type { RoutedEvents } from "../events"
+import { connectEvents, type HistoryQuery, readHistory } from "./chat-http"
 import { desktopSupervisor, type Exchange } from "./controller"
-import { connectEvents } from "./event-stream"
 import { type Assignment, binding, unavailable } from "./protocol"
 import { probeDesktop } from "./readiness"
 import { requireService, type Service } from "./route-protocol"
@@ -147,12 +147,12 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     })
   }
 
-  // A background observer must never start a desktop. It gets only the
-  // fixed event feed, independently of the dashboard sockets consuming it.
-  function events(
+  // Dashboard observation cannot start a desktop. Both SSE and bounded
+  // history reads require a current, independently approved assignment.
+  function observeChat(
     { owner, generation }: Target,
     authorized: () => boolean,
-  ): RoutedEvents | null {
+  ) {
     const { digest } = target({ owner, generation })
     function current() {
       if (retired || authorized() !== true) return false
@@ -164,29 +164,56 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       )
     }
     if (!current()) return null
+    async function request<T>(
+      signal: AbortSignal,
+      send: (
+        stream: Awaited<ReturnType<typeof routes.open>>,
+        password: string,
+      ) => Promise<T>,
+    ) {
+      const stream = await routes.open({
+        owner,
+        generation,
+        service: "chat",
+        signal,
+        authorized: current,
+      })
+      try {
+        if (!current() || signal.aborted) throw unavailable()
+        return await send(stream, policy.password(owner, digest))
+      } catch {
+        stream.close()
+        throw unavailable()
+      }
+    }
+    return { generation, current, request }
+  }
+
+  function events(
+    target: Target,
+    authorized: () => boolean,
+  ): RoutedEvents | null {
+    const source = observeChat(target, authorized)
+    if (!source) return null
     return {
-      generation,
-      current,
-      async connect(signal) {
-        const stream = await routes.open({
-          owner,
-          generation,
-          service: "chat",
-          signal,
-          authorized: current,
-        })
-        try {
-          if (!current() || signal.aborted) throw unavailable()
-          return await connectEvents(
-            stream,
-            policy.password(owner, digest),
-            signal,
-          )
-        } catch {
-          stream.close()
-          throw unavailable()
-        }
-      },
+      generation: source.generation,
+      current: source.current,
+      connect: (signal) =>
+        source.request(signal, (stream, password) =>
+          connectEvents(stream, password, signal),
+        ),
+    }
+  }
+
+  function history(target: Target, authorized: () => boolean) {
+    const source = observeChat(target, authorized)
+    if (!source) return null
+    return {
+      current: source.current,
+      read: (query: HistoryQuery, signal: AbortSignal) =>
+        source.request(signal, (stream, password) =>
+          readHistory(stream, password, signal, query),
+        ),
     }
   }
 
@@ -224,6 +251,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     ensure: (request: Target) => ensure(request),
     open,
     events,
+    history,
     stop,
     reconcile() {
       if (retired) return Promise.reject(unavailable())

@@ -3,7 +3,7 @@ import type { Db } from "@open-bot/db"
 import { sha256 } from "../passwords"
 import { createServer } from "../server"
 import type { desktopCoordinator } from "./coordinator"
-import { desktopEventHub } from "./event-hub"
+import { desktopHistory } from "./history"
 
 export function account(db: Db, id: string, token = id) {
   if (!db.userById(id))
@@ -38,50 +38,95 @@ export async function verifyDashboardEvents(
 ) {
   account(db, "alice", "pilot")
   let selected = true
-  const hub = desktopEventHub(db, coordinator, () =>
+  const historyPilot = desktopHistory(db, coordinator, () =>
     selected ? "wake1" : null,
   )
-  const server = createServer(db, {} as never, "127.0.0.1", hub, { port: 0 })
+  const { hub } = historyPilot
+  const server = createServer(db, {} as never, "127.0.0.1", hub, {
+    port: 0,
+    historyPilot,
+  })
   const WS = WebSocket as unknown as {
     new (url: string, opts: { headers: Record<string, string> }): WebSocket
   }
   const origin = `http://127.0.0.1:${server.port}`
-  const ws = new WS(`ws://127.0.0.1:${server.port}/api/events`, {
-    headers: { origin, cookie: "ob_session=pilot" },
-  })
-  const received: string[] = []
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(Error(`Event timeout: ${received.join(",")}`)),
-        8000,
-      )
-      ws.onmessage = (event) => {
-        const frame = JSON.parse(event.data)
-        received.push(frame.type)
-        if (frame.type === "file.edited" && frame.properties.file === "remote")
-          selected = false
-        if (!selected && frame.type === "opencode.down") {
-          clearTimeout(timer)
-          resolve()
-        }
-      }
-      ws.onerror = () => {
-        clearTimeout(timer)
-        reject(Error("Dashboard connection failed"))
-      }
+  const session = `${origin}/api/opencode/session`
+  const headers = {
+    origin,
+    cookie: "ob_session=pilot",
+    "content-type": "application/json",
+  }
+  const messages = `${session}/ses_demo/message`
+  const sync = (body: unknown) =>
+    fetch(`${messages}/sync`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
     })
+  try {
+    const list = await fetch(`${session}?passive=1`, { headers })
+    expect(list.headers.get("set-cookie")).toBeNull()
+    expect(list.headers.get("cache-control")).toBe("no-store")
+    expect(await list.json()).toEqual([
+      { id: "ses_demo", title: "Remote history" },
+    ])
     expect(
-      received
-        .filter(
-          (t) =>
-            t === "opencode.up" || t === "file.edited" || t === "opencode.down",
+      await (await fetch(`${session}/status`, { headers })).json(),
+    ).toEqual({ ses_demo: { type: "busy" } })
+    const page = await (await fetch(`${messages}?limit=1`, { headers })).json()
+    expect(page).toMatchObject({ total: 2, hasMore: true, nextBefore: "m2" })
+    expect(page.messages[0].parts[0].state.output).toContain("truncated")
+    const cold = await (await sync({ known: [] })).json()
+    expect(cold.order).toEqual([
+      ["m1", true],
+      ["m2", false],
+    ])
+    expect(await (await sync({ digest: cold.digest })).json()).toMatchObject({
+      unchanged: true,
+    })
+    const ws = new WS(`ws://127.0.0.1:${server.port}/api/events`, {
+      headers: { origin, cookie: "ob_session=pilot" },
+    })
+    const received: string[] = []
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(Error(`Event timeout: ${received.join(",")}`)),
+          8000,
         )
-        .slice(-3),
-    ).toEqual(["opencode.up", "file.edited", "opencode.down"])
+        ws.onmessage = (event) => {
+          const frame = JSON.parse(event.data)
+          received.push(frame.type)
+          if (
+            frame.type === "file.edited" &&
+            frame.properties.file === "remote"
+          )
+            selected = false
+          if (!selected && frame.type === "opencode.down") {
+            clearTimeout(timer)
+            resolve()
+          }
+        }
+        ws.onerror = () => {
+          clearTimeout(timer)
+          reject(Error("Dashboard connection failed"))
+        }
+      })
+      expect(
+        received
+          .filter(
+            (t) =>
+              t === "opencode.up" ||
+              t === "file.edited" ||
+              t === "opencode.down",
+          )
+          .slice(-3),
+      ).toEqual(["opencode.up", "file.edited", "opencode.down"])
+    } finally {
+      ws.close()
+    }
   } finally {
     hub.forget("alice")
-    ws.close()
     await server.stop(true)
   }
 }

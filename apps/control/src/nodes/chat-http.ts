@@ -10,10 +10,12 @@ type Stream = Awaited<ReturnType<ReturnType<typeof desktopRoutes>["open"]>>
 
 // Undici handles chunked transfer encoding and response framing on the
 // approved SSH channel. No DNS, TCP listener, redirects or connection reuse.
-export async function connectEvents(
+async function get(
   stream: Stream,
   password: string,
   signal: AbortSignal,
+  path: string,
+  accept: "text/event-stream" | "application/json",
 ) {
   const socket = new Duplex({
     read() {
@@ -39,6 +41,7 @@ export async function connectEvents(
     headersTimeout: 10000,
     bodyTimeout: 60000,
     maxHeaderSize: 16384,
+    maxResponseSize: accept === "application/json" ? maxHistoryBytes : -1,
     connect(_options, done) {
       // The connector expects a net.Socket, but HTTP/1.1 consumes only
       // the Duplex interface. Complete asynchronously like a real connect.
@@ -58,9 +61,9 @@ export async function connectEvents(
     if (!password || signal.aborted) throw unavailable()
     const auth = Buffer.from(`opencode:${password}`).toString("base64")
     const response = await client.request({
-      path: "/event",
+      path,
       method: "GET",
-      headers: { authorization: `Basic ${auth}`, accept: "text/event-stream" },
+      headers: { authorization: `Basic ${auth}`, accept },
       signal,
     })
     // Refusals and revocation can destroy an unread body before its async
@@ -70,8 +73,13 @@ export async function connectEvents(
     if (
       response.statusCode !== 200 ||
       typeof mime !== "string" ||
-      mime.split(";")[0].trim().toLowerCase() !== "text/event-stream" ||
-      response.headers["content-encoding"]
+      mime.split(";")[0].trim().toLowerCase() !== accept ||
+      response.headers["content-encoding"] !== undefined ||
+      (accept === "application/json" &&
+        (response.headers["content-range"] !== undefined ||
+          (response.headers["content-length"] === undefined &&
+            response.headers["transfer-encoding"]?.toString().toLowerCase() !==
+              "chunked")))
     ) {
       response.body.destroy()
       throw unavailable()
@@ -80,5 +88,58 @@ export async function connectEvents(
   } catch {
     close()
     throw unavailable()
+  }
+}
+
+export function connectEvents(
+  stream: Stream,
+  password: string,
+  signal: AbortSignal,
+) {
+  return get(stream, password, signal, "/event", "text/event-stream")
+}
+
+export type HistoryQuery =
+  | { kind: "sessions" | "status" }
+  | { kind: "messages"; session: string }
+
+const maxHistoryBytes = 16 * 1024 * 1024
+
+export async function readHistory(
+  stream: Stream,
+  password: string,
+  signal: AbortSignal,
+  query: HistoryQuery,
+) {
+  const path =
+    query.kind === "messages" && /^ses_[\w-]{1,128}$/.test(query.session)
+      ? `/session/${query.session}/message`
+      : query.kind === "sessions"
+        ? "/session"
+        : query.kind === "status"
+          ? "/session/status"
+          : null
+  if (!path) throw unavailable()
+  const { body, close } = await get(
+    stream,
+    password,
+    signal,
+    path,
+    "application/json",
+  )
+  try {
+    let size = 0
+    const chunks: Buffer[] = []
+    for await (const chunk of body) {
+      size += chunk.length
+      if (size > maxHistoryBytes || signal.aborted) throw unavailable()
+      chunks.push(chunk)
+    }
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(
+      Buffer.concat(chunks, size),
+    )
+    return JSON.parse(text) as unknown
+  } finally {
+    close()
   }
 }
