@@ -510,6 +510,78 @@ body,
   min-width: 0;
 }
 
+.ob-thread-delete-confirm {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  text-align: right;
+}
+
+.ob-thread-delete-confirm p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow: auto;
+}
+
+.ob-thread-deletion {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #b4232e;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ob-thread-deletion-short {
+  display: none;
+}
+
+.ob-thread-deletion button {
+  background: none;
+  border: 0;
+  padding: 0 3px;
+  color: inherit;
+  font: 18px/1 sans-serif;
+  cursor: pointer;
+}
+
+@media (max-width: 899px) {
+  .ob-header:has(.ob-thread-deletion) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .ob-header:has(.ob-thread-deletion) .ob-header-left {
+    flex: 1 0 auto;
+  }
+
+  .ob-thread-deletion-short {
+    display: inline;
+  }
+
+  .ob-thread-deletion-label,
+  .ob-header:has(.ob-thread-deletion) .ob-header-name {
+    display: none;
+  }
+}
+
+@media (max-width: 419px) {
+  .ob-header:has(.ob-thread-deletion) .ob-header-brand {
+    display: none;
+  }
+}
+
 .ob-header-right {
   display: flex;
   align-items: center;

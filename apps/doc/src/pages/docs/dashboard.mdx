@@ -17,6 +17,7 @@ The dashboard (`apps/web`) is a React SPA served by the control plane. It talks 
 - **Model picker is per-thread** — the composer's model/effort choice writes only the open thread's pick, never the desktop default; the Config page's selectors remain the desktop-wide editor.
 - **Reading mode** — scrolling well up into history shrinks the bottom chrome to a slim composer pill; the full toolbar returns when you focus the field or a draft exists.
 - **Lazy history** — threads open on the newest page and pull older messages as you scroll up, so very long threads load fast.
+- **Delete conversations** — Confirm one or more conversations in History. The server keeps working if you close the tab or sign out. After a restart it resumes unfinished deletions automatically. When you return, a red pill in the top bar shows how many conversations the server has processed. Failed deletions return to History for retry. The server keeps the latest result for 30 minutes. Resetting or restoring a desktop clears its pending deletions. Restoring a control backup also discards old deletion requests.
 
 ## Personas
 

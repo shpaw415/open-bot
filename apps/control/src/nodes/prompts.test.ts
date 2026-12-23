@@ -184,10 +184,10 @@ test("only the exact approved login, text, thread and model can submit a single 
   expect(JSON.parse(body)).toEqual({ ...turn, agent: "build" })
 })
 
-test("the busy composer cannot queue locally or force a local send", async () => {
+test("assigned desktops cannot queue local messages or thread deletions", async () => {
   const { origin, db, requests } = setup()
   const queue = `${origin}/api/thread-queue/ses_demo`
-  for (const path of [queue, `${queue}/item/send-now`]) {
+  for (const path of [queue, `${queue}/item/send-now`, `${origin}/api/thread-deletions`]) {
     const res = await fetch(path, {
       method: "POST",
       headers: {
@@ -201,6 +201,7 @@ test("the busy composer cannot queue locally or force a local send", async () =>
     expect(await res.json()).toMatchObject({ code: "remote_queue_unavailable" })
   }
   expect(db.threadQueue("alice", "ses_demo")).toEqual([])
+  expect(db.pendingThreadDeletions()).toEqual([])
   expect(requests).toEqual([])
 })
 

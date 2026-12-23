@@ -6,7 +6,8 @@ import { act, useState } from "react"
 import type { Root } from "react-dom/client"
 import { QuestionsProvider } from "./AgentQuestions"
 import type { Me } from "./api"
-import { PaneNavContext } from "./back-nav"
+import { AppHeader } from "./AppHeader"
+import { PaneNavContext, patchSearch } from "./back-nav"
 import { ConversationsProvider } from "./conversations"
 import { PluginsProvider } from "./plugin-ui"
 import { setupReactDom } from "./test-support/react-dom"
@@ -98,7 +99,7 @@ function installFakes() {
   }) as typeof fetch
 }
 
-function Harness() {
+function Harness({ chat = true }: { chat?: boolean }) {
   const [search, setSearch] = useState("")
   return (
     <PaneNavContext.Provider
@@ -106,8 +107,8 @@ function Harness() {
         pathname: "/chat",
         search,
         active: true,
-        pushSearch: () => {
-          setSearch("")
+        pushSearch: (patch) => {
+          setSearch((old) => patchSearch(old, patch))
           return true
         },
         backOr: () => {},
@@ -116,12 +117,27 @@ function Harness() {
       <ConversationsProvider identity={ME.id}>
         <PluginsProvider active={false} identity={ME.id}>
           <QuestionsProvider lang="fr">
-            <Workspace
+            <AppHeader
               me={ME}
-              tab="chat"
-              onTab={() => {}}
-              blankChatRef={{ current: true }}
+              mobile={false}
+              pageContext="Chat"
+              themeMode="dark"
+              onToggleTheme={() => {}}
+              onToggleNav={() => {}}
+              appTabs={[]}
+              onOpenThread={() => {}}
+              onNewThread={() => {}}
+              go={() => {}}
+              onLogout={() => {}}
             />
+            {chat && (
+              <Workspace
+                me={ME}
+                tab="chat"
+                onTab={() => {}}
+                blankChatRef={{ current: true }}
+              />
+            )}
           </QuestionsProvider>
         </PluginsProvider>
       </ConversationsProvider>
@@ -213,6 +229,183 @@ describe("history list scroll box", () => {
       globalThis.fetch = realFetch
       ;(globalThis as unknown as { matchMedia: unknown }).matchMedia =
         realMatchMedia
+    })
+
+    async function mountWithJob() {
+      const { createRoot } = await reactDomPromise
+      const requests: string[][] = []
+      let job: {
+        id: string
+        ids: string[]
+        done: number
+        failed: string[]
+      } | null = null
+      const fetchOther = globalThis.fetch
+      globalThis.fetch = (async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
+        if (String(input) !== "/api/thread-deletions") {
+          if (init?.method === "DELETE")
+            throw new Error("unexpected browser DELETE")
+          return fetchOther(input, init)
+        }
+        if (init?.method === "POST") {
+          const ids = JSON.parse(String(init.body)).ids
+          requests.push(ids)
+          job ??= { id: "job", ids: [], done: 0, failed: [] }
+          job.ids.push(...ids)
+        }
+        return Response.json({ job })
+      }) as typeof fetch
+      function advance(failed = false) {
+        assert(job)
+        const id = job.ids[job.done++]
+        if (failed) job.failed.push(id)
+      }
+      async function finish(failed = false) {
+        advance(failed)
+        await act(async () => {
+          window.dispatchEvent(new Event("online"))
+        })
+      }
+      container = document.createElement("div")
+      document.body.appendChild(container)
+      const workspace = createRoot(container)
+      root = workspace
+      await act(async () => workspace.render(<Harness />))
+      return { requests, finish, advance }
+    }
+
+    async function click(selector: string) {
+      const element = document.querySelector<HTMLElement>(selector)
+      assert(element, selector)
+      await act(async () => element.click())
+    }
+
+    async function requestSingle() {
+      await click(".ob-thread-row-menu")
+      const remove = Array.from(document.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Supprimer",
+      )
+      assert(remove)
+      await act(async () => remove.click())
+    }
+
+    const pill = () => document.querySelector(".ob-header .ob-thread-deletion")
+    const confirm = ".ob-thread-delete-confirm button:last-child"
+
+    test("bulk deletion leaves the chat usable and continues after leaving the page", async () => {
+      const { requests, finish } = await mountWithJob()
+      localStorage.setItem("ob-draft:ses_0", "keep on failure")
+      localStorage.setItem("ob-draft:ses_1", "clear on success")
+      await click('[aria-label="Sélectionner les conversations"]')
+      await click('[aria-label="Tout sélectionner"]')
+      await click('[aria-label="Supprimer la sélection"]')
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(requests).toHaveLength(0)
+      await click(confirm)
+      expect(document.querySelector(confirm)).toBeNull()
+      expect(document.querySelector(".ob-thread-row")).toBeNull()
+      expect(
+        document.querySelector('[aria-label="Supprimer la sélection"]'),
+      ).toBeNull()
+      expect(pill()?.textContent).toContain("0/2")
+      expect(
+        pill()?.querySelector(".MUI_Circular_Progress_Wrapper"),
+      ).toBeTruthy()
+      expect(requests).toEqual([["ses_0", "ses_1"]])
+      await act(async () => root?.render(<Harness chat={false} />))
+      await finish(true)
+      expect(pill()?.textContent).toContain("1/2")
+      expect(requests).toHaveLength(1)
+      await finish()
+      expect(localStorage.getItem("ob-draft:ses_0")).toBe("keep on failure")
+      expect(localStorage.getItem("ob-draft:ses_1")).toBeNull()
+      expect(pill()?.textContent).toContain("1 échec")
+      await click(".ob-thread-deletion button")
+      expect(pill()).toBeNull()
+      await act(async () => root?.render(null))
+      await act(async () => root?.render(<Harness />))
+      expect(pill()).toBeNull()
+      expect(document.querySelectorAll(".ob-thread-row")).toHaveLength(1)
+      expect(document.querySelector(".ob-thread-title")?.textContent).toBe(
+        SESSIONS[0].title,
+      )
+    })
+
+    test("polling picks up completion without a visibility or navigation event", async () => {
+      const { requests, advance } = await mountWithJob()
+      await requestSingle()
+      await click(confirm)
+      expect(pill()?.textContent).toContain("0/1")
+      advance()
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600))
+      })
+      expect(pill()).toBeNull()
+      expect(requests).toHaveLength(1)
+    })
+
+    test("single deletion can be canceled and completion never resets another chat", async () => {
+      const { requests, finish } = await mountWithJob()
+      await click(".ob-thread-row-btn")
+      const first = localStorage.getItem("ob-thread")
+      assert(first)
+      await requestSingle()
+      await click(".ob-thread-delete-confirm button:first-of-type")
+      expect(requests).toHaveLength(0)
+      await requestSingle()
+      await click(confirm)
+      expect(requests).toEqual([[first]])
+      expect(pill()?.textContent).toContain("0/1")
+      expect(document.querySelector(".is-menu-open")).toBeNull()
+      await click(".ob-thread-row-btn")
+      const second = localStorage.getItem("ob-thread")
+      assert(second && second !== first)
+      await finish()
+      expect(pill()).toBeNull()
+      expect(localStorage.getItem("ob-thread")).toBe(second)
+    })
+
+    test("another delete joins the running queue and clears only the deleted active chat", async () => {
+      const { requests, finish } = await mountWithJob()
+      await requestSingle()
+      await click(confirm)
+      await click(".ob-thread-row-btn")
+      await requestSingle()
+      await click(confirm)
+      expect(pill()?.textContent).toContain("0/2")
+      expect(requests).toHaveLength(2)
+      expect(requests[1]).not.toEqual(requests[0])
+      await finish()
+      expect(pill()?.textContent).toContain("1/2")
+      await finish()
+      expect(pill()).toBeNull()
+      expect(localStorage.getItem("ob-thread")).toBeNull()
+    })
+
+    test("a fresh dashboard resumes progress without resubmitting and reconciles offline results", async () => {
+      const { requests, advance } = await mountWithJob()
+      localStorage.setItem("ob-draft:ses_0", "first")
+      localStorage.setItem("ob-draft:ses_1", "second")
+      await click('[aria-label="Sélectionner les conversations"]')
+      await click('[aria-label="Tout sélectionner"]')
+      await click('[aria-label="Supprimer la sélection"]')
+      await click(confirm)
+      await act(async () => root?.render(null))
+      advance()
+      await act(async () => root?.render(<Harness />))
+      expect(pill()?.textContent).toContain("1/2")
+      expect(localStorage.getItem("ob-draft:ses_0")).toBeNull()
+      expect(localStorage.getItem("ob-draft:ses_1")).toBe("second")
+      await act(async () => root?.render(null))
+      advance()
+      await act(async () => root?.render(<Harness />))
+      expect(pill()).toBeNull()
+      expect(localStorage.getItem("ob-draft:ses_1")).toBeNull()
+      expect(requests).toEqual([["ses_0", "ses_1"]])
+      expect(document.querySelector(".ob-thread-row")).toBeNull()
     })
 
     test("clips horizontally and keeps the time outside the truncated label", async () => {

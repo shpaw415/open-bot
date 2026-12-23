@@ -53,6 +53,7 @@ import {
 } from "./notices"
 import { NativeNoticeToggle, SoundToggleRow } from "./NativeNoticeControls"
 import { openProjectById } from "./open-project"
+import { ThreadDeletionStatus } from "./thread-deletions"
 import { usePluginInbox } from "./plugin-inbox"
 import { HOME_PATH, workspacePath } from "./routes"
 import {
@@ -1348,6 +1349,7 @@ export function AppHeader({
             </Tip>
           ) : null}
         </Box>
+        <ThreadDeletionStatus fr={me.language !== "en"} />
         {/* Required order, left to right: Profile · Theme · Notifications · Search. */}
         <Box className="ob-header-right">
           {pageActions}

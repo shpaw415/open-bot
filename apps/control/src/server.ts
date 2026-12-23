@@ -345,6 +345,11 @@ import {
 } from "./team"
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handlePacks } from "./team-packs"
+import {
+  enqueueThreadDeletions,
+  startThreadDeletions,
+  threadDeletionStatus,
+} from "./thread-deletions"
 import { handleThreadDirs } from "./thread-dirs"
 import {
   broadcastUpdatedDraftsSince,
@@ -1584,6 +1589,14 @@ async function ensure(user: User, db: Db) {
   return desktop
 }
 
+async function deletionDesktop(db: Db, user: User) {
+  const desktop = await ensure(user, db)
+  return {
+    base: await opencodeBase(user.id),
+    headers: basic(desktop.opencodePassword),
+  }
+}
+
 const types: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -1905,9 +1918,12 @@ export function createServer(
           return await handlePluginPagesStatus(db, pageUser)
         }
         if (url.pathname === "/api/build") return json({ build: uiBuildId() })
-        // When a turn already looks busy, the composer skips prompt_async
-        // and posts directly to the local queue. Never flush it to Docker.
-        if (history && isThreadQueuePath(url.pathname) && req.method !== "GET")
+        // Assigned desktops must never dispatch messages or deletions to local Docker.
+        if (
+          history &&
+          (url.pathname === "/api/thread-deletions" ||
+            (isThreadQueuePath(url.pathname) && req.method !== "GET"))
+        )
           return json({ error: "Queue unavailable on an assigned desktop", code: "remote_queue_unavailable" }, 409)
         if (url.pathname.startsWith("/api/")) {
           const result = await api(
@@ -2237,8 +2253,12 @@ export function createServer(
       },
     },
   })
+  const stopDeletions = !history && typeof db.pendingThreadDeletions === "function"
+    ? startThreadDeletions(db, hub, deletionDesktop)
+    : undefined
   const origStop = server.stop.bind(server)
   server.stop = ((closeActiveConnections?: boolean) => {
+    stopDeletions?.()
     unregisterUiControl()
     workers?.rooms?.shutdown()
     return origStop(closeActiveConnections)
@@ -3082,6 +3102,18 @@ async function api(
     const handled = handleThreadDirs(req, url, db, user, hub)
     if (handled) return handled
     return json({ error: "not found" }, 404)
+  }
+  if (url.pathname === "/api/thread-deletions") {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (req.method === "GET") return threadDeletionStatus(db, user.id)
+    if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
+    const csrf = csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    if (csrf) return json({ error: csrf }, 403)
+    const body = await readJson(req).catch((error) => {
+      if (error instanceof HttpError) throw error
+      return null
+    })
+    return enqueueThreadDeletions(db, user.id, body?.ids)
   }
   if (url.pathname === "/api/thread-drafts/sync") {
     const handled = await handleThreadDraftsHttp(
