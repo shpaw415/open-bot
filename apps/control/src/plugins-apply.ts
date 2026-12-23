@@ -140,6 +140,9 @@ async function personaSkillScopeWarnings(
   if (declared.length === 0) return []
   const catalog = await skillCatalog(db, user.id)
   const known = new Set(catalog.skills.map((skill) => skill.name))
+  // The incoming skills are written after this check. Actual sync failures
+  // have their own warnings, independent of whether a name is declared.
+  for (const skill of manifest.skills ?? []) known.add(skill.name)
   for (const name of pluginOwnership(db, user.id).skillByName.keys())
     known.add(name)
   const warnings: string[] = []
@@ -657,13 +660,13 @@ function applyPluginPersonas(
   db: Db,
   userId: string,
   manifest: PluginManifest,
-  previous: PluginAppliedLog | undefined,
+  previous: InstalledPlugin | null,
 ): string[] {
   if (!manifest.personas?.length) return []
 
   // Older logs also recorded foreign name matches. A lone historical claim
   // is all we have, but another plugin or a Team Pack takes precedence.
-  const owned = new Set(previous?.personaIds)
+  const owned = new Set(previous?.applied.personaIds)
   if (owned.size) {
     for (const plugin of db.installedPlugins(userId)) {
       if (plugin.pluginId === manifest.id) continue
@@ -674,6 +677,7 @@ function applyPluginPersonas(
     }
   }
 
+  const prior = previous?.manifest.personas
   const rows = db.personas(userId)
   const claimed = new Set<string>()
   const ids: string[] = []
@@ -688,7 +692,19 @@ function applyPluginPersonas(
     if (matches.length) {
       const match = matches.find((row) => owned.has(row.id))
       if (!match) continue
-      db.updatePersona(match.id, userId, base)
+      // Instructions are editable. Only replace an unchanged, unambiguous
+      // plugin default, using the row as it stands at commit time.
+      const defaults = Array.isArray(prior)
+        ? prior.filter(
+            (p) => typeof p?.name === "string" && p.name.toLowerCase() === name,
+          )
+        : []
+      const unchanged =
+        defaults.length === 1 && match.instruction === defaults[0].instruction
+      db.updatePersona(match.id, userId, {
+        ...base,
+        ...(unchanged ? { instruction: persona.instruction } : {}),
+      })
       ids.push(match.id)
       continue
     }
@@ -1275,7 +1291,7 @@ async function replacePluginPayload(
   progress?.("recording_install")
   const now = Date.now()
   db.atomic(() => {
-    applied.personaIds = applyPluginPersonas(db, user.id, manifest, previous)
+    applied.personaIds = applyPluginPersonas(db, user.id, manifest, existing)
     if (existing) {
       db.updateInstalledPlugin(user.id, manifest.id, {
         version: entry.version,

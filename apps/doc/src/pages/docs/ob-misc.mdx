@@ -264,6 +264,8 @@ For a plugin persona, select **Config → Personas → Edit scope & details** an
 
 Upgrading or reinstalling a plugin refreshes both lists for its personas and keeps your additions and blocks. If an earlier local upgrade left old limits in place, reinstall the reviewed directory with `ob-plugin install --path DIR` and check `ob-persona list --verbose`. Disabling and enabling the plugin leaves the saved lists unchanged.
 
+A persona can use a skill added in the same plugin update. The installer also refreshes the persona’s instruction when it matches the previous plugin default. It preserves differing text because it may be a personal edit. If an earlier upgrade left a stale instruction, compare it with the current manifest and use `ob-persona update ID --instruction TEXT` to restore the intended wording.
+
 ## ob-backup & ob-reset — desktop backups and reset
 
 ```sh

@@ -901,6 +901,41 @@ test("an HTML error page fails with a digest instead of being echoed", async () 
   }
 })
 
+test("list reserves skill sync retry advice for OpenViking failures", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-warnings-"))
+  try {
+    const missing = 'persona "OpenViking" allows unknown skill "missing"'
+    const failed =
+      "plugin skill radar could not be synced to OpenViking: quota reached"
+    const plugins = [
+      [],
+      [missing],
+      [failed],
+      [missing, failed],
+      ["OpenViking is unreachable — plugin skills were not synced: offline"],
+    ].map((warnings, i) => ({
+      pluginId: `p${i}`,
+      version: "1.0.0",
+      enabled: true,
+      name: "Demo",
+      description: "Demo plugin",
+      warnings,
+    }))
+    const bin = fakeCurl(home, JSON.stringify({ plugins }))
+    const result = await run(home, ["list"], bin)
+    expect(result.code).toBe(0)
+    const lines = result.stdout.trim().split("\n")
+    expect(lines).toHaveLength(plugins.length)
+    expect(lines[0]).not.toContain("warning")
+    expect(lines[1]).toContain("(install warning — check Config → Plugins)")
+    expect(lines[1]).not.toContain("re-run")
+    for (const line of lines.slice(2))
+      expect(line).toContain("(skill sync warning — re-run the install)")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("a team pack's install is named, and updating it from a desktop is refused with the way to the pack", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-pack-"))
   try {

@@ -60,6 +60,11 @@ ob-persona update ID --skills-append research,media --mcp-append files
 ob-persona list --verbose
 ```
 
+A plugin upgrade refreshes the instruction when it still matches the previous
+plugin default. If the saved text differs, the upgrade keeps it. To correct
+stale text from an earlier upgrade, review the instruction with the user
+before changing it with `ob-persona update ID --instruction TEXT`.
+
 An omitted plugin list already allows everything in that category. An empty
 plugin MCP list starts with no servers; add just the servers the user wants.
 Appending lifts a user block on that category, so check before doing so.
