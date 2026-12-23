@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned workspace file exports
+
+See [Stage 1l](docs/node-supervision.md#workspace-export-pilot). Keep file access read-only on the isolated personal server. Use a separate files key and only the exports directory. Require a prepared desktop and the approved login, generation, revision, path, response kind and content digest. Never fall back to local Docker or forward browser headers. Run the file, dashboard and SSH suites in the guide. Ship control and the node route command together. No migration or image rebuild.
+
 ## Reversible assigned desktop sleep
 
 See [Stage 1k](docs/node-supervision.md#reversible-sleep-pilot). Keep Sleep and resume on the isolated personal dashboard with explicit power approval. Persist intent before node work. Preserve the reservation and lifecycle lock across sleep, retry unconfirmed sleeps and reject stale commands and streams. Run the placement, node, dashboard and SSH checks in the guide. Ship DB migration 0060, control, the node supervisor and service commands together. Keep the migration and lock on rollback. No desktop image change.

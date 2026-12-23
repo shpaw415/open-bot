@@ -65,11 +65,30 @@ export async function verifyDashboardEvents(
   const login = account(db, "alice", "pilot")
   personalMemory(db)
   let selected = true
+  const report = "Rapport 🌍".repeat(8000)
+  const root = "/home/agent/workspace/exports/"
+  const paths = [
+    "reports/résumé.txt",
+    "link.txt",
+    "linked/outside.txt",
+    "hard.txt",
+    "pipe.txt",
+  ]
+  const digest = sha256(report)
   const historyPilot = desktopHistory(
     db,
     coordinator,
     () => (selected ? "wake1" : null),
     {
+      files: ({ owner, generation, tokenHash, revision, path, kind }) =>
+        owner === "alice" &&
+        generation === "wake1" &&
+        tokenHash === login.sessionTokenHash &&
+        revision === 0 &&
+        kind === "file" &&
+        paths.some((name) => root + name === path)
+          ? digest
+          : null,
       power: ({ owner, generation, tokenHash, action, revision }) =>
         owner === "alice" &&
         generation === "wake1" &&
@@ -116,6 +135,16 @@ export async function verifyDashboardEvents(
     expect(await phase()).toBe("starting")
     await raceRecovery()
     expect(await phase()).toBe("running")
+    const download = (name: string) =>
+      fetch(
+        `${origin}/api/workspace/file?path=${encodeURIComponent(root + name)}`,
+        { headers },
+      )
+    const file = await download(paths[0])
+    expect(file.status).toBe(200)
+    expect(await file.text()).toBe(report)
+    for (const name of paths.slice(1))
+      expect((await download(name)).status).toBe(502)
     const health = await fetch(`${origin}/api/viking/health`, { headers })
     expect(await health.json()).toMatchObject({
       status: "up",
@@ -303,6 +332,7 @@ export async function verifyDashboardEvents(
       await Bun.sleep(50)
     expect(await phase()).toBe("running")
     expect((await fetch(session, { headers })).status).toBe(200)
+    expect((await download(paths[0])).status).toBe(403)
   } finally {
     hub.forget("alice")
     await server.stop(true)

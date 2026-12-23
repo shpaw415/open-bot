@@ -13,7 +13,7 @@ const paths = {
 export async function probeDesktop(
   routes: Pick<ReturnType<typeof desktopRoutes>, "open">,
   access: Pick<Route, "owner" | "generation" | "authorized">,
-  service: Service,
+  service: Exclude<Service, "files">,
   password: () => string,
 ) {
   const signal = AbortSignal.timeout(10000)

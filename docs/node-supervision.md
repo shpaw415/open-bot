@@ -7,7 +7,7 @@ Stage 1b of the [deployment plan](ovhcloud-scaling-plan.md) connects the placeme
 Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The final command also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
 
 ```sh
-bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory,screen}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory,screen,wake,files}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
 bun --no-env-file test apps/web/src/{conversation-store,message-page}.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 ```
@@ -40,8 +40,9 @@ Stage 1c adds a private [stream transport](../apps/control/src/nodes/routes.ts) 
 | `chat` | Agent | OpenCode on 4096, including event streams |
 | `screen` | Screen sidecar | noVNC on 6080, including WebSocket upgrades |
 | `memory` | Personal memory | OpenViking on 1933. Unavailable with team or external memory. |
+| `files` | Agent | [Read-only export reader](#workspace-export-pilot), no port. |
 
-For each enabled service, provision a separate restricted SSH key with the same operator controls as the lifecycle key. Its forced command runs Bun with `--no-env-file`, the [route entry point](../apps/control/src/nodes/serve-route.ts), the fixed grant directory and one literal route name. The container must provide Python 3 and allow an unprivileged process running as 65534 to connect to its own loopback service. The node validates the grant and running container ID, then launches a fixed relay through local Docker. No request chooses a host, port, container, executable or command arguments. The relay echoes a fresh nonce after connecting. The client waits for that confirmation before accepting application data.
+For each enabled service, provision a separate restricted SSH key with the same operator controls as the lifecycle key. Its forced command runs Bun with `--no-env-file`, the [route entry point](../apps/control/src/nodes/serve-route.ts), the fixed grant directory and one literal route name. For the three network services, the container must provide Python 3 and allow an unprivileged process running as 65534 to connect to its own loopback service. The node validates the grant and running container ID, then launches a fixed relay through local Docker. No request chooses a host, port, container, executable or command arguments. The relay echoes a fresh nonce after connecting. The client waits for that confirmation before accepting application data.
 
 Create one `desktopRoutes` per controller. Its resolver selects the pinned peer by node, binding digest and service. Supply the authenticated owner, generation, service, abort signal and a synchronous authorization callback for the original session and requested service. Callers must keep their existing method, path, application credential and response policies. Never expose a channel or pass browser cookies directly to the remote service. The channel carries bytes, including sensitive service requests, under SSH. It grants access to the whole selected service, so keep keys on trusted control only.
 
@@ -167,6 +168,27 @@ Stage 1k adds Sleep and resume to the isolated personal dashboard. The pilot use
 Each change of intent advances the controller revision. Under the existing exclusive lock the node appends one dot per revision and syncs before mutation. Odd revisions are asleep, even revisions permit wake. Sleep can overtake an undelivered resume. Terminal stop appends a permanent X. Service commands require the exact running revision. The pilot allows 32,768 sleep and resume cycles per generation. Preserve the sidecar through recovery. If a restored database and node disagree, isolate the node and independently reconcile before granting access again.
 
 Run the Stage 1j checks and both SSH variants above, plus `bun --no-env-file test packages/db/src`. The fixture exercises HTTP Sleep and resume over SSH and rejects a stale sleep after resume. No desktop rebuild is required. To roll back, close ingress, shut down the coordinator and revoke the node keys. Keep migration 0060 and the lock files. Do not run an earlier supervisor or controller on a cycled assignment. Retire it with the current tools and independently confirm removal before provisioning a new generation.
+
+## Workspace export pilot
+
+Stage 1l connects existing dashboard file links to an assigned personal desktop. Enable it only on the disposable loopback server. It never wakes a desktop. A successful read requires a prepared assignment, a live personal login and an independently approved file digest.
+
+1. Create `/home/agent/workspace/exports/` inside the approved agent container. Verify Python 3 and the agent UID and GID of 1000. Keep this directory dedicated to reviewed exports. Never place secrets, private configuration, device nodes or nested mounts there. **The files key can read the export tree.** Keep it private to control.
+2. Add a separate restricted SSH key as in the application routing pilot. Use the same grant directory and the literal service name `files`. Configure the router to return this identity only for that service. The node runs a [fixed reader](../apps/control/src/nodes/export-reader.ts) as 1000:1000. It accepts one relative name over standard input, opens each component without following symlinks and rejects hidden paths, hard-linked files, non-regular files and empty files. It sends a four-byte big-endian length followed by the file contents. No service port is involved.
+3. Supply the synchronous `files` callback in the options to `desktopHistory`. Match the exact `owner`, `tokenHash`, `generation`, `revision`, absolute `path` and `kind` against an operator-approved record. Return the lowercase SHA-256 hex digest of the reviewed bytes or null. Never obtain the expected digest from the download request or response. Keep the lookup local and revoke the record when done. Approve changed content and new revisions separately.
+4. After preparing the assignment, open the approved link in the same dashboard login. The four supported GET routes are `/api/workspace/file`, `/api/workspace/image`, `/api/workspace/video` and `/api/workspace/model3d`. The final segment is the response kind. Supply only `path`, for example `/api/workspace/file?path=%2Fhome%2Fagent%2Fworkspace%2Fexports%2Fnotes.md`. All other workspace routes including snapshots and plugin file checks stay closed on this listener.
+5. The [file adapter](../apps/control/src/nodes/files.ts) allows two concurrent reads per listener, 30 seconds per request and up to 25 MiB per file. Existing format limits also apply. Control waits for the entire transfer, successful exit and digest check before returning bytes with the dashboard's file-type and sandbox headers. No partial responses, byte-range streaming, uploads or automatic retries. Recheck the selected placement, approval, file and key on failure.
+
+Run these checks separately with Bun 1.5.0, in addition to the full node suite above. The pinned run uses local agent and computer images with disposable fixtures. It checks a multi-chunk download and rejects links, a pipe and reuse after resume. It does not start a production agent or provision cloud capacity.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/files.test.ts apps/control/src/workspace-{file,image,video,model3d}.test.ts
+bun --no-env-file test apps/web/src/{chat-view,file-view}.test.ts apps/web/src/{chat-markdown,file-view,media-download,media-scope}.render.test.tsx
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/ssh.test.ts
+bun run typecheck
+```
+
+Ship control and the node route command together. No migration or image rebuild. To roll back, revoke file approvals, close the pilot listener, shut down the coordinator and revoke the files key. Restart the earlier isolated pilot without the files option only after accounting for its ordinary local workspace routes.
 
 ## Rollout and rollback
 

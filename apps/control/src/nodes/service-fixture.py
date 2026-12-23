@@ -3,6 +3,8 @@ import base64
 import hashlib
 import http.server
 import json
+import os
+from pathlib import Path
 import signal
 import sys
 import time
@@ -152,6 +154,17 @@ class Service(http.server.BaseHTTPRequestHandler):
 
 
 signal.alarm(120)
+if sys.argv[1] == "4096":
+    workspace = Path("/home/agent/workspace")
+    root = workspace / "exports"
+    (root / "reports").mkdir(parents=True)
+    note = "Rapport 🌍" * 8000
+    (root / "reports" / "résumé.txt").write_text(note, encoding="utf-8")
+    (workspace / "outside.txt").write_text(note, encoding="utf-8")
+    (root / "link.txt").symlink_to("../outside.txt")
+    (root / "linked").symlink_to("..")
+    os.link(workspace / "outside.txt", root / "hard.txt")
+    os.mkfifo(root / "pipe.txt")
 server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Service)
 server.prompt = None
 server.serve_forever()

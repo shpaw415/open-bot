@@ -64,6 +64,9 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "{{.Id}}",
         "python:3-alpine",
       )
+      const agentImage = process.env.TEST_NODE_AGENT_IMAGE
+      if (agentImage && !/^sha256:[a-f0-9]{64}$/.test(agentImage))
+        throw Error("Use a pinned agent image ID")
       const screenImage = process.env.TEST_NODE_SCREEN_IMAGE
       if (screenImage && !/^sha256:[a-f0-9]{64}$/.test(screenImage))
         throw Error("Use a pinned screen image ID")
@@ -76,13 +79,21 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
           "--cap-drop=ALL",
           "--read-only",
           "--stop-signal=SIGKILL",
+          ...(i === 1
+            ? [
+                "--tmpfs=/home/agent/workspace:rw,nosuid,nodev,noexec,size=2m,uid=1000,gid=1000,mode=0700",
+                "--user=1000:1000",
+              ]
+            : []),
           ...(real
             ? [
                 "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m",
                 "--entrypoint=/usr/bin/python3",
                 real,
               ]
-            : [image, "python3"]),
+            : i === 1 && agentImage
+              ? ["--entrypoint=/usr/bin/python3", agentImage]
+              : [image, "python3"]),
           "-IS",
           "-c",
           readFileSync(
@@ -103,7 +114,15 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         JSON.stringify({ binding: binding(placement), memory, agent, screen }),
       )
       writeFileSync(join(dir, "lifecycle.lock"), binding(placement))
-      for (const name of ["host", "key", "next", "chat", "memory", "screen"])
+      for (const name of [
+        "host",
+        "key",
+        "next",
+        "chat",
+        "memory",
+        "screen",
+        "files",
+      ])
         run(
           "/usr/bin/ssh-keygen",
           "-q",
@@ -116,7 +135,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         )
       const pub = (name: string) =>
         readFileSync(join(dir, `${name}.pub`), "utf8").trim()
-      const routeKeys = ["chat", "memory", "screen"]
+      const routeKeys = ["chat", "memory", "screen", "files"]
         .map(
           (service) =>
             `restrict,command="${process.execPath} --no-env-file ${join(import.meta.dir, "serve-route.ts")} ${dir} ${service}" ${pub(service)}\n`,

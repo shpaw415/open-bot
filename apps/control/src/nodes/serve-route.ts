@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { exportReader } from "./export-reader"
 import { unavailable } from "./protocol"
 import { parseRoute, services } from "./route-protocol"
 import { dockerCLI, dockerEnv, readGrant, verifyRunning } from "./supervisor"
@@ -63,21 +64,21 @@ async function serve() {
   )
   verifyRunning(target.id)
   target.check()
+  const files = target.port === null
   const child = Bun.spawn(
     [
       ...dockerCLI,
       "exec",
       "-i",
       "--user",
-      "65534:65534",
+      files ? "1000:1000" : "65534:65534",
       "--workdir",
       "/",
       target.id,
       "python3",
       "-IS",
       "-c",
-      relay,
-      String(target.port),
+      ...(files ? [exportReader] : [relay, String(target.port)]),
       target.nonce,
     ],
     {
@@ -85,7 +86,7 @@ async function serve() {
       stdin: "inherit",
       stdout: "inherit",
       stderr: "ignore",
-      timeout: 905000,
+      timeout: files ? 35000 : 905000,
       killSignal: "SIGKILL",
     },
   )
