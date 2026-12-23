@@ -9,7 +9,7 @@ export type SandboxGrant = {
   image: string
   expiresAt: number
   idleMs: number
-  completion?: { requestHash: string; modelHash: string }
+  completion?: { turn?: true; requestHash: string; modelHash: string }
   inputHash: string | null
 }
 
@@ -64,6 +64,10 @@ export function sandboxProfile(grant: SandboxGrant) {
   if (
     (grant.completion !== undefined &&
       (!grant.completion ||
+        (grant.completion.turn !== undefined &&
+          (grant.completion.turn !== true ||
+            profile !== "locked" ||
+            inputHash !== null)) ||
         typeof grant.completion.requestHash !== "string" ||
         !/^[a-f0-9]{64}$/.test(grant.completion.requestHash) ||
         typeof grant.completion.modelHash !== "string" ||

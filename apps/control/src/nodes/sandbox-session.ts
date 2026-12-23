@@ -6,6 +6,7 @@ import { leaseLine, leaseStopped } from "./node-lease"
 import { unavailable } from "./protocol"
 import {
   type CompletionApproval,
+  completionBody,
   completionBroker,
   completionPin,
 } from "./sandbox-completion"
@@ -15,6 +16,7 @@ import {
   sandboxDigest,
   sandboxInput,
   sandboxProfile,
+  sandboxSnapshot,
 } from "./sandbox-grant"
 import { type Peer, sshOptions } from "./ssh"
 
@@ -168,14 +170,22 @@ export async function runNodeSandbox(
     const reader = child.stdout.getReader()
     let launched = false
     let idleUntil = Infinity
+    const turn = completion?.turn
+    let requested = false
+    let answer: string | undefined
     for (;;) {
       const match =
-        /^(start|starting|running|completion) ([a-f0-9-]{36})$/.exec(
+        /^(start|starting|running|completion|turn|confirmed|failed) ([a-f0-9-]{36})$/.exec(
           await leaseLine(reader),
         )
       if (
         !match ||
         (match[1] === "start") === launched ||
+        (match[1] === "turn" &&
+          (!turn || requested || expected.observed !== "running")) ||
+        (match[1] === "completion" && turn && !requested) ||
+        (match[1] === "confirmed" && !answer) ||
+        (match[1] === "failed" && !requested) ||
         (match[1] === "completion" &&
           (!broker || expected.observed !== "running")) ||
         (expected.observed === "running" && match[1] === "starting")
@@ -184,10 +194,19 @@ export async function runNodeSandbox(
       const [, phase, nonce] = match
       let allow = authorized() && performance.now() < idleUntil
       let data = allow && !launched && payload ? ` ${payload}` : ""
+      const confirmed = allow && phase === "confirmed"
+      if (phase === "confirmed" || phase === "failed") allow = false
+      if (allow && phase === "turn" && completion) {
+        requested = true
+        data = ` ${sandboxSnapshot(completionBody(completion)).payload}`
+        idleUntil = performance.now() + idleMs
+      }
       if (allow && phase === "completion") {
         const reply = broker?.poll()
         if (!reply) allow = false
         else {
+          if (turn && reply !== "wait")
+            answer = Buffer.from(reply, "base64").toString("utf8")
           data = ` ${reply}`
           idleUntil = performance.now() + idleMs
         }
@@ -197,17 +216,26 @@ export async function runNodeSandbox(
         idleUntil = performance.now() + idleMs
       }
       if (!allow) {
-        lifetime.abort()
-        store.stop(node, generation)
+        if (!confirmed) lifetime.abort()
+        expected = store.stop(node, generation)
       }
       launched = true
       await child.stdin.write(`${allow ? "allow" : "stop"} ${nonce}${data}\n`)
       await child.stdin.flush()
       if (!allow) {
-        await leaseStopped(reader, nonce)
+        const nodeConfirmed = await leaseStopped(
+          reader,
+          nonce,
+          phase === "confirmed",
+        )
         if ((await child.exited) !== 0) throw unavailable()
+        const deliver = confirmed && nodeConfirmed && authorized()
+        lifetime.abort()
         store.removed(node, generation)
-        return { wasRunning: expected.observed === "running" }
+        return {
+          wasRunning: expected.observed === "running",
+          ...(deliver && answer ? { answer } : {}),
+        }
       }
     }
   } catch {

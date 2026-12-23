@@ -746,6 +746,24 @@ bunx tsc --target ES2022 --module ESNext --moduleResolution bundler --skipLibChe
 
 Ship the image, node commands and pilot control together. Drain and revoke existing grants before changing versions. On rollback disable completion approvals, stop sessions and verify removal before reverting all three components. Keep migration 0063. Production startup, the public Worker hold and local broker routing are unchanged.
 
+## One OpenCode sandbox turn
+
+Stage 3g routes one approved message through a fresh OpenCode 1.19.6 session in the disposable sandbox. Use this isolated exercise with synthetic data. It has no dashboard endpoint, conversation history, continuation, file input or tool execution.
+
+1. Follow the [lifecycle](#sandbox-lifecycle) and [completion](#restricted-sandbox-completion) requirements with a new image and grant. Use the built-in `locked` profile and omit `input`. Add `turn: true` to the same control-side `completion` approval at reservation and launch. The grant digest covers this choice. Allow time for initialization and shutdown within the 120-second lease. The tests use a 30-second idle limit and 100-second expiry.
+2. After the daemon is healthy and control confirms the running assignment, the [node command](../apps/control/src/nodes/sandbox-turn.ts) requests the exact approved body over SSH. The prompt enters the sandbox through stdin. OpenCode can store it in the disposable home. Only use prompts and answers approved for that node. The sandbox has no external network and receives no provider credentials.
+3. The [image helper](../images/sandbox/turn.ts) creates a single session with a fixed title and denies tool permissions. It checks the daemon's model and user message locally. It requests the approved call through the Stage 3f broker, then formats the answer as a stream on loopback. Control sends its own reviewed text to the model. The daemon's system message, local IDs and workspace content stay inside the sandbox.
+4. A local confirmation checks the session, agent, model, finish status and assistant text. Treat this marker as an acknowledgement from the sandbox. It cannot authenticate guest behavior. After cleanup the node checks its grant file, interrupt state and lease deadline again. If authority has lapsed, a cleanup-only receipt releases verified capacity and withholds the answer. Control returns its own copy of the model answer only after a matching confirmed receipt, a clean SSH exit and a final authorization check. Use the optional `answer` field of `runNodeSandbox`. The `wasRunning` flag reports readiness alone. A missing answer or uncertain shutdown must never trigger an automatic retry. Check usage and reconcile retained placements.
+
+Rebuild and pin the sandbox image. Run the Stage 3e and 3f checks, including the full sandbox and Team SSH suites. The [turn tests](../apps/control/src/nodes/sandbox-turn.test.ts) use a real daemon and a simulated model. Check direct delivery, withdrawal during the call, withdrawal on either side at cleanup and replay refusal. Run without skips.
+
+```sh
+TEST_NODE_SANDBOX_IMAGE="${REVIEWED_SANDBOX_IMAGE_ID:?supply the reviewed sha256 image ID}" TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 120000 apps/control/src/nodes/sandbox-turn.test.ts
+bunx tsc --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck --noEmit --types bun --strict images/sandbox/{completion,turn}.ts
+```
+
+Ship pilot control, node commands and the rebuilt sandbox image together. For rollback stop issuing turn grants, drain every session, revoke keys and verify cleanup before reverting the components. Keep migration 0063. Production startup, public ingress and ordinary sandbox routes are unchanged.
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.
