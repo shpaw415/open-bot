@@ -3,9 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, userInfo } from "node:os"
 import { join } from "node:path"
 import { desktopSupervisor } from "./controller"
+import { desktopCoordinator } from "./coordinator"
 import { fixture } from "./fixture.test-support"
 import { binding, command } from "./protocol"
 import { verifyRoutes } from "./route-test-support"
+import { desktopRoutes } from "./routes"
 import { sshExchange, sshOptions } from "./ssh"
 
 function run(...args: string[]) {
@@ -172,7 +174,38 @@ UsePAM no
         exchange(command({ ...placement, generation: "wrong" }, "wake").line),
       ).rejects.toThrow()
       expect(await client.inspect("wake1")).toBe("stopped")
-      expect(await client.wake("wake1")).toBe("running")
+      const actions: string[] = []
+      const coordinator = desktopCoordinator(store, {
+        approved: (node, digest) =>
+          node === placement.node && digest === binding(placement),
+        lifecycle: () => async (line) => {
+          actions.push(line.split(" ")[3])
+          return exchange(line)
+        },
+        routes: desktopRoutes(store, (_node, _digest, service) => ({
+          ...peer,
+          identity: join(dir, service),
+        })),
+        password: () => "fixture",
+      })
+      try {
+        const [report, , stream] = await Promise.all([
+          coordinator.reconcile(),
+          coordinator.ensure(placement),
+          coordinator.open({
+            owner: placement.owner,
+            generation: placement.generation,
+            service: "chat",
+            signal: new AbortController().signal,
+            authorized: () => true,
+          }),
+        ])
+        stream.close()
+        expect(report).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
+        expect(actions).toEqual(["inspect", "wake"])
+      } finally {
+        await coordinator.shutdown()
+      }
       await verifyRoutes(store, placement, (service) => ({
         ...peer,
         identity: join(dir, service),

@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1d · restart and readiness checks.** The [recovery pilot](node-supervision.md#desktop-recovery-pilot) reconciles approved desktop assignments, shares concurrent wakes and checks chat, screen and personal memory endpoints before admitting a stream. Interrupted stops retain their reservations. Normal startup and the dashboard still use local Docker.
+
 **Stage 1c · isolated application streams.** The [routing pilot](node-supervision.md#application-routing-pilot) connects control to chat, screen and personal memory services on the approved node. The dashboard still uses the local path.
 
 **Stage 1b · isolated node supervision.** The [supervisor pilot](node-supervision.md) uses authenticated SSH to inspect, wake and stop a pre-approved desktop group. The real Docker test uses disposable containers on loopback. Normal desktop routing stays local.

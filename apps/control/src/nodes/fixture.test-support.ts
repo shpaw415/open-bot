@@ -1,8 +1,8 @@
 import { openDatabase } from "@open-bot/db"
 import { desktopPlacement } from "../desktop-placement"
 
-export function fixture() {
-  const db = openDatabase(":memory:")
+export function fixture(path = ":memory:") {
+  const db = openDatabase(path)
   const store = db.placement
   store.register({
     id: "node",

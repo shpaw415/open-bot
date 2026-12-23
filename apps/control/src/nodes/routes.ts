@@ -3,7 +3,7 @@ import { binding, unavailable } from "./protocol"
 import { routeCommand, type Service } from "./route-protocol"
 import { type Peer, sshOptions } from "./ssh"
 
-type Route = {
+export type Route = {
   owner: string
   generation: string
   service: Service

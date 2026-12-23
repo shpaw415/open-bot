@@ -1,5 +1,9 @@
 # open-bot
 
+## Desktop restart and readiness checks
+
+See [Stage 1d](docs/node-supervision.md#desktop-recovery-pilot). Keep recovery isolated, require fresh approval of each assignment, recheck sessions and preserve reservations on failure. Run the supervisor and coordinator suites plus the opt-in SSH and Docker test. Ship the pilot controller with its matching node code. No migration, image change or production activation.
+
 ## Desktop application streams
 
 See [Stage 1c](docs/node-supervision.md#application-routing-pilot). Keep the isolated transport off the public router. Use one forced SSH key per service and retain application and session checks. Run the supervisor suites and the opt-in SSH test with local `python:3-alpine`. Ship the control and node code together. No new migration or image rebuild.

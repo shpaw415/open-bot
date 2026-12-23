@@ -9,6 +9,15 @@ class Service(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        port = self.server.server_port
+        if self.path == {4096: "/global/health", 6080: "/vnc.html", 1933: "/health"}.get(port):
+            expected = "Basic b3BlbmNvZGU6Zml4dHVyZQ==" if port == 4096 else None
+            if self.headers.get("Authorization") != expected:
+                return self.send_error(401)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.server.server_port == 4096 and self.path == "/event":
             if self.headers.get("Authorization") != "Basic fixture":
                 return self.send_error(401)
