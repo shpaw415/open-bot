@@ -56,7 +56,39 @@ const STARTUP_POLL_MS = 1_500
 await main()
 
 async function main() {
-  const flags = parseSetupArgs(process.argv.slice(2), process.env)
+  const args = process.argv.slice(2)
+  // Planning is a standalone, read-only operation even on a quick-start host.
+  if (
+    args.some(
+      (arg) => arg === "--scaling-plan" || arg.startsWith("--scaling-plan="),
+    )
+  ) {
+    if (
+      args.length !== 2 ||
+      args[0] !== "--scaling-plan" ||
+      !args[1] ||
+      args[1].startsWith("-")
+    ) {
+      console.error("Use --scaling-plan FILE by itself")
+      process.exitCode = 2
+      return
+    }
+    const { PlanError, readScalingPlan } = await import("./scaling-plan.ts")
+    try {
+      const report = readScalingPlan(args[1])
+      console.log(JSON.stringify(report, null, 2))
+      if (report.budgetReachedAt) process.exitCode = 3
+    } catch (error) {
+      console.error(
+        error instanceof PlanError
+          ? error.message
+          : "Cannot read scaling plan (use a regular file up to 64 KiB)",
+      )
+      process.exitCode = 2
+    }
+    return
+  }
+  const flags = parseSetupArgs(args, process.env)
   if (flags.help) {
     printUsage()
     return
@@ -367,7 +399,9 @@ function ensureStubAiConfig() {
 function printUsage() {
   console.log(
     [
-      "Usage: bun run setup [-- --quick | --custom]",
+      "Usage: bun run setup [-- --quick | --custom | --scaling-plan FILE]",
+      "  --scaling-plan FILE   Preview capacity and monthly costs without changing setup",
+      "                        See deploy/scaling.example.json. Exit 3 at or above budget.",
       "",
       "Options:",
       "  --quick, -y   Zero-prompt local start (or keep saved deploy/.env) and start Compose",
@@ -544,7 +578,10 @@ function printReview(answers: DeployAnswers) {
     rows.push(["hosting", `${answers.hostingDomain} · local proxy sockets`])
   if (answers.desktopMode) rows.push(["Desktop Mode", "enabled at /desk"])
   if (answers.workers)
-    rows.push(["Worker supervisor", "requested (requires OPEN_BOT_WORKER_IMAGE, routes stay closed)"])
+    rows.push([
+      "Worker supervisor",
+      "requested (requires OPEN_BOT_WORKER_IMAGE, routes stay closed)",
+    ])
   if (answers.pagesOrigin) rows.push(["pages origin", answers.pagesOrigin])
   if (answers.pluginRuntimes)
     rows.push(["plugin runtimes", "set (desktop runtime registry)"])
