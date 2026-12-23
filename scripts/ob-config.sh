@@ -1,5 +1,5 @@
 #!/bin/sh
-# ob-config — change a chat, speech or media model from inside the desktop.
+# ob-config — change a chat, speech or media model or playback voice from inside the desktop.
 # Persists on the control plane (config page source of truth) and applies to
 # this desktop. Never prints or edits auth files.
 set -eu
@@ -10,6 +10,8 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-config set-model chat PROVIDER/MODEL --session SESSION [--default]
+  ob-config voices
+  ob-config set-voice VOICE_ID|--custom --session SESSION
   ob-config models stt|tts
   ob-config set-model stt|tts PROVIDER/MODEL --session SESSION
   ob-config set-model image|video|model3d MODEL
@@ -24,6 +26,10 @@ Use a listed pair (e.g. openai-stt/gpt-4o-transcribe or openai-tts/tts-1).
 The owner approves one account-wide service and enters any missing credentials
 on the private card. End the turn and wait for the receipt.
 
+Voices: list the active TTS model's voices, then request a listed ID (e.g. nova).
+When allowCustom is true, --custom lets the owner enter a private voice ID.
+Approval changes only the owner's playback voice. Wait for the receipt.
+
 Media: switches the configured model for that provider group, keeps the provider and
 its saved key, and applies the new marker to this desktop immediately.
 Editing ~/.config/open-bot/*.json by hand does not survive a desktop start;
@@ -33,6 +39,16 @@ EOF
 
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
+  voices)
+    [ "$#" -eq 1 ] || { usage; exit 2; }
+    catalog=$(ob-secret providers)
+    printf '%s\n' "$catalog" | jq -e '.ttsVoices // error("No active TTS voices. Check Settings → Voice.")'
+    exit
+    ;;
+  set-voice)
+    [ "$#" -eq 4 ] && [ -n "$2" ] && [ "$3" = --session ] && [ -n "$4" ] || { usage; exit 2; }
+    exec ob-secret request --session "$4" --operation voice.speaker --target "$2"
+    ;;
 esac
 
 if [ "${1:-}" = models ]; then

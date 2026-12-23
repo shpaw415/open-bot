@@ -248,6 +248,11 @@ test("discovered voice profiles stay scoped to credentials and survive a cold ca
       ttsApiKey: "",
       ttsAccountId: "",
     })
+    expect(providers.ttsVoices()?.voices).toEqual(["ash", "river"])
+    expect(providers.reviewSpeaker("luna")).toBeNull()
+    const speaker = providers.reviewSpeaker("ash")
+    expect(providers.applySpeaker("ash", speaker!.revision)).toBe("saved")
+    expect(parseTtsConfig(resolveVoiceConfig(db, user).value)?.voice).toBe("ash")
     for (const write of save) write()
     db.setVoiceConfig(user, result.next)
     expect(() =>

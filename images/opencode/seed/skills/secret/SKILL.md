@@ -38,6 +38,12 @@ ob-config set-model tts openai-tts/tts-1-hd --session SESSION
 
 Explain that this changes transcription or playback across the account. A provider switch replaces that service’s settings. A compatible speaker stays selected on the same provider. The other service and language stay unchanged. Point to **Set speech model** and end the turn. Wait for the receipt before any second change. The private card reuses matching credentials and collects missing fields directly. Never pass keys or account IDs on the command line. Team, plugin-managed, incompatible and model-less choices are unavailable.
 
+## Select a playback voice
+
+Run `ob-config voices` to list speaker IDs for the active TTS provider and model. Wait for any requested provider or model change to finish first. Use `ob-config set-voice VOICE_ID --session SESSION` with a listed ID. When `allowCustom` is true, use `ob-config set-voice --custom --session SESSION` for a private voice ID. Only the owner enters the ID, directly on the card. Never ask for it in chat. A null `current` hides a custom selection.
+
+Explain that the choice applies to the owner across conversations, including in Team mode. Point to **Set playback voice** and end the turn. A voice choice keeps the current provider, model and credentials. If playback is managed by a plugin, use its settings.
+
 ## Select a chat provider and model
 
 A key save does not select a chat model. When the user asks for a switch, run `ob-thread models` after the key receipt and use an exact connected pair. If the catalog is still refreshing, wait for it to become available before filing.

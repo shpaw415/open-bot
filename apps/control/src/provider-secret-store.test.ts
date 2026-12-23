@@ -406,3 +406,150 @@ test("speech selection filters language, provider and model and checks plugin an
   ).toBe("refused")
   expect(db.getVoiceConfig(id).sttProvider).toBe("")
 })
+
+test("speaker approval binds the active model, exact voice, account and settings", async () => {
+  const { db, id, call, state } = fixture()
+  const create = { sessionId, operation: "voice.speaker", target: "angus" }
+  expect((await call("providers")).data.ttsVoices).toBeNull()
+  expect((await call("requests", create)).status).toBe(400)
+  const prior = {
+    ...db.getVoiceConfig(id),
+    ttsProvider: "cloudflare-tts",
+    ttsModel: "@cf/deepgram/aura-1",
+    ttsApiKey: token,
+    ttsAccountId: accountId,
+    ttsVoice: "luna",
+    language: "en-CA",
+  }
+  db.setVoiceConfig(id, prior)
+  const catalog = (await call("providers")).data.ttsVoices
+  expect(catalog.voices).toContain("angus")
+  expect(catalog.voices).not.toContain("juno")
+  for (const extra of [
+    { target: "juno" },
+    { target: "--custom" },
+    { token },
+    { target: "bogus" },
+    { source: "key" },
+  ])
+    expect((await call("requests", { ...create, ...extra })).status).toBe(400)
+  const body = {
+    sessionId,
+    speaker: "angus",
+    providerTarget: "cloudflare-tts/@cf/deepgram/aura-1",
+  }
+  const request = async () => {
+    const result = await call("requests", create)
+    expect(result.status).toBe(201)
+    return (extra = {}, owner = id) =>
+      call(
+        "requests/" + result.data.id + "/submit",
+        { ...body, ...extra },
+        true,
+        owner,
+      )
+  }
+  const first = await request()
+  expect((await first({}, "other")).status).toBe(404)
+  for (const extra of [
+    { speaker: undefined },
+    { speaker: "luna" },
+    { providerTarget: "openai-tts/tts-1" },
+    { token },
+    { accountId },
+    { customVoice: "ash" },
+  ])
+    expect((await first(extra)).status).toBe(400)
+  db.setVoiceConfig(id, { ...prior, ttsVoice: "zeus" })
+  expect((await first()).data.status).toBe("refused")
+  expect(db.getVoiceConfig(id).ttsVoice).toBe("zeus")
+  const second = await request()
+  db.setVoiceConfig(id, { ...prior, ttsModel: "@cf/deepgram/aura-2-en" })
+  expect((await second()).data.status).toBe("refused")
+  db.setVoiceConfig(id, prior)
+  const third = await request()
+  state.authorized = false
+  expect((await third()).data.status).toBe("refused")
+  state.authorized = true
+  const last = await request()
+  db.setSetting(`plugin-service:${id}:tts`, JSON.stringify({ id: "gone" }))
+  expect((await last()).data.status).toBe("refused")
+  expect((await call("providers")).data.ttsVoices).toBeNull()
+  expect(db.getVoiceConfig(id)).toEqual(prior)
+})
+
+test("a team member changes only their speaker without copying the shared provider or credentials", async () => {
+  const { db, id, call } = fixture()
+  const prior = {
+    ...db.getVoiceConfig(id),
+    ttsProvider: "xai-tts",
+    ttsApiKey: "private_personal_credential",
+    ttsVoice: "eve",
+    language: "fr-CA",
+  }
+  db.setVoiceConfig(id, prior)
+  saveTeamConfig(db, {
+    mode: "team",
+    providers: {
+      voice: { ttsProvider: "openai-tts", ttsModel: "tts-1", ttsApiKey: token },
+    },
+  })
+  const choices = (await call("providers")).data
+  expect(choices.voiceModels.tts).toEqual([])
+  expect(choices.ttsVoices.voices).toContain("echo")
+  const card = await call("requests", {
+    sessionId,
+    operation: "voice.speaker",
+    target: "echo",
+  })
+  expect(card.status).toBe(201)
+  const path = "requests/" + card.data.id + "/submit"
+  const body = {
+    sessionId,
+    speaker: "echo",
+    providerTarget: "openai-tts/tts-1",
+  }
+  expect((await call(path, body, true)).data.status).toBe("accepted")
+  expect((await call(path, body, true)).status).toBe(409)
+  expect(db.getVoiceConfig(id)).toEqual({ ...prior, ttsVoice: "echo" })
+  expect(resolveVoiceConfig(db, id).value).toMatchObject({
+    ttsProvider: "openai-tts",
+    ttsApiKey: token,
+    ttsVoice: "echo",
+  })
+})
+
+test("xAI custom speaker IDs are supplied privately and never echoed in the catalog or receipt", async () => {
+  const { db, id, call, notices } = fixture()
+  const customVoice = "private-clone_123"
+  db.setVoiceConfig(id, {
+    ...db.getVoiceConfig(id),
+    ttsProvider: "xai-tts",
+    ttsApiKey: token,
+    ttsVoice: "eve",
+  })
+  const create = { sessionId, operation: "voice.speaker", target: "--custom" }
+  expect(
+    (await call("requests", { ...create, target: customVoice })).status,
+  ).toBe(400)
+  const card = await call("requests", create)
+  expect(card.status).toBe(201)
+  const path = "requests/" + card.data.id
+  const body = { sessionId, providerTarget: "xai-tts", speaker: "--custom" }
+  for (const value of [undefined, "", "invalid\nvoice", "a".repeat(257)])
+    expect(
+      (await call(path + "/submit", { ...body, customVoice: value }, true))
+        .status,
+    ).toBe(400)
+  const result = await call(path + "/submit", { ...body, customVoice }, true)
+  expect(result.data.status).toBe("accepted")
+  expect(db.getVoiceConfig(id).ttsVoice).toBe(customVoice)
+  const list = await call("providers")
+  expect(list.data.ttsVoices).toMatchObject({
+    allowCustom: true,
+    current: null,
+  })
+  expect(
+    JSON.stringify([notices, result, list, await call(path)]),
+  ).not.toContain(customVoice)
+})

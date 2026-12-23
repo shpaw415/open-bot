@@ -3,16 +3,21 @@ import type { Db, UserKeyFields } from "@open-bot/db"
 import { keyVault, keyVaultFieldError } from "./key-vault"
 import { cachedModels } from "./model-inventory-service"
 import { selectedService } from "./plugin-providers"
+import { effectiveSpeech } from "./speech-auto"
 import { teamMode } from "./team"
 import {
   applyVoicePatch,
   canonicalVoiceProviderId,
+  parseTtsConfig,
   resolveVoice,
+  resolveVoiceConfig,
   selectedSpec,
   type VoiceKind,
   voiceProfileFor,
   voiceLanguageError,
   voiceConfigError,
+  voiceOptionsFor,
+  voiceProviderForKind,
   voiceProviders,
   voiceReady,
 } from "./voice-providers"
@@ -27,6 +32,7 @@ export type ProviderCard = {
   account: boolean
   configured: boolean
   modelKind?: VoiceKind
+  speaker?: string
 }
 
 export type ProviderSave = "refused" | "pending-sync" | "saved"
@@ -59,13 +65,81 @@ export function providerSecretsFor(
     key: string
   }) => Promise<Record<string, unknown>>,
 ) {
-  function voiceAvailable(side: VoiceKind) {
-    if (!db.desktop(owner) || teamMode(db) === "team") return false
+  function builtinVoice(side: VoiceKind) {
+    if (!db.desktop(owner)) return false
     try {
       return !selectedService(db, owner, side)
     } catch {
       return false // A broken plugin selection still takes precedence.
     }
+  }
+
+  function voiceAvailable(side: VoiceKind) {
+    return teamMode(db) !== "team" && builtinVoice(side)
+  }
+
+  // Team providers are shared, but the speaker belongs to the listener.
+  // Resolve the actual playback route, including verified Cloudflare profiles.
+  function speakerState() {
+    if (!builtinVoice("tts")) return null
+    const scope = teamMode(db)
+    const { value } = resolveVoiceConfig(db, owner)
+    const active = effectiveSpeech(db, owner, scope, "tts", value)
+    if (!active) return null
+    const config = parseTtsConfig(active)
+    const spec = voiceProviderForKind(active.ttsProvider, "tts")
+    if (!config || !spec) return null
+    const model = "model" in config ? config.model : ""
+    const options = voiceOptionsFor(selectedSpec(spec, active), model)
+    if (!options) return null
+    // A different speaker can invalidate an Auto fallback. Only offer
+    // choices that keep the same effective model in that case.
+    const voices = options.options
+      .map((v) => v.id)
+      .filter((voice) => {
+        if (active.ttsModel === value.ttsModel) return true
+        const next = effectiveSpeech(db, owner, scope, "tts", {
+          ...value,
+          ttsVoice: voice,
+        })
+        return (
+          next &&
+          next.ttsModel === active.ttsModel &&
+          parseTtsConfig(next)?.voice === voice
+        )
+      })
+    // A custom voice ID is private, including when already selected.
+    const catalog = {
+      provider: spec.id,
+      model,
+      voices,
+      current: voices.includes(config.voice) ? config.voice : null,
+      allowCustom: !!options.allowCustom,
+    }
+    return {
+      catalog,
+      revision: revision([scope, value, catalog]),
+    }
+  }
+
+  function reviewSpeaker(speaker: string) {
+    const state = speakerState()
+    if (!state) return null
+    const { provider, model, voices, allowCustom } = state.catalog
+    const custom = speaker === "--custom"
+    if (custom ? !allowCustom : !voices.includes(speaker)) return null
+    const card: ProviderCard = {
+      scope: "voice",
+      target: model ? `${provider}/${model}` : provider,
+      speaker,
+      configured: true,
+      account: false,
+      label: "Playback voice",
+      action: custom
+        ? "Enter a private voice ID for your account."
+        : `Use ${speaker} for playback across your account.`,
+    }
+    return { card, revision: revision([state.revision, speaker]) }
   }
 
   // Preview through the same model/profile checks as Settings. Keep the raw
@@ -249,6 +323,21 @@ export function providerSecretsFor(
 
   return {
     review,
+    ttsVoices: () => speakerState()?.catalog ?? null,
+    reviewSpeaker,
+    applySpeaker(
+      speaker: string,
+      expected: string,
+      customVoice?: string,
+    ): ProviderSave {
+      if (!authorized()) return "refused"
+      const fresh = reviewSpeaker(speaker)
+      if (!fresh || fresh.revision !== expected) return "refused"
+      if ((speaker === "--custom") !== (customVoice !== undefined))
+        return "refused"
+      db.setTtsVoice(owner, customVoice ?? speaker)
+      return "saved"
+    },
     reviewModel(target: string) {
       const prepared = prepareModel(target)
       return prepared && { card: prepared.card, revision: prepared.revision }

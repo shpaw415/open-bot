@@ -477,3 +477,61 @@ test("speech approval binds the service and model and only collects a missing ke
     globalThis.fetch = original
   }
 })
+
+test("playback voice approval binds the preset or collects a private custom ID without requesting a key", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    for (const speaker of ["eve", "--custom"]) {
+      const custom = speaker === "--custom"
+      const view = await mount(
+        <SecretCard
+          refresh={() => {}}
+          dismiss={() => {}}
+          card={{
+            id: "sr_voice",
+            sessionId: "ses_speech",
+            label: "Playback voice",
+            action: custom ? "Enter a private voice ID" : "Use eve for playback",
+            method: "POST",
+            url: "xai-tts",
+            status: "pending",
+            expiresAt: Date.now() + 600000,
+            provider: {
+              scope: "voice",
+              speaker,
+              target: "xai-tts",
+              configured: true,
+              account: false,
+            },
+          }}
+        />,
+      )
+      expect(view.textContent).toContain("Set playback voice")
+      expect(view.textContent).toContain("xai-tts")
+      const field = view.querySelector<HTMLInputElement>("input")
+      if (custom) {
+        expect(field?.placeholder).toBe("Custom voice ID")
+        expect(field?.type).toBe("password")
+        field!.value = "private-voice"
+      } else {
+        expect(view.textContent).toContain("eve")
+        expect(field).toBeNull()
+      }
+      await act(async () => trustedSubmit(view.querySelector("form")!))
+      expect(bodies.at(-1)).toEqual({
+        sessionId: "ses_speech",
+        providerTarget: "xai-tts",
+        speaker,
+        ...(custom && { customVoice: "private-voice" }),
+      })
+      if (field) expect(field.value).toBe("")
+    }
+  } finally {
+    globalThis.fetch = original
+  }
+})

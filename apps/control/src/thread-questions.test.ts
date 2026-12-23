@@ -2102,6 +2102,32 @@ test("ob-config lists and switches exact speech models independently through pri
       sttModel: "whisper-large-v3-turbo",
       ttsModel: "tts-1-hd",
     })
+    expect(askLine(SESSION, true)).toContain("ob-config set-voice")
+    const list = await command("voices")
+    expect(list.code, list.stderr).toBe(0)
+    expect(JSON.parse(list.stdout)).toMatchObject({
+      provider: "openai-tts", model: "tts-1-hd", current: "nova",
+      voices: expect.arrayContaining(["alloy", "echo", "nova"]),
+    })
+    const before = w.db.getVoiceConfig("u")
+    const args = ["set-voice", "echo", "--session", SESSION]
+    expect((await command(...args, "--default")).code).toBe(2)
+    const request = await command(...args)
+    expect(request.code, request.stderr + request.stdout).toBe(0)
+    const card = JSON.parse(request.stdout)
+    expect(card.provider).toMatchObject({target: "openai-tts/tts-1-hd", speaker: "echo"})
+    expect(w.db.getVoiceConfig("u")).toEqual(before)
+    const submit = await fetch(w.base + "/api/secrets/requests/" + card.id + "/submit", {
+      method: "POST",
+      headers: { ...w.cookie("phone"), origin: w.base, "content-type": "application/json" },
+      body: JSON.stringify({sessionId: SESSION, providerTarget: card.provider.target, speaker: "echo"}),
+    })
+    const receipt = await submit.json()
+    expect(receipt).toMatchObject({status: "accepted"})
+    expect(w.db.getVoiceConfig("u")).toEqual({...before, ttsVoice: "echo"})
+    const output = JSON.stringify([list, request, receipt, w.db.threadQueue("u", SESSION), w.emit.mock.calls])
+    expect(output).not.toContain(token)
+    expect(output).not.toContain(prior.ttsApiKey)
     expect(w.db.getUserKeys("u")).toHaveLength(0)
   } finally {
     secretRequests.clear("u")

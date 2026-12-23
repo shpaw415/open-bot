@@ -825,6 +825,7 @@ export class SecretRequests {
         {
           providers: ctx.providers.list(),
           voiceModels: ctx.providers.voiceModels(),
+          ttsVoices: ctx.providers.ttsVoices(),
         },
         200,
         capabilityHeaders(req, agent),
@@ -905,7 +906,8 @@ export class SecretRequests {
         }
       } else if (
         input?.operation === "provider.store" ||
-        input?.operation === "voice.select"
+        input?.operation === "voice.select" ||
+        input?.operation === "voice.speaker"
       ) {
         if (
           typeof input.target !== "string" ||
@@ -916,15 +918,20 @@ export class SecretRequests {
         )
           return fail(400, "Expected only a provider target and session")
         const voice = input.operation === "voice.select"
-        const reviewed = voice
-          ? ctx.providers?.reviewModel(input.target)
-          : ctx.providers?.review(input.target)
+        const speaker = input.operation === "voice.speaker"
+        const reviewed = speaker
+          ? ctx.providers?.reviewSpeaker(input.target)
+          : voice
+            ? ctx.providers?.reviewModel(input.target)
+            : ctx.providers?.review(input.target)
         if (!reviewed)
           return fail(
             400,
-            voice
-              ? "Speech model unavailable. Check ob-config models stt or tts and Settings → Voice."
-              : "Provider unavailable. Check ob-secret providers or Settings.",
+            speaker
+              ? "Voice unavailable. Check ob-config voices and Settings → Voice."
+              : voice
+                ? "Speech model unavailable. Check ob-config models stt or tts and Settings → Voice."
+                : "Provider unavailable. Check ob-secret providers or Settings.",
           )
         settingRevision = reviewed.revision
         const { label, action, ...provider } = reviewed.card
@@ -1022,6 +1029,8 @@ export class SecretRequests {
       : ((await req.json().catch(() => null)) as {
           sessionId?: unknown
           token?: unknown
+          speaker?: unknown
+          customVoice?: unknown
           modelKind?: unknown
           chatScope?: unknown
           providerTarget?: unknown
@@ -1068,13 +1077,15 @@ export class SecretRequests {
         // Require an updated dashboard that displayed the exact storage scope.
         const { providers } = ctx
         const { settingRevision } = row
-        const { target, modelKind, configured } = card.provider
-        const needsKey = !modelKind || !configured
+        const { target, modelKind, configured, speaker } = card.provider
+        const needsKey = !speaker && (!modelKind || !configured)
         if (
           !providers ||
           !settingRevision ||
           data?.providerTarget !== card.provider.target ||
           data.modelKind !== modelKind ||
+          data.speaker !== speaker ||
+          (speaker !== "--custom" && data.customVoice !== undefined) ||
           (needsKey
             ? !token ||
               !/^[!-~]{1,4096}$/.test(token) ||
@@ -1092,7 +1103,21 @@ export class SecretRequests {
           accountId = data.accountId
         } else if (data.accountId !== undefined)
           return fail(400, "Unexpected account ID")
-        if (modelKind) {
+        if (speaker) {
+          const custom = data.customVoice
+          if (
+            speaker === "--custom" &&
+            (typeof custom !== "string" ||
+              !/^[A-Za-z0-9_.-]{1,256}$/.test(custom))
+          )
+            return fail(400, "Invalid custom voice ID")
+          saveProvider = async () =>
+            providers.applySpeaker(
+              speaker,
+              settingRevision,
+              typeof custom === "string" ? custom : undefined,
+            )
+        } else if (modelKind) {
           saveProvider = async () =>
             providers.applyModel(target, settingRevision, token, accountId)
         } else if (token) {
@@ -1145,9 +1170,11 @@ export class SecretRequests {
               ? "Provider settings unavailable or changed. Check Settings."
               : saved === "pending-sync"
                 ? "Key saved. Desktop sync incomplete. Check Settings before continuing."
-                : card.provider?.modelKind
-                  ? "Speech model saved for this account. Provider access has not been tested."
-                  : "Provider settings saved. The credential has not been tested."
+                : card.provider?.speaker
+                  ? "Playback voice saved for this account."
+                  : card.provider?.modelKind
+                    ? "Speech model saved for this account. Provider access has not been tested."
+                    : "Provider settings saved. The credential has not been tested."
         } else if (card.plugin) {
           // The write is the operation: the user-typed value goes straight
           // into the plugin's own configuration. It is never dispatched to a
