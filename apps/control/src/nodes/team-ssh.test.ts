@@ -9,7 +9,10 @@ import {
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { sha256 } from "../passwords"
 import { reserveTeamDesktops } from "../team-desktop-placement"
+import { projectAccountId } from "../viking-projects"
+import type { SharedVikingUpstream } from "../viking-target"
 import { account, personalMemory } from "./event-test-support"
 import { sshOptions } from "./ssh"
 import { docker, run, startListener } from "./ssh-test-support"
@@ -19,276 +22,350 @@ import {
   teamDigest,
   teamLine,
 } from "./team-grant"
+import type { TeamNotes } from "./team-memory"
 import { runTeamDesktop } from "./team-session"
 
 test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
   "Team SSH verifies local mounts, shares only the reviewed project and retires revoked access",
-  async () => {
-    const db = openDatabase(":memory:")
-    const tag = crypto.randomUUID()
-    const slug = `test-${tag}`
-    const cleanup: (() => void | Promise<void>)[] = []
-    const containers: string[] = []
-    const volumes: string[] = []
-    const sessions: Promise<unknown>[] = []
-    const cancel = new AbortController()
-    try {
-      const image = docker(
-        "image",
-        "inspect",
-        "--format",
-        "{{.Id}}",
-        "python:3-alpine",
-      )
-      function volume(name?: string) {
-        const args = name ? [name] : []
-        const v = docker("volume", "create", "--label", `test=${tag}`, ...args)
-        if (
-          docker("volume", "inspect", "-f", '{{index .Labels "test"}}', v) !==
-          tag
-        )
-          throw Error("unexpected fixture volume")
-        volumes.push(v)
-        return v
-      }
-      const shared = volume(`ob-proj-${slug}`)
-      const inventory = [{ projectId: "design", volume: shared, node: "east" }]
-      db.setSetting("team_config", JSON.stringify({ mode: "team" }))
-      db.placement.register({
-        id: "east",
-        region: "east",
-        cpuMillis: 12000,
-        memoryMiB: 24576,
-        diskMiB: 2000,
-        kinds: ["desktop"],
-        volumeSlots: 10,
-      })
-      db.placement.quota("desktop", 3, 1)
-      db.createVikingProject({
-        id: "design",
-        slug,
-        name: "Project",
-        description: "",
-        accountId: "proj_test",
-        visibility: "restricted",
-        createdBy: null,
-        createdAt: 1,
-        updatedAt: 1,
-        archivedAt: null,
-      })
-      const plans = ["writer", "viewer", "lost"].map((owner) => {
-        account(db, owner)
-        personalMemory(db, owner)
-        db.setVikingProjectMember({
-          projectId: "design",
-          userId: owner,
-          role: owner === "writer" ? "editor" : "viewer",
-          addedAt: 1,
-          addedBy: null,
-        })
-        return {
-          owner,
-          generation: crypto.randomUUID(),
-          region: "east",
-          diskMiB: 500,
-          storage: {
-            home: volume(),
-            usrLocal: volume(),
-            personalMemory: volume(),
-            memoryMode: "personal" as const,
-            projects: [
-              {
-                projectId: "design",
-                volume: shared,
-                readOnly: owner !== "writer",
-              },
-            ],
-          },
-        }
-      })
-      const rows = reserveTeamDesktops(db, plans, inventory, ["east"])
-      function create(...mounts: string[]) {
-        const id = docker(
-          "create",
-          "--pull=never",
-          "--network=none",
-          "--read-only",
-          "--cap-drop=ALL",
-          "--stop-signal=SIGKILL",
-          ...mounts.flatMap((m) => [
-            "--mount",
-            `type=volume,volume-nocopy,${m}`,
-          ]),
-          "--entrypoint=/bin/sleep",
-          image,
-          "180",
-        )
-        containers.push(id)
-        return id
-      }
-      const path = `/home/agent/workspace/shared/${slug}`
-      async function provision(index: number) {
-        const { placement: assignment } = rows[index]
-        const { storage } = plans[index]
-        const display = volume(displayVolume(assignment.generation))
-        const x11 = `src=${display},dst=/tmp/.X11-unix`
-        const grant: TeamGrant = {
-          assignment,
-          expiresAt: Date.now() + 110000,
-          agent: create(
-            `src=${storage.home},dst=/home/agent`,
-            `src=${storage.usrLocal},dst=/usr/local`,
-            x11,
-            `src=${shared},dst=${path}${index ? ",readonly" : ""}`,
-          ),
-          memory: create(`src=${storage.personalMemory},dst=/data`),
-          screen: create(x11),
-        }
-        const dir = mkdtempSync(join(homedir(), ".ob-team-"))
-        cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
-        const script = join(import.meta.dir, "supervise-team.ts")
-        for (const file of [script, dir, process.execPath])
-          if (!/^\/[A-Za-z0-9./@_-]+$/.test(file))
-            throw Error("unsupported fixture path")
-        for (const name of ["host", "key"])
-          run(
-            "/usr/bin/ssh-keygen",
-            "-q",
-            "-t",
-            "ed25519",
-            "-N",
-            "",
-            "-f",
-            join(dir, name),
-          )
-        const pub = readFileSync(join(dir, "key.pub"), "utf8").trim()
-        writeFileSync(
-          join(dir, "authorized_keys"),
-          `restrict,command="${process.execPath} --no-env-file ${script} ${dir}" ${pub}\n`,
-        )
-        const digest = teamDigest(grant)
-        writeFileSync(join(dir, "team.json"), JSON.stringify(grant), {
-          mode: 0o600,
-        })
-        writeFileSync(join(dir, "team.lock"), digest, { mode: 0o600 })
-        const { peer, disconnect } = await startListener(dir)
-        cleanup.push(disconnect)
-        const approval = { digest, peer, inventory: () => inventory }
-        const start = () => runTeamDesktop(db, grant, approval, cancel.signal)
-        return { grant, start, peer, digest, dir }
-      }
-      async function launch(index: number) {
-        const { grant, start } = await provision(index)
-        const { assignment } = grant
-        const session = start()
-        sessions.push(session)
-        const deadline = Date.now() + 25000
-        while (
-          db.placement.activeByGeneration(assignment.generation)?.observed !==
-          "running"
-        ) {
-          if (Date.now() > deadline) throw Error("Team fixture never started")
-          await Promise.race([
-            session.then(() => {
-              throw Error("Early stop")
-            }),
-            Bun.sleep(100),
-          ])
-        }
-        return { session, grant, start }
-      }
-      const writer = await launch(0)
-      const viewer = await launch(1)
-      const exec = (grant: TeamGrant, ...args: string[]) =>
-        docker("exec", grant.agent, "/bin/sh", "-ec", ...args)
-      exec(
-        writer.grant,
-        `echo shared > ${path}/note; echo private > /home/agent/private`,
-      )
-      expect(
-        exec(viewer.grant, `test ! -e /home/agent/private && cat ${path}/note`),
-      ).toBe("shared")
-      expect(() => exec(viewer.grant, `echo changed > ${path}/note`)).toThrow()
-      db.removeVikingProjectMember("design", "viewer")
-      await expect(viewer.session).resolves.toEqual({ wasRunning: true })
-      expect(() => exec(viewer.grant, `cat ${path}/note`)).toThrow()
-      expect(
-        db.placement.activeByGeneration(viewer.grant.assignment.generation)
-          ?.observed,
-      ).toBe("stopped")
-      await expect(viewer.start()).rejects.toThrow("unavailable")
-      expect(exec(writer.grant, `cat ${path}/note`)).toBe("shared")
-      cancel.abort()
-      await writer.session
-      for (const id of containers)
-        expect(docker("inspect", "--format", "{{.State.Status}}", id)).toBe(
-          "exited",
-        )
-      // Lose the SSH client after all members start, before the first renewal.
-      const lost = await provision(2)
-      async function refused(digest: string) {
-        const attempt = Bun.spawn(
-          [
-            "/usr/bin/ssh",
-            "-n",
-            ...sshOptions(lost.peer),
-            `ob-team-v1 ${digest}`,
-          ],
-          { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 15000 },
-        )
-        expect(await new Response(attempt.stdout).text()).toBe("")
-        expect(await attempt.exited).toBe(1)
-      }
-      await refused(teamDigest(writer.grant))
-      chmodSync(join(lost.dir, "team.lock"), 0o660)
-      await refused(lost.digest)
-      chmodSync(join(lost.dir, "team.lock"), 0o600)
-      expect(readFileSync(join(lost.dir, "team.lock"), "utf8")).toBe(
-        lost.digest,
-      )
-      const child = Bun.spawn(
-        ["/usr/bin/ssh", ...sshOptions(lost.peer), `ob-team-v1 ${lost.digest}`],
-        { stdin: "pipe", stdout: "pipe", stderr: "ignore", timeout: 15000 },
-      )
-      try {
-        const reader = child.stdout.getReader()
-        for (let i = 0; i < 3; i++) {
-          const challenge = await teamLine(reader)
-          expect(challenge).toStartWith("start ")
-          await child.stdin.write(`allow ${challenge.slice(6)}\n`)
-          await child.stdin.flush()
-        }
-        expect(await teamLine(reader)).toStartWith("running ")
-      } finally {
-        child.kill("SIGKILL")
-        await child.exited
-      }
-      const deadline = Date.now() + 10000
-      while (
-        docker(
-          "inspect",
-          "--format",
-          "{{.State.Status}}",
-          ...containers.slice(-3),
-        ) !== "exited\nexited\nexited"
-      ) {
-        if (Date.now() > deadline)
-          throw Error("Disconnected group still running")
-        await Bun.sleep(100)
-      }
-      expect(readFileSync(join(lost.dir, "team.lock"), "utf8")).toBe(
-        `${lost.digest}X`,
-      )
-      await refused(lost.digest)
-      expect(db.placement.active()).toHaveLength(3)
-    } finally {
-      cancel.abort()
-      await Promise.allSettled(sessions)
-      for (const close of cleanup.reverse()) await close()
-      if (containers.length) docker("rm", "-f", ...containers)
-      if (volumes.length) docker("volume", "rm", ...volumes)
-      db.close()
-    }
-  },
+  () => exerciseTeam(),
   120000,
 )
+
+test.skipIf(
+  process.env.TEST_NODE_VIKING !== "1" || process.env.TEST_NODE_DOCKER !== "1",
+)(
+  "supervised Team accounts share project notes through real OpenViking until revocation",
+  async () => {
+    const { withSharedViking } = await import("./storage-viking.test-support")
+    await withSharedViking((baseUrl, rootKey) =>
+      exerciseTeam({
+        baseUrl,
+        rootKey,
+        deployment: "external",
+        authMode: "trusted",
+      }),
+    )
+  },
+  180000,
+)
+
+async function exerciseTeam(upstream?: SharedVikingUpstream) {
+  const db = openDatabase(":memory:")
+  const tag = crypto.randomUUID()
+  const slug = `test-${tag}`
+  const cleanup: (() => void | Promise<void>)[] = []
+  const containers: string[] = []
+  const volumes: string[] = []
+  const sessions: Promise<unknown>[] = []
+  const cancel = new AbortController()
+  try {
+    const image = docker(
+      "image",
+      "inspect",
+      "--format",
+      "{{.Id}}",
+      "python:3-alpine",
+    )
+    function volume(name?: string) {
+      const args = name ? [name] : []
+      const v = docker("volume", "create", "--label", `test=${tag}`, ...args)
+      if (
+        docker("volume", "inspect", "-f", '{{index .Labels "test"}}', v) !== tag
+      )
+        throw Error("unexpected fixture volume")
+      volumes.push(v)
+      return v
+    }
+    const shared = volume(`ob-proj-${slug}`)
+    const inventory = [{ projectId: "design", volume: shared, node: "east" }]
+    db.setSetting(
+      "team_config",
+      JSON.stringify({
+        mode: "team",
+        sharedViking: upstream && {
+          enabled: true,
+          deployment: "external",
+          externalUrl: upstream.baseUrl,
+          externalRootKey: upstream.rootKey,
+          externalAuthMode: "trusted",
+        },
+      }),
+    )
+    db.placement.register({
+      id: "east",
+      region: "east",
+      cpuMillis: 12000,
+      memoryMiB: 24576,
+      diskMiB: 2000,
+      kinds: ["desktop"],
+      volumeSlots: 10,
+    })
+    db.placement.quota("desktop", 3, 1)
+    db.createVikingProject({
+      id: "design",
+      slug,
+      name: "Project",
+      description: "",
+      accountId: projectAccountId(slug),
+      visibility: "restricted",
+      createdBy: null,
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+    })
+    const plans = ["writer", "viewer", "lost"].map((owner) => {
+      account(db, owner)
+      personalMemory(db, owner)
+      db.setVikingProjectMember({
+        projectId: "design",
+        userId: owner,
+        role: owner === "writer" ? "editor" : "viewer",
+        addedAt: 1,
+        addedBy: null,
+      })
+      return {
+        owner,
+        generation: crypto.randomUUID(),
+        region: "east",
+        diskMiB: 500,
+        storage: {
+          home: volume(),
+          usrLocal: volume(),
+          personalMemory: upstream ? null : volume(),
+          memoryMode: upstream ? ("external" as const) : ("personal" as const),
+          projects: [
+            {
+              projectId: "design",
+              volume: shared,
+              readOnly: owner !== "writer",
+            },
+          ],
+        },
+      }
+    })
+    const rows = reserveTeamDesktops(db, plans, inventory, ["east"])
+    function create(...mounts: string[]) {
+      const id = docker(
+        "create",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--stop-signal=SIGKILL",
+        ...mounts.flatMap((m) => ["--mount", `type=volume,volume-nocopy,${m}`]),
+        "--entrypoint=/bin/sleep",
+        image,
+        "180",
+      )
+      containers.push(id)
+      return id
+    }
+    const path = `/home/agent/workspace/shared/${slug}`
+    const notes = new Map<string, TeamNotes>()
+    async function provision(index: number) {
+      const { placement: assignment } = rows[index]
+      const { storage } = plans[index]
+      const display = volume(displayVolume(assignment.generation))
+      const x11 = `src=${display},dst=/tmp/.X11-unix`
+      const grant: TeamGrant = {
+        assignment,
+        expiresAt: Date.now() + 110000,
+        agent: create(
+          `src=${storage.home},dst=/home/agent`,
+          `src=${storage.usrLocal},dst=/usr/local`,
+          x11,
+          `src=${shared},dst=${path}${index ? ",readonly" : ""}`,
+        ),
+        memory: storage.personalMemory
+          ? create(`src=${storage.personalMemory},dst=/data`)
+          : null,
+        screen: create(x11),
+      }
+      const dir = mkdtempSync(join(homedir(), ".ob-team-"))
+      cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+      const script = join(import.meta.dir, "supervise-team.ts")
+      for (const file of [script, dir, process.execPath])
+        if (!/^\/[A-Za-z0-9./@_-]+$/.test(file))
+          throw Error("unsupported fixture path")
+      for (const name of ["host", "key"])
+        run(
+          "/usr/bin/ssh-keygen",
+          "-q",
+          "-t",
+          "ed25519",
+          "-N",
+          "",
+          "-f",
+          join(dir, name),
+        )
+      const pub = readFileSync(join(dir, "key.pub"), "utf8").trim()
+      writeFileSync(
+        join(dir, "authorized_keys"),
+        `restrict,command="${process.execPath} --no-env-file ${script} ${dir}" ${pub}\n`,
+      )
+      const digest = teamDigest(grant)
+      writeFileSync(join(dir, "team.json"), JSON.stringify(grant), {
+        mode: 0o600,
+      })
+      writeFileSync(join(dir, "team.lock"), digest, { mode: 0o600 })
+      const { peer, disconnect } = await startListener(dir)
+      cleanup.push(disconnect)
+      const approval = {
+        digest,
+        peer,
+        inventory: () => inventory,
+        memory: upstream && {
+          sessionTokenHash: sha256(assignment.owner),
+          upstream: () => upstream,
+          ready: async (access: TeamNotes) => {
+            notes.set(assignment.owner, access)
+            if (assignment.owner === "lost") {
+              await Bun.sleep(20)
+              throw Error("Registration failed")
+            }
+          },
+        },
+      }
+      const start = () => runTeamDesktop(db, grant, approval, cancel.signal)
+      return { grant, start, peer, digest, dir }
+    }
+    async function launch(index: number) {
+      const { grant, start } = await provision(index)
+      const { assignment } = grant
+      const session = start()
+      sessions.push(session)
+      const deadline = Date.now() + 25000
+      while (
+        db.placement.activeByGeneration(assignment.generation)?.observed !==
+        "running"
+      ) {
+        if (Date.now() > deadline) throw Error("Team fixture never started")
+        await Promise.race([
+          session.then(() => {
+            throw Error("Early stop")
+          }),
+          Bun.sleep(100),
+        ])
+      }
+      return { session, grant, start }
+    }
+    const writer = await launch(0)
+    const viewer = await launch(1)
+    const exec = (grant: TeamGrant, ...args: string[]) =>
+      docker("exec", grant.agent, "/bin/sh", "-ec", ...args)
+    exec(
+      writer.grant,
+      `echo shared > ${path}/note; echo private > /home/agent/private`,
+    )
+    expect(
+      exec(viewer.grant, `test ! -e /home/agent/private && cat ${path}/note`),
+    ).toBe("shared")
+    expect(() => exec(viewer.grant, `echo changed > ${path}/note`)).toThrow()
+    const edit = notes.get("writer")
+    const view = notes.get("viewer")
+    const marker = crypto.randomUUID()
+    if (upstream) {
+      if (!edit || !view) throw Error("No shared memory access")
+      await edit.create("design", "brief", marker)
+      expect(await view.read("design", "brief")).toContain(marker)
+      await expect(view.create("design", "second", "denied")).rejects.toThrow(
+        "unavailable",
+      )
+      await expect(view.read("private", "brief")).rejects.toThrow("unavailable")
+    }
+    db.removeVikingProjectMember("design", "viewer")
+    if (view)
+      await expect(view.read("design", "brief")).rejects.toThrow("unavailable")
+    await expect(viewer.session).resolves.toEqual({ wasRunning: true })
+    expect(() => exec(viewer.grant, `cat ${path}/note`)).toThrow()
+    expect(
+      db.placement.activeByGeneration(viewer.grant.assignment.generation)
+        ?.observed,
+    ).toBe("stopped")
+    await expect(viewer.start()).rejects.toThrow("unavailable")
+    expect(exec(writer.grant, `cat ${path}/note`)).toBe("shared")
+    if (edit) {
+      const failed = await provision(2)
+      await expect(failed.start()).resolves.toEqual({ wasRunning: true })
+      expect(
+        db.placement.activeByGeneration(failed.grant.assignment.generation)
+          ?.observed,
+      ).toBe("stopped")
+      const stale = notes.get("lost")
+      if (!stale) throw Error("Registration did not run")
+      await expect(stale.read("design", "brief")).rejects.toThrow("unavailable")
+      expect(await edit.read("design", "brief")).toContain(marker)
+    }
+    cancel.abort()
+    await writer.session
+    for (const id of containers)
+      expect(docker("inspect", "--format", "{{.State.Status}}", id)).toBe(
+        "exited",
+      )
+    if (edit) {
+      await expect(edit.read("design", "brief")).rejects.toThrow("unavailable")
+      return
+    }
+    // Lose the SSH client after all members start, before the first renewal.
+    const lost = await provision(2)
+    async function refused(digest: string) {
+      const attempt = Bun.spawn(
+        [
+          "/usr/bin/ssh",
+          "-n",
+          ...sshOptions(lost.peer),
+          `ob-team-v1 ${digest}`,
+        ],
+        { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 15000 },
+      )
+      expect(await new Response(attempt.stdout).text()).toBe("")
+      expect(await attempt.exited).toBe(1)
+    }
+    await refused(teamDigest(writer.grant))
+    chmodSync(join(lost.dir, "team.lock"), 0o660)
+    await refused(lost.digest)
+    chmodSync(join(lost.dir, "team.lock"), 0o600)
+    expect(readFileSync(join(lost.dir, "team.lock"), "utf8")).toBe(lost.digest)
+    const child = Bun.spawn(
+      ["/usr/bin/ssh", ...sshOptions(lost.peer), `ob-team-v1 ${lost.digest}`],
+      { stdin: "pipe", stdout: "pipe", stderr: "ignore", timeout: 15000 },
+    )
+    try {
+      const reader = child.stdout.getReader()
+      for (let i = 0; i < 3; i++) {
+        const challenge = await teamLine(reader)
+        expect(challenge).toStartWith("start ")
+        await child.stdin.write(`allow ${challenge.slice(6)}\n`)
+        await child.stdin.flush()
+      }
+      expect(await teamLine(reader)).toStartWith("running ")
+    } finally {
+      child.kill("SIGKILL")
+      await child.exited
+    }
+    const deadline = Date.now() + 10000
+    while (
+      docker(
+        "inspect",
+        "--format",
+        "{{.State.Status}}",
+        ...containers.slice(-3),
+      ) !== "exited\nexited\nexited"
+    ) {
+      if (Date.now() > deadline) throw Error("Disconnected group still running")
+      await Bun.sleep(100)
+    }
+    expect(readFileSync(join(lost.dir, "team.lock"), "utf8")).toBe(
+      `${lost.digest}X`,
+    )
+    await refused(lost.digest)
+    expect(db.placement.active()).toHaveLength(3)
+  } finally {
+    cancel.abort()
+    await Promise.allSettled(sessions)
+    for (const close of cleanup.reverse()) await close()
+    if (containers.length) docker("rm", "-f", ...containers)
+    if (volumes.length) docker("volume", "rm", ...volumes)
+    db.close()
+  }
+}

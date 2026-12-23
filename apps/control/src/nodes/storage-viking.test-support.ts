@@ -1,12 +1,13 @@
 import { expect } from "bun:test"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Db } from "@open-bot/db"
+import { type Db, openDatabase } from "@open-bot/db"
 import { vikingConfig } from "../docker"
 import { userKey } from "../env"
 import { sha256 } from "../passwords"
 import { ensureVikingUser, vikingUserKey } from "../viking-user"
-import { account } from "./event-test-support"
+import { account, personalMemory } from "./event-test-support"
 import {
   handoffSearch,
   matchesHandoffMemory,
@@ -66,9 +67,6 @@ export async function exerciseMemory(
   target: string,
   copy: () => void,
 ) {
-  const image = process.env.TEST_NODE_VIKING_IMAGE
-  if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
-    throw Error("Pin the OpenViking image")
   const key = crypto.randomUUID()
   const owner = "alice"
   account(db, owner)
@@ -85,6 +83,51 @@ export async function exerciseMemory(
   const desktop = db.desktop(owner)
   if (!desktop) throw Error("Missing desktop")
   const marker = `${handoffSearch.query} ${crypto.randomUUID()}`
+  await withVikingFixture(
+    desktop,
+    join(source, "..", "..", "ov.conf"),
+    false,
+    async (boot) => {
+      await boot(source, (url) => checkPersonal(url, key, owner, marker, true))
+      copy()
+      await boot(target, (url) => checkPersonal(url, key, owner, marker, false))
+    },
+  )
+}
+
+export async function withSharedViking(
+  run: (baseUrl: string, key: string) => Promise<void>,
+) {
+  const dir = mkdtempSync(join(tmpdir(), "ob-team-viking-"))
+  const db = openDatabase(":memory:")
+  try {
+    const key = crypto.randomUUID()
+    account(db, "fixture")
+    personalMemory(db, "fixture", key)
+    const desktop = db.desktop("fixture")
+    if (!desktop) throw Error("Missing test desktop")
+    const data = join(dir, "data")
+    mkdirSync(data)
+    await withVikingFixture(desktop, join(dir, "ov.conf"), true, (boot) =>
+      boot(data, (url) => run(url, key)),
+    )
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+type Boot = (dir: string, run: (url: string) => Promise<void>) => Promise<void>
+
+async function withVikingFixture(
+  desktop: Parameters<typeof vikingConfig>[0],
+  configPath: string,
+  shared: boolean,
+  exercise: (boot: Boot) => Promise<void>,
+) {
+  const image = process.env.TEST_NODE_VIKING_IMAGE
+  if (!image || !/^sha256:[a-f0-9]{64}$/.test(image))
+    throw Error("Pin the OpenViking image")
   const network = docker(
     "network",
     "create",
@@ -126,15 +169,14 @@ export async function exerciseMemory(
           apiKey: "fixture",
         },
       )
-      const configPath = join(source, "..", "..", "ov.conf")
+      if (shared) config.server.auth_mode = "trusted"
       writeFileSync(configPath, JSON.stringify(config), {
         mode: 0o600,
         flag: "wx",
       })
-      const options = { image, network, configPath, key, owner, marker }
-      await boot(options, source, true)
-      copy()
-      await boot(options, target, false)
+      await exercise((dir, run) =>
+        boot({ image, network, configPath }, dir, run),
+      )
     } finally {
       server.stop(true)
     }
@@ -148,19 +190,13 @@ async function boot(
     image,
     network,
     configPath,
-    key,
-    owner,
-    marker,
   }: {
     image: string
     network: string
     configPath: string
-    key: string
-    owner: string
-    marker: string
   },
   dir: string,
-  seed: boolean,
+  run: (url: string) => Promise<void>,
 ) {
   const id = docker(
     "create",
@@ -217,52 +253,7 @@ async function boot(
         throw Error("OpenViking failed to start")
       await Bun.sleep(500)
     }
-    async function api(path: string, body?: object) {
-      const res = await fetch(`${url}/api/v1/${path}`, {
-        redirect: "error",
-        method: body ? "POST" : "GET",
-        headers: {
-          "x-api-key": vikingUserKey(key),
-          "x-openviking-actor-peer": `user-${userKey(owner)}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(12000),
-      })
-      const json = await res.json()
-      if (!res.ok || json.status !== "ok")
-        throw Error(`OpenViking request failed ${path} ${res.status}`)
-      return json.result
-    }
-    if (seed) {
-      await ensureVikingUser(url, key)
-      await api("content/write", {
-        uri,
-        content: marker,
-        mode: "create",
-        wait: true,
-      })
-    }
-    const denied = await fetch(
-      `${url}/api/v1/content/read?uri=${encodeURIComponent(uri)}`,
-      {
-        headers: { "x-api-key": vikingUserKey(crypto.randomUUID()) },
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
-      },
-    )
-    await denied.body?.cancel()
-    expect([401, 403]).toContain(denied.status)
-    const found = await api("search/find", handoffSearch)
-    expect(
-      matchesHandoffMemory({ status: "ok", result: found }, sha256(marker), [
-        key,
-        vikingUserKey(key),
-      ]),
-    ).toBe(true)
-    expect(await api(`content/read?uri=${encodeURIComponent(uri)}`)).toContain(
-      marker,
-    )
+    await run(url)
     docker("stop", "-t", "10", id)
     expect(["0", "143"]).toContain(
       docker("inspect", "-f", "{{.State.ExitCode}}", id),
@@ -270,4 +261,59 @@ async function boot(
   } finally {
     docker("rm", "-f", "-v", id)
   }
+}
+
+async function checkPersonal(
+  url: string,
+  key: string,
+  owner: string,
+  marker: string,
+  seed: boolean,
+) {
+  async function api(path: string, body?: object) {
+    const res = await fetch(`${url}/api/v1/${path}`, {
+      redirect: "error",
+      method: body ? "POST" : "GET",
+      headers: {
+        "x-api-key": vikingUserKey(key),
+        "x-openviking-actor-peer": `user-${userKey(owner)}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(12000),
+    })
+    const json = await res.json()
+    if (!res.ok || json.status !== "ok")
+      throw Error(`OpenViking request failed ${path} ${res.status}`)
+    return json.result
+  }
+  if (seed) {
+    await ensureVikingUser(url, key)
+    await api("content/write", {
+      uri,
+      content: marker,
+      mode: "create",
+      wait: true,
+    })
+  }
+  const denied = await fetch(
+    `${url}/api/v1/content/read?uri=${encodeURIComponent(uri)}`,
+    {
+      headers: { "x-api-key": vikingUserKey(crypto.randomUUID()) },
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    },
+  )
+  await denied.body?.cancel()
+  expect([401, 403]).toContain(denied.status)
+  const found = await api("search/find", handoffSearch)
+  expect(
+    matchesHandoffMemory({ status: "ok", result: found }, sha256(marker), [
+      key,
+      vikingUserKey(key),
+    ]),
+  ).toBe(true)
+  expect(await api(`content/read?uri=${encodeURIComponent(uri)}`)).toContain(
+    marker,
+  )
 }

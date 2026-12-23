@@ -633,7 +633,7 @@ bun run typecheck
 
 ## Team desktop supervision
 
-Stage 3b tests access to a project on one node with a [dedicated forced command](../apps/control/src/nodes/supervise-team.ts). Use disposable files, one controller, a trusted Linux node with an exclusive Docker administrator and synchronized clocks. Keep real accounts, secrets, public routes and regular desktop startup outside this exercise. The test runs idle containers with the storage roles of a desktop. It does not start a desktop UI or connect to a memory service.
+Stage 3b tests access to a project on one node with a [dedicated forced command](../apps/control/src/nodes/supervise-team.ts). Use disposable files, one controller, a trusted Linux node with an exclusive Docker administrator and synchronized clocks. Keep real accounts, secrets, public routes and regular desktop startup outside this exercise. The test runs idle containers with the storage roles of a desktop. It does not start a desktop UI. Stage 3c adds a separate [shared memory exercise](#team-project-notes).
 
 1. Follow Stage 3a. Use only a newly created reservation. Budget one additional temporary volume per group outside the registry for X11. The registry rejects new private claims using `ob-team-x11-`. Check older claims and retained storage before provisioning. Require an absent name before creation and verify a fresh random label and empty contents afterwards. Pre-create all named volumes with the local driver and no driver options. Verify ownership, the absence of symlinks in mount paths and the existing project contents independently. Never let Docker substitute an empty volume.
 2. Create fresh containers from trusted pinned images with `--network=none --read-only --cap-drop=ALL --restart=no`. Use no devices, host namespaces, credentials or extra mounts. Inspect the images, commands, resource limits and isolation settings independently. Keep every container in the created state and exclude concurrent Docker changes throughout the exercise. Use `--mount type=volume,volume-nocopy,src=NAME,dst=PATH` for each row below, adding `,readonly` for each read-only project. The node checks full container IDs, declared and effective mounts, driver options and private attachments including stopped containers.
@@ -664,6 +664,40 @@ Run the Stage 3a checks plus the following on a disposable Docker host with the 
 bun --no-env-file test apps/control/src/nodes/team-grant.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 120000 apps/control/src/nodes/team-ssh.test.ts
 ```
+
+## Team project notes
+
+Stage 3c lets a trusted controller create and read shared OpenViking project notes during a [supervised Team session](#team-desktop-supervision). The two desktop groups stay offline. Only control reaches the [existing gateway](../apps/control/src/viking-gateway.ts). No session identifier, root key or memory service address goes to a node. There is no new HTTP route or desktop tool.
+
+Use a disposable Team database, projects and OpenViking service. Configure shared memory before reservation. Omit the personal memory container and volume. Independently verify the upstream account data and origin, trusted authentication, network isolation and current service identity. Use HTTPS outside a private test network. The pilot supports a bare origin and the existing trusted auth mode only. Keep personal and API key deployments outside this path.
+
+Pass the following optional [memory approval](../apps/control/src/nodes/team-memory.ts) alongside the Stage 3b peer, digest and inventory. Use the hash of the owner's authenticated dashboard session. Keep the callback and returned methods private to that owner and generation.
+
+```ts
+const memory = {
+  sessionTokenHash,
+  upstream: () => approvedService.current(),
+  ready: (notes: TeamNotes) => registerForThisSession(notes),
+}
+await runTeamDesktop(db, grant, { peer, digest, inventory, memory }, signal)
+```
+
+- Supply a synchronous `upstream()` returning the independently verified `SharedVikingUpstream` or null on withdrawal. Pin it before launch. For managed deployments keep the resolved endpoint current and verify the managed key. For external deployments the origin, key and auth mode must also match Team settings. Never accept an endpoint or credential from the caller.
+- The controller calls `ready` once after the group reaches running. A thrown error or rejected registration promise withdraws the handle and requests a normal group stop without blocking renewals. Use `notes.create(projectId, name, text)` for a new note and `notes.read(projectId, name)` to read it. Use a stable project ID and a 1–63 character lowercase ASCII name starting with a letter or digit. Subsequent characters can include underscores and hyphens. Names map to `ob-team-note-<name>.md` under the project's resource root. The limit is 8 KiB of UTF-8 per note. Viewers can read. Creation requires a writable mount and live edit access. The pilot exposes no delete, update, search or arbitrary URI operation.
+- Recheck the dashboard session, latest group renewal, placement, project access and approved service before each gateway request and before returning data. A missed renewal closes access after three seconds. The operation deadline is 15 seconds. A denied or lost reply can follow a successful upstream write. Reconcile that exact note before retrying. Revocation cannot recall bytes already delivered or undo an accepted write.
+
+Run the Stage 3b checks and the following separately. Use an independently reviewed local OpenViking image ID in `TEST_NODE_VIKING_IMAGE`. The opt-in test starts one real server on an internal Docker network with local model fixtures and disposable data. It exercises the external trusted configuration with two supervised groups, viewer restrictions and revocation. Managed configuration changes are tested with a loopback service. Physical multi-host access and the desktop UI remain unverified.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/team-memory.test.ts
+bun --no-env-file test apps/control/src/viking-gateway.test.ts
+bun --no-env-file test apps/control/src/team-viking-server.test.ts
+TEST_NODE_DOCKER=1 TEST_NODE_VIKING=1 TEST_NODE_VIKING_IMAGE="$TEST_NODE_VIKING_IMAGE" \
+  bun --no-env-file test --timeout 180000 apps/control/src/nodes/team-ssh.test.ts
+bun run typecheck
+```
+
+Ship pilot control only. On rollback, withdraw the memory approval, abort the session, discard note handles, verify group shutdown and reconcile in-flight writes. Preserve the existing service data and migration 0062. No migration, image change or production startup change.
 
 ## Rollout and rollback
 
