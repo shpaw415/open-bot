@@ -14,6 +14,7 @@ Keep test writes isolated. For any installed checks that create temporary data, 
 2. **Typecheck & test in isolation.** From the approved plugin root, follow the `sandbox` skill: `ob-sandbox check`, then:
    - `ob-sandbox run --copy -- tsc --noEmit -p tsconfig.json` (when `tsconfig.json` is present — must pass with zero strict-TS errors).
    - `ob-sandbox run --copy -- bun test` for hermetic zero-port tests including `smoke.test.ts` (`verifyPluginServer(app)` and `createPluginTestHarness(app)` run with zero ports and no `--loopback`).
+   - Create temporary test state with `mkdtempSync(join(tmpdir(), "auth-"))`. The sandbox gives each run a private `/tmp/opencode` too. Keep fixtures in the checkout because `ob-plugin doctor` cannot see files left in the desktop’s `/tmp`.
    - `ob-plugin compat-test ~/plugins-create/<slug>` (for `@open-bot/plugin-server` plugins — runs `verifyPluginServer(app)` + `selfTest(t)` inside `ob-sandbox` against the host runtime).
    Use stubs for external services, tools and cron side effects; no real keys or live state. If confinement is unverified, stay source-only and report the block. Only use the ephemeral-port fallback below when testing something that truly requires loopback. Never run hostile code on the desktop.
 3. **Static build, manifest, doctor & tour checks:**

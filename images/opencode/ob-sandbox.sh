@@ -9,7 +9,7 @@
 #   - fresh mount + IPC + PID namespaces with a private /proc, children killed
 #     with the parent
 #   - the working directory bind-mounted read-only at $BASE/src
-#   - a size-capped tmpfs at $BASE/work as the scratch tree (also HOME)
+#   - one size-capped tmpfs for the work tree (also HOME) and a private /tmp
 #   - wall-clock timeout plus process/file-size ulimits
 #   - the command itself runs in a child user namespace: the mounts above were
 #     created by the privileged setup, and a user namespace locks the flags of
@@ -115,9 +115,9 @@ case "$mem_mb" in '' | *[!0-9]*) usage ;; esac
 [ "$mem_mb" -ge 64 ] && [ "$mem_mb" -le 8192 ] || usage
 
 src=$(pwd -P)
-base=$(mktemp -d /tmp/.ob-sandbox.XXXXXX)
-trap 'rm -rf "$base"' EXIT HUP INT TERM
-mkdir -p "$base/src" "$base/work"
+# Keep the source mount and command-start marker visible when /tmp is
+# covered inside the box. A dry run needs no writable system directory.
+base=/run/.ob-sandbox.XXXXXX
 
 # A dry run only prints the command: it needs neither privileges nor tools.
 if [ "${OB_SANDBOX_DRYRUN:-}" = "1" ]; then
@@ -136,9 +136,13 @@ command -v timeout >/dev/null 2>&1 || unverified "tool_missing" "timeout is not 
 # running anything if this kernel or security profile denies it.
 unshare --user --map-root-user true 2>/dev/null || unverified "user_namespace_refused" "This desktop refuses to create a user namespace, so the read-only source cannot be locked for the command."
 
+base=$(mktemp -d "$base") || unverified "scratch_unavailable" "Cannot create the sandbox staging directory in /run."
+trap 'rm -rf "$base"' EXIT HUP INT TERM
+mkdir "$base/src" "$base/scratch" || unverified "scratch_unavailable" "Cannot prepare sandbox mount points."
+
 if [ "$verb" = "check" ]; then
   set -- python3 -c '
-import os, socket, subprocess, sys
+import os, socket, subprocess, sys, tempfile
 src_file, work_file, src_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     open(src_file, "w").close()
@@ -165,6 +169,10 @@ if len(procs) > 16:
     print(f"FAIL: {len(procs)} processes are visible — /proc is not private"); sys.exit(1)
 try:
     with open(work_file, "w") as fh: fh.write("ok")
+    if os.stat("/tmp/opencode").st_dev != os.stat(work_file).st_dev:
+        sys.exit("FAIL: /tmp/opencode is outside the scratch filesystem")
+    with tempfile.TemporaryDirectory(dir="/tmp/opencode"):
+        pass
 except OSError as e:
     print(f"FAIL: scratch dir not writable: {e}"); sys.exit(1)
 try:
@@ -178,7 +186,7 @@ try:
 except OSError:
     pass
 print("sandbox-ok")
-' "$base/src/.sandbox-probe" "$base/work/.sandbox-probe" "$base/src"
+' "$base/src/.sandbox-probe" "$base/scratch/work/.sandbox-probe" "$base/src"
 fi
 
 # Create the network in a temporary user namespace so the desktop never
@@ -228,12 +236,17 @@ mount -o remount,ro,bind "$base/src"
 if [ -d /home/agent ]; then
   mount -t tmpfs -o size=1m,ro tmpfs /home/agent
 fi
-mount -t tmpfs -o "size=${mem_mb}m" tmpfs "$base/work"
+# The source may itself be staged under /tmp. Pin it above before hiding
+# desktop files. Keep temporary files outside the copy but on the same quota.
+mount -t tmpfs -o "size=${mem_mb}m" tmpfs "$base/scratch"
+mkdir -m 700 "$base/scratch/work" "$base/scratch/tmp"
+mkdir -m 700 "$base/scratch/tmp/opencode"
+mount --bind "$base/scratch/tmp" /tmp
 if [ "$copy" = "1" ]; then
-  cp -a "$base/src/." "$base/work/"
+  cp -a "$base/src/." "$base/scratch/work/"
   # The copy is the writable tree: owned by the only uid the command is root
   # over, so existing files can be modified, not just new ones created.
-  chown -R 0:0 "$base/work"
+  chown -R 0:0 "$base/scratch/work"
 fi
 # The command runs in a child user namespace. The mounts above already exist
 # when it is created, so their flags are locked: the read-only source cannot
@@ -251,8 +264,8 @@ exec "$@"
 child='
   base=$1
   touch "$base/.started"
-  export HOME="$base/work" TMPDIR="$base/work" OB_SANDBOX_SRC="$base/src" OB_SANDBOX_WORK="$base/work"
-  cd "$base/work"
+  export HOME="$base/scratch/work" TMPDIR="$base/scratch/work" OB_SANDBOX_SRC="$base/src" OB_SANDBOX_WORK="$base/scratch/work"
+  cd "$base/scratch/work"
   ulimit -u 512 2>/dev/null || true
   ulimit -f 1048576 2>/dev/null || true
   shift

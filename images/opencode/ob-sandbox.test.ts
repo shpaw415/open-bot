@@ -19,6 +19,7 @@ function run(
       ...extraEnv,
     },
   })
+  if (proc.exitCode === null) throw new Error("ob-sandbox exited by signal")
   return {
     code: proc.exitCode,
     stdout: new TextDecoder().decode(proc.stdout),
@@ -68,9 +69,13 @@ describe("ob-sandbox", () => {
   })
 
   test("run validates bounds and requires a command", () => {
-    expect(run(["check", "--loopback"], tmpdir()).stdout).toContain("private loopback")
+    expect(run(["check", "--loopback"], tmpdir()).stdout).toContain(
+      "private loopback",
+    )
     expect(run(["check", "--network"], tmpdir()).code).toBe(2)
-    expect(run(["run", "--", "true"], tmpdir()).stdout).not.toContain("private loopback")
+    expect(run(["run", "--", "true"], tmpdir()).stdout).not.toContain(
+      "private loopback",
+    )
     const dir = mkdtempSync(join(tmpdir(), "ob-sandbox-"))
     try {
       expect(run(["run"], dir).code).toBe(2)
@@ -115,6 +120,7 @@ describe("ob-sandbox", () => {
     expect(source).toContain("1.1.1.1")
     expect(source).toContain("getaddrinfo")
     expect(source).toContain("sandbox-ok")
+    expect(source).toContain('tempfile.TemporaryDirectory(dir="/tmp/opencode")')
     expect(source).toContain("remount,ro,bind")
     expect(source).toContain("remount,rw,bind")
     expect(source).toContain("/home/agent/.ob-sandbox-probe")
@@ -123,10 +129,99 @@ describe("ob-sandbox", () => {
   })
 
   test("preserves NODE_PATH, mounts /opt/open-bot read-only, and hides /home/agent for external dirs", () => {
-    expect(source).toContain('NODE_PATH="${NODE_PATH:-/opt/open-bot/node_modules}"')
+    expect(source).toContain(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal shell parameter expansion
+      'NODE_PATH="${NODE_PATH:-/opt/open-bot/node_modules}"',
+    )
     expect(source).toContain("if [ -d /opt/open-bot ]; then")
     expect(source).toContain("mount --bind /opt/open-bot /opt/open-bot")
     expect(source).toContain("mount -o remount,ro,bind /opt/open-bot")
     expect(source).toContain("mount -t tmpfs -o size=1m,ro tmpfs /home/agent")
   })
 })
+
+// Set TEST_SANDBOX_IMAGE to a local desktop image. Only the network calls to
+// control and GitHub are stubbed. Exercise the checkout's CLI and launcher.
+const image = process.env.TEST_SANDBOX_IMAGE ?? ""
+test.skipIf(!image)(
+  "doctor gives each run private capped scratch under /tmp/opencode (#438)",
+  () => {
+    const result = Bun.spawnSync(
+      [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--pull=never",
+        "--network=none",
+        "--cap-add=SYS_ADMIN",
+        "--security-opt=apparmor=unconfined",
+        "-v",
+        `${script}:/sandbox.sh:ro`,
+        "-v",
+        `${join(import.meta.dir, "../../scripts/ob-plugin.sh")}:/plugin.sh:ro`,
+        "--entrypoint",
+        "sh",
+        image,
+        "-eu",
+      ],
+      {
+        stdin: Buffer.from(`install -m 0555 /sandbox.sh /usr/bin/ob-sandbox
+install -m 0555 /plugin.sh /usr/local/bin/ob-plugin
+install -d -o agent -g agent -m 0755 /tmp/opencode
+cat > /usr/local/bin/curl <<'CURL'
+#!/bin/sh
+echo '{"ok":true,"approved":true,"revision":"${"a".repeat(64)}"}'
+CURL
+chmod +x /usr/local/bin/curl
+runuser -u agent -- sh -eu <<'AGENT'
+export OPEN_BOT_LLM_TOKEN=fixture
+echo desktop >/tmp/opencode/sentinel
+mkdir /tmp/opencode/plugin
+cd /tmp/opencode/plugin
+echo '{"id":"scratch","repo":"example/scratch","version":"1.0.0"}' >open-bot.plugin.json
+cat > scratch.test.ts <<'TEST'
+import { expect, test } from "bun:test"
+import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+test("private scratch", () => {
+  for (const dir of ["/tmp/opencode", "/tmp", tmpdir()]) {
+    const path = mkdtempSync(dir + "/auth-")
+    writeFileSync(path + "/state", "ok")
+    expect(statSync(path).dev).toBe(statSync(".").dev)
+  }
+  expect(existsSync("/tmp/opencode/sentinel")).toBe(false)
+  writeFileSync("/tmp/opencode/sentinel", "private", { flag: "wx" })
+})
+TEST
+ob-sandbox check
+ob-plugin doctor .
+test "$(cat /tmp/opencode/sentinel)" = desktop
+test "$(stat -c %U:%a /tmp/opencode)" = agent:755
+ob-sandbox run --mem 64 -- sh -ec '
+  test ! -e /tmp/opencode/sentinel
+  test -f "$OB_SANDBOX_SRC/scratch.test.ts"
+  test "$(stat -c %d /tmp/opencode)" = "$(stat -c %d "$OB_SANDBOX_WORK")"
+  test "$(df -k --output=size /tmp/opencode | tail -1)" -eq 65536
+'
+status=0
+ob-sandbox run -- sh -c "exit 42" || status=$?
+test "$status" = 42
+AGENT
+# An unavailable staging directory must not run the command.
+mount -t tmpfs -o ro,size=1m tmpfs /run
+status=0
+receipt=$(ob-sandbox run -- touch /unexpected) || status=$?
+test "$status" = 3
+test ! -e /unexpected
+echo "$receipt" | jq -e '.state == "confinement_unverified" and .reason == "scratch_unavailable"'
+`),
+      },
+    )
+    const output = result.stdout.toString() + result.stderr.toString()
+    expect(result.exitCode, output).toBe(0)
+    expect(output).toContain("tests: ok (private loopback)")
+    expect(output).toContain("loopback connect=ok")
+  },
+  60000,
+)
