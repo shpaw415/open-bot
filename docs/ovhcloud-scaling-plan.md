@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1b · isolated node supervision.** The [supervisor pilot](node-supervision.md) uses authenticated SSH to inspect, wake and stop a pre-approved desktop group. The real Docker test uses disposable containers on loopback. Normal desktop routing stays local.
+
 **Stage 1a · placement tests only.** Migration 0058 adds the [registry](../packages/db/src/placement.ts) to control SQLite. No nodes or quotas are configured by default. The existing Docker launcher and the [desktop request builder](../apps/control/src/desktop-placement.ts) share CPU and RAM limits. Normal startup still uses local Docker directly. No new listener, configuration flag, credentials or cloud resources are required.
 
 Run the following tests from the repository root with Bun 1.5.0. They use temporary databases and synthetic node observations. The two-process test races for the final slot. The desktop scenario confirms that a new generation can reserve the same volume IDs on a different node after removal. It does not move data or validate a real detach.
@@ -18,7 +20,7 @@ bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/deskto
 
 The internal API accepts trusted controller inputs only. Register immutable node IDs with allocatable capacity after host overhead, eligible workload kinds and region. Configure instance and per-owner quotas for each kind. Pass currently ready node IDs at reservation time. Draining excludes new reservations without interrupting active work. Use globally unique workload IDs within each kind and one stable, never reused generation ID per wake attempt. A replay returns the existing state. Only a newly created reservation starts a new operation. Inspect active rows after a restart and reconcile them with the node before acting. A stop request retains every resource until the controller verifies removal and storage detachment.
 
-Each volume ID denotes exclusive storage. Shared project mounts require separate access checks. The pilot retains removed generations for retry detection. Before enabling live traffic, define retention and account deletion handling, require fresh node authentication after restore, and implement the supervisor and routing described below. Roll back the binary with the additive tables intact. No desktop image change is required.
+Each volume ID denotes exclusive storage. Shared project mounts require separate access checks. The pilot retains removed generations for retry detection. Before enabling live traffic, define retention and account deletion handling, require fresh node authentication after restore, and complete application routing, health verification and recovery across hosts. Roll back the binary with the additive tables intact. No desktop image change is required.
 
 ## What the operator deploys
 

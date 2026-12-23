@@ -193,7 +193,7 @@ export function placementStore(sqlite: Database) {
     (
       node: string,
       generation: string,
-      action: "started" | "stop" | "removed",
+      action: "started" | "stop" | "stopped" | "removed",
     ) => {
       id(node)
       id(generation)
@@ -201,14 +201,19 @@ export function placementStore(sqlite: Database) {
       if (!row || row.node !== node) throw new PlacementError("stale")
       if (action === "started" && row.desired !== "running")
         throw new PlacementError("stale")
-      if (action === "removed" && row.desired !== "stopped")
+      if (action === "stopped" && row.observed === "removed")
+        throw new PlacementError("stale")
+      if (
+        (action === "removed" || action === "stopped") &&
+        row.desired !== "stopped"
+      )
         throw new PlacementError("stale")
       return db
         .update(placements)
         .set(
           action === "stop"
             ? { desired: "stopped" }
-            : { observed: action === "started" ? "running" : "removed" },
+            : { observed: action === "started" ? "running" : action },
         )
         .where(eq(placements.generation, generation))
         .returning()
@@ -274,12 +279,54 @@ export function placementStore(sqlite: Database) {
         .run()
     },
     active,
+    activeByGeneration(generation: string) {
+      id(generation)
+      const row = find(generation)
+      return row?.observed === "removed" ? null : row
+    },
+    observe(
+      node: string,
+      generation: string,
+      desired: Placement["desired"],
+      state: "stopped" | "running" | "partial",
+    ) {
+      id(node)
+      id(generation)
+      validate(
+        state === "stopped" || state === "running" || state === "partial",
+      )
+      return sqlite
+        .transaction(() => {
+          const row = find(generation)
+          if (
+            !row ||
+            row.node !== node ||
+            row.desired !== desired ||
+            row.observed === "removed"
+          )
+            throw new PlacementError("stale")
+          const observed =
+            state === "stopped" && row.observed !== "stopped"
+              ? "inactive"
+              : state
+          if (row.observed === observed) return row
+          return db
+            .update(placements)
+            .set({ observed })
+            .where(eq(placements.generation, generation))
+            .returning()
+            .get()
+        })
+        .immediate()
+    },
     reserve: (input: PlacementRequest, ready: readonly string[]) =>
       reserve.immediate(input, ready),
     started: (node: string, generation: string) =>
       transition.immediate(node, generation, "started"),
     stop: (node: string, generation: string) =>
       transition.immediate(node, generation, "stop"),
+    stopped: (node: string, generation: string) =>
+      transition.immediate(node, generation, "stopped"),
     // Only after independently verifying removal AND volume detachment.
     removed: (node: string, generation: string) =>
       transition.immediate(node, generation, "removed"),
