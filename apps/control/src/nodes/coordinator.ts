@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { Db } from "@open-bot/db"
 import type { RoutedEvents } from "../events"
 import { desktopSupervisor, type Exchange } from "./controller"
@@ -18,6 +19,7 @@ import { type Upload, writeUploads } from "./uploads"
 
 const maxPreparations = 4
 
+type Move = ReturnType<Db["placement"]["pendingMoves"]>[number]
 type Target = Pick<Route, "owner" | "generation">
 type Policy = {
   // Require fresh operator approval for this exact grant, including on restart.
@@ -46,10 +48,11 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       return false
     }
   }
-  const supervisor = desktopSupervisor(store, (node, digest) => {
-    if (!approved(node, digest)) throw unavailable()
-    return policy.lifecycle(node, digest)
-  })
+  const supervisor = desktopSupervisor(
+    store,
+    (node, digest) => policy.lifecycle(node, digest),
+    approved,
+  )
 
   function target({ owner, generation }: Target) {
     if (retired) throw unavailable()
@@ -233,6 +236,32 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       stopping.set(digest, job)
     }
     await job
+  }
+
+  // Retry only the irrevocable source stop. Acknowledgement alone never
+  // releases capacity or proves that the original volumes were detached.
+  async function retryMoveStop(expected: Move) {
+    const move = store.moveByGeneration(expected.generation)
+    if (move?.state !== "reserved" || !isDeepStrictEqual(move, expected))
+      throw unavailable()
+    const source = { owner: move.owner, generation: move.source }
+    const { row, digest } = target(source)
+    if (
+      row.node !== move.node ||
+      row.revision !== move.revision ||
+      row.desired !== "stopped"
+    )
+      throw unavailable()
+    await stop(source)
+    const latest = target(source)
+    if (
+      latest.digest !== digest ||
+      latest.row.revision !== move.revision ||
+      latest.row.desired !== "stopped" ||
+      latest.row.observed !== "stopped" ||
+      !isDeepStrictEqual(store.moveByGeneration(move.generation), move)
+    )
+      throw unavailable()
   }
 
   async function open({
@@ -519,6 +548,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     screen,
     prompt,
     stop,
+    retryMoveStop,
     reconcile() {
       if (retired) return Promise.reject(unavailable())
       pass ??= recover().finally(() => {

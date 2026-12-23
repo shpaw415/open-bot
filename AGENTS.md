@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Interrupted desktop moves
+
+See [Stage 2f](docs/node-supervision.md#interrupted-source-stop). Retry the exact reserved move with the approved source binding. Keep both reservations during disconnection and require independent removal and detachment checks before commit. Run the coordinator, supervisor, placement, SSH handoff and workspace type checks. Ship pilot control with matching DB code. No migration, image or production startup change.
+
 ## Personal desktop transfer exercise
 
 See [Stage 2e](docs/node-supervision.md#personal-desktop-transfer-exercise). Run the storage suite with all three opt-in flags and pinned agent and OpenViking image IDs. Keep the desktop offline except for loopback and use only disposable test data. Verify a fresh browser thread, executable, private plugin settings, workspace and scoped memory on the same transfer. Retain the live operator checks. Tests and docs only, no deployment or migration.

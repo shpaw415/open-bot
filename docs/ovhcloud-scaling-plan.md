@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 2f · interrupted source stop.** The [pilot coordinator](node-supervision.md#interrupted-source-stop) retries one reserved move's terminal stop after reconnecting to the approved source. The SSH exercise covers interrupted sleep, controller restart, a lost acknowledgement, exclusive volume attachments and cross-account denial on one daemon. Physical multi-host recovery, cloud storage fencing and provisioning remain open.
+
 **Stage 2e · personal desktop transfer exercise.** A [disposable test](node-supervision.md#personal-desktop-transfer-exercise) checks a real Chrome cookie and local storage, a workspace export, an installed executable, plugin settings and scoped OpenViking recall after the same verified three-volume copy. It uses fresh containers on one host. Physical handoff, disconnected-node recovery and provider automation remain open.
 
 **Stage 2d · live destination check.** After a personal desktop move the [operator check](node-supervision.md#live-destination-check) inspects the running replacement, probes chat, screen and memory, then checks a workspace export and scoped OpenViking search against independent source fingerprints. The pilot keeps traffic approval separate. Physical multi-host migration, browser state validation and provider automation remain open.

@@ -1,4 +1,3 @@
-import { expect } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, userInfo } from "node:os"
 import { join } from "node:path"
@@ -27,11 +26,15 @@ export async function startNode(
   const dir = mkdtempSync(join(homedir(), ".ob-node-test-"))
   const containers: string[] = []
   let daemon: ReturnType<typeof Bun.spawn> | undefined
-  async function close() {
+  async function disconnect() {
     if (daemon) {
       daemon.kill()
       await daemon.exited
+      daemon = undefined
     }
+  }
+  async function close() {
+    await disconnect()
     rmSync(dir, { recursive: true, force: true })
     if (containers.length) docker("rm", "-f", ...containers)
   }
@@ -184,11 +187,26 @@ PermitTTY no
 UsePAM no
 `,
     )
-    daemon = Bun.spawn(["/usr/sbin/sshd", "-D", "-e", "-f", config], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-    })
+    async function connect() {
+      if (daemon) throw Error("SSH fixture already connected")
+      const pid = join(dir, "pid")
+      rmSync(pid, { force: true })
+      daemon = Bun.spawn(["/usr/sbin/sshd", "-D", "-e", "-f", config], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+      for (let i = 0; i < 60 && daemon.exitCode === null; i++) {
+        if (
+          (await Bun.file(pid).exists()) &&
+          readFileSync(pid, "utf8").trim() === String(daemon.pid)
+        )
+          return
+        await Bun.sleep(50)
+      }
+      throw Error("SSH fixture failed to start")
+    }
+    await connect()
     const peer = {
       address,
       user,
@@ -196,11 +214,6 @@ UsePAM no
       knownHosts,
       identity: join(dir, "key"),
     }
-    for (let i = 0; i < 30 && daemon.exitCode === null; i++) {
-      if (await Bun.file(join(dir, "pid")).exists()) break
-      await Bun.sleep(50)
-    }
-    expect(daemon.exitCode).toBeNull()
     const services = {
       chat: join(dir, "chat"),
       memory: join(dir, "memory"),
@@ -217,6 +230,8 @@ UsePAM no
       screen,
       other,
       screenImage,
+      disconnect,
+      connect,
       close,
     }
   } catch (error) {
