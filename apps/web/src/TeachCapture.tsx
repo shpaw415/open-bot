@@ -1,3 +1,4 @@
+import { coordinatedCapture } from "./dashboard-microphone"
 import Button from "@shpaw415/mui-lite/Button"
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react"
 import { useDirtyFlag } from "./dirty-form"
@@ -124,7 +125,7 @@ export function TeachCapture({
       release()
     }
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      stream = await coordinatedCapture({ audio: true })
       if (signal.aborted) {
         release()
         return

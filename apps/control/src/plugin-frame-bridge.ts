@@ -39,6 +39,7 @@ import {
   PALETTE_KEYS,
   PLUGIN_API_VERSION,
   THEME_KEYS,
+  DASHBOARD_ACTIONS, dashboardCapabilities, dashboardParserScript,
 } from "@open-bot/plugin-kit"
 import { DESKTOP_DEVICE_SHIM } from "./plugin-frame-proxy"
 import type { ResolvedThreadContext } from "./viking-projects"
@@ -413,6 +414,7 @@ var localCapabilities = isEmbedded
 if (deskPort) localCapabilities = localCapabilities.filter(function (name) { return !name.startsWith("tours"); });
 if (boot.db && !isEmbedded) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
 var hostCapabilities = new Set([
+  ...${JSON.stringify(dashboardCapabilities(DASHBOARD_ACTIONS))},
   "floating", "floating.expand", "floating.collapse", "floating.resize", "floating.hide",
   "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange",
   "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
@@ -1238,7 +1240,78 @@ window.addEventListener('message',function(event){
     else window.addEventListener('load',scheduleMissing,{once:true,signal:signal});
   }
 });
+var parseDashboard = ${dashboardParserScript()};
+function dashboardCall(method, request) {
+  if (!capabilities.has(method) || isEmbedded)
+    return Promise.reject(failure("unsupported", "Dashboard method unavailable"));
+  if (!parseDashboard(request))
+    return Promise.reject(failure("invalid_request", "Invalid dashboard request"));
+  if (deskPort) return call("dashboard-action", { request: request, frame: voiceFrame }, 90000);
+  // Classic WindowProxy objects survive navigation. Keep handles private to
+  // the requesting document even if another page loads during host review.
+  if (typeof MessageChannel === "undefined") return Promise.reject(failure("unsupported"));
+  return new Promise(function (resolve, reject) {
+    var channel = new MessageChannel();
+    var id = "ob" + ++seq + "." + Math.random().toString(36).slice(2);
+    var timer = setTimeout(function () { finish(failure("timeout")); }, 90000);
+    function close() { finish(failure("stale_context")); }
+    function finish(error, value) {
+      window.removeEventListener("pagehide", close);
+      clearTimeout(timer);
+      channel.port1.close();
+      if (error) reject(error);
+      else resolve(value);
+    }
+    window.addEventListener("pagehide", close);
+    channel.port1.onmessage = function (event) {
+      var data = event.data;
+      if (data?.source !== "open-bot-shell" || data.id !== id) return;
+      if (data.ok === true) finish(null, data.value);
+      else finish(failure(data.error?.code || "unavailable"));
+    };
+    try {
+      sendParent({ source: "open-bot-frame", type: "dashboard-action", id: id,
+        request: request, frame: voiceFrame }, [channel.port2]);
+    } catch (_) {
+      channel.port2.close();
+      finish(failure("unavailable"));
+    }
+  });
+}
+function exactOptions(value, keys) {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).every(function (key) { return keys.includes(key); });
+}
 var api = {
+  navigation: {
+    open: function (opts) {
+      if (!exactOptions(opts, ["destination", "target", "pick"]) || typeof opts.destination !== "string")
+        return Promise.reject(failure("invalid_request", "Expected a dashboard destination"));
+      var request = { action: "open." + opts.destination };
+      if (opts.target !== undefined) request.target = opts.target;
+      if (opts.pick !== undefined) request.pick = opts.pick;
+      return dashboardCall("navigation.open", request);
+    },
+  },
+  chat: {
+    stt: {
+      start: function () { return dashboardCall("chat.stt.start", { action: "chat.dictate" }); },
+      stop: function (handle) { return dashboardCall("chat.stt.stop", { action: "chat.dictate", op: "stop", handle: handle }); },
+      cancel: function (handle) { return dashboardCall("chat.stt.cancel", { action: "chat.dictate", op: "cancel", handle: handle }); },
+    },
+    tts: {
+      speak: function (opts) {
+        return dashboardCall("chat.tts.speak", exactOptions(opts, ["target"]) && { action: "chat.readMessage", target: opts.target });
+      },
+      stop: function (handle) { return dashboardCall("chat.tts.stop", { action: "chat.readMessage", op: "stop", handle: handle }); },
+      setAutoRead: function (enabled) { return dashboardCall("chat.tts.setAutoRead", { action: "chat.autoRead", enabled: enabled }); },
+    },
+    composer: {
+      insert: function (opts) {
+        return dashboardCall("chat.composer.insert", exactOptions(opts, ["text"]) && { action: "chat.insertDraft", text: opts.text });
+      },
+    },
+  },
   apiVersion: ${JSON.stringify(PLUGIN_API_VERSION)},
   supports: function (name) { return capabilities.has(name); },
   system: {

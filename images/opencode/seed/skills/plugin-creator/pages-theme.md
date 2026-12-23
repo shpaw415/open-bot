@@ -2,6 +2,8 @@
 
 Read this before writing any `dashboard` section. If the user only needs to *see* data, stop at cards — an app page is the most expensive shape to build and test.
 
+For a plugin that opens dashboard pages or adds pins, page actions or Chat controls, see [dashboard actions](dashboard-actions.md).
+
 For new interactive apps (React, API 1.5.0) read [the React starter card](react.md). Its frozen browser build replaces the plain app.ts setup below.
 
 ## Create a theme without a page

@@ -1,3 +1,4 @@
+import { coordinatedCapture } from "./dashboard-microphone"
 import { voiceWorklet } from './voice-stream-worklet'
 
 const RATE = 24_000
@@ -391,7 +392,7 @@ export function startRealtime({ url, voice, instructions, tools, call, emit }: O
     // Firefox; voice-pcm downmixes/resamples to 20 ms of little-endian PCM16.
     context = new AudioContext()
     const unlocked = context.resume().catch(() => end('Could not start audio playback.'))
-    const input = await navigator.mediaDevices.getUserMedia({
+    const input = await coordinatedCapture({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     })
     if (stopped) {

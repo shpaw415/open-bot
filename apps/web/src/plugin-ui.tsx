@@ -158,6 +158,7 @@ export type InstalledPluginInfo = {
       secret?: boolean
     }[]
     permissions?: {
+      dashboardActions?: import("../../../packages/plugin-kit/src/dashboard-actions").DashboardActionName[]
       voice?: boolean
       uiControl?: false | "read" | "act"
       messages?: { read?: boolean }
@@ -167,6 +168,7 @@ export type InstalledPluginInfo = {
       vaultCreate?: string[]
     }
     dashboard?: PluginDashboardCommands & {
+      nativeCommands?: import("../../../packages/plugin-kit/src/dashboard-actions").NativeCommand[]
       fileHandlers?: FileHandler[]
       resources?: ("pickFile" | "pickFolder" | "share")[]
       themes?: ShellTheme[]

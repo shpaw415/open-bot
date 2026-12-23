@@ -491,7 +491,7 @@ describe("the plugin frame bridge (window.openbot)", () => {
 
   test("info waits for the shell; supports tracks exact names and boot database", async () => {
     const { api, answer } = run("?lang=en", false)
-    expect(api.apiVersion).toBe("1.6.0")
+    expect(api.apiVersion).toBe("1.7.0")
     for (const name of ["system.info", "theme.onChange", "lifecycle.on", "window.state"]) {
       expect(api.supports(name)).toBe(true)
     }
@@ -2230,4 +2230,54 @@ test("the injected SDK lists models through the parent bridge", async () => {
   expect(posted.at(-1)).toMatchObject({ type: "ai-request", op: "models" })
   reply("ai-request", { data: [] })
   expect(await pending).toEqual([])
+})
+
+test("Classic only accepts the issuing document's dashboard port and retires requests on pagehide", async () => {
+  const { api, answer, posted, ports, page } = run("?obthread=private", false)
+  const chat = (api as unknown as OpenBot).chat!
+  const capabilities = ["chat.stt.start", "chat.tts.speak"]
+  const discovery = { source: "open-bot-shell", type: "ob-capabilities", capabilities }
+  answer(discovery)
+  const start = chat.stt.start()
+  const latest = posted.at(-1)!
+  expect(latest).toMatchObject({type: "dashboard-action", frame: "tok", request: {action:"chat.dictate"}})
+  expect(JSON.stringify(latest)).not.toContain("private")
+  const allowed = {source:"open-bot-shell",id:latest.id,ok:true,value:{status:"accepted"}}
+  answer(allowed)
+  ports[0]!.postMessage({...allowed,id:"other"})
+  ports[0]!.postMessage({...allowed,ok:false,error:{code:"denied"}})
+  await expect(start).rejects.toMatchObject({code:"denied"})
+  const speak = chat.tts.speak({target:"latestReply"})
+  page("pagehide",true)
+  await expect(speak).rejects.toMatchObject({code:"stale_context"})
+  for (const port of ports) port.close()
+
+  const embedded = run("",false,true)
+  embedded.answer(discovery)
+  expect(embedded.api.supports("chat.stt.start")).toBe(false)
+  await expect((embedded.api as unknown as OpenBot).chat!.stt.start()).rejects.toMatchObject({code:"unsupported"})
+})
+
+test("Desktop dashboard operations use the authenticated document channel", async () => {
+  const { api, ports, posted } = run("", false, false, undefined, "proof")
+  const port = ports[0]!
+  const data = Promise.withResolvers<unknown>()
+  port.onmessage = event => {
+    if (event.data.type === "ob-ready") {
+      port.postMessage({source:"open-bot-shell",type:"ob-capabilities",capabilities:["navigation.open"]})
+      return
+    }
+    data.resolve(event.data)
+    port.postMessage({source:"open-bot-shell",id:event.data.id,ok:true,value:{status:"completed"}})
+  }
+  try {
+    await api.system.info()
+    const receipt = await (api as unknown as OpenBot).navigation!.open({destination:"chat",pick:true})
+    expect(receipt).toEqual({status:"completed"})
+    expect(await data.promise).toMatchObject({type:"dashboard-action",frame:"tok",request:{action:"open.chat",pick:true}})
+    expect(ports).toHaveLength(1)
+    expect(posted).toHaveLength(1)
+  } finally {
+    port.close()
+  }
 })

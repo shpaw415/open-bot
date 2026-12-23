@@ -169,6 +169,7 @@ RUN python3 -m venv /opt/gpio-3d/venv \
     && chmod -R a+rX /opt/gpio-3d
 
 COPY images/opencode/seed /opt/open-bot/seed
+COPY examples/voice-tools/open-bot.plugin.json examples/voice-tools/main.tsx examples/voice-tools/index.html examples/voice-tools/server.ts /opt/open-bot/seed/skills/plugin-creator/examples/voice-tools/
 COPY examples/agent-dialogs/design.json examples/agent-dialogs/preview.tsx examples/agent-dialogs/preview.html /opt/open-bot/seed/skills/ui/examples/
 # Ship only the reviewed starter files. A checkout can contain local build archives.
 COPY examples/workers/intake/open-bot.plugin.json examples/workers/intake/worker.ts /opt/open-bot/seed/skills/worker/examples/intake/

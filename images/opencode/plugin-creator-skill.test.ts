@@ -6,6 +6,7 @@ const skillDir = join(import.meta.dir, "seed/skills/plugin-creator")
 const index = readFileSync(join(skillDir, "SKILL.md"), "utf8")
 const CARDS = [
   "ai-connectors.md",
+  "dashboard-actions.md",
   "directive.md",
   "shape.md",
   "manifest.md",

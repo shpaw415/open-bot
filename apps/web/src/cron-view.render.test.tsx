@@ -689,6 +689,7 @@ describe("CronView — one-shot edit (R04, rendered)", () => {
     })
     try {
       await flush(80)
+      expect(container.querySelector("[data-dashboard-ready]")).toBeTruthy()
       // the dialog opened by itself with the right job
       expect(container.querySelector('[role="dialog"]')).toBeTruthy()
       const dateInput = container.querySelector(

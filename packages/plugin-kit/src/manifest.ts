@@ -1,4 +1,5 @@
 import { validateAppearance, type PluginAppearance } from "./appearance"
+import { DASHBOARD_ACTIONS, DASHBOARD_SLOTS, type DashboardActionName, type NativeCommand } from "./dashboard-actions"
 import {
   PLUGIN_ACTION_CONTEXTS,
   PLUGIN_DB_TABLES_MAX,
@@ -44,7 +45,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.6.0"
+export const PLUGIN_API_VERSION = "1.7.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -807,6 +808,7 @@ const uiControlRank = (v: unknown) => (v === "act" ? 2 : v === "read" ? 1 : 0)
 export function needsMessageConsent(previous: PluginManifest | undefined, next: PluginManifest) {
   // Shared install/auto-update gate: a new live transcript or dashboard UI
   // control grant also requires explicit review, independently of per-session consent.
+  if (next.permissions?.dashboardActions?.some(action => !previous?.permissions?.dashboardActions?.includes(action))) return true
   if (next.permissions?.voice === true && previous?.permissions?.voice !== true) return true
   if (uiControlRank(next.permissions?.uiControl) > uiControlRank(previous?.permissions?.uiControl)) return true
   const before = previous?.permissions?.messages
@@ -831,6 +833,7 @@ export type AiPermission = "models" | "chat" | "embeddings" | "media" | "sandbox
 export type PluginPermissions = {
   ai?: AiPermission[]
   voice?: boolean
+  dashboardActions?: DashboardActionName[]
   uiControl?: PluginUiControlPermission
   messages?: MessagePermissions
   vaultRead?: string[]
@@ -958,6 +961,7 @@ export type PluginManifest = {
     /** Discoverable app controls, independent of any bundled tours. */
     tourTargets?: PluginTourTarget[]
     actions?: PluginAction[]
+    nativeCommands?: NativeCommand[]
     commands?: ShellCommand[]
     modals?: PluginModal[]
     floating?: PluginFloating[]
@@ -1162,6 +1166,15 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   }
   if (perms.presence) summary.push("Reads your dashboard presence (online or offline)")
   if (perms.voice === true) summary.push("Can request live microphone sessions and receive their transcripts. Each session needs your approval and may use credits.")
+  if (perms.dashboardActions?.length) {
+    summary.push("Requests reviewed dashboard actions: " + perms.dashboardActions.join(", "))
+    if (perms.dashboardActions.some(action => ["chat.dictate", "chat.readMessage", "chat.autoRead"].includes(action)))
+      summary.push("Microphone recordings or reply text may go to your selected speech provider and incur charges. The requesting app receives status only.")
+    if (perms.dashboardActions.includes("chat.insertDraft"))
+      summary.push("Can propose text to append to a draft after your review. Cannot send it.")
+  }
+  if (manifest.dashboard?.nativeCommands?.some(command => command.shortcut))
+    summary.push("Adds navigation keyboard shortcuts")
   if (perms.uiControl === "read") summary.push("Can inspect visible pages and controls on your Open-bot dashboard.")
   if (perms.uiControl === "act") summary.push("Can navigate your Open-bot dashboard and request clicks or form actions (every external action requires your confirmation).")
   if (perms.modals) summary.push(manifest.dashboard?.modals?.some(m => m.dismissible === false)
@@ -1739,6 +1752,25 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
   }
 
   const permissions = input.permissions ?? {}
+  const requestedActions = isRecord(permissions) ? permissions.dashboardActions : undefined
+  let dashboardActions: DashboardActionName[] | undefined
+  const dashboard = isRecord(input.dashboard) ? input.dashboard : {}
+  if (requestedActions !== undefined || dashboard.nativeCommands !== undefined ||
+    (Array.isArray(dashboard.contributions) && dashboard.contributions.some(c => DASHBOARD_SLOTS.includes(c?.slot)))) {
+    const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
+    if (typeof min !== "string" || compareApiVersion(min, "1.7.0") < 0)
+      issues.push({path: "compatibility.minApiVersion", message: "Dashboard actions and new slots require plugin API 1.7.0 or later"})
+  }
+  if (requestedActions !== undefined) {
+    if (!Array.isArray(requestedActions) || !requestedActions.length ||
+        requestedActions.length > DASHBOARD_ACTIONS.length || new Set(requestedActions).size !== requestedActions.length ||
+        !requestedActions.every(action => DASHBOARD_ACTIONS.includes(action)))
+      issues.push({path: "permissions.dashboardActions", message: "Expected a non-empty list of unique dashboard actions"})
+    else dashboardActions = requestedActions
+    if (!isRecord(dashboard.pages) || !dashboard.pages.entry || !Array.isArray(dashboard.tabs) ||
+        !dashboard.tabs.some(tab => tab?.kind === "app"))
+      issues.push({path: "permissions.dashboardActions", message: "Dashboard actions require a page server and an app tab"})
+  }
   const ai = isRecord(permissions) ? permissions.ai : undefined
   if (ai !== undefined && (!Array.isArray(ai) || !ai.length || new Set(ai).size !== ai.length ||
       ai.some(v => !["models","chat","embeddings","media","sandbox","desktop","usage"].includes(v))))
@@ -2817,7 +2849,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
       issues.push({ path: "compatibility.minApiVersion", message: "Appearance presets require plugin API 1.6.0 or later" })
     issues.push(...validateAppearance(input.dashboard.appearance, input.dashboard.themes))
   }
-  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox, modals, configs)
+  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox, modals, configs, dashboardActions)
 
   if (input.opencode !== undefined) {
     const opencode = input.opencode
@@ -3018,6 +3050,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
         isRecord(permissions) && permissions.notifications === true,
       presence: isRecord(permissions) && permissions.presence === true,
       voice,
+      ...(dashboardActions ? { dashboardActions } : {}),
       ...(uiControl ? { uiControl } : {}),
       modals,
     },
@@ -3044,6 +3077,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
           ...(input.dashboard.tourTargets ? { tourTargets: input.dashboard.tourTargets as PluginTourTarget[] } : {}),
           mentions: (input.dashboard.mentions ?? []) as PluginMentionSection[],
           actions: (input.dashboard.actions ?? []) as PluginAction[],
+          ...(dashboard.nativeCommands !== undefined ? { nativeCommands: dashboard.nativeCommands as NativeCommand[] } : {}),
           commands: input.dashboard.commands as ShellCommand[] | undefined,
           modals: input.dashboard.modals as PluginModal[] | undefined,
           floating: input.dashboard.floating as PluginFloating[] | undefined,

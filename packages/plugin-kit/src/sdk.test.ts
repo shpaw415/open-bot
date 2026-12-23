@@ -5,7 +5,11 @@ import { pluginFrameBridge } from "../../../apps/control/src/plugin-frame-bridge
 function bridgeFixture() {
   const frame = new EventTarget() as EventTarget & { openbot?: OpenBot }
   const requests: { id: string; scope?: string; type: string }[] = []
-  const host = { postMessage: (message: typeof requests[number]) => requests.push(message) }
+  const ports = new Map<string, MessagePort>()
+  const host = { postMessage: (message: typeof requests[number], _origin?: string, transfer?: MessagePort[]) => {
+    requests.push(message)
+    if (message.type === "dashboard-action" && transfer?.length === 1) ports.set(message.id, transfer[0])
+  } }
   function send(data: object) {
     frame.dispatchEvent(Object.assign(new Event("message"), {
       source: host,
@@ -20,7 +24,7 @@ function bridgeFixture() {
       )
     }
   }
-  return { frame, send, requests, inject }
+  return { frame, send, requests, inject, ports }
 }
 
 test("the plugin-creator Desktop Mode example handles discovery, refusal and cleanup", async () => {
@@ -82,7 +86,7 @@ test("preview detection follows injection and preserves live bridge getters", as
     expect(api.db).toBeUndefined()
     send({ type: "ob-capabilities", capabilities: ["storage.get"] })
     const info = await api.system.info()
-    expect(info.apiVersion).toBe("1.6.0")
+    expect(info.apiVersion).toBe("1.7.0")
     expect(info.language).toBe("en")
     expect(info.theme).toBe(api.theme)
     expect(api.supports("storage.get")).toBe(true)
@@ -245,3 +249,42 @@ function contract(api: OpenBot) {
   api.db.sync()
 }
 void contract
+
+test("dashboard SDK negotiates exact methods and sends strict dashboard-action requests", async () => {
+  const {frame, inject, send, requests, ports} = bridgeFixture()
+  inject()
+  const api = frame.openbot!
+  const chat = api.chat!
+  const nav = api.navigation!
+  await expect(chat.stt.start()).rejects.toMatchObject({code:"unsupported"})
+  send({type:"ob-capabilities", capabilities:["navigation.open", "chat.stt.start", "chat.stt.stop",
+    "chat.stt.cancel", "chat.tts.speak", "chat.tts.stop", "chat.tts.setAutoRead", "chat.composer.insert", "chat.send"]})
+  await api.system.info()
+  expect(api.supports("chat.send")).toBe(false)
+  for (const [invoke, request] of [
+    [() => nav.open({destination:"chat",target:"beside"}), {action:"open.chat",target:"beside"}],
+    [() => chat.stt.start(), {action:"chat.dictate"}],
+    [() => chat.stt.stop("abc"), {action:"chat.dictate",op:"stop",handle:"abc"}],
+    [() => chat.stt.cancel("abc"), {action:"chat.dictate",op:"cancel",handle:"abc"}],
+    [() => chat.tts.speak({target:"pick"}), {action:"chat.readMessage",target:"pick"}],
+    [() => chat.tts.stop("abc"), {action:"chat.readMessage",op:"stop",handle:"abc"}],
+    [() => chat.tts.setAutoRead(true), {action:"chat.autoRead",enabled:true}],
+    [() => chat.composer.insert({text:"Hello"}), {action:"chat.insertDraft",text:"Hello"}],
+  ] as const) {
+    const promise = invoke()
+    const message = requests.at(-1)
+    expect(message).toMatchObject({type:"dashboard-action",request})
+    send({id:message!.id,ok:true,value:{status:"forged"}})
+    const port = ports.get(message!.id)!
+    port.postMessage({source:"open-bot-shell",id:message!.id,ok:true,value:{status:"accepted"}})
+    port.close()
+    expect(await promise).toEqual({status:"accepted"})
+  }
+  const before = requests.length
+  await expect(nav.open({destination:"admin" as "chat"})).rejects.toMatchObject({code:"invalid_request"})
+  await expect(chat.stt.cancel("")).rejects.toMatchObject({code:"invalid_request"})
+  await expect(chat.tts.speak({target:"pick", id:"x"} as {target:"pick"})).rejects.toMatchObject({code:"invalid_request"})
+  send({type:"ob-capabilities",capabilities:[]})
+  await expect(chat.stt.start()).rejects.toMatchObject({code:"unsupported"})
+  expect(requests).toHaveLength(before)
+})

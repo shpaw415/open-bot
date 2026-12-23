@@ -1,3 +1,5 @@
+import { coordinatedCapture } from "./dashboard-microphone"
+
 export async function recordSample(signal: AbortSignal, started: () => void) {
   if (
     !navigator.mediaDevices?.getUserMedia ||
@@ -6,7 +8,7 @@ export async function recordSample(signal: AbortSignal, started: () => void) {
     throw new Error(
       "Microphone recording requires HTTPS and a supported browser.",
     )
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  const stream = await coordinatedCapture({ audio: true })
   try {
     signal.throwIfAborted()
     const recorder = new MediaRecorder(stream)

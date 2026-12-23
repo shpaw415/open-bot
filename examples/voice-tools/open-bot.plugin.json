@@ -1,0 +1,34 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "voice-tools",
+  "name": "Voice Tools",
+  "version": "1.0.0",
+  "description": "Open a conversation, dictate into a draft or read a reply with the dashboard's configured speech provider.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "compatibility": {"minApiVersion":"1.7.0"},
+  "permissions": {"dashboardActions":["open.chat","chat.dictate","chat.readMessage","chat.autoRead","chat.insertDraft"]},
+  "files": [
+    {"name":"server.ts","source":"server.ts","exec":true},
+    {"name":"index.html","source":"index.html","exec":false},
+    {"name":"main.tsx","source":"main.tsx","exec":false}
+  ],
+  "dashboard": {
+    "pages":{"entry":"server.ts","ui":"index.html","uiRuntime":"react-v1"},
+    "tabs":[{"id":"tools","title":"Voice Tools","kind":"app"}],
+    "nativeCommands":[
+      {"id":"show-chat","action":"open.chat"},
+      {"id":"dictate","action":"chat.dictate"},
+      {"id":"listen","action":"chat.readMessage"},
+      {"id":"auto-read","action":"chat.autoRead"}
+    ],
+    "contributions":[
+      {"command":"show-chat","slot":"nav.item"},
+      {"command":"show-chat","slot":"page.actions","page":"home"},
+      {"command":"dictate","slot":"chat.composer.actions"},
+      {"command":"listen","slot":"chat.message.controls"},
+      {"command":"auto-read","slot":"chat.header.actions"}
+    ]
+  }
+}

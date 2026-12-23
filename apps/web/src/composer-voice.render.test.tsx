@@ -8,6 +8,8 @@ import { ConversationsProvider } from "./conversations"
 import { PluginsProvider } from "./plugin-ui"
 import { setupReactDom } from "./test-support/react-dom"
 import { resetThreadDraftClientsForTest } from "./thread-draft-sync"
+import { DashboardContext, type DashboardCoordinator } from "./dashboard-host"
+import type { DashboardChat, DashboardOperation } from "./dashboard-chat"
 import { Workspace } from "./Workspace"
 
 const reactDomPromise = setupReactDom()
@@ -45,9 +47,18 @@ let trackStopCount = 0
 let sttRequests = 0
 let sttResponseText = "bonjour le monde"
 let nowOffset = 0
+let reviewed = false
+let approval = ""
+let providerValid = true
+const chats = new Set<DashboardChat>()
+const host = { chats, check() {} } as unknown as DashboardCoordinator
 
 function installFakes() {
   recorders.length = 0
+  chats.clear()
+  reviewed = false
+  providerValid = true
+  approval = ""
   trackStopCount = 0
   sttRequests = 0
   sttResponseText = "bonjour le monde"
@@ -135,9 +146,12 @@ function installFakes() {
     if (path === "/api/voice") return okJson({ sttStreaming: "off" })
     if (path === "/api/stt" && (init?.method ?? "GET").toUpperCase() === "POST") {
       sttRequests++
+      approval = new Headers(init?.headers).get("x-ob-speech-approval") ?? ""
       return okJson({ text: sttResponseText })
     }
-    if (path === "/api/opencode/session") return okJson([])
+    if (path === "/api/dashboard-actions") return okJson({ok:providerValid})
+    if (path === "/api/opencode/session") return okJson(reviewed ? [{ id:"ses_test", title:"Example", time:{ updated: Date.now() } }] : [])
+    if (path === "/api/opencode/session/ses_test/message") return okJson([])
     if (path === "/api/opencode/session/status") return okJson({})
     if (path === "/api/personas") return okJson({ personas: [] })
     if (path === "/api/personas/threads") return okJson({ threads: [] })
@@ -169,7 +183,7 @@ async function flush(ms = 40) {
 }
 
 function Harness() {
-  const [search, setSearch] = useState("")
+  const [search, setSearch] = useState(reviewed ? "?thread=ses_test" : "")
   return (
     <PaneNavContext.Provider
       value={{
@@ -186,12 +200,14 @@ function Harness() {
       <ConversationsProvider identity={ME.id}>
         <PluginsProvider active={false} identity={ME.id}>
           <QuestionsProvider lang="fr">
+            <DashboardContext.Provider value={host}>
             <Workspace
               me={ME}
               tab="chat"
               onTab={() => {}}
-              blankChatRef={{ current: true }}
+              blankChatRef={{ current: !reviewed }}
             />
+            </DashboardContext.Provider>
           </QuestionsProvider>
         </PluginsProvider>
       </ConversationsProvider>
@@ -262,6 +278,85 @@ describe("Chat composer click-to-talk and Space-to-stop", () => {
       ) ?? null
     return { mic, input }
   }
+
+  test("reviewed inserts bind the draft version and never send. Reviewed dictation uses its token once", async () => {
+    reviewed = true
+    const {input} = await mountWorkspace()
+    expect(chats.size).toBe(1)
+    const [chat] = chats
+    const signal = new AbortController().signal
+    const insert = chat.prepare({action:"chat.insertDraft", text:"prefix"})
+    await act(async () => { await insert.start(signal, "token").done })
+    expect(input()?.value).toBe("prefix")
+    expect(insert.valid()).toBe(false)
+    expect(() => insert.start(signal, "token")).toThrow("stale_context")
+    let op!: DashboardOperation
+    await act(async () => {
+      op = chat.prepare({action:"chat.dictate"}).start(signal, "approved")
+    })
+    expect(recorders).toHaveLength(1)
+    nowOffset += 900
+    await act(async () => { op.stop(); op.stop(); await op.done })
+    expect(sttRequests).toBe(1)
+    expect(approval).toBe("approved")
+    expect(input()?.value).toBe("prefix bonjour le monde")
+    expect(trackStopCount).toBe(1)
+  })
+
+  test("editing during reviewed capture preserves the draft and requires a trusted second review", async () => {
+    reviewed = true
+    const {input} = await mountWorkspace()
+    const [chat] = chats
+    let op!: DashboardOperation
+    await act(async () => {
+      op = chat.prepare({action:"chat.dictate"}).start(new AbortController().signal, "approved")
+    })
+    await act(async () => {
+      const field = input()!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, "typing")
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    nowOffset += 900
+    await act(async () => { op.stop() })
+    await flush()
+    const review = document.querySelector('[role="dialog"][data-ob-ui-protected="true"]')
+    expect(review?.textContent).toContain("bonjour le monde")
+    const buttons = review!.querySelectorAll("button")
+    await act(async () => { buttons[buttons.length-1]?.click() })
+    expect(review?.isConnected).toBe(true)
+    await act(async () => { buttons[0]?.click(); await op.done })
+    expect(input()?.value).toBe("typing")
+  })
+
+  test("late permission after cancellation cannot start recording", async () => {
+    reviewed = true
+    await mountWorkspace()
+    const [chat] = chats
+    const controller = new AbortController()
+    await act(async () => {
+      const op = chat.prepare({action:"chat.dictate"}).start(controller.signal, "approved")
+      controller.abort()
+      await op.done
+    })
+    expect(trackStopCount).toBe(1)
+    expect(recorders).toHaveLength(0)
+    expect(sttRequests).toBe(0)
+  })
+
+  test("revoking the provider approval prevents draft insertion", async () => {
+    reviewed = true
+    const {input} = await mountWorkspace()
+    const [chat] = chats
+    let op!: DashboardOperation
+    await act(async () => {
+      op = chat.prepare({action:"chat.dictate"}).start(new AbortController().signal, "approved")
+    })
+    nowOffset += 900
+    providerValid = false
+    await act(async () => { op.stop(); await op.done })
+    expect(input()?.value).toBe("")
+    expect(trackStopCount).toBe(1)
+  })
 
   test("click once starts recording and stays recording across pointerup; click again stops and transcribes", async () => {
     const { mic, input } = await mountWorkspace()

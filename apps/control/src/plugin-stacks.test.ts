@@ -797,3 +797,23 @@ describe("Control plane plugin stacks", () => {
     ])
   })
 })
+
+test("a stack carrying reviewed native controls cannot bypass the auto-policy consent gate", async () => {
+  const {db,call} = makeFixture({
+    alpha: makeMarketDetail("alpha","1.0.0",{manifest:{
+      compatibility:{minApiVersion:"1.7.0"},
+      permissions:{dashboardActions:["chat.dictate"]},
+      files:[{name:"server.ts",source:"server.ts",exec:false}],
+      dashboard:{pages:{entry:"server.ts"},tabs:[{id:"main",title:"Main",kind:"app"}]},
+    }}),
+    beta: makeMarketDetail("beta","1.0.0"),
+  })
+  db.setSetting("plugin_install_policy","auto")
+  const res = await call("POST","/api/plugin-stacks/preview",{manifest: sampleStack})
+  const {preview} = await res!.json() as {preview:{members:{pluginId:string}[];stackReviewDigest:string}}
+  expect(preview).toMatchObject({hasMessageConsent:true,requiresConfirmation:true})
+  expect(preview.members.find(m=>m.pluginId==="alpha")).toMatchObject({needsMessageConsent:true})
+  expect((await call("POST","/api/plugin-stacks/install",{
+    manifest:sampleStack,stackReviewDigest:preview.stackReviewDigest,confirm:false,
+  }))?.status).toBe(409)
+})

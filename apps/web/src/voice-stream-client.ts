@@ -11,6 +11,7 @@ const CAPTURE_SLACK_MS = 100 // scheduling and audio clock jitter
 export function startVoiceStream(
   stream: MediaStream,
   onPartial: (text: string) => void,
+  approval?: string,
 ): { finish(): Promise<string | null>; cancel(): void } {
   const started = performance.now()
   const earliestSend = started + MIN_HOLD_MS
@@ -128,7 +129,8 @@ export function startVoiceStream(
     if (phase === 'closed') return
     if (sttStreaming !== 'realtime' && sttStreaming !== 'segments') return cancel()
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    socket = new WebSocket(`${protocol}//${location.host}/api/stt/stream`)
+    const url = `${protocol}//${location.host}/api/stt/stream`
+    socket = approval ? new WebSocket(url, ['ob-speech.' + approval]) : new WebSocket(url)
     socket.onerror = socket.onclose = cancel
     socket.onmessage = ({ data }) => {
       if (phase === 'closed') return

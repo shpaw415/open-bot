@@ -1,5 +1,6 @@
 import type { ShellTheme } from "../packages/plugin-kit/src/shell"
 import { resolveTheme, type ResolvedTheme } from "../packages/plugin-kit/src/theme"
+import { dashboardCapabilities, dashboardParserScript, type DashboardActionName, type DashboardRequest } from "../packages/plugin-kit/src/dashboard-actions"
 
 export type AuthMode = "owner" | "public" | "expired"
 
@@ -35,6 +36,7 @@ export type DevSimState = {
 }
 
 export type Options = {
+  dashboardActions?: DashboardActionName[]
   pluginId: string
   actionId: string
   hasDatabase: boolean
@@ -81,6 +83,8 @@ export function defaultSimState(opts: {
 
 // Serialized into the page. Keep all runtime dependencies inside this function.
 function host(cfg: {
+  dashboardActions: DashboardActionName[]
+  dashboardMethods: string[]
   pluginId: string
   actionId: string
   hasDatabase: boolean
@@ -93,7 +97,7 @@ function host(cfg: {
   bridgeEventUrl: string
   controlUrl: string
   tabContextId: string
-}) {
+}, parseDashboard: (value: unknown) => DashboardRequest | null) {
   const {
     pluginId,
     hasDatabase,
@@ -115,6 +119,10 @@ function host(cfg: {
   const palette = select("palette")!
   const viewport = select("viewport")!
   const agent = select("agent")!
+  const dashboardMode = select("dashboardMode")
+  const operations = new Map<string, string>()
+  let serial = 0
+  if (dashboardMode) dashboardMode.onchange = () => operations.clear()
   const storageSel = select("storage")!
   const dbSel = select("database")!
   const authSel = select("authMode")
@@ -168,6 +176,7 @@ function host(cfg: {
   }
 
   function applyStateToControls(next: DevSimState) {
+    if (thread.value !== next.thread || authSel?.value !== next.authMode) operations.clear()
     currentPath = next.path || "/"
     currentActionId = next.actionId ?? ""
     Object.assign(state.permissions, next.permissions)
@@ -334,6 +343,7 @@ function host(cfg: {
       "apps.embed",
       "apps.render",
     ]
+    if (authSel?.value === "owner") names.push(...cfg.dashboardMethods)
     if (perm("storage") === "allow") {
       names.push(
         "storage",
@@ -468,6 +478,29 @@ function host(cfg: {
 
   async function handle(message: Record<string, unknown>) {
     switch (message.type) {
+      case "dashboard-action": {
+        const req = parseDashboard(message.request)
+        if (!req) return fail("invalid_request", "Invalid dashboard action")
+        if (suspended || authSel?.value !== "owner" || !cfg.dashboardActions.includes(req.action))
+          return fail("unsupported", "Dashboard action unavailable")
+        if (dashboardMode?.value !== "allow") return fail("denied", "Simulated refusal")
+        if (req.action.startsWith("chat.") && !thread.value)
+          return fail("stale_context", "Select a simulated conversation")
+        if (req.action === "chat.autoRead" && !req.enabled) {
+          if (!operations.delete(req.action)) return fail("stale_context", "No simulated auto-read lease")
+        } else if (req.op) {
+          if (operations.get(req.action) !== req.handle) return fail("stale_context", "Unknown operation")
+          operations.delete(req.action)
+          if (req.action === "chat.dictate" && req.op === "stop")
+            return { ok: true as const, value: { status: "accepted" } }
+        } else if (req.action === "chat.dictate" || req.action === "chat.readMessage" || req.action === "chat.autoRead") {
+          if (operations.has(req.action)) return fail("busy", "End the previous simulated operation")
+          const handle = "mock-" + ++serial
+          operations.set(req.action, handle)
+          return { ok: true as const, value: { status: "accepted", handle } }
+        }
+        return { ok: true as const, value: { status: "completed" } }
+      }
       case "agent-request":
         if (perm("agent") === "deny")
           return fail("permission_denied", "Agent requests disabled")
@@ -758,7 +791,7 @@ function host(cfg: {
       return
     const { type, id } = message
     if (typeof type !== "string") return
-    inspect("← " + type, message)
+    inspect("← " + type, type === "dashboard-action" ? { type } : message)
     if (type === "ob-ready") {
       const stateEl = el("state")
       if (stateEl) stateEl.textContent = suspended ? "Suspended" : "Connected"
@@ -826,7 +859,10 @@ function host(cfg: {
     if (event.source !== frame.contentWindow) return
     const code = result.ok ? undefined : result.error?.code
     reportBridgeEvent("out", type, result.ok, code)
-    send(type + (result.ok ? " · OK" : " · Error"), { id, ...result })
+    if (type === "dashboard-action" && event.ports?.length === 1) {
+      event.ports[0].postMessage({source: "open-bot-shell", id, ...result})
+      event.ports[0].close()
+    } else send(type + (result.ok ? " · OK" : " · Error"), { id, ...result })
     if (type === "db-write" && result.ok)
       send("db-changed", { type: "db-changed", seq: ++seq })
   })
@@ -863,6 +899,7 @@ function host(cfg: {
   }
 
   function reload() {
+    operations.clear()
     // Give each build a fresh WindowProxy so late replies cannot cross reloads.
     const next = frame.cloneNode(false) as HTMLIFrameElement
     next.src = frameUrlForCurrent()
@@ -903,6 +940,7 @@ function host(cfg: {
   }
 
   thread.onchange = () => {
+    operations.clear()
     capabilities()
     context()
     pushControl({ thread: thread.value })
@@ -946,6 +984,8 @@ function host(cfg: {
   }
   if (authSel) {
     authSel.onchange = () => {
+      operations.clear()
+      capabilities()
       pushControl({ authMode: authSel.value })
     }
   }
@@ -978,6 +1018,7 @@ function host(cfg: {
   const pauseBtn = el("pause")
   if (pauseBtn) {
     pauseBtn.onclick = () => {
+      operations.clear()
       suspended = !suspended
       frame.inert = suspended
       pauseBtn.textContent = suspended ? "Resume" : "Suspend"
@@ -1081,6 +1122,8 @@ export function devShell(options: Options): string {
   }))
   const config = JSON.stringify({
     palettes,
+    dashboardActions: options.dashboardActions ?? [],
+    dashboardMethods: dashboardCapabilities(options.dashboardActions ?? []),
     pluginId,
     actionId,
     hasDatabase,
@@ -1145,6 +1188,7 @@ body[data-stage="1"] iframe{width:100%;height:100%;border-radius:0}
 <small role="status" id="state"></small><button id="pause">Suspend</button><button id="reload">Reload frame</button></section>
 <article aria-label="Sandbox preview"><iframe sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer" allow="microphone 'src'; camera 'src'; autoplay 'src'; geolocation 'src'; midi 'src'; display-capture 'src'" title="Local plugin preview"></iframe></article>
 <aside aria-label="Simulator tools"><fieldset><legend>Simulated permissions</legend>
+${options.dashboardActions?.length ? '<label>Dashboard actions<select id="dashboardMode"><option value="deny">Deny</option><option value="allow">Mock receipts only</option></select></label>' : ""}
 <label>Agent request<select id="agent"><option value="deny">Deny</option><option value="sent">Mock sent</option><option value="queued">Mock queued</option></select></label>
 <label>Storage<select id="storage"><option value="allow">In memory</option><option value="deny">Deny</option></select></label>
 <label>Database<select id="database" ${hasDatabase ? "" : "disabled"}><option value="allow">${hasDatabase ? "Disposable" : "Not declared"}</option><option value="deny">Deny</option></select></label>
@@ -1154,5 +1198,5 @@ body[data-stage="1"] iframe{width:100%;height:100%;border-radius:0}
 <p>Local data only. Agent requests return a receipt without sending a message.</p></fieldset>
 <div class="row"><h2>Bridge events</h2><button id="clear">Clear</button></div>
 <small>Latest 100 · ← from frame · → to frame</small><div tabindex="0" role="region" aria-label="Event inspector" id="events"></div></aside></main>
-<script>(${host.toString()})(${config})</script></body></html>`
+<script>(${host.toString()})(${config},${dashboardParserScript()})</script></body></html>`
 }

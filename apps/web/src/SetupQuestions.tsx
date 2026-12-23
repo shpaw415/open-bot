@@ -1,3 +1,4 @@
+import { coordinatedCapture } from "./dashboard-microphone"
 import { DefaultTheme, ThemeProvider } from "@shpaw415/mui-lite/theme"
 import {
   type ReactNode,
@@ -882,7 +883,7 @@ export function SetupHelp({
         setProcessing(false)
         return
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await coordinatedCapture({ audio: true })
       const release = () => {
         for (const track of stream.getTracks()) track.stop()
       }

@@ -1,3 +1,4 @@
+import { parseDashboardRequest } from "../../../../packages/plugin-kit/src/dashboard-actions"
 import { desktopFramesFrozen } from "./frame-lease"
 // A WindowProxy survives navigation. For Desktop it must never fall back to
 // postMessage after its private port is retired (including late async replies).
@@ -101,6 +102,11 @@ export function bindDesktopFrame(
       if (call && endpoint.pending.has(id)) return
       // A stop can arrive during a burst of input or telemetry. Dropping a
       // partial release would leave its source live on the sibling's peer.
+      // The dashboard coordinator owns its single pending review and replay
+      // cache. Never reserve a generic pending slot before its frame checks.
+      const dashboard = data.type === "dashboard-action" && id && !request.ports.length
+        ? parseDashboardRequest(data.request) : null
+      const stopDashboard = dashboard && (dashboard.op || dashboard.enabled === false)
       const release =
         data.type === "media-release" &&
         id &&
@@ -112,7 +118,7 @@ export function bindDesktopFrame(
           ["source", "type", "id", "kind"].includes(key),
         )
       if (
-        (++count > 256 && !release) ||
+        (++count > 256 && !release && !stopDashboard) ||
         !endpoint.accept(data) ||
         (call && endpoint.pending.size >= 64)
       ) {
