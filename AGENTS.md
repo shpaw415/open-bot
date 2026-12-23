@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned desktop previews
+
+See [Stage 1n](docs/node-supervision.md#assigned-preview-pilot). Serve only reviewed, self-contained HTML in the isolated personal dashboard. Keep preview on a separate SSH key for the assigned agent's port 4700. Check the root thread, login, placement revision and exact response digest. Keep HEAD local and passive. Never forward browser credentials, wake the desktop or fall back to local Docker. Run the preview, frame, dashboard and SSH checks in the guide. Ship control and the node route command together. No migration or image rebuild.
+
 ## Assigned desktop chat attachments
 
 See [Stage 1m](docs/node-supervision.md#dashboard-attachment-pilot). Keep uploads on the isolated personal prompt path. Use a separate uploads key, approve the ordered metadata and byte digests, and spend the approval before writing. Never retry an uncertain upload or send. Run the prompt, joined-file, route and SSH checks in the guide. Ship control and the node route command together. No migration or image rebuild.

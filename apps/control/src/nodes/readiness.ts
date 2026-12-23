@@ -1,5 +1,5 @@
 import { unavailable } from "./protocol"
-import type { NetworkService } from "./route-protocol"
+import type { ReadinessService } from "./route-protocol"
 import type { desktopRoutes, Route } from "./routes"
 
 const paths = {
@@ -13,7 +13,7 @@ const paths = {
 export async function probeDesktop(
   routes: Pick<ReturnType<typeof desktopRoutes>, "open">,
   access: Pick<Route, "owner" | "generation" | "authorized">,
-  service: NetworkService,
+  service: ReadinessService,
   password: () => string,
 ) {
   const signal = AbortSignal.timeout(10000)

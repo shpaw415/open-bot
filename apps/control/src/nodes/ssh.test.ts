@@ -124,6 +124,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "screen",
         "files",
         "uploads",
+        "preview",
       ])
         run(
           "/usr/bin/ssh-keygen",
@@ -137,7 +138,14 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         )
       const pub = (name: string) =>
         readFileSync(join(dir, `${name}.pub`), "utf8").trim()
-      const routeKeys = ["chat", "memory", "screen", "files", "uploads"]
+      const routeKeys = [
+        "chat",
+        "memory",
+        "screen",
+        "files",
+        "uploads",
+        "preview",
+      ]
         .map(
           (service) =>
             `restrict,command="${process.execPath} --no-env-file ${join(import.meta.dir, "serve-route.ts")} ${dir} ${service}" ${pub(service)}\n`,

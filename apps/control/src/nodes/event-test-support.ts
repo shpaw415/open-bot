@@ -99,6 +99,7 @@ export async function verifyDashboardEvents(
         generation === "wake1" &&
         tokenHash === login.sessionTokenHash,
       prompts: true,
+      previews: true,
       memory: true,
       viewer: assets,
     },
@@ -135,6 +136,25 @@ export async function verifyDashboardEvents(
     expect(await phase()).toBe("starting")
     await raceRecovery()
     expect(await phase()).toBe("running")
+    const html = `<!doctype html><p>${"Test 🌍".repeat(12000)}</p>`
+    historyPilot.preview?.approve({
+      owner: "alice",
+      generation: "wake1",
+      tokenHash: login.sessionTokenHash,
+      thread: "ses_demo",
+      sha256: sha256(html),
+    })
+    const minted = await fetch(`${origin}/api/preview/frame`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: "ses_demo" }),
+    })
+    expect(minted.status).toBe(200)
+    const { frameUrl } = await minted.json()
+    const readFrame = () => fetch(origin + frameUrl, { headers })
+    const documentResponse = await readFrame()
+    expect(documentResponse.headers.get("set-cookie")).toBeNull()
+    expect(await documentResponse.text()).toBe(html)
     const download = (name: string) =>
       fetch(
         `${origin}/api/workspace/file?path=${encodeURIComponent(root + name)}`,
@@ -361,6 +381,7 @@ export async function verifyDashboardEvents(
     expect(await phase()).toBe("running")
     expect((await fetch(session, { headers })).status).toBe(200)
     expect((await download(paths[0])).status).toBe(403)
+    expect((await readFrame()).status).toBe(401)
   } finally {
     hub.forget("alice")
     await server.stop(true)
