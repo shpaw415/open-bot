@@ -848,6 +848,45 @@ bun run typecheck
 
 Operator tools and tests only. Deploy the matching controller script and probe together. No migration, service rollout or desktop image change. To roll back, end the exercise and retire the keys, clients and scratch mounts.
 
+## Assigned Worker invocation
+
+Stage 4a runs one Open Bot plugin API handler on an assigned Worker node. The isolated [controller](../apps/control/src/nodes/worker-session.ts) returns a validated proposal. Control retains all authority over the HTTP request, broker, grants, commits and notifications. Use only synthetic data, a dedicated controller with exclusive SQLite storage and a disposable Linux amd64 node. Keep production ingress and marketplace distribution closed. Keep the normal plugin and site pools off this test installation. No dashboard, desktop or OpenViking service is needed.
+
+### Approve a call
+
+1. Follow [Worker provisioning](../images/worker/README.md#release-verification). Build the reviewed image and pin its full local ID on the node. Verify the guest, supervisor, daemon, isolation and host independently. The [forced command](../apps/control/src/nodes/supervise-worker.ts) checks the Linux Docker host and pinned `ack-v1` image before accepting source. Use the same trusted checkout and Bun 1.5.0 on both sides. Require synchronized clocks and a private SSH path with independently pinned host and client keys. Keep the checkout, Docker administration and grant directory inaccessible to guests.
+2. In the placement registry configure an eligible node with the `worker` kind, capacity for two CPUs and 512 MiB per runner plus disk headroom. Configure the Worker quota at or below four runners in total and two per account. Keep the existing process-wide [pool limits](../apps/control/src/workers/resources.ts). Use a fresh dedicated identity for each grant. No controller may share the pilot database or independently launch another copy of the installation.
+3. Prepare a [WorkerCall](../apps/control/src/nodes/worker-grant.ts) with a single approved plugin member, the pinned image ID, a reviewed audience identifier and exact input. Allow only a private binding call or a database receipt proposal. Omit groups and `siteOnly`. Sites, rooms, alarms, grouped calls and production routing remain outside this exercise. Each encoded JSON value before base64 must fit in 8 KiB, including the deadline with compiled source and the wrapper with input. Keep hashes private.
+4. Reserve the call and independently approve remote processing of **both source and input** for this exact owner, revision, audience, destination, image and invocation. Local approval alone has no remote authority. Check the full assignment and the pinned SSH options, including the actual contents of the private key and host pin files. Keep them immutable. The placement generation is the invocation ID. The active reservation prevents concurrent placement of the same plugin installation for this owner.
+
+```ts
+const grant = reserveWorkerCall(db, call, {
+  peer, node, region, diskMiB, expiresAt: Date.now() + 90_000,
+})
+const hash = workerDigest(grant)
+```
+
+5. In a new private directory on the node, place the exact `JSON.stringify(grant)` in `worker.json` and the 64 lowercase hexadecimal characters of `hash` without a newline in `worker.lock`. Use the node account as owner and mode 0600. Never reset the consumed lock. Limit the key with `restrict` and an exact forced command such as `/opt/bun/bin/bun --no-env-file /opt/open-bot/apps/control/src/nodes/supervise-worker.ts /private/grant`. Use absolute paths and the verified Docker CLI in the node account's trusted PATH. The grant lifetime is at most two minutes.
+6. Call `await runWorkerCall(db, call, grant, {peer, digest: hash, current}, signal)`. Supply a synchronous `current()` that returns true only while the separate approvals, assignment destination, deployment and caller permissions remain valid. Withdraw via the signal for immediate interruption. Recheck authorization at the broker before applying any effect. This exercise stops at the proposal.
+
+### Delivery and recovery
+
+The controller marks the assignment partial before SSH, sends only the reviewed compiled module after node preflight, then sends the approved input after runner startup. The guest uses the existing network-off [one-shot protocol](../images/worker/README.md#one-shot-response-ordering). The earlier of grant expiry and ten seconds bounds the call, including queue time. Acknowledged removal, matching terminal reply, clean SSH exit, valid proposal and current authority are required for success. The controller never dispatches to a desktop or retries an uncertain call.
+
+A lost connection, timeout or withdrawal can follow an accepted invocation. Treat a missing receipt as uncertain. Failed cleanup stays charged in the controller process. Keep the durable reservation across restarts. A stopped observation records confirmed cleanup and retains the placement for independent reconciliation. Inspect the exact generation on the assigned host and check for containers with label `open-bot.worker=node-GENERATION`. Verify removal, no active supervisor and no attached storage before recording removal in the registry. Never use a global container sweep. Retire unused reservations under the same verified procedure. Never replay this grant or infer effect completion from a cleanup receipt.
+
+Run the Stage 3b and 3e–3g SSH checks for the shared lease helper. Run the following on a disposable host with the cached desktop images and OpenSSH prerequisites. The [Worker SSH tests](../apps/control/src/nodes/worker-session.test.ts) exercise real Supabase containers on a single Docker host. They also exercise cancellation and lost cleanup in a separate controller process.
+
+```sh
+export TEST_WORKER_IMAGE="$(bun run images --worker)"
+bun --no-env-file scripts/verify-workers.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/worker-session.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/workers/{pool,ack}.test.ts
+bun run typecheck
+```
+
+Ship the trusted pilot controller, lease code and node command together. No migration or runtime image change. For rollback stop issuing grants, drain calls, withdraw keys, reconcile reservations and retain the placement tables. The [Worker release gates](../images/worker/README.md#limited-rollout-and-release-decision) still apply.
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

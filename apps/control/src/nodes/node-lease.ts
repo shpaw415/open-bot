@@ -20,13 +20,14 @@ export type Phase =
 export type Renew = (
   phase: Phase,
   receive?: (payload: string) => void,
+  report?: string,
 ) => Promise<boolean>
 
 // The forced command owns this one-use lease. Even an incomplete launch
 // consumes the grant. The receipt follows successful cleanup only.
 export async function runNodeLease(
   directory: string,
-  kind: "team" | "sandbox",
+  kind: "team" | "sandbox" | "worker",
   digest: string,
   expiresAt: number,
   currentFile: () => boolean,
@@ -74,12 +75,24 @@ export async function runNodeLease(
     }
     let stopNonce: string | undefined
     let confirmed = false
-    async function ask(phase: Phase, receive?: (payload: string) => void) {
+    async function ask(
+      phase: Phase,
+      receive?: (payload: string) => void,
+      report?: string,
+    ) {
       if (!current()) throw unavailable()
       const nonce = crypto.randomUUID()
       const limit = Math.min(3000, deadline - performance.now())
       const until = performance.now() + limit
-      const text = `${phase} ${nonce}\n`
+      if (
+        report !== undefined &&
+        (kind !== "worker" ||
+          phase !== "confirmed" ||
+          report.length > 10924 ||
+          !/^[A-Za-z0-9+/]+=*$/.test(report))
+      )
+        throw unavailable()
+      const text = `${phase} ${nonce}${report ? ` ${report}` : ""}\n`
       if (writeSync(1, text) !== text.length) throw unavailable()
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
@@ -91,7 +104,8 @@ export async function runNodeLease(
         ])
         if (reply === `stop ${nonce}`) {
           stopNonce = nonce
-          confirmed = kind === "sandbox" && phase === "confirmed"
+          confirmed =
+            (kind === "sandbox" || kind === "worker") && phase === "confirmed"
           return false
         }
         if (
