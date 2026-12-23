@@ -41,6 +41,7 @@ Stage 1c adds a private [stream transport](../apps/control/src/nodes/routes.ts) 
 | `screen` | Screen sidecar | noVNC on 6080, including WebSocket upgrades |
 | `memory` | Personal memory | OpenViking on 1933. Unavailable with team or external memory. |
 | `files` | Agent | [Read-only export reader](#workspace-export-pilot), no port. |
+| `page` | Agent | [Private static plugin page](#assigned-plugin-page-pilot) on 4740. |
 | `preview` | Agent | [Static preview](#assigned-preview-pilot) on 4700. |
 | `uploads` | Agent | [Create-only attachment writer](#dashboard-attachment-pilot), no port. |
 
@@ -239,6 +240,37 @@ bun run typecheck
 ```
 
 Ship control and the node route command together. No migration or image rebuild. For rollback revoke approvals, close the isolated server and await coordinator shutdown. Revoke the preview key and stop the dedicated preview server. Account for the ordinary local preview routes before restarting without this pilot.
+
+## Assigned plugin page pilot
+
+Stage 1o lets a signed-in user open a private, read-only Classic app tab on a running assigned desktop. Enable this only on a disposable personal loopback instance with the matching dashboard and no separate pages origin. Keep production startup local. The page and [preview](#assigned-preview-pilot) pilots can run together. They use independent SSH identities, approvals and frame URLs.
+
+1. Install and enable a reviewed plugin with a private `dashboard.pages.entry` and an `app` tab at `/`. Choose a self-contained display such as a report. Do not use an interactive UI bundle, React runtime, Worker, public hook, handoff, widget or Desktop Mode lease. Keep normal plugin installation, updates and restarts outside this exercise.
+2. Prepare the assigned desktop and start the reviewed server privately inside its agent on `127.0.0.1:4740`. Reserve that port for this installation. Verify the process and installation independently. Configure a separate restricted SSH identity with the forced service `page` as in the application routing pilot. **This key reaches the whole service on 4740.** Keep it on trusted control. No browser request can choose the port or start the server.
+3. Review the exact UTF-8 HTML served by an unauthenticated `GET /` and compute its lowercase SHA-256 digest. Require a read-only handler and a fixed document up to 2 MiB. Use inline styles and embedded data images. Exclude navigation, links, forms, scripts, private data and external dependencies. The [shared reader](../apps/control/src/nodes/service-http.ts) rejects redirects, partial bodies, unsupported encodings and oversized responses. Control checks the complete digest before delivery.
+4. Construct `desktopHistory(db, coordinator, generationFor, { pages: true })`. In trusted control code call `historyPilot.pages.approve({ owner, generation, tokenHash, pluginId, installId, frameRevision, tabId, sha256 })`. Use the dashboard login token hash, installed row ID and current frame revision from the approved account. The [SSH exercise](../apps/control/src/nodes/event-test-support.ts) shows the flow. Each owner has one active page approval for up to five minutes or until login expiry. Replacement or the returned revocation function invalidates the old URL.
+5. Open the app from Classic Apps. The installed plugin list uses the passive read path so it cannot schedule updates or local compatibility probes. The dashboard requests `POST /api/pages/frame` with the matching installation, tab and revision in `staticFrame` version 1. Older clients cannot mint these frames. The host displays the result with an empty iframe sandbox and no bridge reference or device access. Static frames carry no launch metadata. Control forwards no browser credentials, shell headers or frame tokens. Only the root frame GET and a local HEAD probe are available. Two concurrent mints or transfers share the page listener with a 30-second deadline per request.
+
+The [page adapter](../apps/control/src/nodes/pages.ts) rechecks the login, assignment, enabled installation, tab and frame revision throughout a transfer. Updates, disable cycles, reinstallations and desktop sleep require a fresh review and approval. Close the tab to discard bytes already delivered. On this listener direct page requests, action badges, page status and lifecycle controls, embed and Desktop frame operations, and public plugin hooks are unavailable. No local page proxy fallback. Other installation administration remains outside the pilot.
+
+Run the preview and node suites above, then run these checks separately with Bun 1.5.0. The pinned exercise uses distinct multi-chunk responses for the preview and page, checks credential isolation and rejects both URLs after sleep and resume.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{preview,routes}.test.ts
+for name in plugin-pages plugin-pages-lifecycle plugin-pages.e2e server-pages-frame desk-frames plugin-frame-bridge plugin-react plugin-webhooks server-hook-lifecycle server-hook-limit
+do
+  bun --no-env-file test --timeout 60000 "apps/control/src/$name.test.ts" || exit 1
+done
+bun --no-env-file test apps/web/src/{plugin-panel,plugin-tabs}.test.ts
+for name in plugin-tabs plugin-tabs.bridge plugin-tabs.config plugin-tabs.cover plugin-tabs.media plugin-tasks desktop/frame
+do
+  bun --no-env-file test --timeout 60000 "apps/web/src/$name.render.test.tsx" || exit 1
+done
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/ssh.test.ts
+bun run typecheck
+```
+
+Ship control, dashboard and the node route command together. No migration or image rebuild. For rollback revoke approvals, close app tabs, stop the isolated listener and await coordinator shutdown. Revoke the page key and stop the dedicated server. Account for ordinary local plugin routes and hooks before restarting without the pilot.
 
 ## Rollout and rollback
 

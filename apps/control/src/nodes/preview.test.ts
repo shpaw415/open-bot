@@ -5,6 +5,7 @@ import { desktopCoordinator } from "./coordinator"
 import { account } from "./event-test-support"
 import { fixture } from "./fixture.test-support"
 import { desktopHistory } from "./history"
+import { installPage, pageBody, pageManifest } from "./page-test-support"
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -64,7 +65,7 @@ async function setup(ready = true) {
             if (probe) return Buffer.from(response(""))
             await state.before(service)
             return Buffer.from(
-              service === "preview"
+              service === "preview" || service === "page"
                 ? state.reply
                 : response(JSON.stringify(state.sessions), "application/json"),
             )
@@ -82,6 +83,7 @@ async function setup(ready = true) {
   actions.length = 0
   const pilot = desktopHistory(db, coordinator, () => state.generation, {
     previews: true,
+    pages: true,
   })
   const server = createServer(db, {} as never, "127.0.0.1", pilot.hub, {
     port: 0,
@@ -107,8 +109,9 @@ async function setup(ready = true) {
   const mint = (
     body: unknown = { sessionId },
     headers: Record<string, string> = {},
+    path = endpoint,
   ) =>
-    fetch(origin + endpoint, {
+    fetch(origin + path, {
       method: "POST",
       headers: {
         cookie: "ob_session=one",
@@ -136,7 +139,17 @@ async function setup(ready = true) {
     expect(frameUrl).toMatch(/^\/api\/preview\/frame\/[\w-]{43}\/$/)
     return frameUrl as string
   }
-  return { db, calls, state, approve, mint, get, frame }
+  return {
+    db,
+    calls,
+    state,
+    approve,
+    mint,
+    get,
+    frame,
+    pages: pilot.pages,
+    login,
+  }
 }
 
 test("approved frame uses only the assigned root and isolates headers and contents", async () => {
@@ -320,4 +333,203 @@ test("local HEAD remains available during transfers and expires on revocation", 
     release.resolve()
   }
   for (const response of await pending) expect(response.ok).toBe(false)
+})
+
+async function pluginSetup(manifest: unknown = pageManifest) {
+  const fixture = await setup()
+  const { pages, login, db, mint } = fixture
+  if (!pages) throw Error("missing page pilot")
+  const approval = {
+    ...installPage(db, manifest),
+    owner: "alice",
+    tokenHash: login.sessionTokenHash,
+    generation: "wake1",
+    sha256: sha256(html),
+  }
+  const mintPage = (
+    patch: Record<string, unknown> = {},
+    headers: Record<string, string> = {},
+  ) => mint({ ...pageBody(approval), ...patch }, headers, "/api/pages/frame")
+  async function pageUrl() {
+    const res = await mintPage()
+    expect(res.status).toBe(200)
+    expect(res.headers.get("cache-control")).toBe("no-store")
+    const data = await res.json()
+    expect(data).toMatchObject({
+      passive: false,
+      isolated: false,
+      staticFrame: 1,
+    })
+    expect(data.frameUrl).toMatch(/^\/api\/pages\/_frame\/[\w-]{43}\/$/)
+    return data.frameUrl as string
+  }
+  return { ...fixture, approval, pages, mintPage, pageUrl }
+}
+
+test("Classic plugin pages and previews use independent login-bound grants and SSH keys", async () => {
+  const { approve, frame, approval, pages, pageUrl, get, state, calls } =
+    await pluginSetup()
+  const installed = await get("/api/plugins/installed?preview=0")
+  expect(installed.status).toBe(200)
+  expect((await installed.json()).plugins).toMatchObject([
+    {
+      pluginId: "report",
+      id: approval.installId,
+      frameRevision: approval.frameRevision,
+    },
+  ])
+  expect((await get("/api/plugins/installed", { cookie: "" })).status).toBe(401)
+  const seen: string[] = []
+  state.before = async (service) => {
+    seen.push(service)
+  }
+  approve()
+  const previewUrl = await frame()
+  const revoke = pages.approve(approval)
+  const url = await pageUrl()
+  expect((await get(url, {}, "HEAD")).status).toBe(200)
+  expect(calls).toHaveLength(1)
+  expect((await get(url, { cookie: "ob_session=two" })).status).toBe(401)
+  expect((await get(url, { cookie: "ob_session=bob" })).status).toBe(401)
+  expect(
+    (await get(previewUrl.replace("/preview/frame/", "/pages/_frame/"))).status,
+  ).toBe(401)
+  expect(
+    (await get(url.replace("/pages/_frame/", "/preview/frame/"))).status,
+  ).toBe(401)
+  const reply = await get(url, {
+    "sec-fetch-site": "same-origin",
+    "sec-fetch-dest": "iframe",
+  })
+  expect(await reply.text()).toBe(html)
+  expect(reply.headers.get("content-security-policy")).toContain(
+    "sandbox; default-src 'none'",
+  )
+  expect(reply.headers.has("set-cookie")).toBe(false)
+  expect(calls[1]).toStartWith("GET / HTTP/1.1")
+  expect(calls[1]).not.toMatch(
+    /authorization|cookie|secret|report|obplugin|origin|tab-example/i,
+  )
+  revoke()
+  expect((await get(url, {}, "HEAD")).status).toBe(401)
+  expect(await (await get(previewUrl)).text()).toBe(html)
+  expect(seen).toEqual(["chat", "page", "preview"])
+})
+
+test("only approved installed root pages qualify and there is no direct or local route", async () => {
+  const { calls, approval, pages, mintPage, pageUrl, get } = await pluginSetup()
+  expect((await mintPage()).status).toBe(401)
+  for (const patch of [
+    { pluginId: "other" },
+    { installId: "other" },
+    { frameRevision: "0".repeat(32) },
+    { owner: "bob" },
+  ])
+    expect(() => pages.approve({ ...approval, ...patch })).toThrow()
+  pages.approve(approval)
+  for (const patch of [
+    { pluginId: "other" },
+    { path: "/secret" },
+    { passive: true },
+    { desktop: {} },
+    { staticFrame: undefined },
+    { staticFrame: { ...pageBody(approval).staticFrame, version: 2 } },
+    { staticFrame: { ...pageBody(approval).staticFrame, tabId: "other" } },
+    {
+      staticFrame: {
+        ...pageBody(approval).staticFrame,
+        frameRevision: "0".repeat(32),
+      },
+    },
+    { embed: true },
+    { params: {} },
+    { port: 4741 },
+    { tabContextId: "../tab" },
+  ])
+    expect((await mintPage(patch)).status).toBe(403)
+  expect(
+    (await mintPage({}, { origin: "https://not-local.invalid" })).status,
+  ).toBe(403)
+  const url = await pageUrl()
+  expect((await get(`${url}asset`)).status).toBe(401)
+  for (const path of [
+    "/api/plugin-action-badge?plugin=report&action=count",
+    "/hooks/report/",
+    "/api/pages",
+    "/api/pages/report/",
+    "/api/pages/_embed/ticket",
+    `${url}?obplugin=other`,
+    `${url}?obthread=secret`,
+    `${url}?obplugin=report`,
+  ])
+    expect((await get(path)).status).toBe(403)
+  for (const path of [
+    "/api/desk-frames/embed",
+    "/api/plugins/installed/report/page/restart",
+    "/api/plugins/installed/report/page/owner-token/rotate",
+    url,
+  ])
+    expect((await get(path, {}, "POST")).status).toBe(403)
+  expect(calls).toHaveLength(0)
+})
+
+test("Workers, missing servers, non-root tabs and UI runtimes require separate adapters", async () => {
+  const { dashboard } = pageManifest
+  for (const manifest of [
+    { ...pageManifest, worker: {} },
+    {
+      id: "report",
+      dashboard: { ...dashboard, pages: { entry: "server.ts", public: true } },
+    },
+    { ...pageManifest, id: "different" },
+    { id: "report" },
+    {
+      id: "report",
+      dashboard: { ...dashboard, tabs: [{ kind: "app", path: "/admin" }] },
+    },
+    {
+      id: "report",
+      dashboard: {
+        ...dashboard,
+        pages: { entry: "server.ts", uiRuntime: "react-v1" },
+      },
+    },
+    {
+      id: "report",
+      dashboard: {
+        ...dashboard,
+        pages: { entry: "server.ts", ui: "index.html" },
+      },
+    },
+  ]) {
+    const { pages, approval } = await pluginSetup(manifest)
+    expect(() => pages.approve(approval)).toThrow()
+  }
+})
+
+test("a plugin update, disable cycle or reinstall fences an in-flight page and its previous approval", async () => {
+  for (const change of ["replace", "toggle", "reinstall"]) {
+    const { pages, approval, get, pageUrl, db, state } = await pluginSetup()
+    pages.approve(approval)
+    const url = await pageUrl()
+    state.before = async () => {
+      if (change === "replace")
+        db.updateInstalledPlugin("alice", "report", {
+          version: "1.0.0",
+          manifest: JSON.stringify(pageManifest),
+          readme: null,
+        })
+      if (change === "toggle") {
+        db.setInstalledPluginEnabled("alice", "report", false)
+        db.setInstalledPluginEnabled("alice", "report", true)
+      }
+      if (change === "reinstall") {
+        db.deleteInstalledPlugin("alice", "report")
+        installPage(db)
+      }
+    }
+    expect((await get(url)).status).toBe(502)
+    expect((await get(url, {}, "HEAD")).status).toBe(401)
+    expect(() => pages.approve(approval)).toThrow()
+  }
 })

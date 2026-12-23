@@ -1773,9 +1773,15 @@ export function createServer(
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
         }
-        if (history?.preview?.handles(url.pathname)) {
+        // Classic reads the install list before opening a tab. Use its
+        // passive path so the pilot never starts updates or local probes.
+        if (history?.pages && req.method === "GET" && url.pathname === "/api/plugins/installed")
+          url.searchParams.set("preview", "1")
+        const framePilot = history?.pages?.handles(url.pathname) ? history.pages
+          : history?.preview?.handles(url.pathname) ? history.preview : undefined
+        if (framePilot) {
           const cookie = readCookie(req)
-          return history.preview.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)
+          return framePilot.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)
         }
         if (history?.files?.handles(url.pathname)) {
           const cookie = readCookie(req)

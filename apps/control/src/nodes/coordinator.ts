@@ -15,7 +15,7 @@ import {
   findMemory,
   type HistoryQuery,
   readHistory,
-  readPreview,
+  readStaticFrame,
   submitPrompt,
 } from "./service-http"
 import { type Upload, writeUploads } from "./uploads"
@@ -249,7 +249,12 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     authorized,
   }: Route) {
     const request = { owner, generation }
-    if (service === "files" || service === "uploads" || service === "preview")
+    if (
+      service === "files" ||
+      service === "uploads" ||
+      service === "preview" ||
+      service === "page"
+    )
       throw unavailable() // Dedicated adapters only.
     if (signal.aborted || authorized() !== true) throw unavailable()
     const { row, digest, key } = target(request)
@@ -316,15 +321,17 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     return { generation, current, request }
   }
 
-  async function preview(
+  async function staticFrame(
+    service: "preview" | "page",
     target: Target,
     authorized: () => boolean,
     signal: AbortSignal,
   ) {
-    const source = observe("preview", target, authorized)
+    if (service !== "preview" && service !== "page") throw unavailable()
+    const source = observe(service, target, authorized)
     if (!source) throw unavailable()
     return source.request(signal, (stream) =>
-      readPreview(stream, signal, source.current),
+      readStaticFrame(stream, signal, source.current),
     )
   }
 
@@ -512,7 +519,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     open,
     events,
     file,
-    preview,
+    staticFrame,
     history,
     memory,
     screen,

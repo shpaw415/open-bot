@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned Classic plugin pages
+
+See [Stage 1o](docs/node-supervision.md#assigned-plugin-page-pilot). Serve only approved private static app tabs on the isolated personal dashboard. Bind the login, desktop revision, installation, frame revision, tab and document digest. Use the dedicated page key for agent port 4740. Keep the static iframe script-free across navigation and disconnected from the host bridge. Reject public hooks, Desktop leases, Workers and interactive runtimes. Run the page, frame, dashboard and SSH checks in the guide. Ship control, dashboard and the node route command together. No migration or image rebuild.
+
 ## Assigned desktop previews
 
 See [Stage 1n](docs/node-supervision.md#assigned-preview-pilot). Serve only reviewed, self-contained HTML in the isolated personal dashboard. Keep preview on a separate SSH key for the assigned agent's port 4700. Check the root thread, login, placement revision and exact response digest. Keep HEAD local and passive. Never forward browser credentials, wake the desktop or fall back to local Docker. Run the preview, frame, dashboard and SSH checks in the guide. Ship control and the node route command together. No migration or image rebuild.

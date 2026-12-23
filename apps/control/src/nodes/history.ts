@@ -7,6 +7,7 @@ import type { desktopCoordinator } from "./coordinator"
 import { desktopEventHub } from "./event-hub"
 import { type FileApproval, filePilot } from "./files"
 import { memoryPath, readPersonalMemory } from "./memory"
+import { pagePilot } from "./pages"
 import { previewPilot } from "./preview"
 import { promptPilot } from "./prompts"
 import { unavailable } from "./protocol"
@@ -90,7 +91,7 @@ export function desktopHistory(
     | "events"
     | "file"
     | "history"
-    | "preview"
+    | "staticFrame"
     | "prompt"
     | "memory"
     | "screen"
@@ -103,6 +104,7 @@ export function desktopHistory(
     wake?: WakeApproval
     power?: PowerApproval
     files?: FileApproval
+    pages?: true
     previews?: true
     prompts?: true
     memory?: true
@@ -119,6 +121,9 @@ export function desktopHistory(
       )
     : undefined
   const generationFor = wake?.readyGeneration ?? selectGeneration
+  const pages = options?.pages
+    ? pagePilot(db, coordinator, generationFor)
+    : undefined
   const preview = options?.previews
     ? previewPilot(db, coordinator, generationFor)
     : undefined
@@ -275,6 +280,7 @@ export function desktopHistory(
     screen,
     files,
     preview,
+    pages,
     wake,
     handlesMemory,
     approvePrompt: prompts?.approve,
