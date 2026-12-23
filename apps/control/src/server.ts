@@ -1772,6 +1772,10 @@ export function createServer(
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
         }
+        if (history && (history.handlesMemory(url.pathname) || url.pathname.startsWith("/api/opencode/"))) {
+          const cookie = readCookie(req)
+          return history.serve(req, url, cookie ? sha256(cookie) : "", rpInfoFor(req, url, db).origin, holdOpen)
+        }
         if (url.pathname === "/viking/mcp") {
           holdOpen()
           return await handleVikingMcp(req, url, db, { hub })
@@ -1878,10 +1882,6 @@ export function createServer(
         // and posts directly to the local queue. Never flush it to Docker.
         if (history && isThreadQueuePath(url.pathname) && req.method !== "GET")
           return json({ error: "Queue unavailable on an assigned desktop", code: "remote_queue_unavailable" }, 409)
-        if (history && url.pathname.startsWith("/api/opencode/")) {
-          const cookie = readCookie(req)
-          return history.serve(req, url, cookie ? sha256(cookie) : "", rpInfoFor(req, url, db).origin, holdOpen)
-        }
         if (url.pathname.startsWith("/api/")) {
           const result = await api(
             req,

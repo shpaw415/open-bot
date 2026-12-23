@@ -674,7 +674,7 @@ export function openCompanionStream(
   }
 }
 
-function safeMemoryText(text: string, max: number) {
+export function safeMemoryText(text: string, max: number) {
   return stripSecrets(redactSecrets(text)).replace(/\s+/g, " ").trim().slice(0, max)
 }
 

@@ -32,17 +32,42 @@ export function account(db: Db, id: string, token = id) {
   }
 }
 
+export function personalMemory(db: Db, userId = "alice") {
+  db.ensureDesktop({
+    userId,
+    llmToken: `llm-${userId}`,
+    opencodePassword: "chat-only",
+    vikingKey: "fixture-root",
+    selectedProvider: null,
+    selectedModel: null,
+    thinkingEffort: null,
+    lastActiveAt: Date.now(),
+  })
+  db.setUserVikingProvider(userId, {
+    baseURL: "",
+    apiKey: "",
+    embedProvider: "local",
+    embedAccountId: "",
+    embedModel: "fixture",
+    embedDimension: 1024,
+    vlmModel: "test",
+    vlmSource: "opencode",
+    vlmProvider: "test",
+  })
+}
+
 export async function verifyDashboardEvents(
   db: Db,
   coordinator: ReturnType<typeof desktopCoordinator>,
 ) {
   const login = account(db, "alice", "pilot")
+  personalMemory(db)
   let selected = true
   const historyPilot = desktopHistory(
     db,
     coordinator,
     () => (selected ? "wake1" : null),
-    { prompts: true },
+    { prompts: true, memory: true },
   )
   const { hub } = historyPilot
   const server = createServer(db, {} as never, "127.0.0.1", hub, {
@@ -67,6 +92,26 @@ export async function verifyDashboardEvents(
       body: JSON.stringify(body),
     })
   try {
+    const health = await fetch(`${origin}/api/viking/health`, { headers })
+    expect(await health.json()).toMatchObject({
+      status: "up",
+      semantic: { state: "ok" },
+    })
+    const recall = await fetch(`${origin}/api/companion/context`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "memory_recall",
+        args: { query: "salut 🌍" },
+      }),
+    })
+    expect(recall.headers.get("set-cookie")).toBeNull()
+    expect(await recall.json()).toEqual({
+      ok: true,
+      memories: [
+        { uri: "viking://user/agent/memories/greeting.md", text: "Bonjour 🌍" },
+      ],
+    })
     const list = await fetch(`${session}?passive=1`, { headers })
     expect(list.headers.get("set-cookie")).toBeNull()
     expect(list.headers.get("cache-control")).toBe("no-store")

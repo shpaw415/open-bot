@@ -1,16 +1,17 @@
 import type { Db } from "@open-bot/db"
 import type { RoutedEvents } from "../events"
-import {
-  connectEvents,
-  type HistoryQuery,
-  readHistory,
-  submitPrompt,
-} from "./chat-http"
 import { desktopSupervisor, type Exchange } from "./controller"
 import { type Assignment, binding, unavailable } from "./protocol"
 import { probeDesktop } from "./readiness"
 import { requireService, type Service } from "./route-protocol"
 import type { desktopRoutes, Route } from "./routes"
+import {
+  connectEvents,
+  findMemory,
+  type HistoryQuery,
+  readHistory,
+  submitPrompt,
+} from "./service-http"
 
 const maxPreparations = 4
 
@@ -152,13 +153,14 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     })
   }
 
-  // Dashboard observation cannot start a desktop. Both SSE and bounded
-  // history reads require a current, independently approved assignment.
-  function observeChat(
+  // Passive routes require a current, independently approved assignment.
+  function observe(
+    service: "chat" | "memory",
     { owner, generation }: Target,
     authorized: () => boolean,
   ) {
-    const { digest } = target({ owner, generation })
+    const { digest, row } = target({ owner, generation })
+    requireService(row, service)
     function current() {
       if (retired || authorized() !== true) return false
       const latest = target({ owner, generation })
@@ -173,19 +175,19 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       signal: AbortSignal,
       send: (
         stream: Awaited<ReturnType<typeof routes.open>>,
-        password: string,
+        password: () => string,
       ) => Promise<T>,
     ) {
       const stream = await routes.open({
         owner,
         generation,
-        service: "chat",
+        service,
         signal,
         authorized: current,
       })
       try {
         if (!current() || signal.aborted) throw unavailable()
-        return await send(stream, policy.password(owner, digest))
+        return await send(stream, () => policy.password(owner, digest))
       } catch {
         stream.close()
         throw unavailable()
@@ -198,14 +200,14 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     target: Target,
     authorized: () => boolean,
   ): RoutedEvents | null {
-    const source = observeChat(target, authorized)
+    const source = observe("chat", target, authorized)
     if (!source) return null
     return {
       generation: source.generation,
       current: source.current,
       connect: (signal) =>
         source.request(signal, (stream, password) =>
-          connectEvents(stream, password, signal),
+          connectEvents(stream, password(), signal),
         ),
     }
   }
@@ -217,21 +219,46 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     thread: string,
     body: string,
   ) {
-    const source = observeChat(target, authorized)
+    const source = observe("chat", target, authorized)
     if (!source) throw unavailable()
     await source.request(signal, (stream, password) =>
-      submitPrompt(stream, password, signal, thread, body, source.current),
+      submitPrompt(stream, password(), signal, thread, body, source.current),
     )
   }
 
   function history(target: Target, authorized: () => boolean) {
-    const source = observeChat(target, authorized)
+    const source = observe("chat", target, authorized)
     if (!source) return null
     return {
       current: source.current,
       read: (query: HistoryQuery, signal: AbortSignal) =>
         source.request(signal, (stream, password) =>
-          readHistory(stream, password, signal, query),
+          readHistory(stream, password(), signal, query),
+        ),
+    }
+  }
+
+  function memory(assignment: Target, authorized: () => boolean) {
+    const source = observe("memory", assignment, authorized)
+    if (!source) {
+      if (!authorized()) throw unavailable()
+      const { row } = target(assignment)
+      const phase =
+        row.desired === "stopped" || row.observed === "inactive"
+          ? "asleep"
+          : "starting"
+      return { phase } as const
+    }
+    return {
+      phase: "running" as const,
+      current: source.current,
+      find: (
+        credential: { key: string; peer: string },
+        body: string,
+        signal: AbortSignal,
+      ) =>
+        source.request(signal, (stream) =>
+          findMemory(stream, credential, signal, body, source.current),
         ),
     }
   }
@@ -271,6 +298,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     open,
     events,
     history,
+    memory,
     prompt,
     stop,
     reconcile() {

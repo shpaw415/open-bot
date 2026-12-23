@@ -98,6 +98,25 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         if self.server.server_port == 1933 and self.path == "/api/v1/search/find":
+            if self.headers.get("X-OpenViking-Actor-Peer") == "user-alice":
+                key = "ZGVza3RvcA.YWdlbnQ.NWIwODJkNjM4MzRiNzhlY2VkY2Q4NGU1ZTY3ODExMTg5N2IxYjM3MzViOGU5NWEyOTM2NzZiM2FhMGYxNjI1MQ"
+                if (self.headers.get("Authorization") != "Bearer " + key or
+                        self.headers.get("X-API-Key") != key or self.headers.get("Cookie")):
+                    return self.send_error(401)
+                query = json.loads(payload)
+                root = "viking://user/agent/memories/"
+                if query not in [{"query": "health probe", "target_uri": root, "limit": 1},
+                                 {"query": "salut 🌍", "target_uri": root, "limit": 6}]:
+                    return self.send_error(400)
+                hit = {"uri": root + "greeting.md", "abstract": "Bonjour 🌍"}
+                body = json.dumps({"status": "ok", "result": {"memories": [hit]}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Set-Cookie", "forbidden=1")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.headers.get("X-API-Key") != "fixture":
                 return self.send_error(401)
             payload = b"memory:" + payload

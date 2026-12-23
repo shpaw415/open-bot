@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
 import { createServer } from "../server"
-import { submitPrompt } from "./chat-http"
 import { desktopCoordinator } from "./coordinator"
 import { account } from "./event-test-support"
 import { fixture } from "./fixture.test-support"
 import { desktopHistory } from "./history"
+import { submitPrompt } from "./service-http"
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
