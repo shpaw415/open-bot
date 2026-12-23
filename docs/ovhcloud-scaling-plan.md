@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 3b · Team desktop supervision.** The [one-node exercise](node-supervision.md#team-desktop-supervision) verifies mounts, checks membership during use and stops disposable groups on withdrawal or disconnect. It uses offline containers and a separate one-use SSH grant. Live desktop and shared memory integration, cross-node project storage and host failure recovery remain open.
+**Stage 3c · Team project notes.** The [shared memory exercise](node-supervision.md#team-project-notes) lets two supervised accounts create and read project notes through control's OpenViking gateway. A local server verifies sharing and revocation on one host. Desktop UI integration, shared storage across nodes, scheduled work and sandbox placement remain open.
+
+**Stage 3b · Team desktop supervision.** The [one-node exercise](node-supervision.md#team-desktop-supervision) verifies mounts, checks membership during use and stops disposable groups on withdrawal or disconnect. It uses offline containers and a separate one-use SSH grant. Live desktop integration, cross-node project storage and host failure recovery remain open.
 
 **Stage 3a · Team project placement.** The [reservation pilot](node-supervision.md#team-project-placement) checks overlapping memberships and confirmed project locations, then reserves the requested desktops atomically. Migration 0062 keeps private storage roles, memory mode and shared mounts with the generation. Normal startup stays local.
 

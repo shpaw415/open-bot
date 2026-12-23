@@ -9,8 +9,10 @@ import {
   teamMembers,
   teamStopped,
 } from "./team-grant"
+import { type MemoryApproval, teamNotes } from "./team-memory"
 
 type Approval = {
+  memory?: MemoryApproval
   peer: Peer
   digest: string
   // Return the current independently verified inventory, or null on withdrawal.
@@ -43,16 +45,30 @@ export async function runTeamDesktop(
         expiresAt > Date.now() + 120000
       )
         return false
-      return teamDesktopCurrent(
+      const current = teamDesktopCurrent(
         db,
         running ? { ...row, observed: "running" } : row,
         hosts,
       )
+      return current && Date.now() < expiresAt && !signal.aborted
     } catch {
       return false
     }
   }
   if (!authorized()) throw unavailable()
+  const lifetime = new AbortController()
+  const live = AbortSignal.any([signal, lifetime.signal])
+  let renewedUntil = 0
+  const memory = approval.memory
+  const notes =
+    memory &&
+    teamNotes(
+      db,
+      row,
+      memory,
+      () => running && authorized() && performance.now() < renewedUntil,
+      live,
+    )
   const child = Bun.spawn(
     ["/usr/bin/ssh", ...sshOptions(approval.peer), `ob-team-v1 ${digest}`],
     {
@@ -63,6 +79,7 @@ export async function runTeamDesktop(
       killSignal: "SIGKILL",
     },
   )
+  void child.exited.then(() => lifetime.abort())
   let started = 0
   try {
     const reader = child.stdout.getReader()
@@ -71,15 +88,27 @@ export async function runTeamDesktop(
       const match = /^(start|running) ([a-f0-9-]{36})$/.exec(line)
       if (!match || match[1] !== (started < count ? "start" : "running"))
         throw unavailable()
-      const allow = authorized()
-      if (allow && started === count && !running) {
+      const renewed = performance.now() + 3000
+      const allow = !live.aborted && authorized() && performance.now() < renewed
+      const first = allow && started === count && !running
+      if (first) {
         store.started(node, generation)
         running = true
       }
-      if (!allow) store.stop(node, generation)
-      else if (started < count) started++
+      if (!allow) {
+        lifetime.abort()
+        store.stop(node, generation)
+      } else if (started < count) started++
       await child.stdin.write(`${allow ? "allow" : "stop"} ${match[2]}\n`)
       await child.stdin.flush()
+      if (allow && running) renewedUntil = renewed
+      if (first && notes) {
+        // Registration may use the handle asynchronously. Never block the
+        // renewal loop. Failure revokes the handle and requests a clean stop.
+        void Promise.resolve()
+          .then(() => memory.ready(notes))
+          .catch(() => lifetime.abort())
+      }
       if (!allow) {
         await teamStopped(reader, match[2])
         if ((await child.exited) !== 0) throw unavailable()
@@ -88,6 +117,7 @@ export async function runTeamDesktop(
       }
     }
   } catch {
+    lifetime.abort()
     try {
       child.kill("SIGKILL")
       await child.exited

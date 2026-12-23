@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Team project notes
+
+See [Stage 3c](docs/node-supervision.md#team-project-notes). Keep the session and trusted OpenViking credentials on control. Recheck placement, service approval and current project access before dispatch and delivery. Reconcile ambiguous writes before retry. Run the Team SSH test with the pinned OpenViking image, the notes and gateway suites and workspace types. Ship pilot control only. No migration, image or production startup change.
+
 ## Team desktop supervision
 
 See [Stage 3b](docs/node-supervision.md#team-desktop-supervision). Use a dedicated one-use key and grant on a disposable node. Recheck each member’s authority before launch and at renewal. Preserve reservations on disconnect and require independent removal checks. Run the Team placement, grant, real SSH and workspace type checks in the guide. Ship DB, pilot control and the forced command together. Retain migration 0062. No production startup or image change.
