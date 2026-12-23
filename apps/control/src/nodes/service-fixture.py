@@ -27,7 +27,7 @@ class Service(http.server.BaseHTTPRequestHandler):
             if self.path == "/session":
                 data = [{"id": "ses_demo", "title": "Remote history"}]
             elif self.path == "/session/status":
-                data = {"ses_demo": {"type": "busy"}}
+                data = {"ses_demo": {"type": "busy" if self.server.prompt else "idle"}}
             elif self.path == "/session/ses_demo/message":
                 data = [
                     {"info": {"id": "m1", "role": "user", "sessionID": "ses_demo"},
@@ -35,6 +35,9 @@ class Service(http.server.BaseHTTPRequestHandler):
                     {"info": {"id": "m2", "role": "assistant", "sessionID": "ses_demo"},
                      "parts": [{"type": "tool", "state": {"output": "x" * 100000}}]},
                 ]
+                if self.server.prompt:
+                    data.append({"info": {"id": "m3", "role": "user", "sessionID": "ses_demo"},
+                                 "parts": self.server.prompt["parts"]})
             else:
                 return self.send_error(404)
             payload = json.dumps(data).encode()
@@ -80,6 +83,20 @@ class Service(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.server.server_port == 4096 and self.path == "/session/ses_demo/prompt_async":
+            if self.headers.get("Authorization") != "Basic b3BlbmNvZGU6Zml4dHVyZQ==" or self.headers.get("Cookie"):
+                return self.send_error(401)
+            if self.server.prompt or self.headers.get("Content-Type") != "application/json":
+                return self.send_error(409)
+            turn = json.loads(payload)
+            if turn != {"model": {"providerID": "fixture", "modelID": "chat"},
+                        "agent": "build", "parts": [{"type": "text", "text": "Bonjour 🌍"}]}:
+                return self.send_error(400)
+            self.server.prompt = turn
+            self.send_response(204)
+            self.send_header("Set-Cookie", "forbidden=1")
+            self.end_headers()
+            return
         if self.server.server_port == 1933 and self.path == "/api/v1/search/find":
             if self.headers.get("X-API-Key") != "fixture":
                 return self.send_error(401)
@@ -98,4 +115,6 @@ class Service(http.server.BaseHTTPRequestHandler):
 
 
 signal.alarm(120)
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Service).serve_forever()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Service)
+server.prompt = None
+server.serve_forever()

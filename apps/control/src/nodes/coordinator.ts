@@ -1,6 +1,11 @@
 import type { Db } from "@open-bot/db"
 import type { RoutedEvents } from "../events"
-import { connectEvents, type HistoryQuery, readHistory } from "./chat-http"
+import {
+  connectEvents,
+  type HistoryQuery,
+  readHistory,
+  submitPrompt,
+} from "./chat-http"
 import { desktopSupervisor, type Exchange } from "./controller"
 import { type Assignment, binding, unavailable } from "./protocol"
 import { probeDesktop } from "./readiness"
@@ -205,6 +210,20 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
   }
 
+  async function prompt(
+    target: Target,
+    authorized: () => boolean,
+    signal: AbortSignal,
+    thread: string,
+    body: string,
+  ) {
+    const source = observeChat(target, authorized)
+    if (!source) throw unavailable()
+    await source.request(signal, (stream, password) =>
+      submitPrompt(stream, password, signal, thread, body, source.current),
+    )
+  }
+
   function history(target: Target, authorized: () => boolean) {
     const source = observeChat(target, authorized)
     if (!source) return null
@@ -252,6 +271,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     open,
     events,
     history,
+    prompt,
     stop,
     reconcile() {
       if (retired) return Promise.reject(unavailable())

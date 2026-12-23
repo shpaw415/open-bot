@@ -1874,6 +1874,10 @@ export function createServer(
           return await handlePluginPagesStatus(db, pageUser)
         }
         if (url.pathname === "/api/build") return json({ build: uiBuildId() })
+        // When a turn already looks busy, the composer skips prompt_async
+        // and posts directly to the local queue. Never flush it to Docker.
+        if (history && isThreadQueuePath(url.pathname) && req.method !== "GET")
+          return json({ error: "Queue unavailable on an assigned desktop", code: "remote_queue_unavailable" }, 409)
         if (history && url.pathname.startsWith("/api/opencode/")) {
           const cookie = readCookie(req)
           return history.serve(req, url, cookie ? sha256(cookie) : "", rpInfoFor(req, url, db).origin, holdOpen)

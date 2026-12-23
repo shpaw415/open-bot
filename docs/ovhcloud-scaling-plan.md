@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 1f · conversation history.** The [history pilot](node-supervision.md#dashboard-history-pilot) reads sessions, status and paged messages from an assigned desktop. Incremental sync runs on control. These reads never wake a desktop. The loopback pilot refuses OpenCode writes while prompt preparation still depends on local services.
+**Stage 1g · dashboard prompts.** The [prompt pilot](node-supervision.md#dashboard-prompt-pilot) can send one approved text turn to an existing idle conversation on a running assigned desktop. Control checks the session and thread, pins the model and spends the approval before dispatch. The isolated listener stays read-only by default. Full chat support still needs remote preparation for attachments, scoped tools and reviews, plus queue and wake handling.
+
+**Stage 1f · conversation history.** The [history pilot](node-supervision.md#dashboard-history-pilot) reads sessions, status and paged messages from an assigned desktop. Incremental sync runs on control. These reads never wake a desktop. The history adapter alone refuses OpenCode writes.
 
 **Stage 1e · dashboard events.** The [event pilot](node-supervision.md#dashboard-event-pilot) delivers an assigned desktop's OpenCode events through the existing authenticated dashboard WebSocket on an isolated server. It checks each session and reconnects after reassignment without waking sleeping desktops. Normal startup remains local.
 
