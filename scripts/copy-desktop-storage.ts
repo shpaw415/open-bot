@@ -11,7 +11,12 @@ import {
 } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { fields, operatorFile } from "../apps/control/src/nodes/operator-files"
+import {
+  fields,
+  operatorFile,
+  parseOperatorJson,
+} from "../apps/control/src/nodes/operator-files"
+import type { VikingIndexEmbedding } from "../apps/control/src/viking-startup"
 import { openDesktopInspection } from "../packages/db/src/desktop-inspection"
 import type { DesktopMove } from "../packages/db/src/placement"
 
@@ -128,7 +133,62 @@ function transfer(sources: string[], destination: string, verify: boolean) {
   ])
 }
 
+// Unlike startup diagnostics, a transfer must never infer missing metadata
+// from defaults. Require an explicit model tag and the stored vector schema.
+function checkEmbedding(volume: string, expected: VikingIndexEmbedding) {
+  fields(expected, ["provider", "model", "dimension"])
+  for (const value of [expected.provider, expected.model]) {
+    check(
+      typeof value === "string" &&
+        value.trim() === value &&
+        value.length > 0 &&
+        !/\p{C}/u.test(value),
+    )
+  }
+  check(Number.isSafeInteger(expected.dimension) && expected.dimension > 0)
+  const vectors = join(volume, "vectordb")
+  const context = join(vectors, "context")
+  check(stat(vectors).isDirectory() && stat(context).isDirectory())
+  const path = join(context, "collection_meta.json")
+  const meta = stat(path)
+  check(meta.isFile() && meta.size <= 65536n)
+  const collection = parseOperatorJson(readFileSync(path)) as {
+    CollectionName?: unknown
+    Description?: unknown
+    Dimension?: unknown
+    Fields?: unknown
+  }
+  check(
+    collection?.CollectionName === "context" &&
+      typeof collection.Description === "string",
+  )
+  check(
+    collection.Dimension === undefined ||
+      collection.Dimension === expected.dimension,
+  )
+  check(Array.isArray(collection.Fields))
+  // A second dense field is ambiguous even when it uses a different name.
+  // The separate sparse_vector field in a normal collection is allowed.
+  const vector = collection.Fields.filter(
+    (f) => f?.FieldName === "vector" || f?.FieldType === "vector",
+  )
+  check(
+    vector.length === 1 &&
+      vector[0].FieldName === "vector" &&
+      vector[0].FieldType === "vector" &&
+      vector[0].Dim === expected.dimension,
+  )
+  const parts = collection.Description.split("[openviking.embedding]")
+  check(parts.length === 2)
+  const tag = parseOperatorJson(Buffer.from(parts[1]))
+  check(
+    isDeepStrictEqual(tag, expected) ||
+      isDeepStrictEqual(tag, { ...expected, model_identity: expected.model }),
+  )
+}
+
 type Approval = {
+  embedding?: VikingIndexEmbedding
   move: DesktopMove & { state: "reserved" }
   sourceRoot: string
   targetRoot: string
@@ -139,13 +199,19 @@ export function copyDesktopStorage(args: string[]) {
   check(
     process.platform === "linux" &&
       args.length === 3 &&
-      (action === "copy" || action === "verify"),
+      (action === "copy" || action === "verify" || action === "verify-memory"),
   )
   const file = canonical(database)
   check(file.isFile())
   const input = operatorFile(path)
-  fields(input.value, ["move", "sourceRoot", "targetRoot"])
-  const { move, sourceRoot, targetRoot } = input.value as Approval
+  const keys = ["move", "sourceRoot", "targetRoot"]
+  if (
+    action === "verify-memory" ||
+    (input.value && Object.hasOwn(input.value, "embedding"))
+  )
+    keys.push("embedding")
+  fields(input.value, keys)
+  const { embedding, move, sourceRoot, targetRoot } = input.value as Approval
   const approval = canonical(path)
   for (const root of [sourceRoot, targetRoot]) {
     check(!path.startsWith(`${root}/`) && !database.startsWith(`${root}/`))
@@ -178,9 +244,13 @@ export function copyDesktopStorage(args: string[]) {
       return ids.map((id) => {
         const volume = join(directory, id)
         check(!mounted.some((path) => path.startsWith(`${volume}/`)))
-        return inspectVolume(volume, excluded)
+        const links = inspectVolume(volume, excluded)
+        if (embedding !== undefined && id === move.personalMemory)
+          checkEmbedding(volume, embedding)
+        return links
       })
     }
+    check(embedding === undefined || move.personalMemory !== null)
     const groups = inspect(sourceRoot)
     if (action === "copy") {
       check(readdirSync(targetRoot).length === 0)
@@ -196,7 +266,11 @@ export function copyDesktopStorage(args: string[]) {
     check(isDeepStrictEqual(groups, inspect(destination)))
     transfer(sources, destination, true)
     current()
-    return { ok: true, volumes: ids.length }
+    return {
+      ok: true,
+      volumes: ids.length,
+      ...(embedding ? { embedding: "matched" } : {}),
+    }
   } finally {
     db.close()
   }

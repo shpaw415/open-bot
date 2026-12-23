@@ -24,7 +24,7 @@ export function fields(value: unknown, names: string[]) {
     invalid()
 }
 
-function parse(bytes: Uint8Array): unknown {
+export function parseOperatorJson(bytes: Uint8Array): unknown {
   const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
   const nodes = JSON.parse(text)
   // JSON.parse silently keeps the last duplicate. Compare member counts
@@ -72,7 +72,7 @@ export function operatorFile(path: string) {
     const bytes = Buffer.alloc(Number(file.size))
     if (readSync(fd, bytes) !== bytes.length) invalid()
     return {
-      value: parse(bytes),
+      value: parseOperatorJson(bytes),
       current() {
         const now = lstatSync(path, { bigint: true })
         return (

@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 2c · personal OpenViking transfer check.** The [offline check](node-supervision.md#personal-openviking-transfer-check) compares the approved embedding provider, model and dimension with both copies of the personal index. A disposable test starts a second OpenViking server on the copy and checks scoped retrieval with a local model fixture. Real provider validation, physical handoff and automatic provisioning remain open.
+
 **Stage 2b · offline storage copy.** The [operator command](node-supervision.md#offline-storage-copy) copies home, installed tools and optional personal OpenViking storage from a stopped, reserved desktop into a fresh staging directory. It compares the contents and metadata before reporting success. The operator still controls the mounts, writer exclusion and final handoff. Physical node migration, live OpenViking validation and cloud provisioning remain open.
 
 **Stage 2a · cold desktop handoff.** The [placement registry](node-supervision.md#cold-desktop-handoff) now reserves destination capacity across restarts, blocks a competing resume and atomically transfers the placement and exclusive volume ownership of an unpinned desktop after independent verification. Migration 0061 records moves and consumed generation IDs. The trial retains Docker volumes on a single host. Copying or attaching storage across physical machines, validating real OpenViking indexes and automating provider operations remain open. The earlier pilots retain their existing restrictions.

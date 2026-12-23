@@ -430,7 +430,7 @@ A new reservation returns `created: true`. On a retry inspect the returned state
 ### Verify and commit
 
 1. Use the original approved coordinator to complete terminal stop and confirm the source is observed stopped. An inspection, sleep acknowledgement or expired heartbeat cannot replace the terminal stop acknowledgement. Revoke source credentials, remove the old group, verify no source or helper process can write, and confirm detachment of every volume. Preserve the original lifecycle lock. Do not call ordinary `removed` during the move.
-2. Outside the transaction, verify the authorized destination, the retained volume identities, contents, mount roles, ownership, permissions, browser profile and installed tools. For personal OpenViking check storage and embedding configuration compatibility. If any evidence is uncertain, keep the group offline with the reservation intact. Never substitute an empty volume. The controller supplies the exact approved plan and the independently confirmed volume list only after completing these checks.
+2. Outside the transaction, verify the authorized destination, the retained volume identities, contents, mount roles, ownership, permissions, browser profile and installed tools. For a copied personal OpenViking volume, complete the [personal OpenViking transfer check](#personal-openviking-transfer-check) with `verify-memory` before unmounting the transfer paths. For a reattached volume check storage and embedding compatibility independently. If any evidence is uncertain, keep the group offline with the reservation intact. Never substitute an empty volume. The controller supplies the exact approved plan and the independently confirmed volume list only after completing these checks.
 3. Call `db.placement.commitMove({ ...plan, sourceRemoved: true, detached, destinationVerified: true }, freshReadyNodes)`. The registry rechecks the source, complete volume set, quota, destination eligibility and capacity. One transaction retires the source and creates a pending destination placement at revision zero. A failed transaction keeps both reservations. A successful replay returns `created: false`.
 4. Provision a fresh grant directory, lock and keys for the new generation. Independently review the destination binding and use the new coordinator to start and probe the desktop. Verify a known personal memory, the workspace, tools and browser profile before approving dashboard traffic. No source approval transfers. Keep recovery material offline until verification completes.
 
@@ -442,12 +442,14 @@ Use [the Stage 2b command](../scripts/copy-desktop-storage.ts) between steps 1 a
 2. Prepare separate operator-owned `0700` directories with canonical absolute paths and trusted parents. Under `sourceRoot`, mount the frozen source read-only with exactly one directory per logical volume ID. Independently match each device, account and mount role to the approved reservation. Keep browser state and plugin settings in home. Use an empty `targetRoot` on the destination storage. Confirm the actual filesystem before writing. A directory name alone cannot identify a device.
 3. Write a private operator-owned JSON file (mode `0400` or `0600`, at most 64 KiB) outside the trees. Include the exact reserved row returned by `reserveMove`. For external or managed team memory use the approved two-volume row with `personalMemory: null` and omit the personal index directory. Never copy a shared index.
 
+For a three-volume personal desktop, follow the [personal OpenViking transfer check](#personal-openviking-transfer-check) below before unmounting. The following two-volume example applies only to external or managed team memory.
+
 ```json
 {
   "move": {
     "source": "first", "node": "a", "owner": "alice", "revision": 1,
     "generation": "second", "destination": "b", "state": "reserved",
-    "home": "profile", "usrLocal": "tools", "personalMemory": "viking"
+    "home": "profile", "usrLocal": "tools", "personalMemory": null
   },
   "sourceRoot": "/mnt/offline/source",
   "targetRoot": "/mnt/offline/staging"
@@ -461,9 +463,56 @@ bun --no-env-file scripts/copy-desktop-storage.ts verify /srv/pilot/control.sqli
 
 `copy` creates `targetRoot/<generation>/<volume-id>` for each role, flushes the target filesystem and runs the same comparison as `verify`. It never overwrites a stage. Both commands require the exact reserved move and terminal stop acknowledgement. Each volume needs at least one nonempty regular file. Keep links as links. Remove transient sockets from the source before freezing it. Special files, non-UTF-8 names, nested mounts and hard links outside a volume are unsupported. The comparison uses a checksum dry run with numeric ownership, permissions, timestamps, links, ACLs, rsync-supported extended attributes (including its own user attributes) and detection of extra entries. Hard-link groups must match exactly. Check filesystem-specific metadata outside these guarantees separately. No comparison deletes data.
 
-Success prints `{"ok":true,"volumes":3}` (or 2). Exit 2 reports a generic failure without identifying paths or users. On interruption or failure keep the reservation and source offline. Quarantine any partial stage. Recheck the mounts, authority and backup, then use a fresh empty target and new approval for a new attempt. Use `verify` for a read-only recheck of a completed stage while still reserved. A match cannot prove detachment, grant permission to start, or validate OpenViking index compatibility. Unmount the transfer paths, recheck exclusion, map the verified directories to their original logical IDs on the destination and complete the remaining checks above. Retain the original offline until the replacement is validated.
+Success for this two-volume example prints `{"ok":true,"volumes":2}`. Exit 2 reports a generic failure without identifying paths or users. On interruption or failure keep the reservation and source offline. Quarantine any partial stage. Recheck the mounts, authority and backup, then use a fresh empty target and new approval for a new attempt. While still reserved, recheck a completed two-volume stage with `verify`. Require `verify-memory` for a personal index. A match cannot prove detachment, grant permission to start, or validate OpenViking index compatibility. Unmount the transfer paths, recheck exclusion, map the verified directories to their original logical IDs on the destination and complete the remaining checks above. Retain the original offline until the replacement is validated.
 
 Ship the operator tool with the matching DB package and control checkout. Keep migration 0061. No new migration, image, production route or provider operation is involved. For rollback stop using the tool, preserve both trees and follow the recovery process below. Run `TEST_NODE_STORAGE=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/storage-copy.test.ts` on Linux with the dependencies above, Python 3, mkfifo and user xattrs enabled, plus the handoff suites below. These tests use temporary local directories and synthetic records.
+
+### Personal OpenViking transfer check
+
+Stage 2c checks the embedding configuration before a cold handoff. Use the same exclusive offline procedure and private approval as [Offline storage copy](#offline-storage-copy). For a personal index, add a top-level `embedding` object alongside `move`, `sourceRoot` and `targetRoot`. Obtain the effective dense configuration independently from the approved replacement service. Use the resolved provider, model and dimension only. This example assumes a three-volume move and a 1536-dimensional OpenAI model.
+
+```json
+{
+  "move": {
+    "source": "first", "node": "a", "owner": "alice", "revision": 1,
+    "generation": "second", "destination": "b", "state": "reserved",
+    "home": "profile", "usrLocal": "tools", "personalMemory": "viking"
+  },
+  "embedding": { "provider": "openai", "model": "text-embedding-3-small", "dimension": 1536 },
+  "sourceRoot": "/mnt/offline/source",
+  "targetRoot": "/mnt/offline/staging"
+}
+```
+
+Never include credentials. Confirm the endpoint, model revision, image and user identity separately. For managed team or external memory keep the two-volume approval without this field. Never stage shared memory under a personal volume ID.
+
+Run `copy` only for a new empty target. For a completed Stage 2b copy, add the independently confirmed settings to the approval and run only `verify-memory`. Keep both trees mounted and offline until that command succeeds or the operator quarantines the stage.
+
+```sh
+bun --no-env-file scripts/copy-desktop-storage.ts copy /srv/pilot/control.sqlite /run/private/move.json
+bun --no-env-file scripts/copy-desktop-storage.ts verify-memory /srv/pilot/control.sqlite /run/private/move.json
+```
+
+With this field, `copy` checks the original before creating a stage and checks the destination before reporting success. Both verification commands repeat the storage comparison. Use `verify-memory` to require the field, including when rechecking an existing Stage 2b copy. Only accept `{"ok":true,"volumes":3,"embedding":"matched"}`. Old approvals without the field still support ordinary byte and metadata checks.
+
+The pilot accepts a regular `vectordb/context/collection_meta.json` up to 64 KiB, an explicit OpenViking embedding tag and one matching vector field. A recorded model identity must match the approved model. Missing, indirect, legacy or conflicting metadata requires independent investigation. Keep the reservation and original offline. Never rebuild, rotate or initialize an index as part of this check.
+
+The check cannot prove index health or recall. After independent detachment and storage verification, follow [Verify and commit](#verify-and-commit). Before opening traffic, query a known personal record using the original scoped identity and verify its content. Keep the account paused on failure. A matching tag alone never releases capacity or authorizes a new writer.
+
+#### Disposable transfer exercise
+
+Run the [storage suite](../apps/control/src/nodes/storage-copy.test.ts) on the prepared Linux host with local Docker, a reviewed immutable OpenViking image ID and support for internal bridge networks. Use a clean test environment. Keep both flags enabled and check that the real OpenViking case executed.
+
+```sh
+TEST_NODE_STORAGE=1 TEST_NODE_VIKING=1 TEST_NODE_VIKING_IMAGE="$REVIEWED_VIKING_IMAGE_ID" \
+  bun --no-env-file test --timeout 180000 apps/control/src/nodes/storage-copy.test.ts
+bun --no-env-file test apps/control/src/{viking-startup,viking-user}.test.ts
+bun run typecheck
+```
+
+The exercise uses two successive OpenViking servers on one Docker host with temporary directories and a deterministic local model fixture. It creates a synthetic personal record, searches and reads it, stops and removes the source container, copies and verifies the index, then repeats the search and read against the copy without bootstrapping the account again. Both servers must reject an unrelated key. No production credentials, external model calls or provider infrastructure are needed. This covers storage and retrieval with the tested image. Real model quality, cloud attachment and multi-host failover require separate checks.
+
+Ship the CLI with the matching control helpers and DB package. Keep migration 0061. No startup, image, provider or production routing change. On rollback preserve the offline trees and pause handoffs until equivalent independent verification is available. The older CLI refuses the extended approval.
 
 ### Recovery, tests and rollback
 
