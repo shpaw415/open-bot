@@ -155,20 +155,26 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
 
   // Passive routes require a current, independently approved assignment.
   function observe(
-    service: "chat" | "memory",
+    service: Service,
     { owner, generation }: Target,
     authorized: () => boolean,
+    invalid?: () => void,
   ) {
     const { digest, row } = target({ owner, generation })
     requireService(row, service)
     function current() {
-      if (retired || authorized() !== true) return false
-      const latest = target({ owner, generation })
-      return (
-        latest.digest === digest &&
-        latest.row.desired === "running" &&
-        latest.row.observed === "running"
-      )
+      let valid = false
+      try {
+        if (retired || authorized() !== true) return false
+        const latest = target({ owner, generation })
+        valid =
+          latest.digest === digest &&
+          latest.row.desired === "running" &&
+          latest.row.observed === "running"
+        return valid
+      } finally {
+        if (!valid) invalid?.()
+      }
     }
     if (!current()) return null
     async function request<T>(
@@ -238,6 +244,20 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
   }
 
+  function screen(
+    assignment: Target,
+    authorized: () => boolean,
+    invalid: () => void,
+  ) {
+    const source = observe("screen", assignment, authorized, invalid)
+    if (!source) return null
+    return {
+      current: source.current,
+      open: (signal: AbortSignal) =>
+        source.request(signal, async (stream) => stream),
+    }
+  }
+
   function memory(assignment: Target, authorized: () => boolean) {
     const source = observe("memory", assignment, authorized)
     if (!source) {
@@ -299,6 +319,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     events,
     history,
     memory,
+    screen,
     prompt,
     stop,
     reconcile() {

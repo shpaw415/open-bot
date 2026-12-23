@@ -10,23 +10,23 @@ type Stream = Awaited<ReturnType<ReturnType<typeof desktopRoutes>["open"]>>
 
 // Undici handles chunked transfer encoding and response framing on the
 // approved SSH channel. No DNS, TCP listener, redirects or connection reuse.
-async function request(
+export function serviceClient(
   stream: Stream,
-  credential: string | { key: string; peer: string },
   signal: AbortSignal,
-  path: string,
-  accept: "text/event-stream" | "application/json",
-  post?: { body: string; current: () => boolean },
+  maxResponseSize: number,
+  current?: () => boolean,
 ) {
-  const memory = typeof credential !== "string"
   let wrote = false
   async function writeChunk(bytes: Uint8Array) {
     wrote = false
-    if (post && (!post.current() || signal.aborted)) throw unavailable()
-    await stream.write(bytes)
+    for (let offset = 0; offset < bytes.length; offset += 65536) {
+      if (signal.aborted || (current && !current())) throw unavailable()
+      await stream.write(bytes.subarray(offset, offset + 65536))
+    }
     wrote = true
   }
   const socket = new Duplex({
+    allowHalfOpen: false,
     read() {
       void stream.read().then(
         (bytes) => this.push(bytes),
@@ -50,11 +50,8 @@ async function request(
     headersTimeout: 10000,
     bodyTimeout: 60000,
     maxHeaderSize: 16384,
-    maxResponseSize: memory
-      ? maxMemoryBytes
-      : accept === "application/json"
-        ? maxHistoryBytes
-        : -1,
+    maxResponseSize,
+    webSocket: { maxPayloadSize: 2 * 1024 * 1024, maxFragments: 128 },
     connect(_options, done) {
       // The connector expects a net.Socket, but HTTP/1.1 consumes only
       // the Duplex interface. Complete asynchronously like a real connect.
@@ -70,6 +67,28 @@ async function request(
     socket.destroy()
     void client.destroy().catch(() => {})
   }
+  return { client, close, flushed: () => wrote && socket.writableLength === 0 }
+}
+
+async function request(
+  stream: Stream,
+  credential: string | { key: string; peer: string },
+  signal: AbortSignal,
+  path: string,
+  accept: "text/event-stream" | "application/json",
+  post?: { body: string; current: () => boolean },
+) {
+  const memory = typeof credential !== "string"
+  const { client, close, flushed } = serviceClient(
+    stream,
+    signal,
+    memory
+      ? maxMemoryBytes
+      : accept === "application/json"
+        ? maxHistoryBytes
+        : -1,
+    post?.current,
+  )
   try {
     if (signal.aborted || !(memory ? credential.key : credential))
       throw unavailable()
@@ -96,13 +115,7 @@ async function request(
     if (post) {
       // A peer can answer while the headers are still being written. A 204
       // only acknowledges a turn after the entire queued body was flushed.
-      if (
-        !wrote ||
-        socket.writableLength !== 0 ||
-        signal.aborted ||
-        !post.current()
-      )
-        throw unavailable()
+      if (!flushed() || signal.aborted || !post.current()) throw unavailable()
     }
     if (post && !memory) {
       if (

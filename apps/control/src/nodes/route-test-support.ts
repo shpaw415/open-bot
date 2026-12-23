@@ -58,14 +58,16 @@ export async function verifyRoutes(
     const screen = await open("screen")
     await screen.write(
       Buffer.from(
-        "GET /websockify HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        "GET /websockify?token=raw HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
       ),
     )
     expect((await receive(screen, "\r\n\r\n")).toString()).toStartWith(
       "HTTP/1.1 101",
     )
     await screen.write(Buffer.from([130, 131, 1, 2, 3, 4, 1, 253, 131]))
-    expect(await receive(screen)).toEqual(Buffer.from([130, 3, 0, 255, 128]))
+    expect((await receive(screen)).subarray(0, 5)).toEqual(
+      Buffer.from([130, 3, 0, 255, 128]),
+    )
     async function events() {
       const stream = await open("chat")
       await stream.write(

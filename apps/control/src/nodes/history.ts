@@ -8,6 +8,7 @@ import { desktopEventHub } from "./event-hub"
 import { memoryPath, readPersonalMemory } from "./memory"
 import { promptPilot } from "./prompts"
 import { unavailable } from "./protocol"
+import { screenPilot } from "./screen"
 import type { HistoryQuery } from "./service-http"
 import { sessionRows, sessionStatus } from "./session-snapshot"
 
@@ -83,11 +84,18 @@ export function desktopHistory(
   db: Db,
   coordinator: Pick<
     ReturnType<typeof desktopCoordinator>,
-    "events" | "history" | "prompt" | "memory"
+    "events" | "history" | "prompt" | "memory" | "screen"
   >,
   generationFor: (owner: string) => string | null,
-  options?: { prompts?: true; memory?: true },
+  options?: {
+    prompts?: true
+    memory?: true
+    viewer?: ReadonlyMap<string, Uint8Array>
+  },
 ) {
+  const screen = options?.viewer
+    ? screenPilot(db, coordinator, generationFor, options.viewer)
+    : undefined
   const handlesMemory = (path: string) =>
     options?.memory === true && memoryPath(path)
   const prompts = options?.prompts
@@ -217,5 +225,12 @@ export function desktopHistory(
       active--
     }
   }
-  return { db, hub, serve, handlesMemory, approvePrompt: prompts?.approve }
+  return {
+    db,
+    hub,
+    serve,
+    screen,
+    handlesMemory,
+    approvePrompt: prompts?.approve,
+  }
 }

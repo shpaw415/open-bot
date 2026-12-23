@@ -7,7 +7,7 @@ Stage 1b of the [deployment plan](ovhcloud-scaling-plan.md) connects the placeme
 Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The final command also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
 
 ```sh
-bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory,screen}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
 bun --no-env-file test apps/web/src/{conversation-store,message-page}.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 ```
@@ -113,6 +113,26 @@ Stage 1h lets a signed-in dashboard check and search the personal OpenViking ser
 - While enabled, the pilot reserves the companion context endpoint for recall and blocks other Viking routes, including rebuild, team administration, thread project bindings, shared REST and MCP, plus Skills, Experiences, the persona skill catalog and setup profile saves. Other dashboard features can still use local services. Use a separate normal installation for those workflows. The loopback pilot does not move data or change a memory index.
 
 Run the [memory tests](../apps/control/src/nodes/memory.test.ts) and the SSH and Docker check above. The [loopback exercise](../apps/control/src/nodes/event-test-support.ts) uses a test HTTP server inside the assigned container and verifies scoped health and Unicode recall. Run `bun --no-env-file test apps/control/src/{companion,viking-health,experiences,skills-routes}.test.ts` and run the Viking health server, team server and gateway suites separately. Verify a known record against a disposable live index before rollout. Ship control only. No migration or image rebuild. To roll back, stop the isolated listener, shut down its coordinator and restart the pilot without the memory option.
+
+## Assigned screen pilot
+
+Stage 1i connects the dashboard to an existing, exclusively held screen on a running assigned desktop. Use disposable personal accounts on the isolated loopback server. This approval grants **interactive control**. The viewer’s display-only setting is a UI preference. Never use this path for credentials, provider login, vault sign-in, sandbox screens or team work. Normal startup remains local.
+
+1. Copy the patched `/usr/share/novnc` tree from a reviewed, pinned computer image into a trusted control-side directory. Use regular files with relative names, including `vnc.html` and its `app`, `core` and `vendor` dependencies. Pass a `Map<string, Uint8Array>` of these names and bytes as `viewer` in the options to `desktopHistory`. Control snapshots the files once. Never populate this map from a running workload, account upload or writable desktop volume.
+2. Verify the remote thread’s live screen token, display and exclusive user hold independently. Confirm the matching control screen row. In trusted code call `pilot.screen.approve` with `owner`, `generation`, dashboard login `tokenHash`, `thread`, `display` and a synchronous `holdId()`. The callback must attest that exact live binding. Return a fresh unique ID per continuous hold and return null whenever evidence is unavailable. Never reuse an ID after release, restart or replacement. Retire the approval with the returned function **before** changing a hold or recycling a display. Control cannot verify node-side changes that the operator fails to report.
+3. From the same login on `http://127.0.0.1` and the exact listener port, the dashboard can read desktop status and the approved thread’s hold. POST `{"sessionId":"ses_demo"}` to `/api/desktop/screen` for the existing thread. The returned path uses an opaque ID. Only the assigned sidecar receives the real thread token. The server blocks other desktop and thread screen operations, including provision, hold changes, release, live assist and local terminal fallback. Release the actual hold separately on the node after revocation.
+4. One approval per owner lasts at most five minutes or until the login expires. A new approval replaces the previous one. Reconnect only while the same approval remains valid. Observed loss of authorization retires it permanently. Control allows one viewer per approval and four per pilot, checks idle sockets every 250 ms and bounds the initial connection to 15 seconds. The bridge accepts binary traffic with a 2 MiB message and buffering limit per direction. No new proxy port is exposed.
+
+Run the [screen tests](../apps/control/src/nodes/screen.test.ts) and the default SSH and Docker suite above. Run the following separately for the computer image. Use the full local image ID of a reviewed build with the stock websockify and patched noVNC files.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/ssh.test.ts
+bun --no-env-file test apps/control/src/{screens,screens-runtime,screens-capacity,threads}.test.ts
+bun --no-env-file test apps/control/src/screen-outcome-server.test.ts
+bun --no-env-file test apps/web/src/screen-view.render.test.tsx images/computer
+```
+
+The [loopback exercise](../apps/control/src/nodes/event-test-support.ts) verifies the viewer HTML, sample JavaScript files, the WebSocket handshake, a binary round trip and revocation. The computer image runs its own websockify against a [disposable RFB greeting and echo service](../apps/control/src/nodes/screen-fixture.py). Verify rendering and input with a live graphical session before wider rollout. Ship control with the trusted viewer snapshot. No migration or image rebuild. To roll back, revoke approvals, stop the pilot, shut down its coordinator and restart without the viewer option.
 
 ## Rollout and rollback
 

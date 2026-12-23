@@ -64,7 +64,11 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "{{.Id}}",
         "python:3-alpine",
       )
+      const screenImage = process.env.TEST_NODE_SCREEN_IMAGE
+      if (screenImage && !/^sha256:[a-f0-9]{64}$/.test(screenImage))
+        throw Error("Use a pinned screen image ID")
       for (let i = 0; i < 4; i++) {
+        const real = i === 2 && screenImage
         const id = docker(
           "create",
           "--pull=never",
@@ -72,11 +76,22 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
           "--cap-drop=ALL",
           "--read-only",
           "--stop-signal=SIGKILL",
-          image,
-          "python3",
+          ...(real
+            ? [
+                "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m",
+                "--entrypoint=/usr/bin/python3",
+                real,
+              ]
+            : [image, "python3"]),
           "-IS",
           "-c",
-          readFileSync(join(import.meta.dir, "service-fixture.py"), "utf8"),
+          readFileSync(
+            join(
+              import.meta.dir,
+              real ? "screen-fixture.py" : "service-fixture.py",
+            ),
+            "utf8",
+          ),
           String([1933, 4096, 6080, 12345][i]),
         )
         if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Unexpected fixture ID")
@@ -203,7 +218,29 @@ UsePAM no
         stream.close()
         expect(report).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
         const { verifyDashboardEvents } = await import("./event-test-support")
-        await verifyDashboardEvents(db, coordinator)
+        const assets = screenImage
+          ? new Map(
+              ["vnc.html", "app/ui.js", "core/rfb.js"].map((file) => [
+                file,
+                Buffer.from(
+                  docker(
+                    "run",
+                    "--rm",
+                    "--pull=never",
+                    "--network=none",
+                    "--read-only",
+                    "--cap-drop=ALL",
+                    "--entrypoint=/usr/bin/base64",
+                    screenImage,
+                    "-w0",
+                    `/usr/share/novnc/${file}`,
+                  ),
+                  "base64",
+                ),
+              ]),
+            )
+          : undefined
+        await verifyDashboardEvents(db, coordinator, assets)
         expect(actions).toEqual(["inspect", "wake"])
       } finally {
         await coordinator.shutdown()

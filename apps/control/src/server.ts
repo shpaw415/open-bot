@@ -603,6 +603,7 @@ type TermSocket = {
 type EventsSocket = EventsSocketData
 
 type SocketData =
+  | import("./nodes/screen-socket").ScreenSocket
   | RoomSocket
   | ProxySocket
   | LoginSocket
@@ -1772,6 +1773,12 @@ export function createServer(
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
         }
+        if (history?.screen?.handles(url.pathname)) {
+          const cookie = readCookie(req)
+          return history.screen.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, (data) =>
+            server.upgrade(rawReq, { data }),
+          )
+        }
         if (history && (history.handlesMemory(url.pathname) || url.pathname.startsWith("/api/opencode/"))) {
           const cookie = readCookie(req)
           return history.serve(req, url, cookie ? sha256(cookie) : "", rpInfoFor(req, url, db).origin, holdOpen)
@@ -1938,6 +1945,7 @@ export function createServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "assigned-screen") return ws.data.open(ws)
         if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
           ws.data.stream = openDictation(ws, ws.data)
@@ -2082,6 +2090,7 @@ export function createServer(
         })
       },
       message(ws, message) {
+        if (ws.data.kind === "assigned-screen") return ws.data.message(message)
         if (ws.data.kind === "worker-room") return ws.data.message(message)
         if (ws.data.kind === "dictation")
           return ws.data.stream?.message(message)
@@ -2161,6 +2170,7 @@ export function createServer(
         }
       },
       close(ws) {
+        if (ws.data.kind === "assigned-screen") return ws.data.close()
         if (ws.data.kind === "worker-room") return ws.data.close()
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
         if (ws.data.kind === "companion") return ws.data.stream?.close()
