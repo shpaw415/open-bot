@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned desktop wake
+
+See [Stage 1j](docs/node-supervision.md#dashboard-wake-pilot). Keep Start on the isolated loopback server with personal login approval and independent approval of the exact assignment. Share preparation with recovery. Keep status passive and wait for all assigned services before routing. Never map dashboard Sleep to terminal stop. Run the wake, coordinator, editor and SSH suites in the guide. Ship control only. No migration or image change.
+
 ## Assigned desktop screen
 
 See [Stage 1i](docs/node-supervision.md#assigned-screen-pilot). Keep the viewer on the isolated loopback server. Serve trusted control-side noVNC files only. Require approval for one exact login, generation, thread, display and uninterrupted hold. Revoke on binding loss and never use local Docker to provision a missing screen. Run the screen, thread, dashboard and SSH tests in the guide with a pinned computer image. Ship control only. No migration or image change.

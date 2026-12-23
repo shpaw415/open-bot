@@ -1773,6 +1773,11 @@ export function createServer(
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
         }
+        if (history?.wake?.handles(url.pathname) &&
+            (!history.screen || url.pathname === "/api/desktop" || url.pathname === "/api/desktop/start")) {
+          const cookie = readCookie(req)
+          return history.wake.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0)
+        }
         if (history?.screen?.handles(url.pathname)) {
           const cookie = readCookie(req)
           return history.screen.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, (data) =>
@@ -1900,6 +1905,7 @@ export function createServer(
             uiControl,
             uiSessionLookup,
             ai,
+            history?.wake?.phase,
           )
           if (result?.ok && ["PUT", "DELETE", "POST"].includes(req.method) &&
               /^\/api\/(keys|image|video|model3d|system1|voice|watchdog\/config|viking|admin\/team(?:\/(?:keys|import))?)$/.test(url.pathname)) {
@@ -2462,6 +2468,7 @@ async function api(
   uiControl?: UiControlHub,
   uiSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"],
   ai?: AiConfig,
+  assignedPhase?: (owner: string) => "sleeping" | "starting" | "running",
 ) {
   if (url.pathname === "/api/health") return json({ ok: true })
   if (url.pathname === "/api/auth/config" && req.method === "GET") {
@@ -3602,7 +3609,7 @@ async function api(
     return json({ ok: true }, 200, { "set-cookie": cookie("", 0) })
   }
   if (url.pathname === "/api/me") {
-    const phase = await desktopPhase(user.id)
+    const phase = assignedPhase ? assignedPhase(user.id) : await desktopPhase(user.id)
     const desktop = db.desktop(user.id)
     const selection = effectiveSelection(db, user)
     return json({
@@ -3624,7 +3631,7 @@ async function api(
             thinkingEffort: desktop.thinkingEffort,
           }
         : null,
-    })
+    }, 200, assignedPhase ? { "cache-control": "no-store" } : undefined)
   }
   if (url.pathname === "/api/quota" && req.method === "GET") {
     return json(resolveQuota(db, user.id, Date.now()))

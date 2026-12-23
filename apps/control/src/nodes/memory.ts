@@ -110,6 +110,7 @@ export async function readPersonalMemory(
   url: URL,
   signal: AbortSignal,
   authorized: () => boolean,
+  requireReady = false,
 ) {
   const health = url.pathname === "/api/viking/health" && req.method === "GET"
   const recall =
@@ -144,7 +145,7 @@ export async function readPersonalMemory(
       )
     }
   }
-  const source = coordinator.memory(target, current)
+  const source = coordinator.memory(target, current, requireReady)
   const checkedAt = Date.now()
   function report(
     status: VikingHealth["status"],

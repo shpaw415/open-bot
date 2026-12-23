@@ -29,11 +29,18 @@ type Policy = {
 export function desktopCoordinator(store: Db["placement"], policy: Policy) {
   const { routes } = policy
   const pending = new Map<string, { digest: string; job: Promise<void> }>()
+  // One result per owner. A persisted container observation alone cannot
+  // establish application readiness after a restart or a failed probe.
+  const results = new Map<string, { digest: string; ready: boolean }>()
   const stopping = new Map<string, Promise<void>>()
   let retired = false
 
   function approved(node: string, digest: string) {
-    return !retired && policy.approved(node, digest) === true
+    try {
+      return !retired && policy.approved(node, digest) === true
+    } catch {
+      return false
+    }
   }
   const supervisor = desktopSupervisor(store, (node, digest) => {
     if (!approved(node, digest)) throw unavailable()
@@ -45,7 +52,12 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     const row = store.activeByGeneration(generation)
     if (!row || row.owner !== owner) throw unavailable()
     const digest = binding(row)
-    if (!approved(row.node, digest)) throw unavailable()
+    const allowed = approved(row.node, digest)
+    if (!allowed || row.desired !== "running" || row.observed !== "running") {
+      const result = results.get(owner)
+      if (result?.digest === digest && result.ready) results.delete(owner)
+      if (!allowed) throw unavailable()
+    }
     return { row, digest }
   }
 
@@ -89,21 +101,12 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       ).catch(() => {})
       if (retired) throw unavailable()
     }
-    const { row, digest } = target(request)
-    if (row.desired !== "running") throw unavailable()
-    let entry = pending.get(generation)
-    if (!entry) {
-      if (pending.size >= maxPreparations) throw unavailable()
-      const job = prepare(row, digest)
-        .catch(() => {
-          throw unavailable()
-        })
-        .finally(() => pending.delete(generation))
-      entry = { digest, job }
-      pending.set(generation, entry)
-    }
-    if (entry.digest !== digest) throw unavailable()
+    const entry = begin(request)
     await entry.job
+    requireRunning(request, entry.digest)
+  }
+
+  function requireRunning(request: Target, digest: string) {
     const latest = target(request)
     if (
       latest.digest !== digest ||
@@ -113,8 +116,55 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       throw unavailable()
   }
 
+  function begin(request: Target) {
+    const { generation } = request
+    const { row, digest } = target(request)
+    if (row.desired !== "running") throw unavailable()
+    let entry = pending.get(generation)
+    if (!entry) {
+      if (pending.size >= maxPreparations) throw unavailable()
+      const job = prepare(row, digest)
+        .then(() => {
+          requireRunning(row, digest)
+          results.set(row.owner, { digest, ready: true })
+        })
+        .catch(() => {
+          const latest = store.activeByGeneration(row.generation)
+          if (
+            !retired &&
+            latest?.desired === "running" &&
+            latest.owner === row.owner
+          )
+            results.set(row.owner, { digest, ready: false })
+          throw unavailable()
+        })
+        .finally(() => pending.delete(generation))
+      entry = { digest, job }
+      pending.set(generation, entry)
+    }
+    if (entry.digest !== digest) throw unavailable()
+    return entry
+  }
+
+  function status(request: Target) {
+    const { row, digest } = target(request)
+    if (row.desired !== "running") throw unavailable()
+    const result = results.get(row.owner)
+    if (result?.digest === digest && result.ready && row.observed === "running")
+      return { phase: "running" } as const
+    if (pending.get(row.generation)?.digest === digest)
+      return { phase: "starting" } as const
+    if (result?.digest === digest && !result.ready)
+      return {
+        phase: "sleeping",
+        error: "Assigned desktop could not start. Try again.",
+      } as const
+    return { phase: "sleeping" } as const
+  }
+
   async function stop(request: Target) {
     const { row, digest } = target(request)
+    results.delete(row.owner)
     let job = stopping.get(digest)
     if (!job) {
       // The supervisor persists stop intent synchronously, even if an
@@ -258,10 +308,26 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
   }
 
-  function memory(assignment: Target, authorized: () => boolean) {
-    const source = observe("memory", assignment, authorized)
+  function memory(
+    assignment: Target,
+    authorized: () => boolean,
+    requireReady = false,
+  ) {
+    // Validate the binding and memory volume even for a passive health card.
+    const source = observe(
+      "memory",
+      assignment,
+      () =>
+        authorized() &&
+        (!requireReady || status(assignment).phase === "running"),
+    )
     if (!source) {
       if (!authorized()) throw unavailable()
+      if (requireReady) {
+        const phase = status(assignment).phase
+        if (phase === "running") throw unavailable()
+        return { phase: phase === "sleeping" ? ("asleep" as const) : phase }
+      }
       const { row } = target(assignment)
       const phase =
         row.desired === "stopped" || row.observed === "inactive"
@@ -314,6 +380,14 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
 
   let pass: ReturnType<typeof recover> | undefined
   return {
+    status,
+    start(request: Target) {
+      const state = status(request)
+      if (state.phase !== "sleeping") return state
+      // Admission is synchronous. The shared job outlives the HTTP request.
+      void begin(request).job.catch(() => {})
+      return { phase: "starting" } as const
+    },
     ensure: (request: Target) => ensure(request),
     open,
     events,
@@ -331,6 +405,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     },
     async shutdown() {
       retired = true
+      results.clear()
       routes.shutdown()
       await Promise.allSettled([
         ...Array.from(pending.values(), (entry) => entry.job),
