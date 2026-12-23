@@ -23,18 +23,20 @@ export type Engine = {
   change: (id: string, action: "start" | "stop") => void
 }
 
+export const dockerCLI = [
+  "/usr/bin/docker",
+  "--host=unix:///var/run/docker.sock",
+]
+export const dockerEnv = { PATH: "/usr/bin:/bin", HOME: "/nonexistent" }
 function docker(...args: string[]) {
-  const child = Bun.spawnSync(
-    ["/usr/bin/docker", "--host=unix:///var/run/docker.sock", ...args],
-    {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
-      timeout: 20000,
-      killSignal: "SIGKILL",
-      env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent" },
-    },
-  )
+  const child = Bun.spawnSync([...dockerCLI, ...args], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 20000,
+    killSignal: "SIGKILL",
+    env: dockerEnv,
+  })
   if (child.exitCode !== 0) throw unavailable()
   return child.stdout.toString("utf8").trim()
 }
@@ -68,23 +70,35 @@ function observe(ids: string[], engine: Engine): State {
       : "partial"
 }
 
+export function readGrant(
+  directory: string,
+  op: { binding: string; members: number },
+) {
+  const grant: Grant = JSON.parse(
+    readFileSync(join(directory, "grant.json"), "utf8"),
+  )
+  if (grant.binding !== op.binding) throw unavailable()
+  const ids = [grant.agent, grant.screen]
+  if (grant.memory !== null) ids.unshift(grant.memory)
+  if (
+    ids.length !== op.members ||
+    new Set(ids).size !== ids.length ||
+    !ids.every((id) => typeof id === "string" && /^[0-9a-f]{64}$/.test(id))
+  )
+    throw unavailable()
+
+  return { grant, ids }
+}
+
+export function verifyRunning(id: string) {
+  if (!local.running(id)) throw unavailable()
+}
+
 export function supervise(directory: string, request: string, engine = local) {
   const op = parseCommand(request)
   const lease = lockSidecar(join(directory, "lifecycle.lock"))
   try {
-    const grant: Grant = JSON.parse(
-      readFileSync(join(directory, "grant.json"), "utf8"),
-    )
-    if (grant.binding !== op.binding) throw unavailable()
-    const ids = [grant.agent, grant.screen]
-    if (grant.memory !== null) ids.unshift(grant.memory)
-    if (
-      ids.length !== op.members ||
-      new Set(ids).size !== ids.length ||
-      !ids.every((id) => typeof id === "string" && /^[0-9a-f]{64}$/.test(id))
-    )
-      throw unavailable()
-
+    const { ids } = readGrant(directory, op)
     // Only an explicitly provisioned, intact grant can start containers.
     // A missing lock is recreated empty by lockSidecar, never armed.
     const armed =

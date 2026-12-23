@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { desktopSupervisor } from "./controller"
 import { fixture } from "./fixture.test-support"
 import { binding, command } from "./protocol"
+import { verifyRoutes } from "./route-test-support"
 import { sshExchange, sshOptions } from "./ssh"
 
 function run(...args: string[]) {
@@ -59,7 +60,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "inspect",
         "--format",
         "{{.Id}}",
-        "alpine:latest",
+        "python:3-alpine",
       )
       for (let i = 0; i < 4; i++) {
         const id = docker(
@@ -70,8 +71,11 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
           "--read-only",
           "--stop-signal=SIGKILL",
           image,
-          "sleep",
-          "300",
+          "python3",
+          "-IS",
+          "-c",
+          readFileSync(join(import.meta.dir, "service-fixture.py"), "utf8"),
+          String([1933, 4096, 6080, 12345][i]),
         )
         if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Unexpected fixture ID")
         containers.push(id)
@@ -82,7 +86,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         JSON.stringify({ binding: binding(placement), memory, agent, screen }),
       )
       writeFileSync(join(dir, "lifecycle.lock"), binding(placement))
-      for (const name of ["host", "key", "next"])
+      for (const name of ["host", "key", "next", "chat", "memory", "screen"])
         run(
           "/usr/bin/ssh-keygen",
           "-q",
@@ -95,10 +99,16 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         )
       const pub = (name: string) =>
         readFileSync(join(dir, `${name}.pub`), "utf8").trim()
+      const routeKeys = ["chat", "memory", "screen"]
+        .map(
+          (service) =>
+            `restrict,command="${process.execPath} --no-env-file ${join(import.meta.dir, "serve-route.ts")} ${dir} ${service}" ${pub(service)}\n`,
+        )
+        .join("")
       const authorize = (name: string) =>
         writeFileSync(
           join(dir, "authorized_keys"),
-          `restrict,command="${process.execPath} --no-env-file ${supervisor} ${dir}" ${pub(name)}\n`,
+          `${routeKeys}restrict,command="${process.execPath} --no-env-file ${supervisor} ${dir}" ${pub(name)}\n`,
         )
       authorize("key")
       const probe = Bun.serve({
@@ -163,6 +173,10 @@ UsePAM no
       ).rejects.toThrow()
       expect(await client.inspect("wake1")).toBe("stopped")
       expect(await client.wake("wake1")).toBe("running")
+      await verifyRoutes(store, placement, (service) => ({
+        ...peer,
+        identity: join(dir, service),
+      }))
       const started = () =>
         docker(
           "inspect",
