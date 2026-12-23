@@ -4,6 +4,7 @@ import { sha256 } from "../passwords"
 import { createServer } from "../server"
 import type { desktopCoordinator } from "./coordinator"
 import { desktopHistory } from "./history"
+import { installPage, pageBody } from "./page-test-support"
 
 export function account(db: Db, id: string, token = id) {
   if (!db.userById(id))
@@ -100,6 +101,7 @@ export async function verifyDashboardEvents(
         tokenHash === login.sessionTokenHash,
       prompts: true,
       previews: true,
+      pages: true,
       memory: true,
       viewer: assets,
     },
@@ -155,6 +157,27 @@ export async function verifyDashboardEvents(
     const documentResponse = await readFrame()
     expect(documentResponse.headers.get("set-cookie")).toBeNull()
     expect(await documentResponse.text()).toBe(html)
+    const pageHtml = `<!doctype html><p>${"Plugin 🌍".repeat(12000)}</p>`
+    const installation = installPage(db)
+    historyPilot.pages?.approve({
+      ...installation,
+      owner: "alice",
+      tokenHash: login.sessionTokenHash,
+      generation: "wake1",
+      sha256: sha256(pageHtml),
+    })
+    const pageMint = await fetch(`${origin}/api/pages/frame`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(pageBody(installation)),
+    })
+    expect(pageMint.status).toBe(200)
+    const pageUrl = (await pageMint.json()).frameUrl
+    const readPage = () => fetch(origin + pageUrl, { headers })
+    const reportFrame = await readPage()
+    expect(reportFrame.headers.get("set-cookie")).toBeNull()
+    expect(await reportFrame.text()).toBe(pageHtml)
+    expect((await readFrame()).status).toBe(200)
     const download = (name: string) =>
       fetch(
         `${origin}/api/workspace/file?path=${encodeURIComponent(root + name)}`,
@@ -382,6 +405,7 @@ export async function verifyDashboardEvents(
     expect((await fetch(session, { headers })).status).toBe(200)
     expect((await download(paths[0])).status).toBe(403)
     expect((await readFrame()).status).toBe(401)
+    expect((await readPage()).status).toBe(401)
   } finally {
     hub.forget("alice")
     await server.stop(true)

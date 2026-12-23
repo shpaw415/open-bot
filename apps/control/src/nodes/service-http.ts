@@ -260,8 +260,8 @@ export async function submitPrompt(
 
 // A dedicated unauthenticated loopback service. Never forward a browser
 // path, credentials, headers, redirects or any part of a failed response.
-const maxPreviewBytes = 2 * 1024 * 1024
-export async function readPreview(
+const maxFrameBytes = 2 * 1024 * 1024
+export async function readStaticFrame(
   stream: Stream,
   signal: AbortSignal,
   current: () => boolean,
@@ -269,7 +269,7 @@ export async function readPreview(
   const { client, close } = serviceClient(
     stream,
     signal,
-    maxPreviewBytes,
+    maxFrameBytes,
     current,
   )
   try {
@@ -296,7 +296,7 @@ export async function readPreview(
     let size = 0
     for await (const chunk of body) {
       size += chunk.length
-      if (size > maxPreviewBytes || signal.aborted || !current())
+      if (size > maxFrameBytes || signal.aborted || !current())
         throw unavailable()
       chunks.push(chunk)
     }

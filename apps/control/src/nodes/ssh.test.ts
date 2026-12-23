@@ -125,6 +125,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "files",
         "uploads",
         "preview",
+        "page",
       ])
         run(
           "/usr/bin/ssh-keygen",
@@ -145,6 +146,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "files",
         "uploads",
         "preview",
+        "page",
       ]
         .map(
           (service) =>

@@ -1064,7 +1064,9 @@ export type AppTabProps = {
 }
 
 function AppTabFrame({ tab, surface, passive = false, launch = null, identity = "", onNavigate, onClose, onPaneWidth }: AppTabProps) {
-  const [src, setSrc] = useState("")
+  const [documentFrame, setDocumentFrame] = useState({ url: "", staticRevision: "", staticTab: "" })
+  // Static frames have no bridge URL or frameRef, including after navigation.
+  const src = documentFrame.staticRevision ? "" : documentFrame.url
   const [isolated, setIsolated] = useState(false)
   const [phase, setPhase] = useState<"minting" | "ready" | "error">("minting")
   const [error, setError] = useState("")
@@ -1415,6 +1417,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   useEffect(() => {
     let alive = true
     let current = ""
+    let readOnly = false
     let handle = ""
     // #27: one stable, non-secret id per mounted tab, sent on every mint
     // (first, keep-alive remint, retry) so the framed page can tell a
@@ -1445,12 +1448,17 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (desk && (!identity || !tab.installId || !desk.revision ||
           tab.frameRevision !== desk.revision || typeof host?.windowId !== "string" || passive || surface))
         throw new Error("Desktop app binding unavailable")
-      return api<{ frameUrl: string; isolated?: boolean; passive?: boolean; desktop?: DesktopGrant }>("/api/pages/frame", {
+      const staticFrame = !desk && !passive && !surface && !launchRef.current &&
+        (tab.path ?? "/") === "/" && tab.installId && tab.frameRevision
+        ? { version: 1, installId: tab.installId, frameRevision: tab.frameRevision, tabId: tab.tabId }
+        : undefined
+      return api<{ frameUrl: string; isolated?: boolean; passive?: boolean; desktop?: DesktopGrant; staticFrame?: number }>("/api/pages/frame", {
         method: "POST",
         body: JSON.stringify({
           pluginId: tab.pluginId,
           path: tab.path ?? "/",
           tabContextId: tabContextIdRef.current,
+          staticFrame,
           ...(desk && { desktop: {
             version: 1, installId: tab.installId, frameRevision: desk.revision, tabId: tab.tabId,
           } }),
@@ -1478,8 +1486,16 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         }
         // Older controls silently ignore unknown flags and mint active grants.
         if (passive && body.passive !== true) throw new Error("Passive frames unavailable")
-        current = withLaunch(body.frameUrl)
-        setSrc(current)
+        if (body.staticFrame !== undefined && (body.staticFrame !== 1 || !staticFrame || body.isolated ||
+            !/^\/api\/pages\/_frame\/[a-zA-Z0-9_-]{43}\/$/.test(body.frameUrl)))
+          throw new Error("Static plugin frame unavailable")
+        readOnly = body.staticFrame === 1
+        current = readOnly ? body.frameUrl : withLaunch(body.frameUrl)
+        setDocumentFrame({
+          url: current,
+          staticRevision: readOnly && staticFrame ? staticFrame.frameRevision : "",
+          staticTab: readOnly ? tab.tabId : "",
+        })
         setIsolated(!desk && Boolean(body.isolated))
         setPhase("ready")
         setError("")
@@ -1550,7 +1566,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             }
           }
           if (!frameProbeNeedsRemint(res.status)) return
-          void run(true)
+          void run(!readOnly)
         })
         .catch(() => {})
     }
@@ -2246,6 +2262,19 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   if (surface && (phase === "error" || !src))
     return <button type="button" title={error} onClick={() => setNonce(n => n + 1)}>Retry</button>
   if (phase === "minting") return <AppTabSkeleton tab={tab} />
+  if (phase === "ready" && documentFrame.staticRevision && documentFrame.staticRevision === tab.frameRevision &&
+      documentFrame.staticTab === tab.tabId && !desk && !surface && !passive && !launch && (tab.path ?? "/") === "/")
+    return (
+      <iframe
+        key={documentFrame.url}
+        title={tab.title}
+        src={documentFrame.url}
+        sandbox=""
+        allow="camera 'none'; microphone 'none'; display-capture 'none'; midi 'none'; geolocation 'none'"
+        referrerPolicy="no-referrer"
+        style={{ display: "block", width: "100%", height: "100%", border: "none" }}
+      />
+    )
   if (phase === "error" || !src)
     return (
       <AppTabError

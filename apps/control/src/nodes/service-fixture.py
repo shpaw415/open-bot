@@ -25,12 +25,13 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if port == 4700:
+        if port in (4700, 4740):
             if self.path != "/" or self.headers.get("Accept") != "text/html":
                 return self.send_error(400)
             if any(self.headers.get(key) for key in ("Authorization", "Cookie", "Origin", "Referer")):
                 return self.send_error(403)
-            payload = ("<!doctype html><p>" + "Test 🌍" * 12000 + "</p>").encode()
+            label = "Test 🌍" if port == 4700 else "Plugin 🌍"
+            payload = ("<!doctype html><p>" + label * 12000 + "</p>").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
@@ -176,8 +177,9 @@ class Service(http.server.BaseHTTPRequestHandler):
 
 signal.alarm(120)
 if sys.argv[1] == "4096":
-    preview = http.server.ThreadingHTTPServer(("127.0.0.1", 4700), Service)
-    threading.Thread(target=preview.serve_forever, daemon=True).start()
+    for port in (4700, 4740):
+        document = http.server.ThreadingHTTPServer(("127.0.0.1", port), Service)
+        threading.Thread(target=document.serve_forever, daemon=True).start()
     workspace = Path("/home/agent/workspace")
     (workspace / "uploads").mkdir(exist_ok=True)
     root = workspace / "exports"
