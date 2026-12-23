@@ -356,6 +356,52 @@ TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SC
 bun run typecheck
 ```
 
+## Desktop read gateway
+
+Stage 1r provides a [standalone command](../scripts/serve-desktop-fleet.ts) for an operator to try the same dashboard read APIs against multiple assigned desktops. Use disposable personal accounts on a trusted Linux controller. Keep the process on loopback, with no forwarding, proxy or public ingress. It serves API responses only. Normal startup, authentication and desktop lifecycle stay with control.
+
+1. Use the [fixed inventory](#fixed-desktop-inventory) and run the [preflight](#desktop-fleet-preflight) first. Resolve failed checks before continuing. Only existing running groups are eligible. The gateway never repairs a group. The gateway and preflight each validate the inventory independently.
+2. In the isolated pilot, sign in to control with each test account. Independently review the current assignment digest, revision and login. Use the SHA-256 hash of the exact login cookie value from the corresponding session record. Never put the cookie itself in the approval file, command line, shell history or logs.
+3. Create a separate private approvals file using the same operator ownership, regular-file, absolute path, size and mode rules as the inventory. Use a JSON array with one entry per approved owner, up to 32. The example below uses placeholders. Set `expiresAt` to a future Unix timestamp in milliseconds within 15 minutes of startup. Approval ends earlier if the session expires. The inventory alone grants no dashboard access.
+
+```json
+[
+  {
+    "digest": "REPLACE_WITH_APPROVED_BINDING",
+    "revision": 0,
+    "tokenHash": "REPLACE_WITH_APPROVED_SESSION_HASH",
+    "expiresAt": 0
+  }
+]
+```
+
+Run from the trusted checkout with Bun 1.5.0. The process prints one JSON object with the assigned loopback port. Startup fails if any approval is invalid.
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/approvals.json
+```
+
+On the controller, set `PORT` to the reported port and use a private cookie jar scoped to the disposable pilot login on 127.0.0.1. Supply the exact origin on every request. For example, read the approved account’s sessions with this command.
+
+```sh
+origin="http://127.0.0.1:$PORT"
+curl --noproxy '*' --fail --cookie /srv/pilot/alice.cookies --header "Origin: $origin" "$origin/api/opencode/session"
+```
+
+The [history methods](#dashboard-history-pilot), `GET /api/viking/health` and [personal recall](#personal-memory-pilot) are available. The sync and recall POSTs perform reads. The gateway uses the assigned chat and memory keys only. It exposes no login, event socket, prompt, lifecycle, plugin, Worker or local Docker routes. Do not use its history results to drive a production composer.
+
+The gateway opens the existing SQLite file read-only, without migrations. It checks the login, personal account, assignment revision, credentials and approvals throughout requests and every half second while idle. A failed check withdraws that login for the rest of the process. Other eligible accounts can keep reading. Replacing or editing either operator file, replacing the database or losing the final approval ends the listener. To change the approved set, stop the process, review current state and start again with fresh approvals. Stop with SIGINT or SIGTERM before restoring data, rotating keys or changing hosts.
+
+Ship the command with matching control and DB sources. No image, migration or production startup change is required. For rollback stop the gateway and withdraw its approvals. Keep the Stage 1q supervisor and lock helper for preflight. Use the [host prerequisites](#run-the-verification) for these checks. The [CLI integration test](../apps/control/src/nodes/read-gateway-ssh.test.ts) exercises two independent SSH endpoints and service doubles on a single Docker daemon.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{read-gateway,preflight,fleet,history,memory}.test.ts
+bun --no-env-file test packages/db/src
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,fleet-ssh,preflight-ssh,read-gateway-ssh}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

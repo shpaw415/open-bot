@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1r · desktop read gateway.** Operators can now [run the isolated loopback API](node-supervision.md#desktop-read-gateway) against their reviewed fleet. Approved logins can read their own chat history and personal OpenViking results from running desktops. The command leaves normal startup unchanged. The exercise uses two SSH endpoints on one Docker host. Real multi-host verification, dashboard sign-in on the gateway, remote writes and cloud provisioning remain separate work.
+
 **Stage 1q · operator preflight.** The [desktop fleet check](node-supervision.md#desktop-fleet-preflight) verifies the supplied running assignments against the control database, pinned SSH endpoints, desktop groups and required service endpoints. It reports failures in inventory order without starting, stopping or repairing a group. This is a prerequisite check for the physical multi-host trial. It grants no traffic or provisioning authority.
 
 **Stage 1p · multiple assigned desktops.** A [fixed inventory](node-supervision.md#fixed-desktop-inventory) connects one isolated personal dashboard to independently approved desktop groups. The exercise uses two SSH endpoints on one Docker host. It checks separate chat histories and personal memory, recovery with a bad host pin and revocation during a screen connection. The physical two-machine trial, provisioning, shared projects, Worker placement and storage handoff remain open.

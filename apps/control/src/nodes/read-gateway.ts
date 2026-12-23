@@ -1,0 +1,206 @@
+import type { Db } from "@open-bot/db"
+import { sha256 } from "../passwords"
+import { desktopCoordinator } from "./coordinator"
+import { type DesktopNode, desktopInventory } from "./fleet"
+import { desktopHistory } from "./history"
+import { fields } from "./operator-files"
+import { binding, unavailable } from "./protocol"
+import { desktopRoutes } from "./routes"
+
+const lifetime = 15 * 60_000
+
+function denied(status = 403) {
+  return new Response(null, {
+    status,
+    headers: { "cache-control": "no-store" },
+  })
+}
+
+function sessionHash(req: Request) {
+  const cookies = (req.headers.get("cookie") ?? "")
+    .split(";")
+    .map((item) => item.trim())
+    .filter((item) => item.startsWith("ob_session="))
+  if (cookies.length !== 1) return null
+  const token = cookies[0].slice("ob_session=".length)
+  return token ? sha256(token) : null
+}
+
+// Only the operator can bind a dashboard login to a reviewed placement.
+// Replacing either file retires this listener. No in-process grant refresh.
+export function desktopReadGateway(
+  db: Db,
+  nodes: DesktopNode[],
+  approvals: unknown,
+  current: () => boolean,
+) {
+  const { grants, lookup } = desktopInventory(db.placement, nodes)
+  if (
+    grants.size > 32 ||
+    !Array.isArray(approvals) ||
+    !approvals.length ||
+    approvals.length > grants.size
+  )
+    throw unavailable()
+  const access = new Map<
+    string,
+    {
+      digest: string
+      tokenHash: string
+      login: string
+      expiresAt: number
+      credentials: string
+    }
+  >()
+  let retired = false
+  const now = Date.now()
+  function credentials(owner: string) {
+    const desktop = db.desktop(owner)
+    if (!desktop?.opencodePassword) throw unavailable()
+    return sha256(JSON.stringify([desktop.opencodePassword, desktop.vikingKey]))
+  }
+  for (const approval of approvals) {
+    fields(approval, ["digest", "revision", "tokenHash", "expiresAt"])
+    const { digest, revision, tokenHash, expiresAt } = approval
+    const grant = grants.get(digest)
+    if (
+      !grant ||
+      revision !== grant.revision ||
+      access.has(grant.owner) ||
+      typeof tokenHash !== "string" ||
+      !/^[a-f0-9]{64}$/.test(tokenHash) ||
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt <= now ||
+      expiresAt > now + lifetime
+    )
+      throw unavailable()
+    const session = db.sessionByHash(tokenHash)
+    if (!session || session.userId !== grant.owner) throw unavailable()
+    access.set(grant.owner, {
+      digest,
+      tokenHash,
+      login: session.id,
+      expiresAt: Math.min(expiresAt, session.expiresAt),
+      credentials: credentials(grant.owner),
+    })
+  }
+
+  function generationFor(owner: string) {
+    const entry = access.get(owner)
+    if (retired || !entry) return null
+    try {
+      const grant = grants.get(entry.digest)
+      const row = grant && db.placement.activeByGeneration(grant.generation)
+      const user = db.userById(owner)
+      const session = db.sessionByHash(entry.tokenHash)
+      const team = db.getSetting("team_config")
+      const now = Date.now()
+      if (
+        current() &&
+        (team === null || JSON.parse(team)?.mode === "personal") &&
+        session?.id === entry.login &&
+        session.userId === owner &&
+        session.expiresAt > now &&
+        entry.expiresAt > now &&
+        user &&
+        !user.disabled &&
+        !user.mustChangePassword &&
+        grant &&
+        row &&
+        row.revision === grant.revision &&
+        binding(row) === entry.digest &&
+        row.desired === "running" &&
+        row.observed === "running" &&
+        credentials(owner) === entry.credentials
+      )
+        return grant.generation
+    } catch {
+      // A failed authority check permanently withdraws this login.
+    }
+    access.delete(owner)
+    return null
+  }
+  for (const owner of access.keys())
+    if (!generationFor(owner)) throw unavailable()
+
+  const coordinator = desktopCoordinator(db.placement, {
+    approved: (node, digest) => {
+      const grant = grants.get(digest)
+      return (
+        !!grant &&
+        node === grant.node &&
+        generationFor(grant.owner) === grant.generation
+      )
+    },
+    lifecycle: () => {
+      throw unavailable()
+    },
+    routes: desktopRoutes(db.placement, (node, digest, service) => {
+      if (service !== "chat" && service !== "memory") throw unavailable()
+      const peer = lookup(node, digest).routes.get(service)
+      if (!peer) throw unavailable()
+      return peer
+    }),
+    password(owner, digest) {
+      if (access.get(owner)?.digest !== digest || !generationFor(owner))
+        throw unavailable()
+      const password = db.desktop(owner)?.opencodePassword
+      if (!password) throw unavailable()
+      return password
+    },
+  })
+  const history = desktopHistory(db, coordinator, generationFor, {
+    memory: true,
+  })
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 40,
+    maxRequestBodySize: 12_000_000,
+    development: false,
+    error: () => denied(503),
+    async fetch(req, listener) {
+      const host = `127.0.0.1:${listener.port}`
+      const origin = `http://${host}`
+      const url = new URL(req.url)
+      if (
+        retired ||
+        req.headers.get("host") !== host ||
+        url.origin !== origin ||
+        req.headers.get("origin") !== origin ||
+        req.headers.has("authorization") ||
+        req.headers.has("upgrade")
+      )
+        return denied()
+      if (
+        !url.pathname.startsWith("/api/opencode/") &&
+        url.pathname !== "/api/viking/health" &&
+        url.pathname !== "/api/companion/context"
+      )
+        return denied(404)
+      const hash = sessionHash(req)
+      const login = hash && db.sessionByHash(hash)
+      if (!login || !hash) return denied(401)
+      if (
+        access.get(login.userId)?.tokenHash !== hash ||
+        !generationFor(login.userId)
+      )
+        return denied()
+      const response = await history.serve(req, url, hash, origin, () => {})
+      return generationFor(login.userId) ? response : denied()
+    },
+  })
+  const done = Promise.withResolvers<void>()
+  async function close() {
+    if (retired) return done.promise
+    retired = true
+    clearInterval(timer)
+    await Promise.all([server.stop(true), coordinator.shutdown()])
+    done.resolve()
+  }
+  const timer = setInterval(() => {
+    for (const owner of access.keys()) generationFor(owner)
+    if (!access.size) void close()
+  }, 500)
+  return { port: server.port, close, closed: done.promise }
+}
