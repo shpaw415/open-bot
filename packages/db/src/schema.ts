@@ -141,6 +141,7 @@ export const desktops = sqliteTable("desktops", {
   ttsModel: text("tts_model"),
   ttsVoice: text("tts_voice"),
   voiceLanguage: text("voice_language"),
+  sttLanguage: text("stt_language"),
   watchdogEnabled: integer("watchdog_enabled", { mode: "boolean" })
     .notNull()
     .default(true),

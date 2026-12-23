@@ -377,6 +377,8 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
         keySource: "setup",
       },
       language: "en",
+      sttLanguage: "fr",
+      ttsLanguage: "es",
     })
     try {
       const text = container.textContent ?? ""
@@ -394,6 +396,8 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
       // The selects carry the picked provider/model ids as their values.
       const byName = (name: string) =>
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
+      expect(byName("stt-language")?.value).toBe("fr")
+      expect(byName("tts-language")?.value).toBe("es")
       expect(byName("stt-provider")?.value).toBe("cloudflare-stt")
       expect(container.querySelector("select")?.value).toBe(
         "@cf/deepgram/nova-3",

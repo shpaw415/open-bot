@@ -4,8 +4,10 @@ import Divider from "@shpaw415/mui-lite/Divider"
 import Select from "@shpaw415/mui-lite/Select"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
+import { voiceLanguages } from "../../../packages/ai/src/voice-languages"
 import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
+import { recordSample } from "./record-sample"
 import { ConfigSection } from "./ConfigSection"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
 import { MicIcon } from "./icons"
@@ -41,23 +43,6 @@ type SideState = {
   keySource: "setup" | "vault" | null
 }
 
-const LANGUAGES: [string, string][] = [
-  ["auto", "Auto (STT only)"],
-  ["en", "English"],
-  ["fr", "French"],
-  ["es", "Spanish"],
-  ["de", "German"],
-  ["it", "Italian"],
-  ["pt", "Portuguese"],
-  ["nl", "Dutch"],
-  ["ru", "Russian"],
-  ["ar", "Arabic"],
-  ["hi", "Hindi"],
-  ["zh", "Chinese"],
-  ["ja", "Japanese"],
-  ["ko", "Korean"],
-]
-
 const emptySide: SideState = {
   provider: "",
   savedProvider: "",
@@ -91,6 +76,8 @@ type VoiceForm = {
     keySource?: "setup" | "vault" | null
   }
   language: string
+  sttLanguage?: string
+  ttsLanguage?: string
 }
 
 // Keep the current voice when the newly selected model still offers it,
@@ -227,11 +214,13 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
   const [ttsDraft, setTts] = useState(() =>
     loadedSide(providers, "tts", initial.tts),
   )
-  const [language, setLanguage] = useState(initial.language || "auto")
+  const [sttLanguage, setSttLanguage] = useState((initial.sttLanguage ?? initial.language) || "auto")
+  const [ttsLanguage, setTtsLanguage] = useState((initial.ttsLanguage ?? initial.language) || "auto")
   const { error, busy, dirty, run } = useProviderDraft({
     sttDraft,
     ttsDraft,
-    language,
+    sttLanguage,
+    ttsLanguage,
   })
   const sttBase = specFor(providers, "stt", sttDraft.provider)
   const ttsBase = specFor(providers, "tts", ttsDraft.provider)
@@ -249,8 +238,8 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
   const sttSpec = withInventorySpeech(sttBase, sttInventory.models)
   const ttsSpec = withInventorySpeech(ttsBase, ttsInventory.models)
   const ttsProfile = modelFor(ttsSpec, tts.model)
-  const mismatch = ttsProfile?.language && language !== "auto" &&
-    language.toLowerCase().split("-")[0] !== ttsProfile.language
+  const mismatch = ttsProfile?.language && ttsLanguage !== "auto" &&
+    ttsLanguage.toLowerCase().split("-")[0] !== ttsProfile.language
 
   function pickProvider(
     kind: VoiceKind,
@@ -295,7 +284,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
       method: "PUT",
       body: JSON.stringify(
         shared
-          ? { tts: { voice: tts.voice }, language }
+          ? { tts: { voice: tts.voice }, sttLanguage, ttsLanguage }
           : {
               stt: {
                 provider: stt.provider,
@@ -310,11 +299,12 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
                 model: ttsSpec?.models.length ? tts.model : "",
                 voice: tts.voice,
               },
-              language,
+              sttLanguage,
+              ttsLanguage,
             },
       ),
     })
-    saved(shared ? "Saved your voice and language." : "Saved voice settings.")
+    saved(shared ? "Saved your voice and languages." : "Saved voice settings.")
   }
 
   async function remove() {
@@ -391,7 +381,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
         {shared ? (
           <Alert severity="info">
             Managed by your admin — the team's shared speech providers apply to
-            everyone. Your voice and language stay yours. Contact your admin to change a model.
+            everyone. Your voice and languages stay yours. Contact your admin to change a model.
           </Alert>
         ) : null}
         <Typography variant="subtitle2">Speech to text (microphone)</Typography>
@@ -415,20 +405,34 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
             This voice speaks {ttsProfile?.language}. Choose a matching language or speech model.
           </Alert>
         )}
-        <Select
-          {...tourTarget('voice.language')}
-          name="voice-language"
-          label="Language"
-          value={language}
-          disabled={busy}
-          onSelect={setLanguage}
-        >
-          {LANGUAGES.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </Select>
+        <Stack {...tourTarget("voice.language")} spacing={2}>
+          <Select
+            name="stt-language"
+            label="Transcription language"
+            value={sttLanguage}
+            disabled={busy}
+            onSelect={setSttLanguage}
+          >
+            {voiceLanguages.map(([code, label]) => (
+              <option key={code} value={code}>
+                {code === "auto" ? "Detect automatically" : label}
+              </option>
+            ))}
+          </Select>
+          <Select
+            name="tts-language"
+            label="Playback language"
+            value={ttsLanguage}
+            disabled={busy}
+            onSelect={setTtsLanguage}
+          >
+            {voiceLanguages.map(([code, label]) => (
+              <option key={code} value={code}>
+                {code === "auto" ? "Provider default" : label}
+              </option>
+            ))}
+          </Select>
+        </Stack>
         <Stack direction="row" spacing={1} flexWrap="wrap">
           <Button
             {...tourTarget('voice.save')}
@@ -472,46 +476,6 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
       </div>
     </ConfigSection>
   )
-}
-
-async function recordSample(signal: AbortSignal, started: () => void) {
-  if (
-    !navigator.mediaDevices?.getUserMedia ||
-    typeof MediaRecorder === "undefined"
-  )
-    throw new Error(
-      "Microphone recording requires HTTPS and a supported browser.",
-    )
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-  try {
-    signal.throwIfAborted()
-    const recorder = new MediaRecorder(stream)
-    const chunks: Blob[] = []
-    return await new Promise<Blob>((resolve, reject) => {
-      function stop() {
-        if (recorder.state !== "inactive") recorder.stop()
-      }
-      recorder.ondataavailable = (e) => chunks.push(e.data)
-      recorder.start()
-      started()
-      const timer = setTimeout(stop, 3000)
-      signal.addEventListener("abort", stop)
-      function cleanup() {
-        clearTimeout(timer)
-        signal.removeEventListener("abort", stop)
-      }
-      recorder.onerror = () => {
-        cleanup()
-        reject(new Error("Recording failed."))
-      }
-      recorder.onstop = () => {
-        cleanup()
-        resolve(new Blob(chunks, { type: recorder.mimeType }))
-      }
-    })
-  } finally {
-    for (const track of stream.getTracks()) track.stop()
-  }
 }
 
 async function readResponseError(response: Response, fallback: string) {

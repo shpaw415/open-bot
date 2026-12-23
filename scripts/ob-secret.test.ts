@@ -698,3 +698,53 @@ test("#396 ob-secret git clone, pull, push and ls-remote work end-to-end through
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("provider requests carry just a public target and reject routing or credential options", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-provider-secret-"))
+  fakeCurl(home)
+  try {
+    expect((await run(home, ["providers"])).code).toBe(0)
+    expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
+      "http://control.test/api/secrets/providers",
+    )
+    const args = [
+      "request",
+      "--session",
+      "ses_a",
+      "--operation",
+      "provider.store",
+      "--target",
+    ]
+    for (const target of [
+      "keys/openai",
+      "voice/groq-stt",
+      "voice/xai-tts",
+      "keys/cloudflare/gatewayToken",
+    ]) {
+      expect((await run(home, [...args, target])).code).toBe(0)
+      expect(body(home)).toEqual({
+        sessionId: "ses_a",
+        operation: "provider.store",
+        target,
+        source: "",
+      })
+    }
+    for (const flag of [
+      "--account",
+      "--source",
+      "--base-url",
+      "--json",
+      "--query",
+      "--endpoint",
+    ]) {
+      expect(
+        (await run(home, [...args, "keys/openai", flag, "invalid"])).code,
+      ).toBe(2)
+    }
+    expect(
+      readFileSync(join(home, "calls"), "utf8").trim().split("\n"),
+    ).toHaveLength(5)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

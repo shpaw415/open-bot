@@ -217,7 +217,9 @@ export type VoiceConfig = {
   ttsApiKey: string
   ttsModel: string
   ttsVoice: string
+  // Playback language and the legacy default for transcription.
   language: string
+  sttLanguage?: string
 }
 
 export type WatchdogConfig = {
@@ -1968,6 +1970,7 @@ export function openDatabase(path: string) {
           ttsModel: desktops.ttsModel,
           ttsVoice: desktops.ttsVoice,
           language: desktops.voiceLanguage,
+          sttLanguage: desktops.sttLanguage,
         })
         .from(desktops)
         .where(eq(desktops.userId, userId))
@@ -1983,7 +1986,25 @@ export function openDatabase(path: string) {
         ttsModel: row?.ttsModel ?? "",
         ttsVoice: row?.ttsVoice ?? "",
         language: row?.language ?? "",
+        ...(row?.sttLanguage != null && { sttLanguage: row.sttLanguage }),
       }
+    },
+    setVoiceLanguages(
+      userId: string,
+      { language, sttLanguage }: Pick<VoiceConfig, "language" | "sttLanguage">,
+    ) {
+      orm
+        .update(desktops)
+        .set({ voiceLanguage: language, sttLanguage: sttLanguage ?? null })
+        .where(eq(desktops.userId, userId))
+        .run()
+    },
+    setTtsVoice(userId: string, ttsVoice: string) {
+      orm
+        .update(desktops)
+        .set({ ttsVoice })
+        .where(eq(desktops.userId, userId))
+        .run()
     },
     setVoiceConfig(userId: string, value: VoiceConfig) {
       orm
@@ -1999,6 +2020,7 @@ export function openDatabase(path: string) {
           ttsModel: value.ttsModel,
           ttsVoice: value.ttsVoice,
           voiceLanguage: value.language,
+          sttLanguage: value.sttLanguage ?? null,
         })
         .where(eq(desktops.userId, userId))
         .run()
@@ -2017,6 +2039,7 @@ export function openDatabase(path: string) {
           ttsModel: null,
           ttsVoice: null,
           voiceLanguage: null,
+          sttLanguage: null,
         })
         .where(eq(desktops.userId, userId))
         .run()

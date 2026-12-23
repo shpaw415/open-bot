@@ -134,6 +134,7 @@ export function speechPolicy(
   if (scope === "team") {
     voice.ttsVoice = ""
     voice.language = ""
+    delete voice.sttLanguage
   }
   const options = candidates(db, uid, scope, kind, voice)
   const revision = createHmac("sha256", editSecret)
@@ -142,7 +143,7 @@ export function speechPolicy(
         selected.binding,
         policy?.revision,
         options.map((o) => [o.id, o.profile]),
-        voice.language,
+        kind === "stt" ? voice.sttLanguage ?? voice.language : voice.language,
         voice.ttsVoice,
       ]),
     )

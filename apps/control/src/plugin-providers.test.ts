@@ -327,3 +327,44 @@ test("desktop merge is idempotent, drops removed defaults and preserves other pr
     expect(JSON.parse(readFileSync(path,"utf8"))).toEqual(original)
   } finally { rmSync(home,{recursive:true,force:true}) }
 })
+
+test("a pending microphone test cannot follow a plugin credential change", async () => {
+  const { speechTestsFor } = await import("./speech-test")
+  const db = openDatabase(":memory:")
+  try {
+    db.createUser(user)
+    db.ensureDesktop({
+      userId: user.id, llmToken: "t", opencodePassword: "p", vikingKey: "v",
+      selectedProvider: null, selectedModel: null, thinkingEffort: null, lastActiveAt: 1,
+    })
+    db.createInstalledPlugin({
+      id: "services", userId: user.id, pluginId: serviceExample.id,
+      version: serviceExample.version, manifest: JSON.stringify(serviceExample),
+      readme: null, enabled: true, applied: "{}", createdAt: 1, updatedAt: 1,
+    })
+    const url = "https://dashboard/api/providers/plugins"
+    const { providers } = await (await inferenceSettings(new Request(url), db, user)).json()
+    const { id, baseUrl, models } = providers.find((p: { kind: string }) => p.kind === "stt")
+    const post = (action: string, key: string) => inferenceSettings(new Request(url, {
+      method: "POST", headers: { "x-open-bot-provider": "1" },
+      body: JSON.stringify({ action, id, baseUrl, model: models[0], kind: "stt", key }),
+    }), db, user)
+    expect((await post("authorize", "first-key")).ok).toBe(true)
+    expect((await post("select", "first-key")).ok).toBe(true)
+    const tests = speechTestsFor(db, user.id, () => true)
+    const first = tests.review("stt")!
+    expect(first.destination).toBe(id + "/" + models[0])
+    expect((await post("authorize", "second-key")).ok).toBe(true)
+    const second = tests.review("stt")!
+    expect(second.destination).toBe(first.destination)
+    expect(second.revision).not.toBe(first.revision)
+    expect(tests.run("stt", first.revision, signal)).toBeNull()
+    db.updateInstalledPlugin(user.id, serviceExample.id, {
+      version: serviceExample.version, manifest: JSON.stringify(serviceExample), readme: null,
+    })
+    expect(tests.review("stt")?.destination).toBe(first.destination)
+    expect(tests.run("stt", second.revision, signal)).toBeNull()
+  } finally {
+    db.close()
+  }
+})

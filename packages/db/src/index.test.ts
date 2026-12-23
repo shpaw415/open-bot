@@ -111,6 +111,40 @@ function user(
 }
 
 describe("drizzle migrations", () => {
+  test("0059 preserves shared speech languages and a split survives restart and reset", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "ob-speech-")), "bot.sqlite")
+    const db = openDatabase(path)
+    db.createUser(user({ id: "a", email: "a@localhost", role: "user" }))
+    db.ensureDesktop({
+      userId: "a",
+      llmToken: "tok",
+      opencodePassword: "p",
+      vikingKey: "v",
+      selectedProvider: null,
+      selectedModel: null,
+      thinkingEffort: null,
+      lastActiveAt: 1,
+    })
+    const prior = { ...db.getVoiceConfig("a"), language: "fr-CA", ttsVoice: "nova" }
+    db.setVoiceConfig("a", prior)
+    db.close()
+    // Re-create the previous schema in this disposable database.
+    const old = new Database(path)
+    old.exec("ALTER TABLE desktops DROP COLUMN stt_language")
+    old.exec("DELETE FROM __drizzle_migrations WHERE created_at = 1797992050287")
+    old.close()
+    const upgraded = openDatabase(path)
+    expect(upgraded.getVoiceConfig("a")).toEqual(prior)
+    upgraded.setVoiceLanguages("a", { language: "fr-CA", sttLanguage: "es" })
+    upgraded.close()
+    const reopened = openDatabase(path)
+    expect(reopened.getVoiceConfig("a")).toEqual({ ...prior, sttLanguage: "es" })
+    reopened.clearVoiceConfig("a")
+    expect(reopened.getVoiceConfig("a").language).toBe("")
+    expect(reopened.getVoiceConfig("a").sttLanguage).toBeUndefined()
+    reopened.close()
+  })
+
   test("opens a pre-drizzle database without recreating tables", () => {
     const path = join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite")
     const sqlite = new Database(path)

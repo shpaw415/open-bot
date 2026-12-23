@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
 import { readInventory } from "./model-inventory-service"
+import { providerSecretsFor } from "./provider-secret-store"
 import { saveTeamConfig } from "./team"
 import { matchSpeechSchema } from "./voice-profile"
 import {
@@ -233,6 +234,27 @@ test("discovered voice profiles stay scoped to credentials and survive a cold ca
     })
     expect(result.error).toBeNull()
     expect(result.next.ttsVoice).toBe("river")
+    const providers = providerSecretsFor(db, user, () => true, async () => ({}))
+    const choices = providers.voiceModels()
+    expect(choices.stt).toContain(`cloudflare-stt/${stt}`)
+    expect(choices.tts).toContain(`cloudflare-tts/${tts}`)
+    const target = `tts/cloudflare-tts/${tts}`
+    const reviewed = providers.reviewModel(target)
+    expect(reviewed?.card.configured).toBe(true)
+    expect(providers.applyModel(target, reviewed!.revision)).toBe("saved")
+    expect(db.getVoiceConfig(user)).toMatchObject({
+      ttsVoice: "river",
+      ttsModel: tts,
+      ttsApiKey: "",
+      ttsAccountId: "",
+    })
+    expect(providers.reviewLanguage("fr")).toBeNull()
+    expect(providers.reviewLanguage("en")?.label).toBe("English")
+    expect(providers.ttsVoices()?.voices).toEqual(["ash", "river"])
+    expect(providers.reviewSpeaker("luna")).toBeNull()
+    const speaker = providers.reviewSpeaker("ash")
+    expect(providers.applySpeaker("ash", speaker!.revision)).toBe("saved")
+    expect(parseTtsConfig(resolveVoiceConfig(db, user).value)?.voice).toBe("ash")
     for (const write of save) write()
     db.setVoiceConfig(user, result.next)
     expect(() =>

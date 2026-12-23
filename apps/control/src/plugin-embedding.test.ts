@@ -10,7 +10,7 @@ const db = openDatabase(":memory:")
 const id = "obp-test-embed-123"
 const model = "dense"
 const row = { index: 0, embedding: [1, -2] }
-const service = { id, model, dimension: 2, request: async () => Response.json({ data: [row] }).body! }
+const service = { id, model, dimension: 2, approvalRevision: () => "current", request: async () => Response.json({ data: [row] }).body! }
 function req(extra: object = {}) {
   return new Request("http://control/embeddings", {
     method: "POST", body: JSON.stringify({ model, input: "hello", ...extra }),

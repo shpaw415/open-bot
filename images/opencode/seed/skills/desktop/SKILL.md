@@ -1,9 +1,11 @@
 ---
 name: desktop
-description: Drive this Linux desktop. Use before browser navigation or any click, type, key, scroll, or screenshot. Screenshots accept a resolution: capture FILE 2 for a sharper browser shot, or capture FILE 2560x1600; capture --content FILE frames only the page (no browser chrome). The screen is restored. Clicks stay in live-screen pixels.
+description: Drive this Linux desktop. Use before browser navigation or any click, type, key, scroll, or screenshot. For a sharper screenshot use capture FILE 2 or capture FILE 2560x1600. Use capture --content FILE for just the page. The screen is restored. Clicks stay in live-screen pixels.
 ---
 
 # Desktop
+
+For Open-bot provider settings, dictation or voice tests, load `providers` and use `ob-config`. The owner operates the private card and any microphone permission prompt. Keep credentials, transcripts and samples out of screenshots.
 
 Go to a page with `ob-chrome`. SESSION is the screen id in this thread's system instructions. Do not pass a host, a port, or a key. Do not print `system1-auth.json`. Do not open DevTools, CDP, port 9222-9231, `vncdo`, or a second browser.
 

@@ -2,6 +2,12 @@
 // one-shot dispatch: a desktop bearer is shared, never a thread capability.
 import { resolve4 } from "node:dns/promises"
 import { isIPv4 } from "node:net"
+import { readBoundedBytes } from "./body-limit"
+import {
+  type ChatPick,
+  type chatModelRequests,
+  chatPick,
+} from "./chat-model-request"
 import {
   applicationTarget,
   type Binding,
@@ -10,6 +16,11 @@ import {
   type Slot,
   slots,
 } from "./protected-vault"
+import type {
+  ProviderCard,
+  ProviderSave,
+  providerSecretsFor,
+} from "./provider-secret-store"
 import {
   permittedInputs,
   projectResponse,
@@ -109,6 +120,11 @@ export function publicAddress(ip: string) {
 }
 
 type Operation = {
+  chat?: ChatPick
+  speechLanguage?: string
+  speechTest?: "stt" | "tts"
+  speechResult?: string
+  provider?: Omit<ProviderCard, "label" | "action">
   jsonBody?: string
   vault?: {
     slot: Slot
@@ -342,11 +358,14 @@ type Context = {
   changed: (session: string) => void
   wake: (session: string, message: string) => void
   plugins: PluginSecretsAdapter
+  chat?: ReturnType<typeof chatModelRequests>
+  providers?: ReturnType<typeof providerSecretsFor>
 }
 export const SECRET_SERVER_CAPABILITIES = [
   "custom-slots",
   "endpoints",
   "plugin-store",
+  "provider-store",
   "fetch",
   "list-vault",
   "capabilities",
@@ -385,7 +404,13 @@ const fail = (status: number, error: string) => reply({ error }, status)
 export class SecretRequests {
   private rows = new Map<
     string,
-    { owner: string; card: Card; timer: ReturnType<typeof setTimeout> }
+    {
+      owner: string
+      card: Card
+      settingRevision?: string
+      testController?: AbortController
+      timer: ReturnType<typeof setTimeout>
+    }
   >()
   private starts = new Map<string, number[]>()
   private fetches = new Map<string, number[]>()
@@ -414,6 +439,7 @@ export class SecretRequests {
       )
         continue
       clearTimeout(row.timer)
+      row.testController?.abort()
       this.rows.delete(id)
     }
     if (!owner) this.starts.clear()
@@ -439,7 +465,9 @@ export class SecretRequests {
     if (status !== "cancelled") {
       const instruction =
         status === "accepted"
-          ? "Continue the task. Acceptance does not confirm deployment completion."
+          ? card.speechTest
+            ? "Report the test result."
+            : "Continue the task. Acceptance does not confirm deployment completion."
           : "Do not retry or ask for credentials in chat."
       ctx.wake(
         card.sessionId,
@@ -694,6 +722,96 @@ export class SecretRequests {
     }
     return fail(502, "API response unavailable; do not replay")
   }
+  // This endpoint is dashboard-only. Return the sample directly to the
+  // submitting tab. The shared card, status API and wake contain only a result.
+  private async testSpeech(req: Request, id: string, ctx: Context) {
+    const row = this.rows.get(id)
+    if (!row || row.owner !== ctx.userId) return fail(404, "Request not found")
+    const { card, settingRevision } = row
+    const kind = card.speechTest
+    const tests = ctx.providers?.tests
+    if (
+      !kind ||
+      !tests ||
+      !settingRevision ||
+      req.headers.get("x-open-bot-session") !== card.sessionId ||
+      req.headers.get("x-open-bot-speech-test") !== kind
+    )
+      return fail(403, "Wrong chat or speech test")
+    if (card.status !== "pending") return fail(409, "Test no longer pending")
+    let recording: { audio: Uint8Array; mime: string } | undefined
+    if (kind === "stt") {
+      const mime = req.headers
+        .get("content-type")
+        ?.split(";")[0]
+        ?.trim()
+        .toLowerCase()
+      if (!mime || !/^audio\/(webm|ogg|mp4|wav)$/.test(mime))
+        return fail(400, "Expected a microphone recording")
+      const bytes = await readBoundedBytes(req, 512 * 1024).catch(() => null)
+      if (!bytes?.length) return fail(400, "Missing or oversized recording")
+      recording = { audio: bytes, mime }
+    } else if (
+      req.body &&
+      (await readBoundedBytes(req, 0).catch(() => null)) === null
+    )
+      return fail(400, "Playback uses a fixed sample")
+    if (!(await ctx.valid(card.sessionId))) return fail(409, "Chat unavailable")
+    if (
+      this.rows.get(id) !== row ||
+      card.status !== "pending" ||
+      Date.now() >= card.expiresAt ||
+      req.signal.aborted
+    )
+      return fail(409, "Test no longer pending")
+    card.status = "running"
+    ctx.changed(card.sessionId)
+    const controller = new AbortController()
+    row.testController = controller
+    const signal = AbortSignal.any([
+      controller.signal,
+      req.signal,
+      AbortSignal.timeout(120000),
+    ])
+    const finish = (status: Result, message: string) => {
+      card.speechResult = message
+      this.finish(ctx, card, status, message)
+    }
+    const failed = (code: number, message: string) => {
+      finish(code === 502 ? "unknown" : "refused", message)
+      return fail(code, message)
+    }
+    try {
+      const sample = await tests.run(kind, settingRevision, signal, recording)
+      signal.throwIfAborted()
+      if (!sample)
+        return failed(
+          409,
+          "Speech settings changed or became unavailable. No test was run.",
+        )
+      if (sample.audio) {
+        finish(
+          "accepted",
+          "Playback generated an audio sample. Listening quality was not verified.",
+        )
+        return sample.audio
+      }
+      if (!sample.text) return failed(422, "Transcription returned no speech.")
+      finish(
+        "accepted",
+        "Transcription returned text. Accuracy was not verified.",
+      )
+      return reply({ text: sample.text })
+    } catch {
+      return failed(
+        502,
+        "Speech test failed or was interrupted. Check Voice settings before retrying.",
+      )
+    } finally {
+      delete row.testController
+    }
+  }
+
   async handle(req: Request, url: URL, ctx: Context) {
     try {
       return await this.route(req, url, ctx)
@@ -721,6 +839,11 @@ export class SecretRequests {
         )
       )
         return fail(403, "Secure same-origin dashboard required")
+    }
+    const testId = /^requests\/(sr_[a-f0-9-]+)\/test$/.exec(path)?.[1]
+    if (testId && req.method === "POST") {
+      if (agent) return fail(403, "Dashboard approval required")
+      return this.testSpeech(req, testId, ctx)
     }
     if (path.startsWith("git/")) {
       const githubMeta = this.vault.metadata(userId, GITHUB_SLOT)
@@ -804,6 +927,17 @@ export class SecretRequests {
         capabilityHeaders(req, agent),
       )
     }
+    if (agent && path === "providers" && req.method === "GET" && ctx.providers)
+      return reply(
+        {
+          providers: ctx.providers.list(),
+          voiceModels: ctx.providers.voiceModels(),
+          ttsVoices: ctx.providers.ttsVoices(),
+          speechLanguages: ctx.providers.speechLanguages(),
+        },
+        200,
+        capabilityHeaders(req, agent),
+      )
     if (path === "vault" && req.method === "GET") {
       const githubMeta = this.vault.metadata(userId, GITHUB_SLOT)
       if (!githubMeta.linked || !githubMeta.revision) {
@@ -849,16 +983,129 @@ export class SecretRequests {
         unknown
       > | null
       const sessionId = input?.sessionId
-      const op = this.resolve(
-        userId,
-        input?.operation === "quick-tool.use"
-          ? "api.request"
-          : input?.operation,
-        canonicalTarget(input?.target ?? ""),
-        canonicalTarget(input?.source),
-        input ?? {},
-        ctx.plugins,
-      )
+      let op: Operation | null
+      let settingRevision: string | undefined
+      if (
+        input?.operation === "chat.select" ||
+        input?.operation === "chat.default"
+      ) {
+        const scope = input.operation === "chat.default" ? "default" : "thread"
+        const chat = chatPick(input.target, scope)
+        if (
+          !chat ||
+          (input.source !== "" && input.source !== undefined) ||
+          Object.keys(input).some(
+            (k) => !["sessionId", "operation", "target", "source"].includes(k),
+          )
+        )
+          return fail(
+            400,
+            "Expected a session and provider/model from ob-thread models",
+          )
+        op = {
+          chat,
+          label: "Chat model",
+          action:
+            scope === "default"
+              ? "Set the default for new chats and chats without their own model. Existing model pins stay in place."
+              : "Switch only this chat, starting with its next turn.",
+          url: `${chat.providerID}/${chat.modelID}`,
+          method: "POST",
+        }
+      } else if (
+        input?.operation === "provider.store" ||
+        input?.operation === "voice.select" ||
+        input?.operation === "voice.speaker" ||
+        input?.operation === "voice.language" ||
+        input?.operation === "voice.test"
+      ) {
+        if (
+          typeof input.target !== "string" ||
+          (input.source !== undefined && input.source !== "") ||
+          Object.keys(input).some(
+            (k) => !["sessionId", "target", "operation", "source"].includes(k),
+          )
+        )
+          return fail(400, "Expected only a provider target and session")
+        if (input.operation === "voice.test") {
+          const kind = input.target
+          if (kind !== "stt" && kind !== "tts")
+            return fail(400, "Expected stt or tts")
+          const reviewed = ctx.providers?.tests.review(kind)
+          if (!reviewed)
+            return fail(
+              409,
+              "Speech service unavailable. Check Settings → Voice.",
+            )
+          settingRevision = reviewed.revision
+          op = {
+            speechTest: kind,
+            label: kind === "stt" ? "Test microphone" : "Test playback",
+            action: reviewed.action,
+            url: reviewed.destination,
+            method: "POST",
+          }
+        } else if (input.operation === "voice.language") {
+          const reviewed = ctx.providers?.reviewLanguage(input.target)
+          if (!reviewed)
+            return fail(
+              400,
+              "Language unavailable. Check ob-config languages and Settings → Voice.",
+            )
+          settingRevision = reviewed.revision
+          const transcription =
+            reviewed.code === "auto"
+              ? "Let transcription detect the language."
+              : `Use ${reviewed.label} for transcription.`
+          const playback =
+            reviewed.code === "auto"
+              ? "Use the playback provider’s default language behavior."
+              : `Use ${reviewed.label} for playback where supported.`
+          op = {
+            speechLanguage: input.target,
+            label: "Speech language",
+            action:
+              reviewed.side === "stt"
+                ? transcription + " Playback stays unchanged."
+                : reviewed.side === "tts"
+                  ? playback + " Transcription stays unchanged."
+                  : transcription + " " + playback,
+            url: reviewed.code,
+            method: "POST",
+          }
+        } else {
+          const voice = input.operation === "voice.select"
+          const speaker = input.operation === "voice.speaker"
+          const reviewed = speaker
+            ? ctx.providers?.reviewSpeaker(input.target)
+            : voice
+              ? ctx.providers?.reviewModel(input.target)
+              : ctx.providers?.review(input.target)
+          if (!reviewed)
+            return fail(
+              400,
+              speaker
+                ? "Voice unavailable. Check ob-config voices and Settings → Voice."
+                : voice
+                  ? "Speech model unavailable. Check ob-config models stt or tts and Settings → Voice."
+                  : "Provider unavailable. Check ob-secret providers or Settings.",
+            )
+          settingRevision = reviewed.revision
+          const { label, action, ...provider } = reviewed.card
+          op = { provider, label, action, url: provider.target, method: "POST" }
+        }
+      } else {
+        op = this.resolve(
+          userId,
+          input?.operation === "quick-tool.use"
+            ? "api.request"
+            : input?.operation,
+          canonicalTarget(input?.target ?? ""),
+          canonicalTarget(input?.source),
+          input ?? {},
+          ctx.plugins,
+        )
+      }
       if (
         !op ||
         (op.vault?.mode === "use" &&
@@ -895,6 +1142,15 @@ export class SecretRequests {
       this.starts.set(userId, [...recent, now])
       if (!(await ctx.valid(sessionId)))
         return fail(404, "Ordinary desktop chat required")
+      if (op.chat) {
+        const reviewed = await ctx.chat?.review(sessionId, op.chat)
+        if (!reviewed)
+          return fail(
+            403,
+            "Chat model unavailable or locked. Check ob-thread models and team settings.",
+          )
+        settingRevision = reviewed.revision
+      }
       const active = own().filter(
         (c) => c.status === "pending" || c.status === "running",
       )
@@ -910,7 +1166,7 @@ export class SecretRequests {
       const timer = setTimeout(() => {
         if (card.status === "pending") this.finish(ctx, card, "expired")
       }, this.ttl)
-      this.rows.set(card.id, { owner: userId, card, timer })
+      this.rows.set(card.id, { owner: userId, card, timer, settingRevision })
       ctx.changed(sessionId)
       return reply(card, 201, capabilityHeaders(req, agent))
     }
@@ -920,6 +1176,8 @@ export class SecretRequests {
     if (!row || row.owner !== userId) return fail(404, "Request not found")
     const { card } = row
     if (!action && req.method === "GET") return reply(card)
+    if (action === "submit" && card.speechTest)
+      return fail(400, "Use the speech test card")
     if (
       agent
         ? action || req.method !== "DELETE"
@@ -931,11 +1189,36 @@ export class SecretRequests {
       : ((await req.json().catch(() => null)) as {
           sessionId?: unknown
           token?: unknown
+          speechLanguage?: unknown
+          speaker?: unknown
+          customVoice?: unknown
+          modelKind?: unknown
+          chatScope?: unknown
+          providerTarget?: unknown
+          accountId?: unknown
           automation?: unknown
           gitLease?: unknown
         } | null)
     if (!agent && data?.sessionId !== card.sessionId)
       return fail(403, "Wrong chat")
+    let saveChat: (() => Promise<ProviderSave>) | undefined
+    if (action === "submit" && card.chat) {
+      if (
+        data?.chatScope !== card.chat.scope ||
+        data.providerTarget !== card.url ||
+        Object.keys(data).some(
+          (k) => !["sessionId", "chatScope", "providerTarget"].includes(k),
+        )
+      )
+        return fail(400, "Review the model and scope in the dashboard")
+      if (card.status !== "pending")
+        return fail(409, "Request no longer pending")
+      const reviewed = await ctx.chat?.review(card.sessionId, card.chat)
+      saveChat =
+        reviewed && reviewed.revision === row.settingRevision
+          ? reviewed.save
+          : async () => "refused"
+    }
     if (action === "submit" && !(await ctx.valid(card.sessionId)))
       return fail(409, "Chat unavailable")
     // No await between checking and claiming, even for simultaneous tabs.
@@ -950,7 +1233,75 @@ export class SecretRequests {
     else {
       const v = card.vault
       const token = typeof data?.token === "string" ? data.token : undefined
-      if (
+      let saveProvider: (() => Promise<ProviderSave>) | undefined
+      if (card.speechLanguage) {
+        const { providers } = ctx
+        const { settingRevision } = row
+        const target = card.speechLanguage
+        if (
+          !providers ||
+          !settingRevision ||
+          data?.speechLanguage !== target ||
+          Object.keys(data).some(
+            (k) => !["sessionId", "speechLanguage"].includes(k),
+          )
+        )
+          return fail(400, "Review the speech language in the dashboard")
+        saveProvider = async () =>
+          providers.applyLanguage(target, settingRevision)
+      } else if (card.provider) {
+        // Require an updated dashboard that displayed the exact storage scope.
+        const { providers } = ctx
+        const { settingRevision } = row
+        const { target, modelKind, configured, speaker } = card.provider
+        const needsKey = !speaker && (!modelKind || !configured)
+        if (
+          !providers ||
+          !settingRevision ||
+          data?.providerTarget !== card.provider.target ||
+          data.modelKind !== modelKind ||
+          data.speaker !== speaker ||
+          (speaker !== "--custom" && data.customVoice !== undefined) ||
+          (needsKey
+            ? !token ||
+              !/^[!-~]{1,4096}$/.test(token) ||
+              (card.provider.scope === "voice" && token.length < 20)
+            : data.token !== undefined)
+        )
+          return fail(400, "Invalid provider submission")
+        let accountId: string | undefined
+        if (card.provider.account) {
+          if (
+            typeof data.accountId !== "string" ||
+            !/^[a-f0-9]{32}$/i.test(data.accountId)
+          )
+            return fail(400, "Invalid account ID")
+          accountId = data.accountId
+        } else if (data.accountId !== undefined)
+          return fail(400, "Unexpected account ID")
+        if (speaker) {
+          const custom = data.customVoice
+          if (
+            speaker === "--custom" &&
+            (typeof custom !== "string" ||
+              !/^[A-Za-z0-9_.-]{1,256}$/.test(custom))
+          )
+            return fail(400, "Invalid custom voice ID")
+          saveProvider = async () =>
+            providers.applySpeaker(
+              speaker,
+              settingRevision,
+              typeof custom === "string" ? custom : undefined,
+            )
+        } else if (modelKind) {
+          saveProvider = async () =>
+            providers.applyModel(target, settingRevision, token, accountId)
+        } else if (token) {
+          saveProvider = () =>
+            providers.apply(target, settingRevision, token, accountId)
+        } else return fail(400, "Missing provider key")
+      } else if (
+        !saveChat &&
         (!v || v.mode === "store") &&
         (!token || !/^[A-Za-z0-9._~+/=-]{1,4096}$/.test(token))
       )
@@ -976,7 +1327,33 @@ export class SecretRequests {
       let result: Result = "unknown"
       let note: string | undefined
       try {
-        if (card.plugin) {
+        if (saveChat) {
+          const saved = await saveChat()
+          result = saved === "refused" ? "refused" : "accepted"
+          note =
+            saved === "refused"
+              ? "Chat model or settings changed or unavailable. No change made."
+              : saved === "pending-sync"
+                ? "Default saved. Desktop sync incomplete. Check Settings."
+                : card.chat?.scope === "default"
+                  ? "Chat default saved. Existing thread pins are unchanged."
+                  : "Chat model saved for this conversation."
+        } else if (saveProvider) {
+          const saved = await saveProvider()
+          result = saved === "refused" ? "refused" : "accepted"
+          note =
+            saved === "refused"
+              ? "Provider settings unavailable or changed. Check Settings."
+              : saved === "pending-sync"
+                ? "Key saved. Desktop sync incomplete. Check Settings before continuing."
+                : card.speechLanguage
+                  ? "Speech language saved for this account."
+                  : card.provider?.speaker
+                    ? "Playback voice saved for this account."
+                    : card.provider?.modelKind
+                      ? "Speech model saved for this account. Provider access has not been tested."
+                      : "Provider settings saved. The credential has not been tested."
+        } else if (card.plugin) {
           // The write is the operation: the user-typed value goes straight
           // into the plugin's own configuration. It is never dispatched to a
           // URL and never reaches the agent.

@@ -99,6 +99,98 @@ ob-process kill ID                # TERM then KILL the whole process group
 
 Long-running jobs (servers, watchers, crawls) run detached under `setsid` with captured logs and a pid-reuse-guarded registry under `~/.open-bot/processes/`. Only registry ids are accepted — never raw pids — and agent infrastructure (opencode, Xvfb, x11vnc, websockify, ttyd) is refused. The dashboard mirrors it: Config → Avancé → **Processus** shows live CPU/RAM and a two-click kill.
 
+## ob-secret — request a provider key
+
+When a service needs an API key, the agent can open a private card in the current conversation. Enter the key only in the card on the HTTPS dashboard. The card expires after ten minutes. You can decline without changing any settings. Chat receives only a status.
+
+```sh
+ob-secret providers
+ob-secret request --session SESSION --operation provider.store --target voice/openai-tts
+```
+
+Choose one target from the list. **Save voice settings** configures just transcription or speech playback. Switching providers uses the new provider’s defaults. This keeps the key out of the desktop API Keys list.
+
+**Save to API Keys** stores a reusable credential, such as `keys/anthropic` for chat or `keys/replicate` for media. Desktop tools and the agent can read it. Services and authorized plugins can use it. A saved key does not select a chat model, override an OAuth login or verify the provider account. Cloudflare account IDs go in the card. Use `keys/cloudflare/gatewayToken` for a separate gateway token.
+
+Team administrators manage shared keys in Admin → Team. For providers absent from the list, use the service’s settings.
+
+## ob-config — choose a chat provider and model
+
+Use the exact provider and model ID shown by `ob-thread models`. If the provider needs a key, complete the private key request first. The model approval card shows the destination and requires no credentials.
+
+```sh
+ob-thread models
+ob-config set-model chat PROVIDER/MODEL --session SESSION
+ob-config set-model chat PROVIDER/MODEL --session SESSION --default
+```
+
+Choose one command. **Switch this chat** selects the provider and model for the next turn in this conversation. **Set chat default** changes the account default for new chats and those without their own model. Existing thread choices stay in place. The provider may receive conversation history and charge for future turns. The dashboard checks availability and team restrictions again when you approve.
+
+## ob-config — choose a speech provider and model
+
+List the choices for transcription (STT) or playback (TTS). Use one exact pair from the list, including the full model path for Cloudflare. Replace `SESSION` with the current conversation ID.
+
+```sh
+ob-config models stt
+ob-config set-model stt openai-stt/gpt-4o-transcribe --session SESSION
+
+ob-config models tts
+ob-config set-model tts openai-tts/tts-1-hd --session SESSION
+```
+
+**Set speech model** changes one service across your account. Review the provider before approving. Transcription sends audio and playback sends text to the selected provider. Usage charges may apply. The card reuses the matching Voice or API Keys credential and asks privately for any missing key or account ID. New keys stay in Voice for that service.
+
+Switching providers replaces the previous settings for that service. When changing models on the same provider, a compatible speaker stays selected. Otherwise playback uses the new model’s default speaker. The language and other speech service stay unchanged. Wait for the receipt before requesting another change.
+
+The list excludes incompatible languages, plugin-managed services and providers without model selection, such as xAI playback. Team administrators manage shared speech settings in Admin → Team.
+
+## ob-config — choose a playback voice
+
+Run `ob-config voices` to see the active TTS provider, model and available voice IDs. Choose a listed ID, such as `nova` for OpenAI.
+
+```sh
+ob-config voices
+ob-config set-voice nova --session SESSION
+```
+
+Choose **Set playback voice** on the private dashboard card. This changes your voice across conversations, including in Team mode. The provider, model, language, keys and transcription settings stay unchanged. If you just switched TTS models, wait for approval and list the voices again.
+
+When `allowCustom` is true, use `ob-config set-voice --custom --session SESSION` and enter your custom voice ID on the private card. The CLI hides a custom selection by returning `null` for `current`. Plugin-managed playback uses the plugin’s settings.
+
+## ob-config — choose transcription and playback languages
+
+Use `stt` for transcription and `tts` for playback. Each service has its own personal preference, including in Team mode. For example, you can dictate in French and use English playback.
+
+```sh
+ob-config languages stt
+ob-config set-language stt fr --session SESSION
+
+ob-config languages tts
+ob-config set-language tts en --session SESSION
+```
+
+Choose a code from the corresponding list. Confirm **Set speech language** on the private dashboard card and wait for the receipt before requesting another change. Approving one service preserves the other language, providers, models, voice, keys and chat language. This preference does not translate text.
+
+For transcription, `auto` enables language detection. For playback, `auto` uses the provider default. Language-specific playback models restrict the TTS choices. They leave the transcription list unchanged.
+
+Run `ob-config languages` to see both choices. When they differ, the combined `current` is null. Use `ob-config set-language fr --session SESSION` without a service only when you want to change both to French.
+
+## ob-config — test transcription and playback
+
+Ask the agent to test your current speech settings. Each command opens a separate private card in the conversation. Wait for the first result before asking for another test.
+
+```sh
+ob-config test stt --session SESSION
+ob-config test tts --session SESSION
+```
+
+- For transcription, choose **Record and test** and speak for three seconds. Your browser sends the recording to the selected service through Open-bot. Read the transcript in the same tab.
+- For playback, choose **Generate sample**. The service reads “Hello, this is a voice test.” Press play to listen.
+
+The card identifies the provider and model. Provider charges may apply. You can decline before starting. A test leaves your settings unchanged.
+
+After filing a request, the agent ends its turn and waits for the result. Chat and `ob-secret status REQUEST_ID` report whether transcription returned text or playback generated audio. Only the submitting tab receives the transcript or sample. Listen or check the words yourself to judge quality. If settings changed, request a new test after reviewing them.
+
 ## ob-api-key — provider keys for API calls
 
 ```sh

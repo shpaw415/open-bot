@@ -454,8 +454,9 @@ export function App() {
         ) {
           replyTourContext(event.properties, mobile, me.language)
         }
-        if (event.type !== "team.changed") return
-        resetTeamModeCache()
+        if (event.type === "team.changed") resetTeamModeCache()
+        else if (event.type !== "chat.model.changed" ||
+          (event.properties as { sessionId?: string })?.sessionId) return
         void api<Me>("/api/me")
           .then((next) =>
             setMe((current) => (current?.id === next.id ? next : current)),

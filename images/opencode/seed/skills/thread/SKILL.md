@@ -227,6 +227,8 @@ you for, and never invent or guess one.
 
 ## Changing a thread's model
 
+When the owner asks to switch the current ordinary chat or account default, load `providers`. List `ob-thread models` and request `ob-config set-model chat PROVIDER/MODEL --session SESSION`. Add `--default` only for an explicit account default. End the turn and wait for approval. The commands below manage worker threads.
+
 The model is picked per turn, so a live thread's model can be switched at
 any time — the change applies from its next turn, a turn already running
 finishes on its own model, and history/context are preserved:

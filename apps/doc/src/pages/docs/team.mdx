@@ -19,7 +19,7 @@ The admin sets one **shared keyset** plus a **provider overlay** (`chat`, `image
 - **Forced model picker** — optional `lockModelPicker` makes the team chat `{provider, model}` the forced selection for non-admins; unlocked, a personal pick wins once set.
 - **Non-admin write locks** — shared surfaces (image/video/model3d, watchdog config, chat provider logins) answer `403 team_locked`; per-user fields (TTS voice, language, watchdog toggles) stay writable.
 
-Still per-user even in team mode: `ttsVoice`/`voiceLanguage`, watchdog `enabled`/`stopOnHigh` (unless locked), and plugin-declared vault keys (the Keys tab keeps plugin slugs writable by their owner).
+Still per-user even in team mode: `ttsVoice`, `sttLanguage` and `ttsLanguage`, watchdog `enabled`/`stopOnHigh` (unless locked), and plugin-declared vault keys (the Keys tab keeps plugin slugs writable by their owner).
 
 <h2 id="team-sharing" className="scroll-mt-24">Team projects and packs</h2>
 

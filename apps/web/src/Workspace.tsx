@@ -24,6 +24,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react"
@@ -3932,7 +3933,7 @@ export function Workspace({
   // to one thread — modelForRef names it ("" = the blank composer). A pick
   // made here is stored on that thread only (PUT with sessionId); the
   // desktop default on /api/me is just the fallback for threads without a
-  // pick, and the Config page stays its only editor.
+  // pick. Config and owner-approved CLI changes update that default.
   const activeSessionRef = useRef(sessionId)
   activeSessionRef.current = sessionId
   const modelForRef = useRef("")
@@ -7686,6 +7687,18 @@ export function Workspace({
       )
   }, [serverModelKey, serverEffort, settingsSaver, sessionId])
 
+  // An approved CLI switch also changes the next prompt in an open tab.
+  // Omit stale composer values until the authoritative thread pick arrives.
+  const [chatPickRevision, refreshChatPick] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => subscribe((event) => {
+    if (event.type !== "chat.model.changed" || !sessionId) return
+    const target = (event.properties as { sessionId?: string })?.sessionId
+    if (target && sessionId !== target) return
+    if (!target && pickExplicitRef.current.model) return
+    modelForRef.current = ""
+    refreshChatPick()
+  }), [subscribe, sessionId])
+
   // On thread switch the picker reloads that thread's effective pick.
   // Until it lands, modelForRef still names the previous thread, so a
   // prompt sent in that window omits the model and the server stamps the
@@ -7731,7 +7744,7 @@ export function Workspace({
         // Leave modelForRef on the previous thread: prompts omit the
         // model and the server stamps this thread's stored pick.
       })
-  }, [sessionId])
+  }, [sessionId, chatPickRevision, reconnects])
 
   function personaName(id: string | undefined): string {
     if (!id || id === "assistant") return "Assistant"
