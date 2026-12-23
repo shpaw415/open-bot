@@ -19,6 +19,17 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         if self.server.server_port == 4096 and self.path == "/event":
+            if self.headers.get("Authorization") == "Basic b3BlbmNvZGU6Zml4dHVyZQ==":
+                if self.headers.get("Cookie") or self.headers.get("Accept") != "text/event-stream":
+                    return self.send_error(400)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                for part in [b'data: {"type":"file.', b'edited","properties":{"file":"remote"}}\n\n']:
+                    self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+                time.sleep(30)
+                return
             if self.headers.get("Authorization") != "Basic fixture":
                 return self.send_error(401)
             self.send_response(200)

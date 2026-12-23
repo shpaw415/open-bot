@@ -12,6 +12,7 @@ export type EventsSocketData = {
 }
 
 export type HubSocket = {
+  readonly data?: unknown
   send(data: string): unknown
   close?(code?: number, reason?: string): void
 }
@@ -26,6 +27,15 @@ export type ClientPresence = {
 }
 
 export type Upstream = { base: string; auth: string }
+
+export type RoutedEvents = {
+  generation: string
+  current: () => boolean
+  connect: (signal: AbortSignal) => Promise<{
+    body: AsyncIterable<Uint8Array>
+    close: () => void
+  }>
+}
 
 const FORWARDED = new Set([
   "session.created",
@@ -56,7 +66,11 @@ export function forwardable(type: unknown): boolean {
 }
 
 /** Split an SSE byte stream into forwarded JSON events carried in `data:` lines. */
-export function createSseParser(onEvent: (event: HubEvent) => void, delta?: (event: HubEvent) => void) {
+export function createSseParser(
+  onEvent: (event: HubEvent) => void,
+  delta?: (event: HubEvent) => void,
+  maxFrame = Infinity,
+) {
   let buffer = ""
   const handle = (raw: string) => {
     const data = raw
@@ -84,10 +98,22 @@ export function createSseParser(onEvent: (event: HubEvent) => void, delta?: (eve
       for (;;) {
         const crlf = buffer.indexOf("\r\n\r\n")
         const lf = buffer.indexOf("\n\n")
-        if (crlf === -1 && lf === -1) return
+        if (crlf === -1 && lf === -1) {
+          // An incomplete separator is not part of the record. A frame at
+          // the limit must parse identically across network chunk boundaries.
+          if (buffer.length > maxFrame) {
+            const suffix = ["\r\n\r", "\r\n", "\n", "\r"].find((part) =>
+              buffer.endsWith(part),
+            )
+            if (buffer.length - (suffix?.length ?? 0) > maxFrame)
+              throw Error("Event frame too large")
+          }
+          return
+        }
         const useCrlf = crlf !== -1 && (lf === -1 || crlf < lf)
         const raw = useCrlf ? buffer.slice(0, crlf) : buffer.slice(0, lf)
         buffer = useCrlf ? buffer.slice(crlf + 4) : buffer.slice(lf + 2)
+        if (raw.length > maxFrame) throw Error("Event frame too large")
         handle(raw)
       }
     },
@@ -95,6 +121,8 @@ export function createSseParser(onEvent: (event: HubEvent) => void, delta?: (eve
 }
 
 type Pump = {
+  source?: RoutedEvents
+  keepAlive?: boolean
   harness: HarnessSteps
   sockets: Set<HubSocket>
   presence: Map<HubSocket, ClientPresence>
@@ -118,11 +146,17 @@ export class EventHub {
   private users = new Map<string, Pump>()
 
   constructor(
-    private readonly resolve: (userId: string) => Promise<Upstream | null>,
+    private readonly resolve: (
+      userId: string,
+    ) => Promise<Upstream | RoutedEvents | null>,
     private readonly observe?: (userId: string, event: HubEvent) => void,
     private readonly observeDelta?: (userId: string, event: HubEvent) => void,
     private readonly busyTracker: SessionBusyTracker = sessionBusyTracker,
     private readonly onEmit?: (userId: string, event: HubEvent) => void,
+    private readonly socketPolicy?: {
+      authorize: (userId: string, socket: HubSocket) => boolean
+      foregroundOnly: boolean
+    },
   ) {}
 
   private nudge(pump: Pump) {
@@ -135,7 +169,28 @@ export class EventHub {
     wake?.()
   }
 
+  private current(pump: Pump) {
+    try {
+      return !pump.source || pump.source.current() === true
+    } catch {
+      return false
+    }
+  }
+
+  private allowed(userId: string, ws: HubSocket) {
+    if (!this.socketPolicy) return true
+    try {
+      if (this.socketPolicy.authorize(userId, ws) === true) return true
+    } catch {}
+    this.detach(ws)
+    try {
+      ws.close?.(1008, "session_revoked")
+    } catch {}
+    return false
+  }
+
   attach(ws: HubSocket, userId: string) {
+    if (!this.allowed(userId, ws)) return
     let pump = this.users.get(userId)
     if (!pump) {
       const created: Pump = {
@@ -163,7 +218,9 @@ export class EventHub {
     pump.sockets.add(ws)
     try {
       ws.send(
-        JSON.stringify({ type: pump.up ? "opencode.up" : "opencode.down" }),
+        JSON.stringify({
+          type: pump.up && this.current(pump) ? "opencode.up" : "opencode.down",
+        }),
       )
     } catch {
       // socket already closed; its close handler detaches it
@@ -175,10 +232,15 @@ export class EventHub {
   }
 
   detach(ws: HubSocket) {
-    for (const [, pump] of this.users) {
+    for (const [userId, pump] of this.users) {
       if (!pump.sockets.delete(ws)) continue
       pump.presence.delete(ws)
       if (pump.sockets.size === 0) {
+        if (this.socketPolicy?.foregroundOnly && !pump.keepAlive) {
+          this.stopPump(userId, pump)
+          this.busyTracker.clearUser(userId)
+          return
+        }
         // Last dashboard socket left: keep the upstream pump alive in the
         // background so observers (plugin hooks, media capture) still see
         // desktop events while the desktop runs.
@@ -193,7 +255,12 @@ export class EventHub {
   updatePresence(
     userId: string,
     ws: HubSocket,
-    input: { visible?: unknown; focused?: unknown; tab?: unknown; sessionId?: unknown },
+    input: {
+      visible?: unknown
+      focused?: unknown
+      tab?: unknown
+      sessionId?: unknown
+    },
   ) {
     const pump = this.users.get(userId)
     if (!pump || !pump.sockets.has(ws)) return
@@ -202,7 +269,9 @@ export class EventHub {
       focused: input.focused === true,
       tab: typeof input.tab === "string" ? input.tab.slice(0, 32) : "",
       sessionId:
-        typeof input.sessionId === "string" ? input.sessionId.slice(0, 160) : "",
+        typeof input.sessionId === "string"
+          ? input.sessionId.slice(0, 160)
+          : "",
     })
   }
 
@@ -222,7 +291,12 @@ export class EventHub {
     const pump = this.users.get(userId)
     if (!pump) return false
     for (const p of pump.presence.values()) {
-      if (p.visible && p.focused && p.tab === "chat" && p.sessionId === sessionId) {
+      if (
+        p.visible &&
+        p.focused &&
+        p.tab === "chat" &&
+        p.sessionId === sessionId
+      ) {
         return true
       }
     }
@@ -239,7 +313,8 @@ export class EventHub {
   }
 
   harnessSteps(userId: string) {
-    return this.users.get(userId)?.harness
+    const pump = this.users.get(userId)
+    return pump && this.current(pump) ? pump.harness : undefined
   }
 
   private deliver(userId: string, event: HubEvent) {
@@ -247,14 +322,14 @@ export class EventHub {
     if (!pump) return
     // Socket payloads only — observers (plugin hooks, media capture) already
     // saw the raw event above and keep full content.
-    this.broadcast(pump, trimDashboardEvent(event))
+    this.broadcast(userId, pump, trimDashboardEvent(event))
   }
 
-  private broadcast(pump: Pump, event: HubEvent) {
+  private broadcast(userId: string, pump: Pump, event: HubEvent) {
     const frame = JSON.stringify(event)
     for (const ws of [...pump.sockets]) {
       try {
-        ws.send(frame)
+        if (this.allowed(userId, ws)) ws.send(frame)
       } catch {
         // socket already closed; its close handler detaches it
       }
@@ -267,6 +342,7 @@ export class EventHub {
   ensurePump(userId: string) {
     const existing = this.users.get(userId)
     if (existing) {
+      existing.keepAlive = true
       existing.attempts = 0
       this.nudge(existing)
       return
@@ -280,6 +356,7 @@ export class EventHub {
       up: false,
       started: false,
       background: true,
+      keepAlive: true,
       retry: null,
       wakeRetry: null,
       ping: setInterval(() => {
@@ -297,9 +374,7 @@ export class EventHub {
     this.busyTracker.clearUser(userId)
     const pump = this.users.get(userId)
     if (!pump) return
-    clearInterval(pump.ping)
-    pump.abort.abort()
-    this.nudge(pump)
+    this.stopPump(userId, pump)
     for (const ws of [...pump.sockets]) {
       try {
         ws.close?.(1008, "session_revoked")
@@ -307,12 +382,18 @@ export class EventHub {
     }
     pump.sockets.clear()
     pump.presence.clear()
+  }
+
+  private stopPump(userId: string, pump: Pump) {
     this.users.delete(userId)
+    clearInterval(pump.ping)
+    pump.abort.abort()
+    this.nudge(pump)
   }
 
   private async stream(userId: string, pump: Pump) {
     while (!pump.abort.signal.aborted) {
-      let upstream: Upstream | null = null
+      let upstream: Upstream | RoutedEvents | null = null
       try {
         upstream = await this.resolve(userId)
       } catch {
@@ -320,23 +401,44 @@ export class EventHub {
       }
       if (pump.abort.signal.aborted) return
       if (!upstream) {
-        this.markDown(pump)
+        this.markDown(userId, pump)
         await this.wait(pump)
         continue
       }
       let connected = false
       const decoder = new TextDecoder()
+      const route = "connect" in upstream ? upstream : null
+      const check = () => {
+        if (pump.abort.signal.aborted || (route && !route.current()))
+          throw Error("Event source retired")
+      }
+      let close: (() => void) | undefined
       try {
-        const response = await fetch(`${upstream.base}/event`, {
-          headers: { authorization: upstream.auth },
-          signal: pump.abort.signal,
-        })
-        if (response.ok && response.body) {
+        let body: AsyncIterable<Uint8Array> | null = null
+        if ("connect" in upstream) {
+          const stream = await upstream.connect(pump.abort.signal)
+          close = stream.close
+          check()
+          if (pump.source?.generation !== upstream.generation) {
+            pump.harness = new HarnessSteps()
+            this.busyTracker.clearUser(userId)
+          }
+          pump.source = upstream
+          body = stream.body
+        } else {
+          const response = await fetch(`${upstream.base}/event`, {
+            headers: { authorization: upstream.auth },
+            signal: pump.abort.signal,
+          })
+          if (response.ok) body = response.body
+        }
+        if (body) {
           connected = true
           pump.attempts = 0
-          this.markUp(pump)
+          this.markUp(userId, pump)
           const parser = createSseParser(
             (event) => {
+              check()
               const enriched = this.busyTracker.observeEvent(userId, event)
               try {
                 this.observe?.(userId, event)
@@ -346,6 +448,7 @@ export class EventHub {
               this.deliver(userId, pump.harness.observe(enriched))
             },
             (event) => {
+              check()
               try {
                 this.observeDelta?.(userId, event)
               } catch {
@@ -354,8 +457,10 @@ export class EventHub {
               const activity = pump.harness.delta(event)
               if (activity) this.deliver(userId, activity)
             },
+            route ? 1024 * 1024 : Infinity,
           )
-          for await (const chunk of response.body) {
+          for await (const chunk of body) {
+            check()
             parser.push(decoder.decode(chunk, { stream: true }))
           }
           const trailing = decoder.decode()
@@ -363,23 +468,25 @@ export class EventHub {
         }
       } catch {
         if (pump.abort.signal.aborted) return
+      } finally {
+        close?.()
       }
       if (connected) pump.attempts = 0
-      this.markDown(pump)
+      this.markDown(userId, pump)
       await this.wait(pump)
     }
   }
 
-  private markUp(pump: Pump) {
+  private markUp(userId: string, pump: Pump) {
     if (pump.up) return
     pump.up = true
-    this.broadcast(pump, { type: "opencode.up" })
+    this.broadcast(userId, pump, { type: "opencode.up" })
   }
 
-  private markDown(pump: Pump) {
+  private markDown(userId: string, pump: Pump) {
     if (!pump.up) return
     pump.up = false
-    this.broadcast(pump, { type: "opencode.down" })
+    this.broadcast(userId, pump, { type: "opencode.down" })
   }
 
   private async wait(pump: Pump) {

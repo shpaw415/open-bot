@@ -1,5 +1,7 @@
 import type { Db } from "@open-bot/db"
+import type { RoutedEvents } from "../events"
 import { desktopSupervisor, type Exchange } from "./controller"
+import { connectEvents } from "./event-stream"
 import { type Assignment, binding, unavailable } from "./protocol"
 import { probeDesktop } from "./readiness"
 import { requireService, type Service } from "./route-protocol"
@@ -145,6 +147,49 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     })
   }
 
+  // A background observer must never start a desktop. It gets only the
+  // fixed event feed, independently of the dashboard sockets consuming it.
+  function events(
+    { owner, generation }: Target,
+    authorized: () => boolean,
+  ): RoutedEvents | null {
+    const { digest } = target({ owner, generation })
+    function current() {
+      if (retired || authorized() !== true) return false
+      const latest = target({ owner, generation })
+      return (
+        latest.digest === digest &&
+        latest.row.desired === "running" &&
+        latest.row.observed === "running"
+      )
+    }
+    if (!current()) return null
+    return {
+      generation,
+      current,
+      async connect(signal) {
+        const stream = await routes.open({
+          owner,
+          generation,
+          service: "chat",
+          signal,
+          authorized: current,
+        })
+        try {
+          if (!current() || signal.aborted) throw unavailable()
+          return await connectEvents(
+            stream,
+            policy.password(owner, digest),
+            signal,
+          )
+        } catch {
+          stream.close()
+          throw unavailable()
+        }
+      },
+    }
+  }
+
   async function recover() {
     const result = { ready: 0, stopped: 0, unresolved: 0 }
     // Join work already in flight first, before those results expire.
@@ -178,6 +223,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
   return {
     ensure: (request: Target) => ensure(request),
     open,
+    events,
     stop,
     reconcile() {
       if (retired) return Promise.reject(unavailable())
