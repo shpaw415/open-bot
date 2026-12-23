@@ -4592,6 +4592,35 @@ function databaseClient(sqlite: Database, path: string) {
         return result ? dispatchId : null
       })
     },
+    hasCronDeliverySession(userId: string, sessionId: string) {
+      return Boolean(
+        orm
+          .select({ id: cronJobs.id })
+          .from(cronJobs)
+          .where(
+            and(eq(cronJobs.userId, userId), eq(cronJobs.sessionId, sessionId)),
+          )
+          .get(),
+      )
+    },
+    // A scheduled post has no next occurrence until a safe retry is saved.
+    // Recheck both the claim and the job snapshot before remote I/O.
+    ownsDeferredPost(job: CronJob, dispatchId: string) {
+      const row = orm
+        .select()
+        .from(cronJobs)
+        .where(
+          and(eq(cronJobs.id, job.id), eq(cronJobs.dispatchId, dispatchId)),
+        )
+        .get()
+      return (
+        !!row &&
+        row.runKind === "post" &&
+        row.kind === "at" &&
+        row.claimedDueAt === job.nextRunAt &&
+        isDeepStrictEqual(mapCronJob(row), { ...job, nextRunAt: null })
+      )
+    },
     finishCronDispatch(job: CronJob, dispatchId: string, interrupted = false) {
       // A spent or replaced one-shot may already have removed its own row.
       orm

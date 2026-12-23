@@ -61,6 +61,9 @@ class Service(http.server.BaseHTTPRequestHandler):
                     {"info": {"id": "m2", "role": "assistant", "sessionID": "ses_demo"},
                      "parts": [{"type": "tool", "state": {"output": "x" * 100000}}]},
                 ]
+                if label == "scheduled":
+                    data[0]["info"]["time"] = {"created": 1}
+                    data[1]["info"]["time"] = {"created": 2, "completed": 3}
                 if self.server.prompt:
                     data.append({"info": {"id": "m3", "role": "user", "sessionID": "ses_demo"},
                                  "parts": self.server.prompt["parts"]})
@@ -132,11 +135,15 @@ class Service(http.server.BaseHTTPRequestHandler):
                 return self.send_error(409)
             turn = json.loads(payload)
             text = turn["parts"][0]["text"]
-            match = re.fullmatch(r"Bonjour 🌍\n\nJoined file: (/home/agent/workspace/uploads/[a-f0-9]{16}-notes\.txt)", text)
-            if not match or Path(match[1]).read_bytes() != ("test upload 🌍\n" * 6000).encode():
-                return self.send_error(400)
-            if not turn.pop("system", "").startswith("The user joined files"):
-                return self.send_error(400)
+            if label == "scheduled":
+                if text != "Scheduled greeting":
+                    return self.send_error(400)
+            else:
+                match = re.fullmatch(r"Bonjour 🌍\n\nJoined file: (/home/agent/workspace/uploads/[a-f0-9]{16}-notes\.txt)", text)
+                if not match or Path(match[1]).read_bytes() != ("test upload 🌍\n" * 6000).encode():
+                    return self.send_error(400)
+                if not turn.pop("system", "").startswith("The user joined files"):
+                    return self.send_error(400)
             if turn != {"model": {"providerID": "fixture", "modelID": "chat"},
                         "agent": "build", "parts": [{"type": "text", "text": text}]}:
                 return self.send_error(400)

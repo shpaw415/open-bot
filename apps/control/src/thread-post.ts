@@ -442,7 +442,7 @@ function memberCouncilIds(
 // coordinator. The queue row carries `kind: "notice"`, which the flush
 // never drops — the relaunch already happened, and a council closed since
 // does not un-send it.
-function recordOutcome(
+export function recordDeferredPostOutcome(
   db: Db,
   job: CronJob,
   target: string | null,
@@ -587,7 +587,7 @@ export function deferredPostFailure(
     return message
   }
   try {
-    recordOutcome(
+    recordDeferredPostOutcome(
       db,
       job,
       job.targetSessionId ?? null,
@@ -626,7 +626,7 @@ export async function fireDeferredPost(
   }
   // A failed receipt must never re-arm a prompt that already went out.
   try {
-    recordOutcome(db, job, target, outcome, hub, now)
+    recordDeferredPostOutcome(db, job, target, outcome, hub, now)
   } catch (caught) {
     console.error("deferred post outcome not recorded", caught)
   }

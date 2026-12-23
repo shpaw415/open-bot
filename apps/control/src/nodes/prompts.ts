@@ -57,6 +57,29 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
 }
 
+export function nativePromptModel({ providerID, modelID }: Model) {
+  return !(
+    typeof providerID !== "string" ||
+    typeof modelID !== "string" ||
+    !providerID.trim() ||
+    providerID.length > 256 ||
+    providerID !== providerID.trim() ||
+    isCliProviderId(providerID) ||
+    providerID.startsWith(pluginPrefix) ||
+    !modelID.trim() ||
+    modelID.length > 256 ||
+    retiredChatModel(providerID, modelID)
+  )
+}
+
+export function plainPromptText(text: string) {
+  return (
+    !!text.trim() &&
+    !isInternalPrompt(text) &&
+    !/(?:^|\s)@[a-z0-9][a-z0-9_-]*\//i.test(text)
+  )
+}
+
 function approvedTurn(value: unknown, grant: Approval) {
   if (
     !record(value) ||
@@ -82,10 +105,8 @@ function approvedTurn(value: unknown, grant: Approval) {
       part.type !== "text" ||
       Object.keys(part).length !== 2 ||
       typeof part.text !== "string" ||
-      !part.text.trim() ||
-      (count && part.text.trim() !== part.text) ||
-      isInternalPrompt(part.text) ||
-      /(?:^|\s)@[a-z0-9][a-z0-9_-]*\//i.test(part.text)
+      !plainPromptText(part.text) ||
+      (count && part.text.trim() !== part.text)
     )
       return null
     text = part.text
@@ -96,7 +117,10 @@ function approvedTurn(value: unknown, grant: Approval) {
 
 // Only plain, personal, unbound threads in disposable pilot accounts. Never
 // invoke a local Docker helper or silently drop a required review or scope.
-function eligible(db: Db, grant: Approval) {
+export function plainPromptEligible(
+  db: Db,
+  grant: Model & { owner: string; thread: string },
+) {
   const { owner, thread, providerID, modelID } = grant
   const desktop = db.desktop(owner)
   const choice = db.threadModel(owner, thread)
@@ -110,7 +134,6 @@ function eligible(db: Db, grant: Approval) {
     !db.threadVikingProject(owner, thread) &&
     (!folder || db.threadDirById(folder.dirId, owner)?.projectId === null) &&
     !middlewareEnabled(db, owner) &&
-    !waitingForAnswer(db.threadQuestion(owner, thread)?.state) &&
     !db.threadQueue(owner, thread).length &&
     !desktop?.thinkingEffort &&
     !choice?.effort &&
@@ -149,14 +172,7 @@ export function promptPilot(
       login.expiresAt <= Date.now() ||
       generationFor(owner) !== generation ||
       !/^ses_[\w-]{1,128}$/.test(thread) ||
-      !providerID.trim() ||
-      providerID.length > 256 ||
-      providerID !== providerID.trim() ||
-      isCliProviderId(providerID) ||
-      providerID.startsWith(pluginPrefix) ||
-      !modelID.trim() ||
-      modelID.length > 256 ||
-      retiredChatModel(providerID, modelID)
+      !nativePromptModel({ providerID, modelID })
     )
       throw unavailable()
     const grant: Approval = {
@@ -231,7 +247,8 @@ export function promptPilot(
         grant.revision &&
       grant.expires > Date.now() &&
       authorized() &&
-      eligible(db, grant)
+      !waitingForAnswer(db.threadQuestion(owner, thread)?.state) &&
+      plainPromptEligible(db, grant)
     if (isSessionSendLocked(owner, thread))
       return refuse(409, "remote_thread_busy")
     return withSessionSendLock(owner, thread, async () => {
