@@ -82,7 +82,7 @@ test("startup, manual and scheduled work repair once and check all assigned serv
     client.ensure(access),
     client.open(access),
   ])
-  expect(result).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
+  expect(result).toEqual({ ready: 1, sleeping: 0, stopped: 0, unresolved: 0 })
   expect(commands).toEqual(["inspect", "wake"])
   expect(streams.map((r) => r.service)).toEqual([
     "chat",
@@ -179,6 +179,7 @@ test("interrupted stop survives reopening SQLite and keeps the reservation", asy
   control.before = async () => {}
   expect(await restarted.reconcile()).toEqual({
     ready: 0,
+    sleeping: 0,
     stopped: 1,
     unresolved: 0,
   })
@@ -241,6 +242,7 @@ test("an offline assignment does not block a different desktop and Workers are i
   })
   expect(await client.reconcile()).toEqual({
     ready: 1,
+    sleeping: 0,
     stopped: 0,
     unresolved: 1,
   })
@@ -292,7 +294,12 @@ test("a concurrent manual inspection cannot starve recovery of a larger fleet", 
   await expect(client.ensure(rows[1])).rejects.toThrow()
   release.resolve()
   await manual
-  expect(await pass).toEqual({ ready: 10, stopped: 0, unresolved: 0 })
+  expect(await pass).toEqual({
+    ready: 10,
+    sleeping: 0,
+    stopped: 0,
+    unresolved: 0,
+  })
   expect(peak).toBe(4)
   expect(commands).toEqual(Array(10).fill("inspect"))
 })
@@ -327,4 +334,43 @@ test("shutdown waits for a dispatched inspection and prevents further actions", 
   await expect(wake).rejects.toThrow()
   await shutdown
   expect(commands).toEqual(["inspect"])
+})
+
+test("sleep supersedes an in-flight wake, shares the node command and closes access immediately", async () => {
+  const { client, control, commands, store, placement } = setup()
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  control.before = async () => {
+    if (commands.at(-1) === "wake") {
+      entered.resolve()
+      await gate.promise
+    }
+    if (commands.at(-1) === "sleep") control.state = "stopped"
+  }
+  const wake = client.ensure(placement)
+  await entered.promise
+  const sleep = client.sleep(placement, 0)
+  const duplicate = client.sleep(placement, 1)
+  expect(store.active()[0].desired).toBe("sleeping")
+  expect(client.history(placement, () => true)).toBeNull()
+  expect(() => client.start(placement, 1)).toThrow()
+  gate.resolve()
+  await expect(wake).rejects.toThrow()
+  await Promise.all([sleep, duplicate])
+  expect(commands).toEqual(["inspect", "wake", "sleep"])
+  expect(store.active()[0].observed).toBe("sleeping")
+})
+
+test("readiness cannot survive a full revision change between observations", async () => {
+  const { client, store, placement } = setup()
+  await client.ensure(placement)
+  const source = client.history(placement, () => true)
+  const asleep = store.desktopIntent(placement, "sleeping")
+  store.observe("node", "wake1", "sleeping", "sleeping", 1)
+  store.desktopIntent(asleep, "running")
+  store.observe("node", "wake1", "running", "running", 2)
+  expect(source?.current()).toBeFalse()
+  expect(client.status(placement)).toEqual({ phase: "sleeping" })
+  await client.ensure(placement)
+  expect(client.status(placement)).toEqual({ phase: "running" })
 })

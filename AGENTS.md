@@ -1,5 +1,9 @@
 # open-bot
 
+## Reversible assigned desktop sleep
+
+See [Stage 1k](docs/node-supervision.md#reversible-sleep-pilot). Keep Sleep and resume on the isolated personal dashboard with explicit power approval. Persist intent before node work. Preserve the reservation and lifecycle lock across sleep, retry unconfirmed sleeps and reject stale commands and streams. Run the placement, node, dashboard and SSH checks in the guide. Ship DB migration 0060, control, the node supervisor and service commands together. Keep the migration and lock on rollback. No desktop image change.
+
 ## Assigned desktop wake
 
 See [Stage 1j](docs/node-supervision.md#dashboard-wake-pilot). Keep Start on the isolated loopback server with personal login approval and independent approval of the exact assignment. Share preparation with recovery. Keep status passive and wait for all assigned services before routing. Never map dashboard Sleep to terminal stop. Run the wake, coordinator, editor and SSH suites in the guide. Ship control only. No migration or image change.

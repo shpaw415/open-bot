@@ -43,8 +43,8 @@ export function routeTarget(directory: string, line: string, allowed: string) {
     if (
       !stat.isFile() ||
       stat.nlink !== 1 ||
-      stat.size !== 64 ||
-      readFileSync(path, "utf8") !== op.binding
+      stat.size !== 64 + op.revision ||
+      readFileSync(path, "utf8") !== op.binding + ".".repeat(op.revision)
     )
       throw unavailable()
     if (readGrant(directory, op).grant[role] !== id) throw unavailable()

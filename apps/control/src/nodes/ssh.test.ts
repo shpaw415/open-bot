@@ -247,11 +247,19 @@ UsePAM no
             release.resolve()
             const [report, , stream] = await race
             stream.close()
-            expect(report).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
+            expect(report).toEqual({
+              ready: 1,
+              sleeping: 0,
+              stopped: 0,
+              unresolved: 0,
+            })
           },
           assets,
         )
-        expect(actions).toEqual(["inspect", "wake"])
+        expect(actions).toEqual(["inspect", "wake", "sleep", "wake"])
+        await expect(
+          exchange(command({ ...placement, revision: 1 }, "sleep").line),
+        ).rejects.toThrow()
       } finally {
         release.resolve()
         await coordinator.shutdown()

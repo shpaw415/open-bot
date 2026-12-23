@@ -28,10 +28,11 @@ type Policy = {
 // placement, unmount or removal. A recovery pass operates on one DB snapshot.
 export function desktopCoordinator(store: Db["placement"], policy: Policy) {
   const { routes } = policy
-  const pending = new Map<string, { digest: string; job: Promise<void> }>()
+  const pending = new Map<string, { key: string; job: Promise<void> }>()
   // One result per owner. A persisted container observation alone cannot
   // establish application readiness after a restart or a failed probe.
-  const results = new Map<string, { digest: string; ready: boolean }>()
+  const results = new Map<string, { key: string; ready: boolean }>()
+  const sleeping = new Map<string, Promise<void>>()
   const stopping = new Map<string, Promise<void>>()
   let retired = false
 
@@ -52,26 +53,38 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     const row = store.activeByGeneration(generation)
     if (!row || row.owner !== owner) throw unavailable()
     const digest = binding(row)
+    // The operator binding survives sleep. Prepared services do not.
+    const key = `${digest}:${row.revision}`
     const allowed = approved(row.node, digest)
     if (!allowed || row.desired !== "running" || row.observed !== "running") {
       const result = results.get(owner)
-      if (result?.digest === digest && result.ready) results.delete(owner)
+      if (result?.key === key && result.ready) results.delete(owner)
       if (!allowed) throw unavailable()
     }
-    return { row, digest }
+    return { row, digest, key }
   }
 
   async function prepare(row: Assignment, digest: string) {
     const { owner, generation } = row
     function current() {
       const latest = target({ owner, generation })
-      if (latest.digest !== digest || latest.row.desired !== "running")
+      if (
+        latest.digest !== digest ||
+        latest.row.revision !== row.revision ||
+        latest.row.desired !== "running"
+      )
         throw unavailable()
       return latest.row
     }
-    const state = await supervisor.inspect(generation)
-    current()
-    if (state !== "running") await supervisor.wake(generation)
+    // A pending resume first advances the node fence. The wake command
+    // inspects all members before starting any missing container.
+    if (row.revision > 0 && row.observed === "pending") {
+      await supervisor.wake(generation)
+    } else {
+      const state = await supervisor.inspect(generation)
+      current()
+      if (state !== "running") await supervisor.wake(generation)
+    }
     const authorized = () => current().observed === "running"
     const access = { owner, generation, authorized }
     const services: Service[] = ["chat", "screen"]
@@ -103,13 +116,13 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
     const entry = begin(request)
     await entry.job
-    requireRunning(request, entry.digest)
+    requireRunning(request, entry.key)
   }
 
-  function requireRunning(request: Target, digest: string) {
+  function requireRunning(request: Target, key: string) {
     const latest = target(request)
     if (
-      latest.digest !== digest ||
+      latest.key !== key ||
       latest.row.desired !== "running" ||
       latest.row.observed !== "running"
     )
@@ -118,48 +131,88 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
 
   function begin(request: Target) {
     const { generation } = request
-    const { row, digest } = target(request)
+    const { row, digest, key } = target(request)
     if (row.desired !== "running") throw unavailable()
     let entry = pending.get(generation)
     if (!entry) {
       if (pending.size >= maxPreparations) throw unavailable()
       const job = prepare(row, digest)
         .then(() => {
-          requireRunning(row, digest)
-          results.set(row.owner, { digest, ready: true })
+          requireRunning(row, key)
+          results.set(row.owner, { key, ready: true })
         })
         .catch(() => {
           const latest = store.activeByGeneration(row.generation)
           if (
             !retired &&
             latest?.desired === "running" &&
+            latest.revision === row.revision &&
             latest.owner === row.owner
           )
-            results.set(row.owner, { digest, ready: false })
+            results.set(row.owner, { key, ready: false })
           throw unavailable()
         })
         .finally(() => pending.delete(generation))
-      entry = { digest, job }
+      entry = { key, job }
       pending.set(generation, entry)
     }
-    if (entry.digest !== digest) throw unavailable()
+    if (entry.key !== key) throw unavailable()
     return entry
   }
 
   function status(request: Target) {
-    const { row, digest } = target(request)
+    const { row, key } = target(request)
+    if (row.desired === "sleeping") {
+      if (row.observed !== "sleeping")
+        return {
+          phase: "sleeping",
+          error: "Desktop sleep is unconfirmed. Retry Sleep.",
+        } as const
+      return { phase: "sleeping" } as const
+    }
     if (row.desired !== "running") throw unavailable()
     const result = results.get(row.owner)
-    if (result?.digest === digest && result.ready && row.observed === "running")
+    if (result?.key === key && result.ready && row.observed === "running")
       return { phase: "running" } as const
-    if (pending.get(row.generation)?.digest === digest)
+    if (pending.get(row.generation)?.key === key)
       return { phase: "starting" } as const
-    if (result?.digest === digest && !result.ready)
+    if (result?.key === key && !result.ready)
       return {
         phase: "sleeping",
         error: "Assigned desktop could not start. Try again.",
       } as const
     return { phase: "sleeping" } as const
+  }
+
+  async function sleep(request: Target, revision: number) {
+    const { row, digest } = target(request)
+    if (row.revision !== revision) throw unavailable()
+    const existing = sleeping.get(digest)
+    if (existing) return existing
+    if (sleeping.size >= maxPreparations) throw unavailable()
+    const intent = store.desktopIntent(row, "sleeping")
+    results.delete(row.owner)
+    // Fence routes immediately. Serialize lifecycle commands on the node
+    // and drain any stale probes before accepting a new resume.
+    const job = Promise.all([
+      supervisor.sleep(row.generation),
+      pending.get(row.generation)?.job.catch(() => {}),
+    ])
+      .then(() => {
+        const latest = target(request).row
+        if (
+          latest.revision !== intent.revision ||
+          latest.desired !== "sleeping" ||
+          latest.observed !== "sleeping"
+        )
+          throw unavailable()
+      })
+      .catch(() => {
+        throw unavailable()
+      })
+      .finally(() => sleeping.delete(digest))
+    sleeping.set(digest, job)
+    return job
   }
 
   async function stop(request: Target) {
@@ -190,9 +243,10 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
   }: Route) {
     const request = { owner, generation }
     if (signal.aborted || authorized() !== true) throw unavailable()
-    const { row, digest } = target(request)
+    const { row, digest, key } = target(request)
     requireService(row, service) // Reject unsupported services before any wake.
     await ensure(request)
+    requireRunning(request, key)
     if (signal.aborted || !approved(row.node, digest) || authorized() !== true)
       throw unavailable()
     return routes.open({
@@ -219,6 +273,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
         const latest = target({ owner, generation })
         valid =
           latest.digest === digest &&
+          latest.row.revision === row.revision &&
           latest.row.desired === "running" &&
           latest.row.observed === "running"
         return valid
@@ -330,7 +385,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       }
       const { row } = target(assignment)
       const phase =
-        row.desired === "stopped" || row.observed === "inactive"
+        row.desired !== "running" || row.observed === "inactive"
           ? "asleep"
           : "starting"
       return { phase } as const
@@ -350,7 +405,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
   }
 
   async function recover() {
-    const result = { ready: 0, stopped: 0, unresolved: 0 }
+    const result = { ready: 0, sleeping: 0, stopped: 0, unresolved: 0 }
     // Join work already in flight first, before those results expire.
     const rows = store.active().filter((row) => row.kind === "desktop")
     rows.sort(
@@ -364,6 +419,9 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
           if (row.desired === "stopped") {
             await stop(row)
             result.stopped++
+          } else if (row.desired === "sleeping") {
+            await sleep(row, row.revision)
+            result.sleeping++
           } else {
             await ensure(row, true)
             result.ready++
@@ -381,7 +439,19 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
   let pass: ReturnType<typeof recover> | undefined
   return {
     status,
-    start(request: Target) {
+    sleep,
+    start(request: Target, resumeRevision?: number) {
+      const { row, digest } = target(request)
+      if (row.desired === "sleeping") {
+        if (
+          row.revision !== resumeRevision ||
+          sleeping.has(digest) ||
+          pending.has(row.generation) ||
+          pending.size >= maxPreparations
+        )
+          throw unavailable()
+        store.desktopIntent(row, "running")
+      }
       const state = status(request)
       if (state.phase !== "sleeping") return state
       // Admission is synchronous. The shared job outlives the HTTP request.
@@ -410,6 +480,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       await Promise.allSettled([
         ...Array.from(pending.values(), (entry) => entry.job),
         ...stopping.values(),
+        ...sleeping.values(),
         pass,
       ])
     },

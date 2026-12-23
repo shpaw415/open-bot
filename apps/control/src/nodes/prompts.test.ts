@@ -120,7 +120,7 @@ function setup() {
     await coordinator.shutdown()
     close()
   })
-  return { state, db, requests, approve, send, origin }
+  return { state, db, requests, approve, send, origin, pilot, login }
 }
 
 test("only the exact approved login, text, thread and model can submit a single turn", async () => {
@@ -438,4 +438,37 @@ test("withdrawal between headers and body stays inside the request", async () =>
   await expect(post).rejects.toThrow()
   expect(writes).toHaveLength(1)
   expect(writes[0]).not.toContain(text)
+})
+
+test("a sleep cycle invalidates both pending bodies and unused turn approvals", async () => {
+  const { db, approve, send, requests, origin, pilot, login } = setup()
+  const store = db.placement
+  approve()
+  const stream = new TransformStream<Uint8Array, Uint8Array>()
+  const url = new URL("/api/opencode/session/ses_demo/prompt_async", origin)
+  const req = new Request(url, {
+    method: "POST",
+    headers: { origin, "content-type": "application/json" },
+    body: stream.readable,
+  })
+  const pending = pilot.serve(
+    req,
+    url,
+    login.sessionTokenHash,
+    origin,
+    () => {},
+  )
+  expect(stream.readable.locked).toBeTrue()
+  const asleep = store.desktopIntent(store.active()[0], "sleeping")
+  store.observe("node", "wake1", "sleeping", "sleeping", 1)
+  store.desktopIntent(asleep, "running")
+  store.observe("node", "wake1", "running", "running", 2)
+  const writer = stream.writable.getWriter()
+  await writer.write(new TextEncoder().encode(JSON.stringify(turn)))
+  await writer.close()
+  expect((await pending).status).toBe(409)
+  expect((await send()).status).toBe(403)
+  expect(requests).toEqual([])
+  approve()
+  expect((await send()).status).toBe(204)
 })

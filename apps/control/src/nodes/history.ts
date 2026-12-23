@@ -11,7 +11,7 @@ import { unavailable } from "./protocol"
 import { screenPilot } from "./screen"
 import type { HistoryQuery } from "./service-http"
 import { sessionRows, sessionStatus } from "./session-snapshot"
-import { dashboardWake, type WakeApproval } from "./wake"
+import { dashboardWake, type PowerApproval, type WakeApproval } from "./wake"
 
 function json(value: unknown, status = 200) {
   return Response.json(value, {
@@ -85,18 +85,32 @@ export function desktopHistory(
   db: Db,
   coordinator: Pick<
     ReturnType<typeof desktopCoordinator>,
-    "events" | "history" | "prompt" | "memory" | "screen" | "start" | "status"
+    | "events"
+    | "history"
+    | "prompt"
+    | "memory"
+    | "screen"
+    | "start"
+    | "status"
+    | "sleep"
   >,
   selectGeneration: (owner: string) => string | null,
   options?: {
     wake?: WakeApproval
+    power?: PowerApproval
     prompts?: true
     memory?: true
     viewer?: ReadonlyMap<string, Uint8Array>
   },
 ) {
   const wake = options?.wake
-    ? dashboardWake(db, coordinator, selectGeneration, options.wake)
+    ? dashboardWake(
+        db,
+        coordinator,
+        selectGeneration,
+        options.wake,
+        options.power,
+      )
     : undefined
   const generationFor = wake?.readyGeneration ?? selectGeneration
   const screen = options?.viewer
@@ -146,9 +160,18 @@ export function desktopHistory(
       const select = query.kind === "memory" ? selectGeneration : generationFor
       const generation = select(owner)
       if (!generation) return json({ error: "desktop unavailable" }, 503)
+      // A request body can arrive after a complete sleep and resume on the
+      // same generation. Never move that request onto the new revision.
+      const revision = db.placement.activeByGeneration(generation)?.revision
       const signal = AbortSignal.any([req.signal, AbortSignal.timeout(30000)])
       function authorized() {
-        if (signal.aborted || select(owner) !== generation) return false
+        if (
+          signal.aborted ||
+          !generation ||
+          select(owner) !== generation ||
+          db.placement.activeByGeneration(generation)?.revision !== revision
+        )
+          return false
         const current = db.sessionByHash(tokenHash)
         const user = db.userById(owner)
         return (

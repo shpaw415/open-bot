@@ -219,3 +219,52 @@ test("a lost sidecar never grants another wake", () => {
   expect(() => execute(command(placement, "wake").line)).toThrow()
   expect(execute(command(placement, "stop").line)).toEndWith(" stopped\n")
 })
+
+test("node rejects old lifecycle and service requests after sleep, resume and retirement", async () => {
+  const { dir, placement, store, execute, changes } = setup()
+  const { routeTarget } = await import("./serve-route")
+  const { routeCommand } = await import("./route-protocol")
+  const client = desktopSupervisor(store, () => async (line) => execute(line))
+  await client.wake("wake1")
+  const route = routeTarget(dir, routeCommand(placement, "chat").line, "chat")
+  const sleeping = store.desktopIntent(placement, "sleeping")
+  await client.sleep("wake1")
+  expect(() => route.check()).toThrow()
+  expect(() => execute(command(placement, "wake").line)).toThrow()
+  expect(changes).toEqual([
+    "start a",
+    "start b",
+    "start c",
+    "stop c",
+    "stop b",
+    "stop a",
+  ])
+  await client.sleep("wake1")
+  await client.inspect("wake1")
+  expect(store.active()[0].observed).toBe("sleeping")
+  const resumed = store.desktopIntent(sleeping, "running")
+  await client.wake("wake1")
+  expect(() => route.check()).toThrow()
+  expect(() => execute(command(sleeping, "sleep").line)).toThrow()
+  const fresh = routeTarget(dir, routeCommand(resumed, "chat").line, "chat")
+  fresh.check()
+  expect(changes.length).toBe(9)
+  await client.stop("wake1")
+  expect(() => fresh.check()).toThrow()
+  expect(() => execute(command(resumed, "wake").line)).toThrow()
+  expect(() =>
+    execute(command({ ...resumed, revision: 3 }, "sleep").line),
+  ).toThrow()
+})
+
+test("a lost resume can be superseded by sleep without permitting the delayed wake", async () => {
+  const { store, placement, execute, changes } = setup()
+  const client = desktopSupervisor(store, () => async (line) => execute(line))
+  const asleep = store.desktopIntent(placement, "sleeping")
+  await client.sleep("wake1")
+  const resume = store.desktopIntent(asleep, "running")
+  store.desktopIntent(resume, "sleeping")
+  await client.sleep("wake1")
+  expect(() => execute(command(resume, "wake").line)).toThrow()
+  expect(changes).toEqual([])
+})

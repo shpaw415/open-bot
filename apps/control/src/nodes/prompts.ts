@@ -25,7 +25,7 @@ type Target = {
   tokenHash: string
 }
 type Approval = Target &
-  Model & { digest: string; expires: number; used: boolean }
+  Model & { revision: number; digest: string; expires: number; used: boolean }
 type Controller = Pick<
   ReturnType<typeof desktopCoordinator>,
   "history" | "prompt"
@@ -116,8 +116,12 @@ export function promptPilot(
     modelID,
     text,
   }: Target & Model & { text: string }) {
+    const placement = db.placement.activeByGeneration(generation)
     const login = db.sessionByHash(tokenHash)
     if (
+      !placement ||
+      placement.owner !== owner ||
+      placement.desired !== "running" ||
       !login ||
       login.userId !== owner ||
       login.expiresAt <= Date.now() ||
@@ -134,6 +138,7 @@ export function promptPilot(
     )
       throw unavailable()
     const grant: Approval = {
+      revision: placement.revision,
       owner,
       generation,
       thread,
@@ -165,6 +170,8 @@ export function promptPilot(
       grant.used ||
       grant.thread !== thread ||
       grant.generation !== generation ||
+      db.placement.activeByGeneration(generation)?.revision !==
+        grant.revision ||
       grant.tokenHash !== tokenHash ||
       grant.expires <= Date.now()
     )
@@ -197,6 +204,8 @@ export function promptPilot(
     if (!text) return refuse(400, "unsupported_prompt")
     const current = () =>
       grants.get(owner) === grant &&
+      db.placement.activeByGeneration(generation)?.revision ===
+        grant.revision &&
       grant.expires > Date.now() &&
       authorized() &&
       eligible(db, grant)

@@ -1774,9 +1774,9 @@ export function createServer(
           })
         }
         if (history?.wake?.handles(url.pathname) &&
-            (!history.screen || url.pathname === "/api/desktop" || url.pathname === "/api/desktop/start")) {
+            (!history.screen || url.pathname === "/api/desktop" || url.pathname === "/api/desktop/start" || url.pathname === "/api/desktop/stop")) {
           const cookie = readCookie(req)
-          return history.wake.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0)
+          return history.wake.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)
         }
         if (history?.screen?.handles(url.pathname)) {
           const cookie = readCookie(req)
