@@ -28,5 +28,5 @@ export function fixture(path = ":memory:") {
     "wake1",
   )
   const { placement } = store.reserve(request, ["node"])
-  return { store, request, placement, close: () => db.close() }
+  return { db, store, request, placement, close: () => db.close() }
 }

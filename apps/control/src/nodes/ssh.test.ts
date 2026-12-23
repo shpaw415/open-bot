@@ -44,7 +44,7 @@ test.skipIf(!Bun.which("/usr/bin/ssh"))(
 test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
   "restricted SSH supervises only the granted containers and supports key rotation",
   async () => {
-    const { placement, store, close } = fixture()
+    const { db, placement, store, close } = fixture()
     // sshd StrictModes checks the parent directory. Never relax it for /tmp.
     const dir = mkdtempSync(join(homedir(), ".ob-node-test-"))
     const containers: string[] = []
@@ -202,6 +202,8 @@ UsePAM no
         ])
         stream.close()
         expect(report).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
+        const { verifyDashboardEvents } = await import("./event-test-support")
+        await verifyDashboardEvents(db, coordinator)
         expect(actions).toEqual(["inspect", "wake"])
       } finally {
         await coordinator.shutdown()

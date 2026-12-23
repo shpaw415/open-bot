@@ -7,7 +7,7 @@ Stage 1b of the [deployment plan](ovhcloud-scaling-plan.md) connects the placeme
 Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The second also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
 
 ```sh
-bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator}.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub}.test.ts apps/control/src/events.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 ```
 
@@ -61,6 +61,16 @@ Stage 1d adds a [coordinator](../apps/control/src/nodes/coordinator.ts) for one 
 The [readiness check](../apps/control/src/nodes/readiness.ts) uses fresh service streams for fixed HTTP GETs. It sends OpenCode Basic authentication only to `/global/health` on the agent. It checks `/vnc.html` on the screen sidecar and `/health` on personal OpenViking when assigned. Each must return an HTTP 200 response head within 16 KiB and ten seconds. Checks run once per preparation, without following redirects. A cold application may need another pass. The registry's running observation describes Docker state even if a check fails. These probes establish endpoint availability only. They do not verify model inference, memory search quality or a full desktop login.
 
 The [recovery tests](../apps/control/src/nodes/coordinator.test.ts) reopen a temporary SQLite database after a failed stop. The real SSH loopback test races startup recovery, a scheduled request and a chat connection. All three share one inspection and one wake. Production adapters and physical multi-host recovery remain separate work.
+
+## Dashboard event pilot
+
+Stage 1e connects the dashboard's authenticated `/api/events` WebSocket to the assigned OpenCode event feed. Run `bun install --frozen-lockfile` with Bun 1.5.0 for the pinned Undici client. The [loopback test](../apps/control/src/nodes/event-test-support.ts) passes a dedicated [event hub](../apps/control/src/nodes/event-hub.ts) into the existing control server on a disposable account. It verifies a chunked event and withdrawal of the assignment. Keep this server isolated on loopback. It has ordinary local routes for other features. Do not direct production accounts to it.
+
+Use the same database and coordinator as the recovery pilot. Supply `desktopEventHub(db, coordinator, generationFor)` with a trusted synchronous lookup returning the currently approved generation for an owner or null. Never select an assignment from browser data. Reconcile the desktop first. Observing events never inspects or wakes containers, and never falls back to the local desktop. The feed requires running intent, a running observation, live approval and an enabled account. A connection uses one chat key and a fixed authenticated GET to `/event`. The browser cookie stays at control. Only a successful uncompressed event stream is accepted. The client rejects redirects, limits response headers to 16 KiB and reconnects after a ten-second header timeout or sixty seconds without body data.
+
+Tabs for one owner share the stream. Each dashboard session must still match its account and expiry on every broadcast, including pings. The event hub applies the existing event allowlist, activity tracking and dashboard trimming. Remote SSE records are limited to 1,048,576 decoded UTF-16 code units. A change in assignment invalidates buffered events and resets activity on reconnect. Closing the last tab retires the pilot feed. Do not request a background pump for dashboard-only use. Normal local hubs retain background observation. The pilot does not install production plugin, notification or snapshot observers.
+
+Before closing the database, forget each pilot owner on the hub, stop the loopback server and await coordinator shutdown. Roll back by removing the pilot hub and restoring the previous control package and lockfile together. No database or image change is needed. Chat writes, screen routing, file transfer and production failover still require separate work.
 
 ## Rollout and rollback
 

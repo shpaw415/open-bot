@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1e · dashboard events.** The [event pilot](node-supervision.md#dashboard-event-pilot) delivers an assigned desktop's OpenCode events through the existing authenticated dashboard WebSocket on an isolated server. It checks each session and reconnects after reassignment without waking sleeping desktops. Normal startup remains local.
+
 **Stage 1d · restart and readiness checks.** The [recovery pilot](node-supervision.md#desktop-recovery-pilot) reconciles approved desktop assignments, shares concurrent wakes and checks chat, screen and personal memory endpoints before admitting a stream. Interrupted stops retain their reservations. Normal startup and the dashboard still use local Docker.
 
 **Stage 1c · isolated application streams.** The [routing pilot](node-supervision.md#application-routing-pilot) connects control to chat, screen and personal memory services on the approved node. The dashboard still uses the local path.

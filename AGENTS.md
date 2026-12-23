@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned desktop events
+
+See [Stage 1e](docs/node-supervision.md#dashboard-event-pilot). Keep the event hub isolated and passive, check every dashboard session and retire the stream after the last tab closes. Preserve normal background observers. Run the event hub, UI control and node suites plus the real SSH and Docker loopback test. Ship control and the lockfile together. No migration or image change.
+
 ## Desktop restart and readiness checks
 
 See [Stage 1d](docs/node-supervision.md#desktop-recovery-pilot). Keep recovery isolated, require fresh approval of each assignment, recheck sessions and preserve reservations on failure. Run the supervisor and coordinator suites plus the opt-in SSH and Docker test. Ship the pilot controller with its matching node code. No migration, image change or production activation.
