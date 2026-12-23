@@ -390,6 +390,7 @@ function mediaConstraints(value: unknown): boolean | MediaTrackConstraints {
 
 type MediaAsk = DeviceRequest & {
   reply?: MessagePort
+  microphone?: AbortController
   relay?: number
   deadline?: ReturnType<typeof setTimeout>
   geoOpts?: PositionOptions
@@ -1143,6 +1144,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const captureIds = useRef(new Map<string, MediaAsk>())
   const forgetCapture = (req: MediaAsk, retry = false) => {
     clearTimeout(req.deadline)
+    // Release the dictation reservation even if the browser is still waiting.
+    req.microphone?.abort()
     if (!retry) req.reply?.close()
     if (captureIds.current.get(req.id) === req) captureIds.current.delete(req.id)
     if (retryRef.current === req) retryRef.current = null
@@ -1228,9 +1231,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       const devices = navigator.mediaDevices
       if (!devices) throw new Error("device capture needs a secure context — open the dashboard over https or localhost")
       if (req.display && !devices.getDisplayMedia) throw new Error("screen capture is unavailable")
+      if (!req.display && req.audio) req.microphone = new AbortController()
       stream = req.display
         ? await devices.getDisplayMedia({ video: req.video || true, audio: req.audio })
-        : await coordinatedCapture({ audio: req.audio, video: req.video })
+        : await coordinatedCapture({ audio: req.audio, video: req.video }, false, req.microphone?.signal)
       if (!current() || (automatic && !canAutoCapture(req))) {
         for (const track of stream.getTracks()) track.stop()
         return cancelMedia(req, "unavailable")

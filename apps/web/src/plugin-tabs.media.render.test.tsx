@@ -8,6 +8,7 @@ if (!GlobalRegistrator.isRegistered)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
+import { microphoneAvailable } from "./dashboard-microphone"
 import { French } from "./plugin-handoff"
 import { type PluginTab, PluginTabView } from "./plugin-tabs"
 
@@ -1026,8 +1027,12 @@ describe("media request ownership", () => {
         const request = { id: "mic", video: false, audio: true }
         await view.requestBound(request, replies)
         expect(opened).toBe(1)
-        if (interruption === "navigation") await view.reloadFrame()
-        else document.body.append(dialog)
+        expect(microphoneAvailable(true)).toBe(false)
+        if (interruption === "navigation") {
+          await view.reloadFrame()
+          // Dictation must be available before the browser returns the stream.
+          expect(microphoneAvailable(true)).toBe(true)
+        } else document.body.append(dialog)
         await act(async () => {
           pending.resolve({ getTracks: () => [{ stop: () => stopped++ }] })
         })
