@@ -957,6 +957,39 @@ bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/worker
 bun run typecheck
 ```
 
+## Assigned room commands
+
+Stage 4d runs an approved room command or due reset through [one restricted SSH invocation](#assigned-worker-invocation). The [room controller](../apps/control/src/workers/objects.ts) keeps the writer lock, queue, WebSockets, membership, schedule, SQLite state and event log on control. Only the reviewed handler and the [room input](../apps/control/src/workers/objects.ts) travel to the assigned node. That input includes the room name and current count. Version 2 also sends the method, peak and alarm permission. Use synthetic state on a disposable Linux host.
+
+1. Follow Stage 4a for image verification, node registration, quotas and independent SSH keys. Use one control process, one database with its room lock sidecar, one admin owner and the [isolated listener](../images/worker/README.md#live-room-pilot). Keep public Worker ingress closed. Create `const assignedRooms = assignedRoomPilot(db, service, owner)` from the [operator module](../apps/control/src/workers/assigned-rooms.ts) and supply it alongside `objects: true` and `sockets: true` in `workerPilot`. Use the same DB, service and owner throughout.
+2. Activate a reviewed live-room or occupancy revision. Use WebSocket protocol `openbot.rooms.v1` for live-room and `openbot.rooms.v2` for [occupancy](../images/worker/README.md#versioned-room-state). Leave local placements disconnected. Grant the exact room through the owner controls, including reset permission for the live-room example. Review decrement and alarm permissions separately for occupancy. Read the current plugin and revision into `target` and the membership period into `period`. Use a fresh Stage 4a destination for each call. The pilot holds one reservation at a time.
+3. Choose the exact event ID, method and amount. Inspect the current state, including sequence, permissions and peak. Reserve the transfer, verify the source and input for this destination and image, and provision the grant file, lock and forced command as in Stage 4a. Keep hashes and approval records private.
+
+```ts
+const { grant, arm } = assignedRooms.reserve(
+  { target, room: "demo", period, eventId: "evt-1", method: "increment", amount: 1 },
+  destination,
+)
+const hash = workerDigest(grant)
+// After independent approval and provisioning on the assigned node
+arm(hash, current)
+```
+
+4. Keep `current()` synchronous and true only during authorization. Send the matching command as the owner over HTTP or a joined socket. A changed membership, sequence, deployment or permission invalidates the snapshot. The ten-second limit includes queue time and the final authorization check. A committed duplicate reads its receipt on control within the existing retry window. No second runner starts. Control validates the proposed count and alarm, computes the peak, commits once and only then notifies subscribers.
+5. Control keeps the alarm schedule. **Each due reset needs separate approval.** Review a due delivery from `db.objects.due(owner)`, then use `assignedRooms.reserveAlarm(delivery.delivery, destination)` with a fresh destination. Follow the same review, provisioning and arming steps. The next scan can run this reset without a browser session. Unapproved or uncertain resets remain due. This isolated pilot never automatically retries them or falls back to local execution. Inspect state, the event log and the exact assignment before taking further action.
+6. Reconcile each placement under [delivery and recovery](#delivery-and-recovery) before reserving another. On shutdown close the listener, await `assignedRooms.shutdown()` and shut down the deployment service. Retire the key, verify removal and retain the ledger and sidecar. Before returning to local operation inspect and cancel any uncertain pending resets. Ship control with the Stage 4a node command. No migration or image change.
+
+Run these checks with the Stage 4a prerequisites. Verify that all four [room tests](../apps/control/src/nodes/assigned-rooms.test.ts) ran. They use loopback HTTP and WebSockets with simulated proxy headers and real SSH and Docker on one host. Physical node loss and public TLS still need separate validation.
+
+```sh
+export TEST_WORKER_IMAGE="$(bun run images --worker)"
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/{assigned-rooms,assigned-orders,worker-session}.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/sites/hosting.test.ts -t "assigned "
+bun --no-env-file scripts/verify-workers.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/workers/{pool,ack}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

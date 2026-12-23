@@ -11,6 +11,8 @@ import { workerLimits } from "../workers/resources"
 import type { Assignment } from "./protocol"
 import { type Peer, sshOptions } from "./ssh"
 
+type WorkerKind = "plugin" | "site" | "room"
+
 export type WorkerCall = {
   placement: Placement
   input: unknown
@@ -95,14 +97,10 @@ export function workerWorkload(call: WorkerCall) {
   )
 }
 
-export function workerSnapshot(
-  call: WorkerCall,
-  peer: Peer,
-  kind: "plugin" | "site",
-) {
+export function workerSnapshot(call: WorkerCall, peer: Peer, kind: WorkerKind) {
   const { placement, image, audience, input } = call
   if (
-    (kind !== "plugin" && kind !== "site") ||
+    (kind !== "plugin" && kind !== "site" && kind !== "room") ||
     placement.siteOnly !== (kind === "site" ? true : undefined) ||
     placement.group !== undefined ||
     placement.members.length !== 1
@@ -110,10 +108,13 @@ export function workerSnapshot(
     throw unavailable()
   const plan = prepare(placement, image)
   const slot = plan.slots[0]
+  const effect = "effect" in slot.target ? slot.target.effect : undefined
   if (
-    kind === "plugin" &&
-    "effect" in slot.target &&
-    slot.target.effect !== "database.receipt"
+    (kind === "plugin" &&
+      "effect" in slot.target &&
+      effect !== "database.receipt") ||
+    (kind === "room" &&
+      (effect !== "object.commit" || Object.keys(slot.target).length !== 1))
   )
     throw unavailable()
   const body = payload(slot, input)
@@ -143,7 +144,7 @@ export function reserveWorkerCall(
   db: Db,
   call: WorkerCall,
   target: WorkerTarget,
-  kind: "plugin" | "site" = "plugin",
+  kind: WorkerKind = "plugin",
 ): WorkerGrant {
   const snapshot = workerSnapshot(call, target.peer, kind)
   return db.atomic(() => {

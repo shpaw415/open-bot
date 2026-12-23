@@ -8,12 +8,34 @@ import type {
 } from "@open-bot/db"
 import { WorkerStorageCapacity } from "@open-bot/db"
 import type { WorkerRef } from "../../../../packages/plugin-kit/src/worker-pilot"
+import type { AssignedRooms } from "./assigned-rooms"
 import { auditCommit, auditFanout, queued, stageObserver } from "./audit"
 import type { deploymentService } from "./deployments"
 import { lockSidecar } from "./lease"
 import { digest, objectProposal, unavailable } from "./placement"
 import { workerRegistry } from "./registry"
 import { controlResources } from "./resources"
+
+export function roomInput(snapshot: ObjectSnapshot) {
+  const {
+    scope: { room },
+    count,
+    amount,
+    alarm,
+  } = snapshot
+  return snapshot.version === 2
+    ? {
+        room,
+        count,
+        amount,
+        alarm,
+        version: 2,
+        peak: snapshot.peak,
+        method: snapshot.method,
+        alarms: !!snapshot.alarms,
+      }
+    : { room, count, amount, alarm }
+}
 
 function entityQueue() {
   const tails = new Map<string, { done: Promise<void>; size: number }>()
@@ -55,7 +77,9 @@ export function workerObjects(
   db: Db,
   service: ReturnType<typeof deploymentService>,
   user: string,
+  assigned?: AssignedRooms,
 ) {
+  assigned?.verify(db, service, user)
   const { stopped } = service
   stopped.throwIfAborted()
   db.objects.assertReady()
@@ -122,50 +146,66 @@ export function workerObjects(
     return scope
   }
 
-  async function invoke(
+  async function local(
     snapshot: ObjectSnapshot,
-    check: () => void,
     signal: AbortSignal,
+    authorize: () => void,
   ) {
-    const { scope, count, amount, alarm } = snapshot
-    const { plugin, revision, room } = scope
+    const { plugin, revision } = snapshot.scope
     const binding = { user, plugin, revision }
-    const authorize = () => {
-      signal.throwIfAborted()
-      check()
-      db.objects.authorize(snapshot)
-    }
-    authorize()
     // A room grant includes dedicated placement on demand, including after
     // restart. No process is registered for a replay or an idle alarm.
     const placement = service.placement(binding)
     if (placement?.peers.length) throw unavailable()
     if (!placement) service.connect([binding], service.placementKey([binding]))
-    const result = await service.dispatch(
-      binding,
-      snapshot.version === 2
-        ? {
-            room,
-            count,
-            amount,
-            alarm,
-            version: 2,
-            peak: snapshot.peak,
-            method: snapshot.method,
-            alarms: !!snapshot.alarms,
-          }
-        : { room, count, amount, alarm },
+    return service.dispatch(binding, roomInput(snapshot), signal, authorize)
+  }
+
+  // The timer interrupts asynchronous work. Synchronous authorization and
+  // SQLite reads can also run past the deadline without yielding to it.
+  function admission(caller?: AbortSignal) {
+    const end = performance.now() + 10000
+    const signal = AbortSignal.any([
+      stopped,
+      AbortSignal.timeout(10000),
+      ...(caller ? [caller] : []),
+    ])
+    return {
+      epoch: assigned?.epoch(),
       signal,
-      authorize,
-    )
+      check() {
+        signal.throwIfAborted()
+        if (performance.now() >= end) throw unavailable()
+      },
+    }
+  }
+
+  async function invoke(
+    snapshot: ObjectSnapshot,
+    check: () => void,
+    deadline: ReturnType<typeof admission>,
+  ) {
+    const { signal, epoch } = deadline
+    const authorize = () => {
+      signal.throwIfAborted()
+      check()
+      db.objects.authorize(snapshot)
+      deadline.check()
+    }
+    authorize()
+    const remote = assigned?.claim(snapshot, epoch)
+    const result = remote
+      ? await remote.run(signal, authorize)
+      : await local(snapshot, signal, authorize)
     authorize()
     const change = objectProposal(result)
     const stage = stageObserver()
     stage("ledger")
     const began = performance.now()
     const receipt = db.atomic(() => {
-      signal.throwIfAborted()
-      check()
+      remote?.check()
+      authorize()
+      if (remote && Date.now() >= remote.expiresAt) throw unavailable()
       return db.objects.commit(snapshot, change)
     })
     const committed = performance.now()
@@ -191,20 +231,17 @@ export function workerObjects(
     signal: AbortSignal,
     method: "increment" | "decrement" = "increment",
   ) {
+    const deadline = admission(signal)
     check()
     eligible(target)
     const scope = roomScope(target, room, period)
-    const deadline = AbortSignal.any([
-      stopped,
-      signal,
-      AbortSignal.timeout(10000),
-    ])
     return submit(scope, async () => {
-      deadline.throwIfAborted()
+      deadline.check()
       check()
       const next = db.objects.command(scope, eventId, amount, method)
       if ("receipt" in next) {
         roomScope(scope, room, period)
+        deadline.check()
         return next.receipt
       }
       if (next.snapshot.period !== period) throw unavailable()
@@ -215,6 +252,7 @@ export function workerObjects(
   async function deliver(delivery: ObjectDelivery) {
     if (pending.has(delivery.delivery)) return
     pending.add(delivery.delivery)
+    const deadline = admission()
     try {
       await submit(delivery, async () => {
         stopped.throwIfAborted()
@@ -226,15 +264,11 @@ export function workerObjects(
           return
         }
         try {
-          return await invoke(
-            snapshot,
-            () => {},
-            AbortSignal.any([stopped, AbortSignal.timeout(10000)]),
-          )
+          return await invoke(snapshot, () => {}, deadline)
         } catch (error) {
           if (error instanceof WorkerStorageCapacity)
             controlResources.refuse(user, "storage")
-          if (!stopped.aborted) db.objects.fail(delivery)
+          if (!stopped.aborted && !assigned) db.objects.fail(delivery)
         }
       })
     } catch (error) {
@@ -248,7 +282,12 @@ export function workerObjects(
   }
   async function scan() {
     if (stopped.aborted) return
-    await Promise.all(db.objects.due(user).map(deliver))
+    // An assigned alarm needs an independent grant for this exact due
+    // delivery. Leave unapproved or uncertain deliveries for reconciliation.
+    if (assigned) {
+      const due = assigned.due()
+      if (due) await deliver(due)
+    } else await Promise.all(db.objects.due(user).map(deliver))
     if (!stopped.aborted) db.objects.compact()
   }
   const timer = setInterval(() => void scan().catch(() => {}), 1000)

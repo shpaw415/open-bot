@@ -140,7 +140,7 @@ export function assignedSitePilot(db: Db, image: string) {
             grant,
             { peer: target.peer, digest, current: permitted },
             signal,
-            budget,
+            { kind: "site", budget },
           )
           if (
             !permitted() ||

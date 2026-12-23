@@ -30,7 +30,7 @@ export async function runWorkerCall(
   authorization: WorkerGrant,
   approval: Approval,
   caller: AbortSignal,
-  siteBudget?: DispatchBudget,
+  mode?: { kind: "site"; budget: DispatchBudget } | { kind: "room" },
 ) {
   const began = performance.now()
   const beganAt = Date.now()
@@ -43,6 +43,7 @@ export async function runWorkerCall(
   const hash = workerDigest(grant)
   checkWorkerGrant(grant)
   if (
+    (mode?.kind === "site" && !mode.budget) ||
     approval.digest !== hash ||
     call.placement.account !== owner ||
     row.workload !== workerWorkload(call) ||
@@ -50,7 +51,7 @@ export async function runWorkerCall(
     !isDeepStrictEqual(grant, {
       assignment: row,
       expiresAt,
-      ...workerSnapshot(call, peer, siteBudget ? "site" : "plugin"),
+      ...workerSnapshot(call, peer, mode?.kind ?? "plugin"),
     })
   )
     throw unavailable()
@@ -214,7 +215,7 @@ export async function runWorkerCall(
         call.input,
         signal,
         authorize,
-        siteBudget,
+        mode?.kind === "site" ? mode.budget : undefined,
       )
     } finally {
       await pool.shutdown()
