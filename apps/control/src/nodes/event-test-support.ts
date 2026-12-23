@@ -187,7 +187,16 @@ export async function verifyDashboardEvents(
     })
     const text = "Bonjour 🌍"
     const model = { providerID: "fixture", modelID: "chat" }
+    const document = "test upload 🌍\n".repeat(6000)
+    const attachment = { filename: "notes.txt", mime: "text/plain" }
     historyPilot.approvePrompt?.({
+      attachments: [
+        {
+          ...attachment,
+          size: Buffer.byteLength(document),
+          sha256: sha256(document),
+        },
+      ],
       owner: "alice",
       generation: "wake1",
       thread: "ses_demo",
@@ -199,7 +208,19 @@ export async function verifyDashboardEvents(
       fetch(`${session}/ses_demo/prompt_async`, {
         method: "POST",
         headers: { ...headers, "x-open-bot-queue-if-busy": "1" },
-        body: JSON.stringify({ model, parts: [{ type: "text", text }] }),
+        body: JSON.stringify({
+          model,
+          parts: [
+            {
+              type: "file",
+              ...attachment,
+              url:
+                "data:text/plain;base64," +
+                Buffer.from(document).toString("base64"),
+            },
+            { type: "text", text },
+          ],
+        }),
       })
     const accepted = await send()
     expect(accepted.status).toBe(204)
@@ -208,7 +229,14 @@ export async function verifyDashboardEvents(
     const latest = await (
       await fetch(`${messages}?limit=1`, { headers })
     ).json()
-    expect(latest.messages[0].parts).toEqual([{ type: "text", text }])
+    expect(latest.messages[0].parts).toEqual([
+      {
+        type: "text",
+        text: expect.stringMatching(
+          /^Bonjour 🌍\n\nJoined file: \/home\/agent\/workspace\/uploads\/[a-f0-9]{16}-notes\.txt$/,
+        ),
+      },
+    ])
     db.upsertThreadScreen({
       userId: "alice",
       sessionId: "ses_demo",

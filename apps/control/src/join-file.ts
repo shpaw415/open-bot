@@ -13,6 +13,10 @@ const MODEL_MIME = new Set([
   "application/pdf",
 ])
 
+export function inlineJoinedFile(mime: string) {
+  return MODEL_MIME.has(mime)
+}
+
 export const JOINED_REPLY =
   "The user joined files into this message. Each Joined file path is already on disk. Read that path. Do not ask them to upload again."
 
@@ -82,7 +86,7 @@ export function prepareJoinedPrompt(
     if (!path || !isUploadPath(path))
       throw new HttpError(400, "joined file is invalid", "invalid_file")
     uploads.push({ path, bytes: decoded.bytes })
-    if (MODEL_MIME.has(decoded.mime)) {
+    if (inlineJoinedFile(decoded.mime)) {
       next.push({
         type: "file",
         mime: decoded.mime,

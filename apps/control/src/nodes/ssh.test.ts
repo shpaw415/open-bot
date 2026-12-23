@@ -9,6 +9,7 @@ import { binding, command } from "./protocol"
 import { verifyRoutes } from "./route-test-support"
 import { desktopRoutes } from "./routes"
 import { sshExchange, sshOptions } from "./ssh"
+import { verifyUploadWriter } from "./upload-test-support"
 
 function run(...args: string[]) {
   const result = Bun.spawnSync(args, {
@@ -122,6 +123,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "memory",
         "screen",
         "files",
+        "uploads",
       ])
         run(
           "/usr/bin/ssh-keygen",
@@ -135,7 +137,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         )
       const pub = (name: string) =>
         readFileSync(join(dir, `${name}.pub`), "utf8").trim()
-      const routeKeys = ["chat", "memory", "screen", "files"]
+      const routeKeys = ["chat", "memory", "screen", "files", "uploads"]
         .map(
           (service) =>
             `restrict,command="${process.execPath} --no-env-file ${join(import.meta.dir, "serve-route.ts")} ${dir} ${service}" ${pub(service)}\n`,
@@ -287,6 +289,7 @@ UsePAM no
         ...peer,
         identity: join(dir, service),
       }))
+      verifyUploadWriter(agent)
       const started = () =>
         docker(
           "inspect",

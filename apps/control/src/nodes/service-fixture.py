@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import sys
@@ -109,8 +110,14 @@ class Service(http.server.BaseHTTPRequestHandler):
             if self.server.prompt or self.headers.get("Content-Type") != "application/json":
                 return self.send_error(409)
             turn = json.loads(payload)
+            text = turn["parts"][0]["text"]
+            match = re.fullmatch(r"Bonjour 🌍\n\nJoined file: (/home/agent/workspace/uploads/[a-f0-9]{16}-notes\.txt)", text)
+            if not match or Path(match[1]).read_bytes() != ("test upload 🌍\n" * 6000).encode():
+                return self.send_error(400)
+            if not turn.pop("system", "").startswith("The user joined files"):
+                return self.send_error(400)
             if turn != {"model": {"providerID": "fixture", "modelID": "chat"},
-                        "agent": "build", "parts": [{"type": "text", "text": "Bonjour 🌍"}]}:
+                        "agent": "build", "parts": [{"type": "text", "text": text}]}:
                 return self.send_error(400)
             self.server.prompt = turn
             self.send_response(204)
@@ -156,6 +163,7 @@ class Service(http.server.BaseHTTPRequestHandler):
 signal.alarm(120)
 if sys.argv[1] == "4096":
     workspace = Path("/home/agent/workspace")
+    (workspace / "uploads").mkdir(exist_ok=True)
     root = workspace / "exports"
     (root / "reports").mkdir(parents=True)
     note = "Rapport 🌍" * 8000

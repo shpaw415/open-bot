@@ -4,7 +4,11 @@ import { desktopSupervisor, type Exchange } from "./controller"
 import { readExport } from "./files"
 import { type Assignment, binding, unavailable } from "./protocol"
 import { probeDesktop } from "./readiness"
-import { requireService, type Service } from "./route-protocol"
+import {
+  type NetworkService,
+  requireService,
+  type Service,
+} from "./route-protocol"
 import type { desktopRoutes, Route } from "./routes"
 import {
   connectEvents,
@@ -13,6 +17,7 @@ import {
   readHistory,
   submitPrompt,
 } from "./service-http"
+import { type Upload, writeUploads } from "./uploads"
 
 const maxPreparations = 4
 
@@ -88,7 +93,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
     const authorized = () => current().observed === "running"
     const access = { owner, generation, authorized }
-    const services: Exclude<Service, "files">[] = ["chat", "screen"]
+    const services: NetworkService[] = ["chat", "screen"]
     if (row.volumes.length === 3) services.push("memory")
     for (const service of services) {
       if (!authorized()) throw unavailable()
@@ -243,7 +248,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     authorized,
   }: Route) {
     const request = { owner, generation }
-    if (service === "files") throw unavailable() // Passive export adapter only.
+    if (service === "files" || service === "uploads") throw unavailable() // Dedicated adapters only.
     if (signal.aborted || authorized() !== true) throw unavailable()
     const { row, digest, key } = target(request)
     requireService(row, service) // Reject unsupported services before any wake.
@@ -348,7 +353,19 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     signal: AbortSignal,
     thread: string,
     body: string,
+    batch: Upload[],
   ) {
+    if (batch.length) {
+      const writer = observe("uploads", target, authorized)
+      if (!writer) throw unavailable()
+      await writer.request(signal, async (stream) => {
+        try {
+          await writeUploads(stream, batch, signal, writer.current)
+        } finally {
+          stream.close()
+        }
+      })
+    }
     const source = observe("chat", target, authorized)
     if (!source) throw unavailable()
     await source.request(signal, (stream, password) =>

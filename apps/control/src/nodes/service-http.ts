@@ -5,6 +5,7 @@ import { Duplex } from "node:stream"
 import { Client } from "undici/index.js"
 import { unavailable } from "./protocol"
 import type { desktopRoutes } from "./routes"
+import { maxPromptBytes } from "./uploads"
 
 type Stream = Awaited<ReturnType<ReturnType<typeof desktopRoutes>["open"]>>
 
@@ -241,7 +242,10 @@ export async function submitPrompt(
   body: string,
   current: () => boolean,
 ) {
-  if (!/^ses_[\w-]{1,128}$/.test(thread) || Buffer.byteLength(body) > 49152)
+  if (
+    !/^ses_[\w-]{1,128}$/.test(thread) ||
+    Buffer.byteLength(body) > maxPromptBytes
+  )
     throw unavailable()
   const response = await request(
     stream,

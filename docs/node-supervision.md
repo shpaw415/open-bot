@@ -41,6 +41,7 @@ Stage 1c adds a private [stream transport](../apps/control/src/nodes/routes.ts) 
 | `screen` | Screen sidecar | noVNC on 6080, including WebSocket upgrades |
 | `memory` | Personal memory | OpenViking on 1933. Unavailable with team or external memory. |
 | `files` | Agent | [Read-only export reader](#workspace-export-pilot), no port. |
+| `uploads` | Agent | [Create-only attachment writer](#dashboard-attachment-pilot), no port. |
 
 For each enabled service, provision a separate restricted SSH key with the same operator controls as the lifecycle key. Its forced command runs Bun with `--no-env-file`, the [route entry point](../apps/control/src/nodes/serve-route.ts), the fixed grant directory and one literal route name. For the three network services, the container must provide Python 3 and allow an unprivileged process running as 65534 to connect to its own loopback service. The node validates the grant and running container ID, then launches a fixed relay through local Docker. No request chooses a host, port, container, executable or command arguments. The relay echoes a fresh nonce after connecting. The client waits for that confirmation before accepting application data.
 
@@ -96,11 +97,11 @@ Ship control and the DB package together. The sandbox lookup uses the existing i
 Stage 1g adds one opt-in write to the isolated history listener. Use a disposable personal account on a running desktop with a trusted native model and no other writers. The status check and send are separate upstream operations. The control lock serializes sends in this process only. Never expose the pilot publicly. Normal startup stays local.
 
 1. Construct `desktopHistory(db, coordinator, generationFor, { prompts: true })` and bind the same loopback server as above. Reconcile the assigned desktop first. A prompt never wakes it.
-2. In trusted control code call `approvePrompt` with the owner, generation, dashboard session token hash (`tokenHash`), thread, exact text, `providerID` and `modelID`. The [loopback test](../apps/control/src/nodes/event-test-support.ts) shows the complete call. Only the text digest is kept in the approval. One approval per owner lasts at most five minutes or until the login expires. Replacing it withdraws the earlier approval. Call the returned function to revoke it. There is no approval endpoint.
+2. In trusted control code call `approvePrompt` with the owner, generation, dashboard session token hash (`tokenHash`), thread, exact text, `providerID` and `modelID`. The [loopback test](../apps/control/src/nodes/event-test-support.ts) shows the complete call. Control stores the text digest without retaining the text. One approval per owner lasts at most five minutes or until the login expires. Replacing it withdraws the earlier approval. Call the returned function to revoke it. There is no approval endpoint.
 3. From that login send a same-origin JSON POST to `/api/opencode/session/{thread}/prompt_async` with one text part and optionally the matching model. The request limit is 32 KiB. The four concurrent operations and 30-second deadline are shared with history. Control checks the remote session list and status, then rebuilds the request with the approved model, default build agent and applicable assistant style. The node receives control credentials over the assigned SSH route.
 4. A 204 acknowledges submission. Read history and events for the result. A busy thread returns `remote_thread_busy`. The isolated listener also refuses direct queue mutations, including send-now, because the composer can skip prompt submission when it already sees a busy turn. Control spends the approval before attempting the POST. If the acknowledgement is lost or control returns `prompt_outcome_unknown`, check the remote conversation before authorizing another turn. Never automatically retry. Revocation cannot recall bytes already delivered.
 
-Use existing ordinary root threads only. The pilot excludes sandbox, council, persona, screen and project-bound conversations, waiting questions, local queues, message middleware, custom effort or agent settings, CLI harnesses, plugin models and file uploads. Do not use this path for plugin commands or team work. Those flows still need their own remote preparation and permission checks.
+Use existing ordinary root threads only. The pilot excludes sandbox, council, persona, screen and project-bound conversations, waiting questions, local queues, message middleware, custom effort or agent settings, CLI harnesses and plugin models. File uploads require the additional [attachment approval](#dashboard-attachment-pilot). Do not use this path for plugin commands or team work. Those flows still need their own remote preparation and permission checks.
 
 Run the [prompt tests](../apps/control/src/nodes/prompts.test.ts) and the SSH and Docker check above. The latter uses a test HTTP service in the assigned container and verifies a Unicode send, rejected replay and history readback. It does not run a live model. Ship control only, with no migration or image change. To roll back, withdraw approvals, stop the pilot, reconcile pending sends and restart without the prompts option.
 
@@ -189,6 +190,28 @@ bun run typecheck
 ```
 
 Ship control and the node route command together. No migration or image rebuild. To roll back, revoke file approvals, close the pilot listener, shut down the coordinator and revoke the files key. Restart the earlier isolated pilot without the files option only after accounting for its ordinary local workspace routes.
+
+## Dashboard attachment pilot
+
+Stage 1m extends the [prompt pilot](#dashboard-prompt-pilot) on the isolated loopback listener. Use the same disposable personal account, single writer and running assignment. Without an explicit attachment list, an approval still admits only one text part. The production server and the read-only exports key are unchanged.
+
+1. Prepare a private directory at `/home/agent/workspace/uploads` owned by 1000:1000 with mode 0700. Verify Linux, Python 3, `O_TMPFILE`, linking via `/proc/self/fd` and directory fsync on this filesystem. Keep every component free of symlinks and nested mounts. Allow no competing workspace writers. Use a quota and monitor free space.
+2. Configure a separate restricted SSH key with the forced service `uploads` and the same assignment grant directory. Return it only for this service in the control router. **The key can create files in the uploads directory.** Keep it private to control. The [fixed writer](../apps/control/src/nodes/upload-writer.ts) runs inside the assigned agent as 1000:1000. It receives no browser credentials or caller-selected paths.
+3. Review each file independently. Pass `attachments` to `approvePrompt` as an ordered array of `{ filename, mime, size, sha256 }`. Use the exact filename, lowercase MIME type, byte length and lowercase SHA-256 hex digest of the original bytes. Verify the content and MIME during review. Use simple basenames unchanged by [safeJoinName](../apps/control/src/join-file.ts), up to 80 characters. No paths or leading dots. Set `text` to the trimmed message or an empty string for files alone. See the [exercise](../apps/control/src/nodes/event-test-support.ts).
+4. Attach those files in the same order in the dashboard and send once. Control accepts canonical base64 data URLs followed by the optional text part. Up to five nonempty files share **4 MiB total** in this pilot. PNG, JPEG, GIF, WebP and PDF files also go inline to the model and share **640 KiB** within that total to fit the 1 MiB event frame. The request allows 32 KiB beyond the approved base64 payloads. Keep conversations short enough for the 16 MiB history limit. The shared 30-second deadline includes the upload and send.
+
+After the idle check, control spends the approval before any file write. The writer verifies each digest and stages the entire batch in unnamed files. A final commit byte allows it to publish complete files with random prefixes and mode 0600 without replacing existing files. Control waits for acknowledgement and a clean exit before submitting the prompt with the generated paths. A disconnect before commit leaves no visible files. Publication is per file. After commit a later link, sync or prompt failure can leave some or all files behind. A lost acknowledgement can also hide a successful send. Inspect the assigned uploads directory and thread before issuing another approval. Never retry automatically. Revoke access and remove disposable data after the exercise.
+
+Run separately with Bun 1.5.0 and the node suite above. The pinned Docker exercise verifies a multi-chunk upload through SSH, the bytes read by the chat fixture and writer refusals for corrupt, incomplete or unsafe writes.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{prompts,routes}.test.ts apps/control/src/{join-file,prompt-send}.test.ts
+bun --no-env-file test apps/web/src/join-file.test.ts apps/web/src/joined-files.render.test.tsx
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/ssh.test.ts
+bun run typecheck
+```
+
+Ship control and the node route command together. No migration or image rebuild. For rollback revoke approvals, close the isolated listener, shut down the coordinator, revoke the uploads key and reconcile files and turns. Restore the text-only pilot without attachment approvals.
 
 ## Rollout and rollback
 

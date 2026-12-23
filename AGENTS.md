@@ -1,8 +1,12 @@
 # open-bot
 
+## Assigned desktop chat attachments
+
+See [Stage 1m](docs/node-supervision.md#dashboard-attachment-pilot). Keep uploads on the isolated personal prompt path. Use a separate uploads key, approve the ordered metadata and byte digests, and spend the approval before writing. Never retry an uncertain upload or send. Run the prompt, joined-file, route and SSH checks in the guide. Ship control and the node route command together. No migration or image rebuild.
+
 ## Assigned workspace file exports
 
-See [Stage 1l](docs/node-supervision.md#workspace-export-pilot). Keep file access read-only on the isolated personal server. Use a separate files key and only the exports directory. Require a prepared desktop and the approved login, generation, revision, path, response kind and content digest. Never fall back to local Docker or forward browser headers. Run the file, dashboard and SSH suites in the guide. Ship control and the node route command together. No migration or image rebuild.
+See [Stage 1l](docs/node-supervision.md#workspace-export-pilot). Keep export access read-only on the isolated personal server. Use a separate files key and only the exports directory. Require a prepared desktop and the approved login, generation, revision, path, response kind and content digest. Never fall back to local Docker or forward browser headers. Run the file, dashboard and SSH suites in the guide. Ship control and the node route command together. No migration or image rebuild.
 
 ## Reversible assigned desktop sleep
 
