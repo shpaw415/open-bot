@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 4d · Assigned room commands.** The [room exercise](node-supervision.md#assigned-room-commands) runs a single approved v1 or v2 command or due reset over SSH. Control retains state, replay, WebSockets and scheduling. The tests cover concurrent duplicate commands, cold replay, withdrawal and a separate alarm approval on one host. Grouped runners, physical failure tests and production routing remain open.
+
 **Stage 4c · Assigned order broker.** The [isolated order exercise](node-supervision.md#assigned-order-broker) runs the intake and provider through two restricted SSH invocations. Control authenticates each event and owns the receipt, replay and database write. The tests use one Docker host. Remote room execution, grouped runners, physical node failure tests and production routing remain open.
 
 **Stage 4b · Assigned site HTTP handlers.** The [site pilot](node-supervision.md#assigned-site-http-handlers) sends one approved HTTP request and its reviewed data snapshot through the assigned Worker path. Control keeps access checks, shared limits and static delivery. The mixed live example still runs locally. Remote rooms, broker integration, grouped runners, multi-host testing and production routing remain open.

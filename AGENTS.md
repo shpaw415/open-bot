@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Assigned room commands
+
+See [Stage 4d](docs/node-supervision.md#assigned-room-commands). Keep the room writer, WebSockets, queue, alarm schedule and replay on control. Require a fresh SSH grant per command or due reset. Reconcile uncertain alarms before rollback. Run the assigned room, order, Worker and site tests plus the pinned Worker verifier, placement, pool and workspace type checks. Ship pilot control with the Stage 4a node command. No migration or image change. Production stays closed.
+
 ## Assigned order broker
 
 See [Stage 4c](docs/node-supervision.md#assigned-order-broker). Bind both SSH grants to one authenticated event and keep private ledger writes and replay on control. Verify both cleanups before releasing placement. Run the assigned order and Worker SSH suites, pinned Worker verifier, placement, pool and workspace type checks. Ship pilot control with the Stage 4a node command. No migration or image change. Production stays closed.

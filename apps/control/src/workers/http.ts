@@ -10,6 +10,7 @@ import { readBoundedBytes } from "../body-limit"
 import type { EventHub } from "../events"
 import { HttpError } from "../http-error"
 import type { AssignedOrders } from "./assigned-orders"
+import type { AssignedRooms } from "./assigned-rooms"
 import { workerAudit } from "./audit"
 import { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
@@ -23,6 +24,7 @@ import { roomGateway } from "./room-gateway"
 // The trusted TLS proxy must replace forwarded headers and retain the Host.
 export type WorkerPilot = {
   assignedOrders?: AssignedOrders
+  assignedRooms?: AssignedRooms
   objects?: true
   sockets?: true
   audit?: ReturnType<typeof workerAudit>
@@ -128,8 +130,10 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
   const audit = pilot.audit ?? workerAudit()
   pilot.assignedOrders?.verify(db, service, owner)
   const broker = workerBroker(db, service, hub, pilot.assignedOrders)
-  if (pilot.sockets && !pilot.objects) throw unavailable()
-  const objects = pilot.objects && workerObjects(db, service, owner)
+  if ((pilot.sockets || pilot.assignedRooms) && !pilot.objects)
+    throw unavailable()
+  const objects =
+    pilot.objects && workerObjects(db, service, owner, pilot.assignedRooms)
   const rooms =
     pilot.sockets && objects
       ? roomGateway(db, { ...pilot, audit }, objects)
@@ -183,6 +187,7 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         if (req.method === "GET") return reply(200, dashboard.overview())
         if (req.method !== "POST") return reply(405, {}, { allow: "GET, POST" })
         if (csrfErrorForCookieMutation(req, url, origin)) return reply(403)
+        const roomEpoch = pilot.assignedRooms?.epoch()
         const body = await json(req, 512 * 1024)
         if (
           !body ||
@@ -191,6 +196,11 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
           Object.keys(body).length !== 2
         )
           return reply(400)
+        if (
+          (body.action.op === "increment" || body.action.op === "decrement") &&
+          roomEpoch !== pilot.assignedRooms?.epoch()
+        )
+          throw unavailable()
         const check = () => {
           if (!eligible(session())) throw unavailable()
         }
