@@ -155,10 +155,14 @@ class Service(http.server.BaseHTTPRequestHandler):
                     return self.send_error(401)
                 query = json.loads(payload)
                 root = "viking://user/agent/memories/"
-                if query not in [{"query": "health probe", "target_uri": root, "limit": 1},
+                if query == {"query": "Open Bot handoff", "target_uri": root, "limit": 6}:
+                    hit = {"uri": root + "preferences/desktop-handoff.md",
+                           "abstract": Path("/pilot/memory/marker").read_text()}
+                elif query not in [{"query": "health probe", "target_uri": root, "limit": 1},
                                  {"query": "salut 🌍", "target_uri": root, "limit": 6}]:
                     return self.send_error(400)
-                hit = {"uri": root + "greeting.md", "abstract": label or "Bonjour 🌍"}
+                else:
+                    hit = {"uri": root + "greeting.md", "abstract": label or "Bonjour 🌍"}
                 body = json.dumps({"status": "ok", "result": {"memories": [hit]}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -192,6 +196,9 @@ if sys.argv[1] == "4096":
     (workspace / "uploads").mkdir(exist_ok=True)
     root = workspace / "exports"
     (root / "reports").mkdir(parents=True)
+    marker = Path("/pilot/home/marker")
+    if marker.is_file():
+        (root / "desktop-handoff.txt").write_bytes(marker.read_bytes())
     note = "Rapport 🌍" * 8000
     (root / "reports" / "résumé.txt").write_text(note, encoding="utf-8")
     (workspace / "outside.txt").write_text(note, encoding="utf-8")

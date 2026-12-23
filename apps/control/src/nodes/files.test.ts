@@ -313,7 +313,7 @@ test("two active reads exhaust the pilot limit until they finish", async () => {
 })
 
 test("the file size limit is independent of SSH fragmentation", async () => {
-  async function read(bytes: Buffer, step: number) {
+  async function read(bytes: Buffer, step: number, expectedBytes?: number) {
     let offset = 0
     return readExport(
       {
@@ -329,8 +329,14 @@ test("the file size limit is independent of SSH fragmentation", async () => {
       "report.md",
       new AbortController().signal,
       () => true,
+      expectedBytes,
     )
   }
+  const marker = Buffer.alloc(40, 65)
+  marker.writeUInt32BE(36)
+  expect(await read(marker, 2, 36)).toEqual(marker.subarray(4))
+  await expect(read(marker, 2, 37)).rejects.toThrow()
+  await expect(read(marker, 2, 35)).rejects.toThrow()
   for (const [length, step] of [
     [8193, 1],
     [exportLimit, 2048],

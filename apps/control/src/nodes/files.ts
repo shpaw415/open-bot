@@ -44,6 +44,7 @@ export async function readExport(
   relative: string,
   signal: AbortSignal,
   current: () => boolean,
+  expectedBytes?: number,
 ) {
   if (
     !relative ||
@@ -68,7 +69,12 @@ export async function readExport(
       offset += size
       if (offset < header.length) continue
       const length = header.readUInt32BE()
-      if (!length || length > exportLimit) throw unavailable()
+      if (
+        !length ||
+        length > exportLimit ||
+        (expectedBytes !== undefined && length !== expectedBytes)
+      )
+        throw unavailable()
       body = Buffer.alloc(length)
       offset = 0
       bytes = bytes.subarray(size)

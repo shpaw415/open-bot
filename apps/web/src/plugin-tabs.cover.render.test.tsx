@@ -27,10 +27,11 @@ function mount(
   reply: Record<string, unknown> = { frameUrl: "/frame/tok/", isolated: false },
 ) {
   const requests: RequestInit[] = []
+  let pending: Promise<Response> | undefined
   const realFetch = globalThis.fetch
   globalThis.fetch = ((_url: unknown, init: RequestInit) => {
     requests.push(init)
-    return Promise.resolve(Response.json(reply))
+    return pending ?? Promise.resolve(Response.json(reply))
   }) as unknown as typeof fetch
   const container = document.createElement("div")
   // Detached on purpose (see plugin-tabs.media.render.test.tsx): happy-dom
@@ -38,6 +39,16 @@ function mount(
   const root: Root = createRoot(container)
   return {
     requests,
+    deferNextFrame() {
+      const next = Promise.withResolvers<Response>()
+      pending = next.promise
+      return async (frameUrl: string) => {
+        await act(async () => {
+          next.resolve(Response.json({ ...reply, frameUrl }))
+          await next.promise
+        })
+      }
+    },
     frame: () => container.querySelector("iframe"),
     async open(current = tab) {
       await act(async () => {
@@ -120,8 +131,20 @@ describe("Classic static plugin frames", () => {
       expect(iframe?.getAttribute("allow")).toContain("camera 'none'")
       expect(iframe?.getAttribute("referrerpolicy")).toBe("no-referrer")
       expect(iframe?.hasAttribute("data-tour-frame")).toBe(false)
-      await view.open({ ...tab, frameRevision: "a".repeat(32) })
+      // A revision remount requests a fresh grant. The old document must
+      // disappear even if the next grant has not arrived yet.
+      const deliver = view.deferNextFrame()
+      const revision = "a".repeat(32)
+      await view.open({ ...tab, frameRevision: revision })
       expect(view.frame()).toBeNull()
+      expect(
+        JSON.parse(String(view.requests[1].body)).staticFrame.frameRevision,
+      ).toBe(revision)
+      const nextUrl = `/api/pages/_frame/${"n".repeat(43)}/`
+      await deliver(nextUrl)
+      expect(view.frame()).not.toBe(iframe)
+      expect(view.frame()?.getAttribute("src")).toBe(nextUrl)
+      expect(view.frame()?.getAttribute("sandbox")).toBe("")
     } finally {
       view.close()
     }

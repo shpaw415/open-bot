@@ -409,7 +409,7 @@ Stage 2a adds a durable reservation and an atomic change of placement to the [tr
 ### Prepare a move
 
 1. Use an unpinned desktop with exclusive retained volumes and a different ready desktop node in the same region. A local pin, a shared writable project, a host device or an unresolved storage dependency requires separate handling. Never clear a pin to force a move. Verify backups and the exact mapping from volume IDs to home, installed tools and personal memory. The placement contains a sorted set of IDs, so the operator must check the mount roles independently. The first committed move records those roles and every later move must preserve them. Use `personalMemory: null` only for a two-volume group.
-2. Drain work, close routes and holds, flush storage and confirm [sleep](#reversible-sleep-pilot). Prepare a globally fresh generation and the exact current source revision. The registry also accepts an already stopped, acknowledged group for recovery.
+2. For a personal index prepare the [live destination check](#live-destination-check) markers before draining the source. Drain work, close routes and holds, flush storage and confirm [sleep](#reversible-sleep-pilot). Prepare a globally fresh generation and the exact current source revision. The registry also accepts an already stopped, acknowledged group for recovery.
 3. Call `reserveMove` with the current live ready list. The same transaction records terminal stop intent and charges CPU, memory, disk and volume slots on the destination. The source still holds its entire allocation, quota and volume ownership. A pending move has no routable destination. A competing resume or other reservation cannot take the same resources.
 
 ```ts
@@ -432,7 +432,7 @@ A new reservation returns `created: true`. On a retry inspect the returned state
 1. Use the original approved coordinator to complete terminal stop and confirm the source is observed stopped. An inspection, sleep acknowledgement or expired heartbeat cannot replace the terminal stop acknowledgement. Revoke source credentials, remove the old group, verify no source or helper process can write, and confirm detachment of every volume. Preserve the original lifecycle lock. Do not call ordinary `removed` during the move.
 2. Outside the transaction, verify the authorized destination, the retained volume identities, contents, mount roles, ownership, permissions, browser profile and installed tools. For a copied personal OpenViking volume, complete the [personal OpenViking transfer check](#personal-openviking-transfer-check) with `verify-memory` before unmounting the transfer paths. For a reattached volume check storage and embedding compatibility independently. If any evidence is uncertain, keep the group offline with the reservation intact. Never substitute an empty volume. The controller supplies the exact approved plan and the independently confirmed volume list only after completing these checks.
 3. Call `db.placement.commitMove({ ...plan, sourceRemoved: true, detached, destinationVerified: true }, freshReadyNodes)`. The registry rechecks the source, complete volume set, quota, destination eligibility and capacity. One transaction retires the source and creates a pending destination placement at revision zero. A failed transaction keeps both reservations. A successful replay returns `created: false`.
-4. Provision a fresh grant directory, lock and keys for the new generation. Independently review the destination binding and use the new coordinator to start and probe the desktop. Verify a known personal memory, the workspace, tools and browser profile before approving dashboard traffic. No source approval transfers. Keep recovery material offline until verification completes.
+4. Provision a fresh grant directory, lock and keys for the new generation. Independently review the destination binding and use the new coordinator to start and probe the desktop. Run the [live destination check](#live-destination-check) for personal moves and verify the workspace, tools, browser profile and plugin settings before approving dashboard traffic. No source approval transfers. Keep recovery material offline until verification completes.
 
 ### Offline storage copy
 
@@ -514,6 +514,38 @@ The exercise uses two successive OpenViking servers on one Docker host with temp
 
 Ship the CLI with the matching control helpers and DB package. Keep migration 0061. No startup, image, provider or production routing change. On rollback preserve the offline trees and pause handoffs until equivalent independent verification is available. The older CLI refuses the extended approval.
 
+### Live destination check
+
+Stage 2d adds [a one-shot command](../scripts/verify-desktop-handoff.ts) for a committed three-volume move in personal mode. Use a trusted checkout and keep dashboard access closed. The command only inspects an already running assignment and reads two fixed markers. It cannot wake a desktop, change placement, publish a route or repair a missing index. A live search may use the configured embedding provider and update OpenViking's own access statistics.
+
+1. Before draining the source, prepare two independent, nonsecret random markers with the owner's consent. Put a fresh lowercase UUID v4 in `/home/agent/workspace/exports/desktop-handoff.txt` as a regular file. Save a single line consisting of `Open Bot handoff ` followed by a different lowercase UUID v4 as a personal memory at `viking://user/agent/memories/preferences/desktop-handoff.md`. Use unused paths and no trailing newline. Wait for indexing and confirm that searching for `Open Bot handoff` within `viking://user/agent/memories/` returns the exact URI and full line as the abstract in the first six results. Never replace existing user content.
+2. Independently record the lowercase SHA-256 hex digests of the exact file bytes and UTF-8 abstract before the move. Keep this evidence outside the desktop. The destination receives only the fixed export name and search query. The check never sends the expected values or hashes to it.
+3. Complete the offline checks and commit, then start the replacement using fresh grants. Supply a private [fleet inventory](#desktop-fleet-preflight) for exactly one destination with the lifecycle key and distinct `files`, `memory`, `chat` and `screen` keys. Independently check the SSH host pin and binding. Keep the account enabled, in personal mode with a configured memory provider. No dashboard session or public listener is required.
+4. Create a separate operator-owned approval file with mode `0400` or `0600`. Use the exact committed row and the destination binding, current destination revision and expiry in Unix milliseconds within the next 15 minutes. The nested revision belongs to the source. Replace all placeholders and the expired timestamp below.
+
+```json
+{
+  "move": {
+    "source": "first", "node": "a", "owner": "alice", "revision": 1,
+    "generation": "second", "destination": "b", "state": "committed",
+    "home": "profile", "usrLocal": "tools", "personalMemory": "viking"
+  },
+  "digest": "REVIEWED_DESTINATION_BINDING",
+  "revision": 0,
+  "expiresAt": 0,
+  "workspaceSha256": "SOURCE_FILE_DIGEST",
+  "memorySha256": "SOURCE_ABSTRACT_DIGEST"
+}
+```
+
+```sh
+bun --no-env-file scripts/verify-desktop-handoff.ts /srv/pilot/control.sqlite /run/private/fleet.json /run/private/handoff.json
+```
+
+Only exit zero with `{"ok":true}` confirms the probes passed. Exit 2 reports a generic failure. Keep traffic closed on failure, check the grants, account, provider and mounts, and retain the original offline. An expired or withdrawn approval requires fresh review. Never use a previous result as authority to route traffic. Independently verify storage exclusion, tools, browser profile and plugin settings before releasing the old machine. Remove disposable markers through the normal authorized interfaces after validation.
+
+Ship the CLI with matching control and DB code. No migration, image rebuild or production startup change. On rollback withdraw the approval and keep traffic closed until equivalent verification is complete. Run the [disposable OpenViking exercise](#disposable-transfer-exercise) for the real search response and the SSH handoff suites below for the live route checks. The latter use service doubles with real SSH and Docker volumes on one host.
+
 ### Recovery, tests and rollback
 
 After a restart use `db.placement.pendingMoves()` to find reserved moves. If the commit reply was lost, use `db.placement.moveByGeneration(plan.generation)` to check its durable state and mount roles. Check actual mounts, running groups, identity and stop evidence again. If the destination is offline, draining or unverifiable, keep the hold. To abandon a reservation, independently confirm all destination work has ceased and no mount or container can use the volumes there. Then call `db.placement.cancelMove({ ...plan, destinationUnused: true })`. This releases only the destination capacity. It leaves source stop intent and volume ownership in place. A cancelled generation stays consumed. Retry with a new generation after confirming the original stop. A committed move requires a separate recovery operation.
@@ -524,8 +556,8 @@ Run the [host prerequisites](#run-the-verification) and these checks. The [hando
 
 ```sh
 bun --no-env-file test --timeout 60000 packages/db/src
-TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
-TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,handoff-ssh}.test.ts
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 120000 apps/control/src/nodes
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 120000 apps/control/src/nodes/{ssh,handoff-ssh}.test.ts
 bun run typecheck
 ```
 

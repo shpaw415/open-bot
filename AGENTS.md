@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Live desktop handoff verification
+
+See [Stage 2d](docs/node-supervision.md#live-destination-check). Prepare independent workspace and personal memory markers before sleep. Check the committed destination with a private inventory and expiring approval before publishing traffic. Keep the verifier read-only against control and never wake or repair a group. Run the SSH handoff, OpenViking transfer, memory and workspace type checks. Ship the CLI with matching control and DB code. No migration, image or normal startup change.
+
 ## Personal OpenViking storage transfer
 
 See [Stage 2c](docs/node-supervision.md#personal-openviking-transfer-check). Require the independently approved embedding settings and `verify-memory` for personal index handoffs. Keep shared storage separate. Never rebuild on mismatch. Confirm live scoped recall before publishing traffic. Run the storage and Docker exercise with the pinned OpenViking image, the handoff suites and type checks. Ship the operator CLI with matching control and DB code. No migration, image or production change.
