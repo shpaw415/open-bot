@@ -1,5 +1,9 @@
 # open-bot
 
+## Multiple assigned desktops
+
+See [Stage 1p](docs/node-supervision.md#fixed-desktop-inventory). Use one fleet and coordinator per isolated personal dashboard. Verify each assignment digest independently and dedicate a host pin file per node and a key per grant and service. Keep revocations in the operator inventory across restarts. Run both SSH suites and the inventory checks in the guide. Ship pilot control only. No migration, image or production startup change.
+
 ## Assigned Classic plugin pages
 
 See [Stage 1o](docs/node-supervision.md#assigned-plugin-page-pilot). Serve only approved private static app tabs on the isolated personal dashboard. Bind the login, desktop revision, installation, frame revision, tab and document digest. Use the dedicated page key for agent port 4740. Keep the static iframe script-free across navigation and disconnected from the host bridge. Reject public hooks, Desktop leases, Workers and interactive runtimes. Run the page, frame, dashboard and SSH checks in the guide. Ship control, dashboard and the node route command together. No migration or image rebuild.

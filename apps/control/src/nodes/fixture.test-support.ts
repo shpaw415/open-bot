@@ -30,3 +30,28 @@ export function fixture(path = ":memory:") {
   const { placement } = store.reserve(request, ["node"])
   return { db, store, request, placement, close: () => db.close() }
 }
+
+export function fleetFixture() {
+  const first = fixture()
+  first.store.register({
+    id: "second",
+    region: "east",
+    kinds: ["desktop"],
+    cpuMillis: 8000,
+    memoryMiB: 16384,
+    diskMiB: 10000,
+    volumeSlots: 10,
+  })
+  const { placement: second } = first.store.reserve(
+    {
+      ...first.request,
+      owner: "bob",
+      workload: "bob",
+      generation: "wake2",
+      pinnedNode: "second",
+      volumes: ["home2", "local2", "viking2"],
+    },
+    ["second"],
+  )
+  return { ...first, second }
+}
