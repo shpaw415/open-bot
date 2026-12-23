@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto"
-import { type Assignment, binding, unavailable } from "./protocol"
+import {
+  type Assignment,
+  binding,
+  revisionSuffix,
+  unavailable,
+} from "./protocol"
 
 export const services = {
   chat: { role: "agent", port: 4096 },
@@ -27,19 +32,23 @@ export function routeCommand(row: Assignment, service: Service) {
   return {
     digest,
     nonce,
-    line: `ob-stream-v1 ${digest} ${row.volumes.length} ${service} ${nonce}`,
+    line: `ob-stream-v1 ${digest} ${row.volumes.length} ${service} ${nonce}${revisionSuffix(row.revision)}`,
   }
 }
 
 // The operator pins the service in the forced command for each route key.
 export function parseRoute(line: string, allowed: string) {
   const match =
-    /^ob-stream-v1 ([a-f0-9]{64}) ([23]) (chat|screen|memory) ([a-f0-9-]{36})$/.exec(
+    /^ob-stream-v1 ([a-f0-9]{64}) ([23]) (chat|screen|memory) ([a-f0-9-]{36})(?: ([1-9][0-9]{0,4}))?$/.exec(
       line,
     )
   if (!match || !validService(allowed) || allowed !== match[3])
     throw unavailable()
+  const revision = Number(match[5] ?? 0)
+  revisionSuffix(revision)
+  if (revision % 2 !== 0) throw unavailable()
   return {
+    revision,
     binding: match[1],
     members: Number(match[2]),
     service: allowed,

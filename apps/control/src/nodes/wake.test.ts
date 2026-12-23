@@ -11,7 +11,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await close()
 })
 
-function setup() {
+function setup(power = false) {
   const f = fixture()
   const { db, store } = f
   const login = account(db, "alice", "first")
@@ -24,6 +24,8 @@ function setup() {
     selected: "wake1" as string | null,
     approved: true,
     allowed: true,
+    powerAllowed: true,
+    loseSleep: false,
     state: "stopped" as State,
     fail: false,
     beforeProbe: async () => {},
@@ -34,7 +36,9 @@ function setup() {
       const { action } = parseCommand(line)
       actions.push(action)
       if (action === "wake") control.state = "running"
-      if (action === "stop") control.state = "stopped"
+      if (action === "stop" || action === "sleep") control.state = "stopped"
+      if (action === "sleep" && control.loseSleep)
+        throw Error("node unreachable")
       return `${line} ${control.state}\n`
     },
     password: () => "fixture",
@@ -57,6 +61,13 @@ function setup() {
   }
   const client = desktopCoordinator(store, policy)
   const pilot = desktopHistory(db, client, () => control.selected, {
+    power: power
+      ? ({ owner, generation, tokenHash }) =>
+          control.powerAllowed &&
+          owner === "alice" &&
+          generation === "wake1" &&
+          tokenHash === login.sessionTokenHash
+      : undefined,
     wake: ({ owner, generation, tokenHash }) =>
       control.allowed &&
       owner === "alice" &&
@@ -138,7 +149,12 @@ test("dashboard starts and recovery share one job, with passive polls through th
     expect(pilot.wake?.readyGeneration("alice")).toBeNull()
     expect(await (await start()).json()).toEqual({ phase: "starting" })
     release.resolve()
-    expect(await pass).toEqual({ ready: 1, stopped: 0, unresolved: 0 })
+    expect(await pass).toEqual({
+      ready: 1,
+      sleeping: 0,
+      stopped: 0,
+      unresolved: 0,
+    })
     expect(await status()).toEqual({ phase: "running" })
     expect((await (await get("/api/me")).json()).desktop).toBe("running")
     expect(pilot.wake?.readyGeneration("alice")).toBe(placement.generation)
@@ -334,4 +350,74 @@ test("admission rechecks login, selection and wake approval after reading the bo
     expect((await response).status).toBe(403)
   }
   expect(actions).toEqual([])
+})
+
+test("sleep needs its own approval and invalidates streams even across a full resume", async () => {
+  const {
+    control,
+    start,
+    headers,
+    client,
+    placement,
+    store,
+    status,
+    actions,
+    get,
+  } = setup(true)
+  await client.ensure(placement)
+  const old = client.history(placement, () => true)
+  expect(old?.current()).toBeTrue()
+  const sleep = (options: RequestInit = {}) =>
+    start(options, "/api/desktop/stop")
+  expect(
+    (await sleep({ headers: { ...headers, cookie: "ob_session=second" } }))
+      .status,
+  ).toBe(403)
+  expect(
+    (await sleep({ headers: { ...headers, origin: "https://other.test" } }))
+      .status,
+  ).toBe(403)
+  control.powerAllowed = false
+  expect((await sleep()).status).toBe(403)
+  expect(old?.current()).toBeTrue()
+  control.powerAllowed = true
+  expect(await (await sleep()).json()).toEqual({ phase: "sleeping" })
+  expect(await status()).toEqual({ phase: "sleeping" })
+  expect((await (await get("/api/viking/health")).json()).status).toBe("asleep")
+  expect(store.active()[0]).toMatchObject({
+    desired: "sleeping",
+    observed: "sleeping",
+    revision: 1,
+  })
+  expect(old?.current()).toBeFalse()
+  await expect(client.ensure(placement)).rejects.toThrow()
+  expect(() => client.start(placement)).toThrow()
+  control.powerAllowed = false
+  expect((await start()).status).toBe(403)
+  control.powerAllowed = true
+  control.allowed = false
+  expect((await start()).status).toBe(403)
+  control.allowed = true
+  expect(await (await start()).json()).toEqual({ phase: "starting" })
+  expect(await status()).toEqual({ phase: "running" })
+  expect(old?.current()).toBeFalse()
+  expect(actions).toEqual(["inspect", "wake", "sleep", "wake"])
+  expect(store.active()[0]).toMatchObject({
+    desired: "running",
+    observed: "running",
+    revision: 2,
+  })
+})
+
+test("unconfirmed sleep survives a lost reply and blocks Start until recovery", async () => {
+  const { control, start, client, actions, status, placement } = setup(true)
+  await client.ensure(placement)
+  control.loseSleep = true
+  expect((await start({}, "/api/desktop/stop")).status).toBe(503)
+  expect((await status()).error).toBeTruthy()
+  expect((await start()).status).toBe(503)
+  control.loseSleep = false
+  expect((await client.reconcile()).sleeping).toBe(1)
+  expect(await status()).toEqual({ phase: "sleeping" })
+  expect(actions).toEqual(["inspect", "wake", "sleep", "sleep"])
 })

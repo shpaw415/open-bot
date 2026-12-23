@@ -15,7 +15,7 @@ type NodeSpec = Omit<
 }
 export type PlacementRequest = Omit<
   Placement,
-  "desired" | "observed" | "node" | "kind"
+  "desired" | "observed" | "node" | "kind" | "revision"
 > & { kind: Kind }
 
 export class PlacementError extends Error {
@@ -124,9 +124,15 @@ export function placementStore(sqlite: Database) {
       }
       const previous = find(request.generation)
       if (previous) {
-        const { desired, observed, node } = previous
+        const { desired, observed, node, revision } = previous
         if (
-          !isDeepStrictEqual(previous, { ...request, desired, observed, node })
+          !isDeepStrictEqual(previous, {
+            ...request,
+            desired,
+            observed,
+            node,
+            revision,
+          })
         )
           throw new PlacementError("conflict")
         return { created: false, placement: previous }
@@ -189,6 +195,37 @@ export function placementStore(sqlite: Database) {
     },
   )
 
+  // Sleep retains the reservation. Only an acknowledged sleep may be
+  // reversed, and only against the exact revision selected by control.
+  const desktopIntent = sqlite.transaction(
+    (
+      expected: Pick<Placement, "generation" | "node" | "revision">,
+      desired: "running" | "sleeping",
+    ) => {
+      const row = find(expected.generation)
+      if (
+        !row ||
+        row.kind !== "desktop" ||
+        row.node !== expected.node ||
+        row.revision !== expected.revision ||
+        row.desired === "stopped" ||
+        row.observed === "removed"
+      )
+        throw new PlacementError("stale")
+      validate(desired === "running" || desired === "sleeping")
+      if (row.desired === desired) return row
+      if (desired === "running" && row.observed !== "sleeping")
+        throw new PlacementError("stale")
+      validate(row.revision < 65536)
+      return db
+        .update(placements)
+        .set({ desired, observed: "pending", revision: row.revision + 1 })
+        .where(eq(placements.generation, row.generation))
+        .returning()
+        .get()
+    },
+  )
+
   const transition = sqlite.transaction(
     (
       node: string,
@@ -199,7 +236,10 @@ export function placementStore(sqlite: Database) {
       id(generation)
       const row = find(generation)
       if (!row || row.node !== node) throw new PlacementError("stale")
-      if (action === "started" && row.desired !== "running")
+      if (
+        action === "started" &&
+        (row.desired !== "running" || row.revision !== 0)
+      )
         throw new PlacementError("stale")
       if (action === "stopped" && row.observed === "removed")
         throw new PlacementError("stale")
@@ -284,16 +324,21 @@ export function placementStore(sqlite: Database) {
       const row = find(generation)
       return row?.observed === "removed" ? null : row
     },
+    desktopIntent: desktopIntent.immediate,
     observe(
       node: string,
       generation: string,
       desired: Placement["desired"],
-      state: "stopped" | "running" | "partial",
+      state: "stopped" | "running" | "partial" | "sleeping",
+      revision = 0,
     ) {
       id(node)
       id(generation)
       validate(
-        state === "stopped" || state === "running" || state === "partial",
+        state === "stopped" ||
+          state === "running" ||
+          state === "partial" ||
+          (state === "sleeping" && desired === "sleeping"),
       )
       return sqlite
         .transaction(() => {
@@ -302,9 +347,17 @@ export function placementStore(sqlite: Database) {
             !row ||
             row.node !== node ||
             row.desired !== desired ||
+            row.revision !== revision ||
             row.observed === "removed"
           )
             throw new PlacementError("stale")
+          // Inspection can preserve a confirmed sleep, but never establish one.
+          if (
+            state === "stopped" &&
+            row.desired === "sleeping" &&
+            row.observed === "sleeping"
+          )
+            return row
           const observed =
             state === "stopped" && row.observed !== "stopped"
               ? "inactive"

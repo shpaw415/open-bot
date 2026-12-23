@@ -99,15 +99,26 @@ export function supervise(directory: string, request: string, engine = local) {
   const lease = lockSidecar(join(directory, "lifecycle.lock"))
   try {
     const { ids } = readGrant(directory, op)
-    // Only an explicitly provisioned, intact grant can start containers.
-    // A missing lock is recreated empty by lockSidecar, never armed.
+    // Append one byte per intent change under flock. Never rewrite the
+    // binding or truncate the terminal X. An older command cannot re-arm it.
+    const revision = Number(lease.stat.size) - 64
     const armed =
-      lease.stat.size === 64n && readFileSync(lease.fd, "utf8") === op.binding
-    if (op.action === "wake" && !armed) throw unavailable()
-    if (op.action === "stop") {
-      // Persist the one-way fence before the first external side effect.
-      // A failed stop is retryable but a delayed wake is never allowed.
-      if (armed && writeSync(lease.fd, "X") !== 1) throw unavailable()
+      revision >= 0 &&
+      revision <= 65536 &&
+      readFileSync(lease.fd, "utf8") === op.binding + ".".repeat(revision)
+    if (op.action === "inspect" && armed && op.revision !== revision)
+      throw unavailable()
+    if (op.action !== "inspect") {
+      if (op.action === "stop") {
+        if (armed && writeSync(lease.fd, "X") !== 1) throw unavailable()
+      } else {
+        const advance = op.revision - revision
+        // Sleep may supersede a resume that never reached this node.
+        if (!armed || advance < 0 || advance > (op.action === "sleep" ? 2 : 1))
+          throw unavailable()
+        if (advance && writeSync(lease.fd, ".".repeat(advance)) !== advance)
+          throw unavailable()
+      }
       fsyncSync(lease.fd)
       const dir = openSync(directory, "r")
       try {
@@ -120,7 +131,7 @@ export function supervise(directory: string, request: string, engine = local) {
       observe(ids, engine)
       for (const id of ids) if (!engine.running(id)) engine.change(id, "start")
     }
-    if (op.action === "stop") {
+    if (op.action === "stop" || op.action === "sleep") {
       let failed = false
       for (const id of ids.reverse()) {
         try {

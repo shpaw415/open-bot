@@ -1400,9 +1400,20 @@ export const placements = sqliteTable(
     volumes: text("volumes", { mode: "json" }).$type<string[]>().notNull(),
     region: text("region").notNull(),
     pinnedNode: text("pinned_node"),
-    desired: text("desired", { enum: ["running", "stopped"] }).notNull(),
+    revision: integer("revision").notNull().default(0),
+    desired: text("desired", {
+      enum: ["running", "sleeping", "stopped"],
+    }).notNull(),
     observed: text("observed", {
-      enum: ["pending", "running", "partial", "inactive", "stopped", "removed"],
+      enum: [
+        "pending",
+        "running",
+        "partial",
+        "inactive",
+        "sleeping",
+        "stopped",
+        "removed",
+      ],
     }).notNull(),
   },
   (t) => [

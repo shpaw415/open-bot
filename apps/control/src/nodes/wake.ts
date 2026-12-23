@@ -11,6 +11,13 @@ export type WakeApproval = (request: {
   tokenHash: string
 }) => boolean
 
+export type PowerApproval = (
+  request: Parameters<WakeApproval>[0] & {
+    action: "sleep" | "resume"
+    revision: number
+  },
+) => boolean
+
 function json(body: unknown, status = 200) {
   return Response.json(body, {
     status,
@@ -20,9 +27,13 @@ function json(body: unknown, status = 200) {
 
 export function dashboardWake(
   db: Db,
-  coordinator: Pick<ReturnType<typeof desktopCoordinator>, "status" | "start">,
+  coordinator: Pick<
+    ReturnType<typeof desktopCoordinator>,
+    "status" | "start" | "sleep"
+  >,
   select: (owner: string) => string | null,
   approved: WakeApproval,
+  power?: PowerApproval,
 ) {
   function assignment(owner: string) {
     const user = db.userById(owner)
@@ -61,6 +72,7 @@ export function dashboardWake(
     url: URL,
     tokenHash: string,
     port: number,
+    holdOpen?: () => void,
   ) {
     const host = `127.0.0.1:${port}`
     const origin = `http://${host}`
@@ -68,8 +80,11 @@ export function dashboardWake(
     try {
       const start =
         url.pathname === "/api/desktop/start" && req.method === "POST"
+      const sleep =
+        !!power && url.pathname === "/api/desktop/stop" && req.method === "POST"
       if (
         (!start &&
+          !sleep &&
           !(url.pathname === "/api/desktop" && req.method === "GET")) ||
         url.search ||
         !port ||
@@ -86,7 +101,10 @@ export function dashboardWake(
         return json({ error: "unauthorized" }, 401)
       const target = assignment(login.userId)
       if (!target) return denied()
-      if (!start) return json(coordinator.status(target))
+      if (!start && !sleep) return json(coordinator.status(target))
+      const placement = db.placement.activeByGeneration(target.generation)
+      if (!placement || placement.owner !== target.owner) return denied()
+      const { revision, desired } = placement
 
       const signal = AbortSignal.any([req.signal, AbortSignal.timeout(5000)])
       try {
@@ -101,10 +119,32 @@ export function dashboardWake(
         current.userId !== target.owner ||
         current.expiresAt <= Date.now() ||
         assignment(target.owner)?.generation !== target.generation ||
-        approved({ ...target, tokenHash }) !== true
+        db.placement.activeByGeneration(target.generation)?.revision !==
+          revision ||
+        (start && approved({ ...target, tokenHash }) !== true)
       )
         return denied()
-      return json(coordinator.start(target))
+      if (
+        (sleep || desired === "sleeping") &&
+        power?.({
+          ...target,
+          tokenHash,
+          revision,
+          action: sleep ? "sleep" : "resume",
+        }) !== true
+      )
+        return denied()
+      if (sleep) {
+        holdOpen?.()
+        await coordinator.sleep(target, revision)
+        return json({ phase: "sleeping" })
+      }
+      return json(
+        coordinator.start(
+          target,
+          desired === "sleeping" ? revision : undefined,
+        ),
+      )
     } catch {
       return json({ error: "Assigned desktop unavailable" }, 503)
     }

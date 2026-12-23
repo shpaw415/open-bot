@@ -92,7 +92,13 @@ export function desktopRoutes(
     }
     function check() {
       try {
-        if (closed || binding(current()) !== digest) throw unavailable()
+        const latest = current()
+        if (
+          closed ||
+          latest.revision !== row.revision ||
+          binding(latest) !== digest
+        )
+          throw unavailable()
       } catch {
         close()
         throw unavailable()

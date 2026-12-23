@@ -70,6 +70,11 @@ export async function verifyDashboardEvents(
     coordinator,
     () => (selected ? "wake1" : null),
     {
+      power: ({ owner, generation, tokenHash, action, revision }) =>
+        owner === "alice" &&
+        generation === "wake1" &&
+        tokenHash === login.sessionTokenHash &&
+        (action === "sleep" ? revision === 0 : revision === 1),
       wake: ({ owner, generation, tokenHash }) =>
         owner === "alice" &&
         generation === "wake1" &&
@@ -287,6 +292,17 @@ export async function verifyDashboardEvents(
     } finally {
       ws.close()
     }
+    selected = true
+    const sleep = await fetch(`${desktop}/stop`, { method: "POST", headers })
+    expect(await sleep.json()).toEqual({ phase: "sleeping" })
+    expect(await phase()).toBe("sleeping")
+    expect((await fetch(session, { headers })).status).toBe(503)
+    const resume = await fetch(`${desktop}/start`, { method: "POST", headers })
+    expect(await resume.json()).toEqual({ phase: "starting" })
+    for (let i = 0; i < 200 && (await phase()) === "starting"; i++)
+      await Bun.sleep(50)
+    expect(await phase()).toBe("running")
+    expect((await fetch(session, { headers })).status).toBe(200)
   } finally {
     hub.forget("alice")
     await server.stop(true)

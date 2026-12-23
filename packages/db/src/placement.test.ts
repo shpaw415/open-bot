@@ -271,3 +271,49 @@ test("retries compare only canonical persisted fields, including zero budgets", 
   expect(again.reserve(retry, []).created).toBe(false)
   expect(again.active()[0]).not.toHaveProperty("traceId")
 })
+
+test("sleep persists across reopen without releasing a reservation or accepting stale observations", () => {
+  const { store, open } = setup()
+  store.register(node)
+  store.quota("desktop", 2, 1)
+  const request = job("alice")
+  const { placement } = store.reserve(request, ["a"])
+  const asleep = store.desktopIntent(placement, "sleeping")
+  const other = open()
+  expect(other.active()).toEqual([asleep])
+  expect(other.reserve(request, ["a"]).placement).toEqual(asleep)
+  expect(() =>
+    other.reserve({ ...request, generation: "other" }, ["a"]),
+  ).toThrow()
+  expect(() => other.desktopIntent(asleep, "running")).toThrow("stale")
+  expect(() => other.removed("a", request.generation)).toThrow("stale")
+  expect(() =>
+    other.observe("a", request.generation, "running", "running", 0),
+  ).toThrow("stale")
+  store.observe("a", request.generation, "sleeping", "sleeping", 1)
+  const resumed = other.desktopIntent(asleep, "running")
+  expect(resumed).toMatchObject({
+    revision: 2,
+    observed: "pending",
+    desired: "running",
+    volumes: request.volumes,
+  })
+  expect(() => store.desktopIntent(placement, "sleeping")).toThrow("stale")
+  expect(() =>
+    store.observe("a", request.generation, "running", "running", 0),
+  ).toThrow("stale")
+  expect(() => store.started("a", request.generation)).toThrow("stale")
+  store.stop("a", request.generation)
+  expect(() => other.desktopIntent(resumed, "running")).toThrow("stale")
+  expect(() => other.desktopIntent(resumed, "sleeping")).toThrow("stale")
+})
+
+test("only desktop placements participate in sleep", () => {
+  const { store } = setup()
+  store.register(node)
+  store.quota("memory", 2, 1)
+  const { placement } = store.reserve({ ...job("alice"), kind: "memory" }, [
+    "a",
+  ])
+  expect(() => store.desktopIntent(placement, "sleeping")).toThrow("stale")
+})
