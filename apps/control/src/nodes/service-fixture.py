@@ -1,4 +1,6 @@
 """Loopback-only service doubles in disposable, network-disabled containers."""
+import base64
+import hashlib
 import http.server
 import json
 import signal
@@ -67,7 +69,23 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"data: connected\n\n")
             time.sleep(30)
-        elif self.server.server_port == 6080 and self.path == "/websockify":
+        elif self.server.server_port == 6080 and self.path == "/websockify?token=ses_demo":
+            key = self.headers["Sec-WebSocket-Key"]
+            if not key or self.headers.get("Cookie") or self.headers.get("Authorization"):
+                return self.send_error(400)
+            accept = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode())
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", base64.b64encode(accept.digest()).decode())
+            self.end_headers()
+            self.wfile.write(bytes([130, 12]) + b"RFB 003.008\n")
+            frame = self.rfile.read(9)
+            if len(frame) == 9 and frame[:2] == bytes([130, 131]):
+                self.wfile.write(bytes([130, 3]) + bytes(frame[i+6] ^ frame[i+2] for i in range(3)))
+            self.rfile.read(1)
+            self.close_connection = True
+        elif self.server.server_port == 6080 and self.path == "/websockify?token=raw":
             if self.headers.get("Sec-WebSocket-Key") != "dGhlIHNhbXBsZSBub25jZQ==":
                 return self.send_error(400)
             self.send_response(101)

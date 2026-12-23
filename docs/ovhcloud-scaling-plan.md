@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1i · assigned desktop screen.** The [screen pilot](node-supervision.md#assigned-screen-pilot) connects the dashboard’s noVNC viewer to an existing held display on the assigned node. Control serves trusted viewer assets and checks the operator approval, session, generation and hold during the connection. Screen creation, hold changes and private login viewers still need separate routing.
+
 **Stage 1h · personal OpenViking.** The [memory pilot](node-supervision.md#personal-memory-pilot) routes the companion’s personal recall and the dashboard’s search health check to the assigned memory sidecar. Only the scoped user credential travels over the approved stream. Memory writes, shared gateways and storage moves remain outside this pilot.
 
 **Stage 1g · dashboard prompts.** The [prompt pilot](node-supervision.md#dashboard-prompt-pilot) can send one approved text turn to an existing idle conversation on a running assigned desktop. Control checks the session and thread, pins the model and spends the approval before dispatch. The isolated listener stays read-only by default. Full chat support still needs remote preparation for attachments, scoped tools and reviews, plus queue and wake handling.

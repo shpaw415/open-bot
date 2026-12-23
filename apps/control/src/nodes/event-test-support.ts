@@ -59,6 +59,7 @@ export function personalMemory(db: Db, userId = "alice") {
 export async function verifyDashboardEvents(
   db: Db,
   coordinator: ReturnType<typeof desktopCoordinator>,
+  assets = new Map([["vnc.html", Buffer.from("viewer")]]),
 ) {
   const login = account(db, "alice", "pilot")
   personalMemory(db)
@@ -67,7 +68,11 @@ export async function verifyDashboardEvents(
     db,
     coordinator,
     () => (selected ? "wake1" : null),
-    { prompts: true, memory: true },
+    {
+      prompts: true,
+      memory: true,
+      viewer: assets,
+    },
   )
   const { hub } = historyPilot
   const server = createServer(db, {} as never, "127.0.0.1", hub, {
@@ -156,6 +161,77 @@ export async function verifyDashboardEvents(
       await fetch(`${messages}?limit=1`, { headers })
     ).json()
     expect(latest.messages[0].parts).toEqual([{ type: "text", text }])
+    db.upsertThreadScreen({
+      userId: "alice",
+      sessionId: "ses_demo",
+      display: 2,
+      rfbPort: 5902,
+      lastActiveAt: Date.now(),
+    })
+    const revoke = historyPilot.screen?.approve({
+      owner: "alice",
+      generation: "wake1",
+      tokenHash: login.sessionTokenHash,
+      thread: "ses_demo",
+      display: 2,
+      holdId: () => "first",
+    })
+    if (!revoke) throw Error("Missing screen pilot")
+    const access = await fetch(`${origin}/api/desktop/screen`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: "ses_demo" }),
+    })
+    expect(access.status).toBe(200)
+    const { path } = await access.json()
+    const params = new URLSearchParams({
+      path,
+      autoconnect: "1",
+      resize: "scale",
+      view_only: "0",
+    })
+    const frame = await fetch(`${origin}/desktop/view/vnc.html?${params}`, {
+      headers,
+    })
+    expect(assets.get("vnc.html")).toEqual(
+      Buffer.from(await frame.arrayBuffer()),
+    )
+    for (const file of ["app/ui.js", "core/rfb.js"]) {
+      if (!assets.has(file)) continue
+      const script = await fetch(
+        `${origin}/desktop/view/${file}?v=android-keys-focus`,
+        { headers },
+      )
+      expect(script.headers.get("content-type")).toBe("text/javascript")
+      expect(assets.get(file)).toEqual(Buffer.from(await script.arrayBuffer()))
+    }
+    const viewer = new WS(`ws://127.0.0.1:${server.port}/${path}`, {
+      headers: { origin, cookie: "ob_session=pilot" },
+    })
+    viewer.binaryType = "arraybuffer"
+    try {
+      const frames: Buffer[] = []
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error("Screen timeout")), 8000)
+        viewer.onmessage = (event) => {
+          frames.push(Buffer.from(event.data))
+          if (frames.length === 1) viewer.send(new Uint8Array([0, 255, 128]))
+          else revoke()
+        }
+        viewer.onclose = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      expect(frames).toEqual([
+        Buffer.from("RFB 003.008\n"),
+        Buffer.from([0, 255, 128]),
+      ])
+    } finally {
+      revoke()
+      viewer.close()
+      db.clearThreadScreen("alice", "ses_demo")
+    }
     const ws = new WS(`ws://127.0.0.1:${server.port}/api/events`, {
       headers: { origin, cookie: "ob_session=pilot" },
     })
