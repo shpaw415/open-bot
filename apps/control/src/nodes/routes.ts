@@ -28,7 +28,7 @@ function sshStream(options: string[], line: string) {
 // Internal transport for trusted control adapters. Never give a browser or
 // a desktop a raw stream. The caller still owns application authentication.
 export function desktopRoutes(
-  store: Db["placement"],
+  store: Pick<Db["placement"], "activeByGeneration">,
   resolve: Resolve,
   connect = sshStream,
 ) {

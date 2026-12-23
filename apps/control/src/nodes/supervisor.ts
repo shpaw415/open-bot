@@ -96,7 +96,10 @@ export function verifyRunning(id: string) {
 
 export function supervise(directory: string, request: string, engine = local) {
   const op = parseCommand(request)
-  const lease = lockSidecar(join(directory, "lifecycle.lock"))
+  const lease = lockSidecar(
+    join(directory, "lifecycle.lock"),
+    op.action === "inspect" ? "inspect" : "create",
+  )
   try {
     const { ids } = readGrant(directory, op)
     // Append one byte per intent change under flock. Never rewrite the

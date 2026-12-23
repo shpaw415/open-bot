@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned desktop preflight
+
+See [Stage 1q](docs/node-supervision.md#desktop-fleet-preflight). Keep the operator check read-only. Use the trusted private inventory and existing pilot database. Inspect only reviewed running assignments, keep reports free of identifiers and credentials, and never infer permission to route from a successful probe. Run the CLI, node, Worker lease and pinned SSH checks in the guide. Deploy the updated supervisor and lock helper first so inspection never creates a missing lock. Ship the operator script with matching control and DB sources. No migration, startup or image change.
+
 ## Multiple assigned desktops
 
 See [Stage 1p](docs/node-supervision.md#fixed-desktop-inventory). Use one fleet and coordinator per isolated personal dashboard. Verify each assignment digest independently and dedicate a host pin file per node and a key per grant and service. Keep revocations in the operator inventory across restarts. Run both SSH suites and the inventory checks in the guide. Ship pilot control only. No migration, image or production startup change.

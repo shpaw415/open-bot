@@ -4,28 +4,8 @@ import { account, personalMemory } from "./event-test-support"
 import { fleetFixture } from "./fixture.test-support"
 import { desktopFleet } from "./fleet"
 import { desktopHistory } from "./history"
-import { type Assignment, binding } from "./protocol"
-import { startNode } from "./ssh-test-support"
-
-type NodeFixture = Awaited<ReturnType<typeof startNode>>
-
-function entry(row: Assignment, host: NodeFixture) {
-  const { identity: lifecycle, ...peer } = host.peer
-  const { owner, node, generation } = row
-  return {
-    ...peer,
-    node,
-    grants: [
-      {
-        owner,
-        generation,
-        digest: binding(row),
-        lifecycle,
-        services: host.services,
-      },
-    ],
-  }
-}
+import { binding } from "./protocol"
+import { desktopEntry, type NodeFixture, startNode } from "./ssh-test-support"
 
 test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
   "one personal dashboard keeps two SSH desktops and their memories independent",
@@ -36,8 +16,8 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
     try {
       firstHost = await startNode(placement, "alice")
       secondHost = await startNode(second, "bob")
-      const first = entry(placement, firstHost)
-      const other = entry(second, secondHost)
+      const first = desktopEntry(placement, firstHost)
+      const other = desktopEntry(second, secondHost)
       const { coordinator, generationFor, revoke } = desktopFleet(
         store,
         [first, other],

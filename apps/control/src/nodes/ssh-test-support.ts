@@ -211,3 +211,23 @@ UsePAM no
     throw error
   }
 }
+
+export type NodeFixture = Awaited<ReturnType<typeof startNode>>
+
+export function desktopEntry(row: Assignment, host: NodeFixture) {
+  const { identity: lifecycle, ...peer } = host.peer
+  const { owner, node, generation } = row
+  return {
+    ...peer,
+    node,
+    grants: [
+      {
+        owner,
+        generation,
+        digest: binding(row),
+        lifecycle,
+        services: host.services,
+      },
+    ],
+  }
+}

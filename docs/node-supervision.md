@@ -301,6 +301,61 @@ TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SC
 bun run typecheck
 ```
 
+## Desktop fleet preflight
+
+Stage 1q adds a [read-only operator command](../scripts/verify-desktop-fleet.ts) for existing, running pilot desktops. Use it before testing dashboard traffic or after rotating keys. Run it on the trusted Linux controller with Bun 1.5.0 and OpenSSH from a reviewed checkout. Use the live pilot database with its current schema, never a restored copy with stale approvals. The command opens SQLite read-only, without migrations or updates to placement observations. It starts no listener or scheduler.
+
+Use absolute paths to the database and a private UTF-8 JSON file. Keep both files and their directories under operator control. Supply the [fixed inventory](#fixed-desktop-inventory) as an array of nodes with one or more grants each. Use a regular file owned by the invoking account with mode 0600 or 0400. Use at most 64 KiB and 32 grants in total. Do not use symlinks or duplicate JSON keys. Example values below are placeholders. Replace the digest with the independently reviewed binding. Keep private keys and passwords out of the JSON.
+
+```json
+[
+  {
+    "node": "node-a",
+    "address": "192.0.2.10",
+    "port": 22,
+    "user": "desktop",
+    "knownHosts": "/srv/pilot/node-a/known",
+    "grants": [{
+      "owner": "pilot-user",
+      "generation": "wake1",
+      "digest": "REPLACE_WITH_APPROVED_BINDING",
+      "lifecycle": "/srv/pilot/wake1/lifecycle",
+      "services": {
+        "chat": "/srv/pilot/wake1/chat",
+        "screen": "/srv/pilot/wake1/screen",
+        "memory": "/srv/pilot/wake1/memory"
+      }
+    }]
+  }
+]
+```
+
+```sh
+bun --no-env-file scripts/verify-desktop-fleet.ts /srv/pilot/control.sqlite /srv/pilot/inventory.json
+```
+
+Results follow grant order within each node, then the next node. For example, `{"ok":false,"results":["ready","screen"]}` means the second check failed during the screen probe. Up to four assignments run concurrently. Only supplied grants are checked. The command does not discover omitted desktops.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All listed groups passed. Each result is `ready`. |
+| 1 | At least one group failed. `assignment` indicates eligibility or placement trouble, `inspect` covers the restricted SSH command and container state, and `chat`, `screen` or `memory` names the probe in progress when access or readiness failed. |
+| 2 | The command could not validate the inventory or complete the check. Check paths, permissions, database schema and independently approved digests. Replace changed inputs and rerun. |
+
+For each active personal account, both desired and observed state must be running. The tool checks the current revision and uses only the restricted inspect command and the [fixed service probes](#desktop-recovery-pilot). It reads the OpenCode password from the matching control record. The screen and personal memory health checks receive no credentials. A failed check never invokes a wake, sleep, stop, repair or local fallback. The tool rechecks access during probing and before reporting success. Keep keys and host pins fixed during the run. Replace the inventory when withdrawing grants and revoke access on the active controller as described above. A probe already sent may complete.
+
+This point-in-time check cannot attest to separate physical hosts, validate model or search results, exercise optional service keys or authorize traffic. Always use normal controller recovery and live authorization for the pilot. Deploy the updated node supervisor and lock helper before using the script with matching control and DB sources. Inspection must open an existing lifecycle lock read-only. An older supervisor can create an empty lock if one is missing. Stop using the script before rolling back the supervisor. Keep existing lock files in place. No schema, node image, startup or infrastructure change is required.
+
+Run the [host prerequisites](#run-the-verification) and these checks. The [SSH test](../apps/control/src/nodes/preflight-ssh.test.ts) uses two loopback daemons and service doubles on one Docker host. It covers drift, a bad host pin, rejected service keys, account disablement and inventory changes.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{preflight,supervisor,fleet,coordinator,routes}.test.ts
+bun --no-env-file test apps/control/src/workers/{supervisor,room-recovery,objects}.test.ts
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,fleet-ssh,preflight-ssh}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

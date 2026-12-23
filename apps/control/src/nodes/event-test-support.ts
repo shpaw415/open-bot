@@ -37,11 +37,12 @@ export function personalMemory(
   db: Db,
   userId = "alice",
   vikingKey = "fixture-root",
+  opencodePassword = "chat-only",
 ) {
   db.ensureDesktop({
     userId,
     llmToken: `llm-${userId}`,
-    opencodePassword: "chat-only",
+    opencodePassword,
     vikingKey,
     selectedProvider: null,
     selectedModel: null,

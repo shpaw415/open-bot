@@ -14,11 +14,15 @@ import { digest, unavailable } from "./placement"
 // Linux flock is held by the open file description shared with the child.
 // Never unlink a sidecar or open SQLite itself to lock it. Closing a second
 // descriptor on the database could drop SQLite's POSIX locks.
-export function lockSidecar(path: string) {
+export function lockSidecar(
+  path: string,
+  mode: "create" | "inspect" = "create",
+) {
   const fd = openSync(
     path,
-    constants.O_CREAT |
-      constants.O_RDWR |
+    (mode === "inspect"
+      ? constants.O_RDONLY
+      : constants.O_CREAT | constants.O_RDWR) |
       constants.O_NOFOLLOW |
       constants.O_NONBLOCK,
     0o600,
