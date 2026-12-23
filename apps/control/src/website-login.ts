@@ -20,7 +20,23 @@ type Login = {
   busy?: boolean
   credentials?: { username: string; password: string }
   submitted?: boolean
-  review?: boolean
+  phase?:
+    | "username"
+    | "credentials"
+    | "password"
+    | "code"
+    | "device"
+    | "checking"
+    | "inspect"
+    | "review"
+    | "rejected"
+    | "unsupported"
+  username?: string
+  until?: number
+  codeUntil?: number
+  triedProfile?: boolean
+  canBack?: boolean
+  savedAttempt?: boolean
   shared?: boolean
   image?: string
 }
@@ -108,6 +124,7 @@ function valid(db: Db, id: string, row: Login) {
   const q = db.userQuestion(id, row.owner)
   return (
     logins.get(id) === row &&
+    !row.chrome?.closed?.() &&
     row.expires > Date.now() &&
     !!row.browser &&
     authorized(db, row.owner, row.browser) &&
@@ -190,15 +207,36 @@ export async function websiteOwner(
     return reply("invalid", 400)
   const { action, revision } = input
   if (!id) {
-    if (action === "list")
+    if (action === "list" || action === "active") {
+      const sessions = []
+      for (const [key, r] of logins) {
+        if (
+          r.owner !== owner ||
+          !r.shared ||
+          (action === "active" && input.thread !== r.thread)
+        )
+          continue
+        const state = db.userQuestion(key, owner)?.state
+        if (
+          !valid(db, key, r) ||
+          !state ||
+          !["answered", "sending", "resumed"].includes(state)
+        ) {
+          close(key)
+          continue
+        }
+        sessions.push({
+          id: key,
+          origin: r.origin,
+          expires: r.expires,
+          resumed: state === "resumed",
+        })
+      }
       return reply("ok", 200, {
-        sites: protectedVault.websites(owner),
-        sessions: [...logins].flatMap(([id, r]) =>
-          r.owner === owner && r.shared
-            ? [{ id, origin: r.origin, expires: r.expires }]
-            : [],
-        ),
+        sessions,
+        ...(action === "list" ? { sites: protectedVault.websites(owner) } : {}),
       })
+    }
     if (
       action === "stop" &&
       logins.get(input.id)?.owner === owner &&
@@ -241,144 +279,272 @@ export async function websiteOwner(
   if ((current?.revision ?? null) !== row.saved)
     return reply("interrupted", 409)
   const status = (error?: string) =>
-    reply(
-      row.busy
-        ? "busy"
-        : row.review
-          ? "review"
-          : row.chrome
-            ? "private"
-            : "ready",
-      200,
-      {
-        revision: row.revision,
-        loginPath: row.loginPath,
-        saved: !!current,
-        canSave: !!row.credentials,
-        submitted: row.submitted,
-        image: row.image,
-        error,
-      },
-    )
+    reply(row.busy ? "busy" : (row.phase ?? "ready"), 200, {
+      revision: row.revision,
+      loginPath: row.loginPath,
+      saved: !!current,
+      canSave: !!row.credentials,
+      hint:
+        !row.chrome && current
+          ? Array.from(current.username)[0] + "••••"
+          : undefined,
+      image:
+        !row.busy && (row.phase === "inspect" || row.phase === "review")
+          ? row.image
+          : undefined,
+      canBack: row.canBack,
+      watching: row.phase === "inspect" && (row.until ?? 0) > Date.now(),
+      error,
+    })
+  if (row.chrome?.closed?.()) {
+    close(id)
+    return reply("interrupted", 409)
+  }
   if (action === "status") return status()
   if (row.busy || row.revision !== revision) return reply("stale", 409)
+  const pending = () =>
+    valid(db, id, row) && db.userQuestion(id, owner)?.state === "pending"
+  if (action === "correct" && row.chrome && pending()) {
+    row.chrome.close()
+    Object.assign(row, {
+      chrome: undefined,
+      credentials: undefined,
+      submitted: false,
+      phase: undefined,
+      username: undefined,
+      image: undefined,
+      canBack: false,
+      until: undefined,
+      codeUntil: undefined,
+      triedProfile: false,
+      savedAttempt: false,
+      revision: crypto.randomUUID(),
+    })
+    return status()
+  }
+  let cmd: Record<string, unknown> = { action }
   if (action === "open") {
-    if (row.chrome) return status("invalid")
+    if (row.chrome || (input.saved && !current)) return status("invalid")
     const active = [...logins.values()].filter(
       (r) => r.owner === owner && r.chrome,
     )
     if (active.length >= 2 || active.some((r) => r.origin === row.origin))
-      return status("busy")
+      return status("occupied")
     row.browser = browser
     row.chrome = startWebsiteBrowser()
-  } else if (!row.chrome || !valid(db, id, row))
-    return reply("interrupted", 409)
-  const pending = () =>
-    valid(db, id, row) && db.userQuestion(id, owner)?.state === "pending"
-  if (action === "share" && row.review && row.submitted && pending()) {
-    if (input.save === true && row.credentials) {
-      if (
-        !protectedVault.updateWebsite(
-          owner,
-          row.origin,
-          row.saved,
-          row.credentials,
-        )
-      )
-        return reply("stale", 409)
-      row.saved = protectedVault.website(owner, row.origin)?.revision ?? null
-    }
-    row.credentials = undefined
-    row.image = undefined
-    row.shared = true
-    const resolved = db.answerQuestion(id, owner, "Chrome")
-    if (!resolved) {
-      close(id)
-      return reply("gone", 409)
-    }
-    changed()
-    resume(resolved)
-    return reply("shared")
-  }
-  if (action === "correct") {
-    row.chrome.close()
-    row.chrome = undefined
-    row.image = undefined
-    row.submitted = false
-    row.credentials = undefined
-    row.review = false
+    row.savedAttempt = input.saved === true
+    cmd = { action, origin: row.origin, path: row.loginPath }
+  } else if (!row.chrome || !pending()) return reply("interrupted", 409)
+  else if (action === "share" && row.phase === "review" && row.submitted)
+    cmd = { action: "confirm" }
+  else if (
+    action === "inspect" &&
+    (row.phase === "review" ||
+      row.phase === "device" ||
+      row.phase === "checking")
+  ) {
+    row.savedAttempt = false
+    row.until = row.phase === "review" ? 0 : Date.now() + 15000
+    row.phase = row.image ? "inspect" : "unsupported"
     row.revision = crypto.randomUUID()
     return status()
-  }
-  const cmd: Record<string, unknown> = { action }
-  if (action === "open") {
-    cmd.origin = row.origin
-    cmd.path = row.loginPath
-  } else if (action === "login" || action === "username") {
-    if (row.submitted) return status("invalid")
-    const { username, password } =
-      input.saved === true ? (current ?? {}) : input
+  } else if (
+    action === "username" &&
+    row.phase === "username" &&
+    !row.submitted
+  ) {
+    if (!validName(input.username)) return status("invalid")
+    if (limited(owner + row.origin + action)) return status("limited")
+    row.username = input.username
+    cmd.username = row.username
+  } else if (
+    action === "login" &&
+    !row.submitted &&
+    (row.phase === "credentials" || row.phase === "password")
+  ) {
+    const username = row.phase === "password" ? row.username : input.username
     if (
-      typeof username !== "string" ||
-      !username.trim() ||
-      username.length > 254 ||
-      (action === "login" &&
-        (typeof password !== "string" || !password || password.length > 1024))
+      !validName(username) ||
+      typeof input.password !== "string" ||
+      !input.password ||
+      input.password.length > 1024
     )
       return status("invalid")
     if (limited(owner + row.origin + action)) return status("limited")
-    cmd.username = username
-    if (action === "login") {
-      cmd.password = password
-      row.credentials =
-        input.saved === true ? undefined : { username, password }
-      row.submitted = false
-    }
-  } else if (action === "code") {
+    row.credentials = { username, password: input.password }
+    cmd = { action, ...row.credentials }
+  } else if (action === "code" && row.submitted && row.phase === "code") {
     if (
-      !row.submitted ||
       typeof input.code !== "string" ||
       !/^[-a-zA-Z0-9]{4,16}$/.test(input.code)
     )
       return status("invalid")
     if (limited(owner + row.origin + action)) return status("limited")
     cmd.code = input.code
-  } else if (action === "click" && point(input.x, input.y)) {
-    cmd.x = input.x
-    cmd.y = input.y
-  } else if (action === "scroll" && [480, -480].includes(input.dy))
-    cmd.dy = input.dy
-  else if (action === "review" && row.submitted && path(input.path))
-    cmd.path = input.path
-  else if (action !== "read") return status("invalid")
-  row.review = false
+    row.codeUntil = Date.now() + 6000
+  } else if (
+    action === "observe" &&
+    (row.phase === "checking" ||
+      row.phase === "device" ||
+      row.phase === "inspect")
+  ) {
+    if (Date.now() >= (row.until ?? 0)) {
+      row.phase = row.image ? "inspect" : "unsupported"
+      row.savedAttempt = false
+      row.revision = crypto.randomUUID()
+      return status()
+    }
+    cmd = { action: "read" }
+  } else if (row.phase === "inspect") {
+    if (action === "click" && point(input.x, input.y))
+      cmd = { action, x: input.x, y: input.y }
+    else if (action === "scroll" && [480, -480].includes(input.dy))
+      cmd.dy = input.dy
+    else if (action !== "read" && !(action === "back" && row.canBack))
+      return status("invalid")
+  } else return status("invalid")
+
+  if (action !== "observe") row.until = Date.now() + 12000
   row.busy = true
   row.revision = crypto.randomUUID()
-  row.image = undefined
-  let view: WebsiteView
+  const chrome = row.chrome
+  const rotate = () => {
+    row.busy = false
+    row.revision = crypto.randomUUID()
+  }
+  const finish = (phase: Login["phase"], error?: string) => {
+    row.phase = phase
+    if (phase !== "checking") row.savedAttempt = false
+    rotate()
+    return status(error)
+  }
   try {
-    view = await row.chrome.run(cmd)
+    // A single owner gesture may advance through a recognized two-page login.
+    // Each credential stage is consumed before dispatch, even if its reply is lost.
+    for (;;) {
+      if (!pending()) throw Error()
+      if (cmd.action === "login") {
+        row.submitted = true
+        row.savedAttempt = false
+      }
+      const view: WebsiteView = await chrome.run(cmd)
+      if (!pending()) throw Error()
+      if (cmd.action === "confirm") {
+        if (!view.confirmed) return finish("checking", "changed")
+        if (input.save === true && row.credentials) {
+          if (
+            !protectedVault.updateWebsite(
+              owner,
+              row.origin,
+              row.saved,
+              row.credentials,
+            )
+          )
+            throw Error()
+          row.saved =
+            protectedVault.website(owner, row.origin)?.revision ?? null
+        }
+        const resolved = db.answerQuestion(id, owner, "Chrome")
+        if (!resolved) throw Error()
+        row.credentials = undefined
+        row.username = undefined
+        row.image = undefined
+        row.shared = true
+        rotate()
+        changed()
+        resume(resolved)
+        return reply("shared")
+      }
+      if (view.restored) {
+        row.canBack = false
+        return finish("inspect")
+      }
+      if (view.external || view.phase === "unsupported")
+        return finish("unsupported")
+      if (view.refused) {
+        if (cmd.action === "click") return finish("inspect", "refused")
+        return finish("unsupported")
+      }
+      if (view.unavailable || !view.image) {
+        row.image = undefined
+        row.canBack = false
+        row.savedAttempt = false
+        if (cmd.action === "read" && row.phase === "inspect")
+          return finish("unsupported")
+        row.until ??= Date.now() + 12000
+        return finish("checking")
+      }
+      row.image = view.image
+      row.canBack = view.canBack
+      const phase = view.phase
+      if (phase === "rejected") return finish("rejected")
+      if (phase === "device" && row.submitted) {
+        if (row.phase !== "device") row.until = Date.now() + 300000
+        return finish("device")
+      }
+      if (phase === "code" && row.submitted) {
+        if ((row.codeUntil ?? 0) > Date.now()) return finish("checking")
+        return finish("code", row.codeUntil ? "codePending" : undefined)
+      }
+      if (
+        !row.submitted &&
+        (phase === "credentials" ||
+          phase === "password" ||
+          phase === "username")
+      ) {
+        if (phase === "username" && row.username) {
+          // A delayed first step is observed, never submitted twice.
+        } else if (row.savedAttempt && current) {
+          if (phase === "password" && !row.username)
+            return finish("unsupported")
+          const next = phase === "username" ? "username" : "login"
+          if (limited(owner + row.origin + next))
+            return finish("unsupported", "limited")
+          row.username = current.username
+          cmd = { action: next, username: current.username }
+          if (next === "login") cmd.password = current.password
+          row.until = Date.now() + 12000
+          continue
+        } else if (phase !== "password" || row.username) return finish(phase)
+      }
+      const checkLanding =
+        phase === "unknown" &&
+        !row.triedProfile &&
+        !view.clean &&
+        row.phase === "checking"
+      if (
+        row.submitted &&
+        !view.blocked &&
+        (phase === "account" || checkLanding)
+      ) {
+        if (view.clean && phase === "account") return finish("review")
+        if (
+          cmd.action !== "review" &&
+          cmd.action !== "back" &&
+          (row.phase !== "inspect" ||
+            cmd.action !== "read" ||
+            !row.triedProfile)
+        ) {
+          row.triedProfile = true
+          cmd = { action: "review" }
+          continue
+        }
+      }
+      if (row.phase === "inspect" || cmd.action === "review" || view.clean)
+        return finish("inspect")
+      if (row.phase !== "checking" && row.phase !== "device")
+        row.until = Date.now() + 12000
+      if (Date.now() >= (row.until ?? 0)) return finish("inspect")
+      return finish("checking")
+    }
   } catch {
     close(id)
     return reply("interrupted", 409)
-  } finally {
-    row.busy = false
   }
-  if (!pending()) {
-    close(id)
-    return reply("interrupted", 409)
-  }
-  if (action === "login" && !view.refused && (!view.unavailable || view.filled))
-    row.submitted = true
-  row.revision = crypto.randomUUID()
-  row.image = view.image
-  if (view.refused || view.unavailable || !view.image)
-    return status(view.refused ? "refused" : "unknown")
-  if (action === "review") {
-    if (view.blocked) return status("blocked")
-    row.review = true
-  }
-  return status()
+}
+
+function validName(name: unknown): name is string {
+  return typeof name === "string" && !!name.trim() && name.length <= 254
 }
 
 // A desktop bearer is account-wide. Require the opaque question handle and

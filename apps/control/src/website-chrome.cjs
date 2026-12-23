@@ -78,6 +78,8 @@ async function main() {
       if (msg.method === "Fetch.requestPaused") {
         const { requestId, request } = msg.params
         const permit = new URL(request.url).origin === origin
+        if (!permit && msg.sessionId === session && msg.params.frameId === tab)
+          external = true
         void call(
           permit ? "Fetch.continueRequest" : "Fetch.failRequest",
           permit
@@ -99,16 +101,25 @@ async function main() {
     behavior: "deny",
     browserContextId,
   })
-  let session, tab, origin
+  let session,
+    tab,
+    origin,
+    previous,
+    proof,
+    loginPath,
+    loginName,
+    expected,
+    clean = false
   const send = (method, params) => call(method, params, session)
-  async function fresh(url) {
+  async function fresh(url, keep = false) {
+    if (keep) previous = { session, tab }
     const { targetId } = await call("Target.createTarget", {
       url: "about:blank",
       browserContextId,
     })
     session = (await call("Target.attachToTarget", { targetId, flatten: true }))
       .sessionId
-    if (tab) await call("Target.closeTarget", { targetId: tab })
+    if (tab && !keep) await call("Target.closeTarget", { targetId: tab })
     tab = targetId
     await send("Emulation.setDeviceMetricsOverride", {
       width: 960,
@@ -119,6 +130,10 @@ async function main() {
     await send("Page.enable")
     await send("Fetch.enable", { patterns: [{ resourceType: "Document" }] })
     await send("Page.navigate", { url })
+  }
+  async function discardPrevious() {
+    if (previous) await call("Target.closeTarget", { targetId: previous.tab })
+    previous = undefined
   }
   async function evaluate(fn, args) {
     const { frameTree } = await send("Page.getFrameTree")
@@ -149,6 +164,8 @@ async function main() {
     x,
     y,
     dy,
+    loginName,
+    expected,
   }) {
     if (location.origin !== origin || !isSecureContext || window !== top)
       throw Error()
@@ -156,11 +173,181 @@ async function main() {
       el.getClientRects().length &&
       getComputedStyle(el).visibility === "visible" &&
       !el.disabled
-    const inputs = [...document.querySelectorAll("input")].filter(visible)
+    const all = [...document.querySelectorAll("input")].filter(
+      (el) =>
+        el.getClientRects().length &&
+        getComputedStyle(el).visibility === "visible",
+    )
+    const inputs = all.filter(visible)
     const sensitive = (el) =>
       el.type === "password" ||
       /one-time-code|new-password|current-password/.test(el.autocomplete)
-    if (agent && inputs.some(sensitive)) return false
+    const otp = (el) =>
+      el.autocomplete === "one-time-code" ||
+      /^(otp|code|pin|totp|verification[_-]?code|auth[_-]?code|mfa[_-]?code)$/i.test(
+        el.name || el.id,
+      )
+    const codes = all.filter(otp)
+    const passwords = all.filter((el) => el.type === "password")
+    const body = document.body.innerText
+    const device =
+      /approve (the |this )?(sign[ -]?in|login|request)|check your (phone|device|authenticator app)|approuvez (la |cette )?(connexion|demande)|confirmez sur votre/i.test(
+        body,
+      )
+    const blocked = all.some(sensitive) || codes.length > 0 || device
+    if (agent && blocked) return false
+    const safe = (form) => {
+      if (
+        !form ||
+        form.method !== "post" ||
+        !form.isConnected ||
+        (form.target && form.target !== "_self")
+      )
+        return false
+      const url = new URL(form.action)
+      return (
+        url.origin === origin &&
+        !url.username &&
+        !url.password &&
+        ![...form.elements].some(
+          (el) =>
+            el.hasAttribute("formaction") ||
+            el.hasAttribute("formmethod") ||
+            el.hasAttribute("formtarget"),
+        )
+      )
+    }
+    const formKey = (field, phase) => {
+      const form = field.form
+      if (!visible(field) || field.readOnly || !safe(form)) return null
+      const path = new URL(form.action).pathname
+      if (
+        phase !== "code" &&
+        (!/(?:^|[\/_-])(?:login|log-in|sign-?in|auth|authenticate|session[s]?|connexion)(?:[.\/_-]|$)/i.test(
+          path,
+        ) ||
+          /forgot|reset|register|sign[-_]?up|create.account|newsletter|subscribe|change.password/i.test(
+            path + " " + form.id,
+          ))
+      )
+        return null
+      return JSON.stringify([
+        phase,
+        location.href,
+        form.action,
+        form.id,
+        field.name,
+        field.id,
+      ])
+    }
+    const textField = (el) =>
+      ["text", "email", "tel"].includes(el.type) && !sensitive(el)
+    const usernameField = (el) =>
+      textField(el) &&
+      (el.autocomplete === "username" ||
+        /^(email|username|user|login|identifier)$/i.test(el.name))
+    const observe = () => {
+      const state = (phase) => ({ phase, blocked })
+      const recognized = (field, phase) => {
+        const key = formKey(field, phase)
+        return key ? { phase, blocked, key } : state("unsupported")
+      }
+      if (codes.length)
+        return codes.length === 1 && !passwords.some((el) => !otp(el))
+          ? recognized(codes[0], "code")
+          : state("unknown")
+      if (device) return state("device")
+      if (passwords.length) {
+        const alert =
+          document.querySelector("#login_error,[role=alert],.login-error")
+            ?.innerText || ""
+        if (
+          /incorrect password|invalid (credentials|password)|wrong password|password.*is incorrect|mot de passe.*incorrect|identifiants invalides/i.test(
+            alert,
+          )
+        )
+          return state("rejected")
+        if (
+          passwords.length !== 1 ||
+          passwords[0].autocomplete === "new-password"
+        )
+          return state("unknown")
+        const names = inputs.filter(
+          (el) =>
+            el.form === passwords[0].form &&
+            ["text", "tel", "email"].includes(el.type) &&
+            !sensitive(el),
+        )
+        return names.length > 1
+          ? state("unknown")
+          : recognized(passwords[0], names.length ? "credentials" : "password")
+      }
+      if (blocked) return state("unknown")
+      // Only evidence visible in the owner preview can support a review.
+      const visibleText = (element) => {
+        const r = element.getBoundingClientRect()
+        return (
+          r.width &&
+          r.height &&
+          r.top >= 0 &&
+          r.bottom <= innerHeight &&
+          r.left >= 0 &&
+          r.right <= innerWidth &&
+          getComputedStyle(element).visibility === "visible" &&
+          element.contains(
+            document.elementFromPoint(
+              r.left + r.width / 2,
+              r.top + r.height / 2,
+            ),
+          )
+        )
+      }
+      const wp = document.querySelector("#wp-admin-bar-my-account > a")
+      const logout = [...document.querySelectorAll("a,button")].some(
+        (el) =>
+          visible(el) &&
+          /^(sign out|log out|logout|déconnexion|se déconnecter)$/i.test(
+            el.innerText.trim(),
+          ),
+      )
+      const accounts = [
+        ...document.querySelectorAll(
+          "[data-account-name],.user-name,.username,.account-name,[rel=me],#wp-admin-bar-my-account > a",
+        ),
+      ]
+        .filter(visibleText)
+        .map((el) => el.innerText.trim())
+        .filter((t) => t && t.length < 160)
+      if (!accounts.length && logout && loginName) {
+        for (const el of document.querySelectorAll(
+          "span,p,h1,h2,b,strong,td",
+        )) {
+          if (
+            el.innerText.trim().toLowerCase() === loginName.toLowerCase() &&
+            visibleText(el)
+          )
+            accounts.push(el.innerText.trim())
+        }
+      }
+      if (
+        accounts.length &&
+        (logout ||
+          (wp &&
+            visibleText(wp) &&
+            /\/wp-admin\/profile\.php$/.test(new URL(wp.href).pathname)))
+      )
+        return {
+          phase: "account",
+          blocked: false,
+          identity: JSON.stringify(accounts),
+          url: location.href,
+        }
+      const names = inputs.filter(usernameField)
+      if (names.length === 1 && !logout) return recognized(names[0], "username")
+      return state("unknown")
+    }
+    if (action === "observe") return observe()
+    if (action === "guard") return blocked
     const fill = (el, value) => {
       if (!el || el.readOnly || !visible(el)) throw Error()
       Object.getOwnPropertyDescriptor(
@@ -171,25 +358,25 @@ async function main() {
       el.dispatchEvent(new Event("change", { bubbles: true }))
     }
     if (action === "login" || action === "code" || action === "username") {
-      const fields = inputs.filter((el) =>
-        action === "login"
-          ? el.type === "password" && el.autocomplete !== "new-password"
-          : action === "username"
-            ? ["text", "email", "tel"].includes(el.type) && !sensitive(el)
-            : el.autocomplete === "one-time-code" ||
-              /otp|code|pin/i.test(
-                el.name + " " + el.id + " " + el.placeholder,
-              ),
+      const seen = observe()
+      if (
+        !expected ||
+        seen.key !== expected ||
+        !(
+          action === seen.phase ||
+          (action === "login" &&
+            ["credentials", "password"].includes(seen.phase))
+        )
       )
-      if (fields.length !== 1) return false
-      const field = fields[0]
+        return false
+      const field =
+        action === "login"
+          ? passwords[0]
+          : action === "code"
+            ? codes[0]
+            : inputs.find(usernameField)
+      if (!field || formKey(field, seen.phase) !== expected) return false
       const form = field.form
-      const safe = () =>
-        !form ||
-        (new URL(form.action).origin === origin &&
-          form.method !== "get" &&
-          !form.querySelector("[formaction],[formmethod]"))
-      if (!safe()) return false
       if (action === "login") {
         const names = inputs.filter(
           (el) =>
@@ -204,18 +391,28 @@ async function main() {
           return false
         if (names.length) fill(names[0], username)
       }
-      if (!safe()) return false
+      if (field.form !== form || formKey(field, seen.phase) !== expected)
+        return false
       fill(
         field,
         action === "login" ? password : action === "code" ? code : username,
       )
-      if (form && safe()) form.requestSubmit()
+      if (field.form !== form || formKey(field, seen.phase) !== expected)
+        return false
+      form.requestSubmit()
       return true
     }
     if (action === "scroll") window.scrollBy(0, dy)
     if (action === "click" || action === "type") {
       const el = document.elementFromPoint(x, y)
-      if (!el || sensitive(el)) return false
+      if (
+        !el ||
+        blocked ||
+        sensitive(el) ||
+        otp(el) ||
+        (!agent && el.closest("form, [form]"))
+      )
+        return false
       if (action === "click") el.click()
       else {
         if (!["text", "search", "email", "tel", "url"].includes(el.type))
@@ -261,6 +458,7 @@ async function main() {
     }
     return { text: document.body.innerText.slice(0, 12000), controls }
   }
+  let external = false
   const secrets = new Set()
   for await (const line of createInterface({ input: process.stdin })) {
     const cmd = JSON.parse(line)
@@ -268,24 +466,85 @@ async function main() {
     try {
       if (cmd.password) secrets.add(cmd.password)
       if (cmd.code) secrets.add(cmd.code)
-      if (cmd.action === "open") origin = cmd.origin
+      if (cmd.action === "open") {
+        origin = cmd.origin
+        loginPath = cmd.path
+      }
+      if (cmd.username) loginName = cmd.username
+      if (cmd.action === "confirm") {
+        const current = await evaluate(interact, {
+          action: "observe",
+          loginName,
+        })
+        const confirmed =
+          !!proof &&
+          clean &&
+          current.phase === "account" &&
+          current.identity === proof.identity &&
+          current.url === proof.url
+        proof = undefined
+        if (confirmed) {
+          await discardPrevious()
+          loginName = undefined
+        }
+        console.log(JSON.stringify({ confirmed }))
+        continue
+      }
+      proof = undefined
+      external = false
       if (["open", "navigate", "review"].includes(cmd.action)) {
-        const url = new URL(cmd.path || "/", origin)
+        const review = cmd.action === "review"
+        // Never replay a POST or an arbitrary redirect URL in the fresh tab.
+        let path = cmd.path || "/"
+        if (review) {
+          const { frameTree } = await send("Page.getFrameTree")
+          const here = new URL(frameTree.frame.url)
+          if (here.origin !== origin) throw Error()
+          path = loginPath?.endsWith("/wp-login.php")
+            ? loginPath.slice(0, -"wp-login.php".length) +
+              "wp-admin/profile.php"
+            : /^\/(?:account|profile|dashboard|me|my-account)\/?$/.test(
+                  here.pathname,
+                )
+              ? here.pathname
+              : "/"
+          await discardPrevious()
+        }
+        const url = new URL(path, origin)
         if (url.origin !== origin || url.username || url.password) throw Error()
-        await fresh(url.href)
+        await fresh(url.href, review)
+        clean = review
+      } else if (cmd.action === "back" && previous) {
+        await call("Target.closeTarget", { targetId: tab })
+        ;({ session, tab } = previous)
+        previous = undefined
+        clean = false
       } else if (cmd.action !== "read") {
-        if (!(await evaluate(interact, cmd))) {
+        if (!(await evaluate(interact, { ...cmd, expected }))) {
           console.log(JSON.stringify({ refused: true }))
           continue
         }
         filled = cmd.action === "login"
+        if (filled || cmd.action === "code" || cmd.action === "username")
+          clean = false
       }
       if (cmd.action !== "read") await wait(1100)
-      const result = await evaluate(view, { agent: cmd.agent })
-      if (!cmd.agent)
+      if (external) throw Error()
+      if (cmd.agent && (await evaluate(interact, { action: "guard" })))
+        throw Error()
+      const result = cmd.agent ? await evaluate(view, { agent: true }) : {}
+      if (!cmd.agent) {
+        const seen = await evaluate(interact, { action: "observe", loginName })
+        expected = seen.key
+        result.phase = seen.phase
+        result.blocked = seen.blocked
+        result.clean = clean
+        result.canBack = !!previous
+        if (seen.phase === "account" && clean) proof = seen
         result.image = (
           await send("Page.captureScreenshot", { format: "jpeg", quality: 75 })
         ).data
+      }
       if (
         cmd.agent &&
         [...secrets].some((value) =>
@@ -295,7 +554,14 @@ async function main() {
         throw Error()
       console.log(JSON.stringify(result))
     } catch {
-      console.log(JSON.stringify({ unavailable: true, filled }))
+      if (previous && !cmd.agent && cmd.action === "review") {
+        await call("Target.closeTarget", { targetId: tab }).catch(() => {})
+        ;({ session, tab } = previous)
+        previous = undefined
+        clean = false
+        console.log(JSON.stringify({ restored: true }))
+      } else
+        console.log(JSON.stringify({ unavailable: true, filled, external }))
     }
   }
   process.exit(0)

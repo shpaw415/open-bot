@@ -22,6 +22,12 @@ require("node:https").createServer({cert,key:readFileSync("/tmp/key")},(req,res)
  req.on("end",()=>{
    res.setHeader("Content-Type","text/html")
    const form=new URLSearchParams(raw)
+   if(req.url==="/newsletter")return res.end('<form method=post action="/subscribe"><input name=email></form>')
+   if(req.url==="/public")return res.end('<p>Bonjour, visiteur</p><p>help@example.org</p><a>Log out</a>')
+   if(req.url==="/start")return res.end('<form method=post action="/login/name"><input name=search><input name=username></form>')
+   if(req.url==="/login/name")return res.end('<form method=post action="/login/pass"><input type=password name=pass></form>')
+   if(req.url==="/login/pass")return res.end('<p>Approve the login on your phone</p><script>setTimeout(()=>document.body.innerHTML="<a>Log out</a><span class=username>owner</span>",1800)</script>')
+   if(req.url==="/blog/wp-admin/profile.php")return res.end('<div id=wp-admin-bar-my-account><a href="/blog/wp-admin/profile.php">Bonjour, Camille</a></div><input type=email name=email>')
    if(req.url==="/unsafe")return res.end('<form method=post action="https://other.example.org/"><input type=password></form>')
    if(req.url==="/login" && form.get("email")==="owner" && form.get("pass")==="fake-password"){
      res.setHeader("Set-Cookie","challenge=1; Secure; HttpOnly; Path=/")
@@ -31,7 +37,7 @@ require("node:https").createServer({cert,key:readFileSync("/tmp/key")},(req,res)
      res.setHeader("Set-Cookie","account=1; Secure; HttpOnly; Path=/")
      return res.end("Welcome")
    }
-   if(req.headers.cookie?.includes("account=1")) return res.end('<button style="position:absolute;left:0;top:0;width:150px;height:100px" onclick="this.innerText=123">Invoices</button>')
+   if(req.headers.cookie?.includes("account=1")) return res.end('<button style="position:absolute;left:0;top:0;width:150px;height:100px" onclick="this.innerText=123">Invoices</button><div style="margin-top:120px"><a>Log out</a><span class=username>owner</span></div>')
    res.end('<form method=post action="/login"><input name=email><input type=password name=pass></form>')
  })
 }).listen(8443,"127.0.0.1")
@@ -63,9 +69,25 @@ function publicAddress(){return false}
       login,
       { action: "code", code: "123456" },
       { action: "review" },
+      { action: "confirm" },
       { agent: true, action: "read" },
       { agent: true, action: "click", x: 50, y: 50 },
       { agent: true, action: "navigate", path: "https://other.example.org" },
+      { action: "navigate", path: "/newsletter" },
+      { action: "username", username: "owner" },
+      { action: "navigate", path: "/public" },
+      { action: "confirm" },
+      {
+        action: "open",
+        origin: "https://vault.example.org",
+        path: "/blog/wp-login.php",
+      },
+      { action: "review" },
+      { action: "confirm" },
+      { action: "navigate", path: "/start" },
+      { action: "username", username: "owner" },
+      login,
+      { action: "scroll", dy: 0 },
     ]
     const stdout = await docker(
       [
@@ -90,42 +112,56 @@ function publicAddress(){return false}
         "--entrypoint",
         "timeout",
         opencodeImage,
-        "35",
+        "65",
         "node",
         "-e",
         fixture + script,
       ],
       actions.map((a) => JSON.stringify(a)).join("\n") + "\n",
-      40000,
+      75000,
     )
     const responses = stdout
       .trim()
       .split("\n")
       .map((s) => JSON.parse(s))
     expect(
-      responses.map((r) =>
-        r.refused
-          ? "refused"
-          : r.unavailable
-            ? "blocked"
-            : r.image
-              ? "private"
-              : r.text,
+      responses.map(
+        (r) =>
+          r.phase ??
+          (r.refused
+            ? "refused"
+            : r.unavailable
+              ? "blocked"
+              : (r.confirmed ?? r.text?.split("\n")[0])),
       ),
     ).toEqual([
-      "private",
+      "unsupported",
       "refused",
-      "private",
-      "private",
-      "private",
-      "private",
+      "credentials",
+      "code",
+      "unknown",
+      "account",
+      true,
       "Invoices",
       "123",
       "blocked",
+      "unsupported",
+      "refused",
+      "unknown",
+      false,
+      "account",
+      "account",
+      true,
+      "username",
+      "password",
+      "device",
+      "account",
     ])
-    expect(JSON.stringify(responses.slice(6))).not.toMatch(
+    expect(responses[5].clean).toBe(true)
+    expect(responses[15].clean).toBe(true)
+    expect(JSON.stringify(responses.slice(7, 10))).not.toMatch(
       /fake-password|123456|account=1|challenge=1|image/,
     )
   },
-  45000,
+  85000,
 )

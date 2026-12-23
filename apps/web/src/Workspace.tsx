@@ -35,6 +35,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { WebsiteAccess } from "./WebsiteLogin"
 import AgentOrb from "./AgentOrb"
 import { ThinkingIndicator } from "./AppearanceStage"
 import {
@@ -8899,7 +8900,10 @@ export function Workspace({
             </span>
           </Stack>
           {tab === "chat" && sessionId ? (
-            <ThreadQuestions threadId={sessionId} />
+            <>
+              <ThreadQuestions threadId={sessionId} />
+              <WebsiteAccess key={sessionId} thread={sessionId} en={!fr} />
+            </>
           ) : null}
 
           {/* Chat */}
