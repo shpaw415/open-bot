@@ -1,5 +1,9 @@
 # open-bot
 
+## Instance placement pilot
+
+See [scaling and placement](docs/ovhcloud-scaling-plan.md#implementation-status) for migration 0058, tests and rollback. Keep the registry internal until authenticated node supervision and reconciliation are ready. Only confirmed removal and storage detachment release capacity. Ship control and DB together. Keep the tables on rollback. No desktop image change.
+
 ## Theme studio
 
 See [theme preview and agent checks](docs/plugin-appearance.md#test-a-theme-before-installation). Keep studio data limited to the approved theme and appearance declarations. Preserve app preview behavior and the static test result. Run the plugin-dev, ob-plugin-dev and creator suites separately, then `node scripts/verify-plugin-theme-studio.cjs` with Chrome and Playwright. Rebuild the desktop for the CLI, studio assets and creator guides. No migration.

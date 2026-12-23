@@ -24,6 +24,11 @@ import {
 } from "./cli-bridge/providers"
 import type { SubscriptionUsageSnapshot } from "./cli-bridge/subscription-usage"
 import {
+  desktopDefaults,
+  personalMemoryLimits,
+  screenLimits,
+} from "./desktop-placement"
+import {
   computerImage,
   controlName,
   githubToken,
@@ -1361,9 +1366,9 @@ function vikingContainerArgs(
     "--label",
     `open-bot-user=${n.key}`,
     "--memory",
-    "1.5g",
+    `${personalMemoryLimits.memoryMb}m`,
     "--cpus",
-    "1",
+    String(personalMemoryLimits.cpuCores),
     "-e",
     `OPENVIKING_CONF_CONTENT=${JSON.stringify(vikingConfig(desktop, viking, vlm))}`,
     ...(vlm.backend === "openai-codex"
@@ -1910,9 +1915,13 @@ async function startDesktopInner(
     "--label",
     `open-bot-user=${n.key}`,
     "--memory",
-    desktop.memoryMb && desktop.memoryMb > 0 ? `${desktop.memoryMb}m` : "4g",
+    `${desktop.memoryMb && desktop.memoryMb > 0 ? desktop.memoryMb : desktopDefaults.memoryMb}m`,
     "--cpus",
-    desktop.cpuCores && desktop.cpuCores > 0 ? String(desktop.cpuCores) : "2",
+    String(
+      desktop.cpuCores && desktop.cpuCores > 0
+        ? desktop.cpuCores
+        : desktopDefaults.cpuCores,
+    ),
     "--shm-size",
     "1g",
     "--security-opt",
@@ -2095,9 +2104,9 @@ async function startDesktopInner(
     "--label",
     `open-bot-user=${n.key}`,
     "--memory",
-    "512m",
+    `${screenLimits.memoryMb}m`,
     "--cpus",
-    "0.5",
+    String(screenLimits.cpuCores),
     "-v",
     `${n.x11}:/tmp/.X11-unix`,
     computerImage,
@@ -2156,7 +2165,7 @@ export async function applyDesktopMemoryLimit(
 ) {
   const n = names(userId)
   if (!(await isRunning(n.opencode))) return false
-  const cap = memoryMb && memoryMb > 0 ? memoryMb : 4096
+  const cap = memoryMb && memoryMb > 0 ? memoryMb : desktopDefaults.memoryMb
   const result = await sh(
     [
       "docker",
@@ -2188,7 +2197,7 @@ export async function applyDesktopCpuLimit(
 ) {
   const n = names(userId)
   if (!(await isRunning(n.opencode))) return false
-  const cap = cpuCores && cpuCores > 0 ? cpuCores : 2
+  const cap = cpuCores && cpuCores > 0 ? cpuCores : desktopDefaults.cpuCores
   const result = await sh(
     ["docker", "update", "--cpus", String(cap), n.opencode],
     undefined,
