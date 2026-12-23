@@ -34,9 +34,10 @@ type Login = {
   username?: string
   until?: number
   codeUntil?: number
+  siteError?: string
   triedProfile?: boolean
   canBack?: boolean
-  savedAttempt?: boolean
+  attempt?: "saved" | "manual"
   shared?: boolean
   image?: string
 }
@@ -283,7 +284,9 @@ export async function websiteOwner(
       revision: row.revision,
       loginPath: row.loginPath,
       saved: !!current,
-      canSave: !!row.credentials,
+      canSave: !!row.submitted && !!row.credentials,
+      submitted: !!row.submitted,
+      siteError: row.siteError,
       hint:
         !row.chrome && current
           ? Array.from(current.username)[0] + "••••"
@@ -304,36 +307,52 @@ export async function websiteOwner(
   if (row.busy || row.revision !== revision) return reply("stale", 409)
   const pending = () =>
     valid(db, id, row) && db.userQuestion(id, owner)?.state === "pending"
-  if (action === "correct" && row.chrome && pending()) {
-    row.chrome.close()
+  const reset = (phase?: "rejected", siteError?: string) => {
+    row.chrome?.close()
     Object.assign(row, {
       chrome: undefined,
       credentials: undefined,
       submitted: false,
-      phase: undefined,
+      phase,
+      siteError,
+      busy: false,
       username: undefined,
       image: undefined,
       canBack: false,
       until: undefined,
       codeUntil: undefined,
       triedProfile: false,
-      savedAttempt: false,
+      attempt: undefined,
       revision: crypto.randomUUID(),
     })
     return status()
   }
+  if (action === "correct" && row.chrome && pending()) return reset()
   let cmd: Record<string, unknown> = { action }
-  if (action === "open") {
+  if (action === "open" || action === "start") {
     if (row.chrome || (input.saved && !current)) return status("invalid")
+    const manual = action === "start"
+    if (
+      manual &&
+      (input.saved ||
+        !validName(input.username) ||
+        !validPassword(input.password))
+    )
+      return status("invalid")
     const active = [...logins.values()].filter(
       (r) => r.owner === owner && r.chrome,
     )
     if (active.length >= 2 || active.some((r) => r.origin === row.origin))
       return status("occupied")
     row.browser = browser
+    row.siteError = undefined
     row.chrome = startWebsiteBrowser()
-    row.savedAttempt = input.saved === true
-    cmd = { action, origin: row.origin, path: row.loginPath }
+    // Never include credentials in a navigation command. They may be used once
+    // after Chrome identifies and revalidates the site's form.
+    if (manual)
+      row.credentials = { username: input.username, password: input.password }
+    row.attempt = manual ? "manual" : input.saved === true ? "saved" : undefined
+    cmd = { action: "open", origin: row.origin, path: row.loginPath }
   } else if (!row.chrome || !pending()) return reply("interrupted", 409)
   else if (action === "share" && row.phase === "review" && row.submitted)
     cmd = { action: "confirm" }
@@ -343,7 +362,7 @@ export async function websiteOwner(
       row.phase === "device" ||
       row.phase === "checking")
   ) {
-    row.savedAttempt = false
+    clearAttempt(row)
     row.until = row.phase === "review" ? 0 : Date.now() + 15000
     row.phase = row.image ? "inspect" : "unsupported"
     row.revision = crypto.randomUUID()
@@ -363,12 +382,7 @@ export async function websiteOwner(
     (row.phase === "credentials" || row.phase === "password")
   ) {
     const username = row.phase === "password" ? row.username : input.username
-    if (
-      !validName(username) ||
-      typeof input.password !== "string" ||
-      !input.password ||
-      input.password.length > 1024
-    )
+    if (!validName(username) || !validPassword(input.password))
       return status("invalid")
     if (limited(owner + row.origin + action)) return status("limited")
     row.credentials = { username, password: input.password }
@@ -380,6 +394,7 @@ export async function websiteOwner(
     )
       return status("invalid")
     if (limited(owner + row.origin + action)) return status("limited")
+    row.siteError = undefined
     cmd.code = input.code
     row.codeUntil = Date.now() + 6000
   } else if (
@@ -388,11 +403,15 @@ export async function websiteOwner(
       row.phase === "device" ||
       row.phase === "inspect")
   ) {
+    // Check the live result once more after a backgrounded tab wakes up.
+    // Never infer failure solely from a stale image or submit a late form.
     if (Date.now() >= (row.until ?? 0)) {
-      row.phase = row.image ? "inspect" : "unsupported"
-      row.savedAttempt = false
-      row.revision = crypto.randomUUID()
-      return status()
+      clearAttempt(row)
+      if (row.phase !== "checking" || !(row.submitted || row.username)) {
+        row.phase = row.image ? "inspect" : "unsupported"
+        row.revision = crypto.randomUUID()
+        return status()
+      }
     }
     cmd = { action: "read" }
   } else if (row.phase === "inspect") {
@@ -414,7 +433,7 @@ export async function websiteOwner(
   }
   const finish = (phase: Login["phase"], error?: string) => {
     row.phase = phase
-    if (phase !== "checking") row.savedAttempt = false
+    if (phase !== "checking") clearAttempt(row)
     rotate()
     return status(error)
   }
@@ -425,7 +444,7 @@ export async function websiteOwner(
       if (!pending()) throw Error()
       if (cmd.action === "login") {
         row.submitted = true
-        row.savedAttempt = false
+        row.attempt = undefined
       }
       const view: WebsiteView = await chrome.run(cmd)
       if (!pending()) throw Error()
@@ -459,6 +478,8 @@ export async function websiteOwner(
         row.canBack = false
         return finish("inspect")
       }
+      if (!view.external && view.phase === "rejected")
+        return reset("rejected", view.siteError)
       if (view.external || view.phase === "unsupported")
         return finish("unsupported")
       if (view.refused) {
@@ -468,8 +489,11 @@ export async function websiteOwner(
       if (view.unavailable || !view.image) {
         row.image = undefined
         row.canBack = false
-        row.savedAttempt = false
-        if (cmd.action === "read" && row.phase === "inspect")
+        clearAttempt(row)
+        if (
+          cmd.action === "read" &&
+          (row.phase === "inspect" || Date.now() >= (row.until ?? 0))
+        )
           return finish("unsupported")
         row.until ??= Date.now() + 12000
         return finish("checking")
@@ -477,12 +501,22 @@ export async function websiteOwner(
       row.image = view.image
       row.canBack = view.canBack
       const phase = view.phase
-      if (phase === "rejected") return finish("rejected")
+      const waitingOnForm =
+        (row.submitted &&
+          (phase === "credentials" ||
+            phase === "password" ||
+            phase === "username")) ||
+        (!!row.username && phase === "username")
       if (phase === "device" && row.submitted) {
         if (row.phase !== "device") row.until = Date.now() + 300000
         return finish("device")
       }
       if (phase === "code" && row.submitted) {
+        if (view.siteError) {
+          row.siteError = view.siteError
+          row.codeUntil = undefined
+          return finish("code")
+        }
         if ((row.codeUntil ?? 0) > Date.now()) return finish("checking")
         return finish("code", row.codeUntil ? "codePending" : undefined)
       }
@@ -494,15 +528,16 @@ export async function websiteOwner(
       ) {
         if (phase === "username" && row.username) {
           // A delayed first step is observed, never submitted twice.
-        } else if (row.savedAttempt && current) {
-          if (phase === "password" && !row.username)
+        } else if (row.attempt) {
+          const account = row.attempt === "manual" ? row.credentials : current
+          if (!account || (phase === "password" && !row.username))
             return finish("unsupported")
           const next = phase === "username" ? "username" : "login"
           if (limited(owner + row.origin + next))
             return finish("unsupported", "limited")
-          row.username = current.username
-          cmd = { action: next, username: current.username }
-          if (next === "login") cmd.password = current.password
+          row.username = account.username
+          cmd = { action: next, username: account.username }
+          if (next === "login") cmd.password = account.password
           row.until = Date.now() + 12000
           continue
         } else if (phase !== "password" || row.username) return finish(phase)
@@ -534,13 +569,23 @@ export async function websiteOwner(
         return finish("inspect")
       if (row.phase !== "checking" && row.phase !== "device")
         row.until = Date.now() + 12000
-      if (Date.now() >= (row.until ?? 0)) return finish("inspect")
+      if (Date.now() >= (row.until ?? 0))
+        return waitingOnForm ? reset("rejected") : finish("inspect")
       return finish("checking")
     }
   } catch {
     close(id)
     return reply("interrupted", 409)
   }
+}
+
+function clearAttempt(row: Login) {
+  row.attempt = undefined
+  if (!row.submitted) row.credentials = undefined
+}
+
+function validPassword(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 1024
 }
 
 function validName(name: unknown): name is string {

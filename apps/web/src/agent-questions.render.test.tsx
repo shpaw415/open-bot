@@ -1100,6 +1100,12 @@ test("a vault request uses the protected owner surface and requires review befor
       "https://shop.example.org/blog/wp-login.php",
     )
     expect(container.querySelector("input")).toBeNull()
+    await click("Utiliser un autre compte")
+    expect(container.querySelector('input[name="username"]')).toBeTruthy()
+    expect(container.querySelector('input[type="password"]')).toBeTruthy()
+    expect(calls.length).toBe(1)
+    await click("Revenir au compte enregistré")
+    expect(container.querySelector("input")).toBeNull()
     await click("Se connecter avec ce compte")
     expect(calls[1]).toEqual({ action: "open", saved: true, revision: "1" })
     expect(container.querySelector("input")).toBeNull()
