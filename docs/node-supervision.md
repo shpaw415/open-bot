@@ -4,10 +4,11 @@ Stage 1b of the [deployment plan](ovhcloud-scaling-plan.md) connects the placeme
 
 ## Run the verification
 
-Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The second also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
+Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The final command also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
 
 ```sh
-bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub}.test.ts apps/control/src/events.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
+bun --no-env-file test apps/web/src/{conversation-store,message-page}.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 ```
 
@@ -71,6 +72,23 @@ Use the same database and coordinator as the recovery pilot. Supply `desktopEven
 Tabs for one owner share the stream. Each dashboard session must still match its account and expiry on every broadcast, including pings. The event hub applies the existing event allowlist, activity tracking and dashboard trimming. Remote SSE records are limited to 1,048,576 decoded UTF-16 code units. A change in assignment invalidates buffered events and resets activity on reconnect. Closing the last tab retires the pilot feed. Do not request a background pump for dashboard-only use. Normal local hubs retain background observation. The pilot does not install production plugin, notification or snapshot observers.
 
 Before closing the database, forget each pilot owner on the hub, stop the loopback server and await coordinator shutdown. Roll back by removing the pilot hub and restoring the previous control package and lockfile together. No database or image change is needed. Chat writes, screen routing, file transfer and production failover still require separate work.
+
+## Dashboard history pilot
+
+Stage 1f lets an isolated dashboard server read the conversations behind the event feed. Use [desktopHistory](../apps/control/src/nodes/history.ts) with the pilot database, coordinator and trusted generation lookup described above. Pass the returned object as `historyPilot` and its `hub` as the event hub to `createServer`. The server requires the same database and hub and a literal `127.0.0.1` listener. See the [loopback example](../apps/control/src/nodes/event-test-support.ts). Use disposable accounts, without public ingress or port forwarding. Other dashboard APIs still operate locally. Normal startup never supplies this option.
+
+| Dashboard request under `/api/opencode` | Assigned OpenCode request |
+| --- | --- |
+| GET `/session` | GET `/session` |
+| GET `/session/status` | GET `/session/status` |
+| GET `/session/:id/message` | GET `/session/:id/message` |
+| POST `/session/:id/message/sync` | GET `/session/:id/message` |
+
+All reads are passive. Reconcile the assignment before use. Sessions must belong to the authenticated account's assigned desktop. Sandbox IDs, including stopped sandboxes, are excluded. A trusted control lookup chooses the assignment, and the service receives only a fixed GET with control's OpenCode credentials. Control checks the dashboard login and assignment during the read and before delivering results. The dashboard's sync manifest, cookies and paging parameters stay on control. The sync POST requires same-origin validation. Other OpenCode requests, including writes, are refused on this listener. There is no local fallback.
+
+The adapter returns the daemon's status map without local timing enrichment. It uses the existing page cursors, dashboard trimming, per-owner live activity and incremental sync format. A missing or invalid upstream response fails the read. It never signals transcript deletion to the browser. The pilot requires a complete uncompressed JSON response with a length or chunked framing. Limits are 16 MiB per upstream body, 10,000 sessions, 100,000 messages per conversation and four concurrent reads per pilot. The read timeout is 30 seconds. The [tests](../apps/control/src/nodes/history.test.ts) cover malformed snapshots, reassignment, login revocation, capacity and listener timeouts.
+
+Ship control and the DB package together. The sandbox lookup uses the existing index. No migration or image rebuild. For rollback, stop the isolated server, forget the pilot owners and shut down the coordinator before closing the database. Restore the event-only pilot with the matching control revision. Remote prompt submission still needs node-aware upload, persona, screen and middleware handling.
 
 ## Rollout and rollback
 

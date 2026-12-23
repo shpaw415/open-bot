@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { createSseParser } from "../events"
+import { connectEvents } from "./chat-http"
 import { desktopCoordinator } from "./coordinator"
 import { desktopEventHub } from "./event-hub"
-import { connectEvents } from "./event-stream"
 import { account } from "./event-test-support"
 import { fixture } from "./fixture.test-support"
 

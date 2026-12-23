@@ -1,5 +1,6 @@
 """Loopback-only service doubles in disposable, network-disabled containers."""
 import http.server
+import json
 import signal
 import sys
 import time
@@ -17,6 +18,32 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if port == 4096 and self.path.startswith("/session"):
+            if self.headers.get("Authorization") != "Basic b3BlbmNvZGU6Zml4dHVyZQ==":
+                return self.send_error(401)
+            if self.headers.get("Cookie") or self.headers.get("Accept") != "application/json":
+                return self.send_error(400)
+            if self.path == "/session":
+                data = [{"id": "ses_demo", "title": "Remote history"}]
+            elif self.path == "/session/status":
+                data = {"ses_demo": {"type": "busy"}}
+            elif self.path == "/session/ses_demo/message":
+                data = [
+                    {"info": {"id": "m1", "role": "user", "sessionID": "ses_demo"},
+                     "parts": [{"type": "text", "text": "hello"}]},
+                    {"info": {"id": "m2", "role": "assistant", "sessionID": "ses_demo"},
+                     "parts": [{"type": "tool", "state": {"output": "x" * 100000}}]},
+                ]
+            else:
+                return self.send_error(404)
+            payload = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Set-Cookie", "forbidden=1")
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if self.server.server_port == 4096 and self.path == "/event":
             if self.headers.get("Authorization") == "Basic b3BlbmNvZGU6Zml4dHVyZQ==":

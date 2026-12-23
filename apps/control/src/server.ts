@@ -58,6 +58,7 @@ import {
 } from "./delegations"
 import { handleDeskFrame } from "./desk-frames"
 import { desktopModeEnabled, desktopRequestCheck } from "./desktop-lease"
+import type { desktopHistory } from "./nodes/history"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
@@ -1693,11 +1694,15 @@ export function createServer(
     port?: number
     idleTimeout?: number
     sites?: SiteService
+    historyPilot?: ReturnType<typeof desktopHistory>
     workerPilot?: WorkerPilot
     uiControl?: UiControlHub
     uiControlSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"]
   } = {},
 ) {
+  const history = options.historyPilot
+  if (history && (history.db !== db || history.hub !== hub || hostname !== "127.0.0.1"))
+    throw new Error("Desktop history requires its own loopback pilot server")
   const workers = options.workerPilot && workerHttp(db, hub, options.workerPilot)
   bindInferenceHub(db, hub)
   const uiControl = options.uiControl ?? new UiControlHub()
@@ -1869,6 +1874,10 @@ export function createServer(
           return await handlePluginPagesStatus(db, pageUser)
         }
         if (url.pathname === "/api/build") return json({ build: uiBuildId() })
+        if (history && url.pathname.startsWith("/api/opencode/")) {
+          const cookie = readCookie(req)
+          return history.serve(req, url, cookie ? sha256(cookie) : "", rpInfoFor(req, url, db).origin, holdOpen)
+        }
         if (url.pathname.startsWith("/api/")) {
           const result = await api(
             req,

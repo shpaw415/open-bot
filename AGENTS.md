@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned desktop history
+
+See [Stage 1f](docs/node-supervision.md#dashboard-history-pilot). Keep history on the isolated loopback server. Never wake a desktop on these reads, fall back to local Docker or report a failed sync as deletion. Preserve sandbox isolation and live session checks. Run the history, sync, event and SSH suites in the guide. Ship control and the DB package together. No migration or image change.
+
 ## Assigned desktop events
 
 See [Stage 1e](docs/node-supervision.md#dashboard-event-pilot). Keep the event hub isolated and passive, check every dashboard session and retire the stream after the last tab closes. Preserve normal background observers. Run the event hub, UI control and node suites plus the real SSH and Docker loopback test. Ship control and the lockfile together. No migration or image change.

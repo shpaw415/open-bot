@@ -3194,6 +3194,12 @@ export function openDatabase(path: string) {
         )
         .get() ?? null) as SandboxThreadRow | null
     },
+    // One indexed lookup across the snapshot, including stopped sandboxes.
+    containsSandboxSession(ids: string[]) {
+      return !!sqlite.query(
+        "SELECT 1 FROM sandbox_threads WHERE session_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+      ).get(JSON.stringify(ids))
+    },
     sandboxBySession(sessionId: string) {
       return (orm
         .select()

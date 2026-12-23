@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1f · conversation history.** The [history pilot](node-supervision.md#dashboard-history-pilot) reads sessions, status and paged messages from an assigned desktop. Incremental sync runs on control. These reads never wake a desktop. The loopback pilot refuses OpenCode writes while prompt preparation still depends on local services.
+
 **Stage 1e · dashboard events.** The [event pilot](node-supervision.md#dashboard-event-pilot) delivers an assigned desktop's OpenCode events through the existing authenticated dashboard WebSocket on an isolated server. It checks each session and reconnects after reassignment without waking sleeping desktops. Normal startup remains local.
 
 **Stage 1d · restart and readiness checks.** The [recovery pilot](node-supervision.md#desktop-recovery-pilot) reconciles approved desktop assignments, shares concurrent wakes and checks chat, screen and personal memory endpoints before admitting a stream. Interrupted stops retain their reservations. Normal startup and the dashboard still use local Docker.
