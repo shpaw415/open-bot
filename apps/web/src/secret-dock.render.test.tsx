@@ -419,3 +419,61 @@ test("chat approvals show scope and destination without collecting credentials",
     globalThis.fetch = original
   }
 })
+
+test("speech approval binds the service and model and only collects a missing key", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    for (const modelKind of ["stt", "tts"] as const) {
+      const configured = modelKind === "tts"
+      const target = configured
+        ? "tts/openai-tts/tts-1"
+        : "stt/openai-stt/whisper-1"
+      const view = await mount(
+        <SecretCard
+          refresh={() => {}}
+          dismiss={() => {}}
+          card={{
+            id: "sr_" + modelKind,
+            sessionId: "ses_speech",
+            label: "Speech model",
+            action: "Set account model",
+            method: "POST",
+            url: target,
+            status: "pending",
+            expiresAt: Date.now() + 600000,
+            provider: {
+              scope: "voice",
+              modelKind,
+              target,
+              configured,
+              account: false,
+            },
+          }}
+        />,
+      )
+      expect(view.textContent).toContain(target)
+      expect(view.textContent).toContain("Set speech model")
+      expect(view.textContent).toContain(
+        configured ? "send text" : "send audio",
+      )
+      const field = view.querySelector<HTMLInputElement>("input[type=password]")
+      if (configured) expect(field).toBeNull()
+      else field!.value = "synthetic_speech_credential"
+      await act(async () => trustedSubmit(view.querySelector("form")!))
+      expect(bodies.at(-1)).toEqual({
+        sessionId: "ses_speech",
+        providerTarget: target,
+        modelKind,
+        ...(!configured && { token: "synthetic_speech_credential" }),
+      })
+      if (field) expect(field.value).toBe("")
+    }
+  } finally {
+    globalThis.fetch = original
+  }
+})

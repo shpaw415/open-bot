@@ -1,5 +1,5 @@
 #!/bin/sh
-# ob-config — change a chat or media model from inside the desktop.
+# ob-config — change a chat, speech or media model from inside the desktop.
 # Persists on the control plane (config page source of truth) and applies to
 # this desktop. Never prints or edits auth files.
 set -eu
@@ -10,12 +10,19 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-config set-model chat PROVIDER/MODEL --session SESSION [--default]
+  ob-config models stt|tts
+  ob-config set-model stt|tts PROVIDER/MODEL --session SESSION
   ob-config set-model image|video|model3d MODEL
 
 Chat: choose a connected pair from ob-thread models. The owner approves the
 switch in this chat. By default only this conversation changes. --default
 sets the account default and leaves thread pins intact. End the turn after
 filing and wait for the receipt. No keys are accepted.
+
+Speech: list choices with ob-config models stt or ob-config models tts.
+Use a listed pair (e.g. openai-stt/gpt-4o-transcribe or openai-tts/tts-1).
+The owner approves one account-wide service and enters any missing credentials
+on the private card. End the turn and wait for the receipt.
 
 Media: switches the configured model for that provider group, keeps the provider and
 its saved key, and applies the new marker to this desktop immediately.
@@ -28,17 +35,32 @@ case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
 esac
 
-if [ "${1:-}" = set-model ] && [ "${2:-}" = chat ]; then
-  { [ "$#" -eq 5 ] || { [ "$#" -eq 6 ] && [ "$6" = --default ]; }; } &&
-    [ "$4" = --session ] && [ -n "$5" ] || { usage; exit 2; }
-  case "$3" in
-    ?*/?*) ;;
-    *) usage; exit 2 ;;
-  esac
-  operation=chat.select
-  if [ "$#" -eq 6 ]; then operation=chat.default; fi
-  exec ob-secret request --session "$5" --operation "$operation" --target "$3"
+if [ "${1:-}" = models ]; then
+  [ "$#" -eq 2 ] || { usage; exit 2; }
+  case "$2" in stt|tts) ;; *) usage; exit 2 ;; esac
+  catalog=$(ob-secret providers)
+  printf '%s\n' "$catalog" | jq -e --arg kind "$2" '.voiceModels[$kind]'
+  exit
 fi
+
+case "${2:-}" in
+  chat|stt|tts)
+    [ "${1:-}" = set-model ] || { usage; exit 2; }
+    { [ "$#" -eq 5 ] || { [ "$#" -eq 6 ] && [ "$6" = --default ]; }; } &&
+      [ "$4" = --session ] && [ -n "$5" ] || { usage; exit 2; }
+    case "$3" in
+      ?*/?*) ;;
+      *) usage; exit 2 ;;
+    esac
+    if [ "$2" != chat ]; then
+      [ "$#" -eq 5 ] || { usage; exit 2; }
+      exec ob-secret request --session "$5" --operation voice.select --target "$2/$3"
+    fi
+    operation=chat.select
+    if [ "$#" -eq 6 ]; then operation=chat.default; fi
+    exec ob-secret request --session "$5" --operation "$operation" --target "$3"
+    ;;
+esac
 [ $# -eq 3 ] || { usage; exit 2; }
 cmd="$1"
 kind="$2"
@@ -48,7 +70,7 @@ model="$3"
 case "$kind" in
   image|video|model3d) ;;
   *)
-    echo "ob-config: kind must be chat, image, video, or model3d" >&2
+    echo "ob-config: kind must be chat, stt, tts, image, video, or model3d" >&2
     exit 2
     ;;
 esac

@@ -20,6 +20,7 @@ ob-secret request --session SESSION --operation OP [--target TARGET] [--source S
     GET: repeat --query 'name=value' (unencoded). POST: --json '{"count":2}'
     Query and JSON are public request data. Never put credentials in them.
   vault.link | vault.revoke SLOT (link or unlink the matching protected token)
+  voice.select               Use ob-config set-model stt|tts instead
   provider.store             --target voice/PROVIDER_ID or keys/SLUG
     Use an exact target from ob-secret providers (e.g. voice/groq-stt,
     voice/openai-tts, keys/anthropic). Only the dashboard accepts credentials.
@@ -99,7 +100,7 @@ case ${1:-} in
         requestFlags: ["--session","--operation","--target","--source","--destination","--method","--expires-in","--auth-header","--query","--endpoint","--json","--account","--base-url"],
         fetchFlags: ["--endpoint","--query","--json"],
         gitCommands: ["grants","clone","fetch","pull","push","ls-remote"],
-        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","chat.select","chat.default","provider.store","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
+        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","chat.select","chat.default","voice.select","provider.store","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
       }'
     exit 0 ;;
   git)

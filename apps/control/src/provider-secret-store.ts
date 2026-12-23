@@ -1,10 +1,16 @@
 import { createHash } from "node:crypto"
 import type { Db, UserKeyFields } from "@open-bot/db"
 import { keyVault, keyVaultFieldError } from "./key-vault"
+import { cachedModels } from "./model-inventory-service"
 import { selectedService } from "./plugin-providers"
 import { teamMode } from "./team"
 import {
   applyVoicePatch,
+  canonicalVoiceProviderId,
+  resolveVoice,
+  selectedSpec,
+  type VoiceKind,
+  voiceProfileFor,
   voiceLanguageError,
   voiceConfigError,
   voiceProviders,
@@ -20,6 +26,7 @@ export type ProviderCard = {
   scope: "voice" | "keys"
   account: boolean
   configured: boolean
+  modelKind?: VoiceKind
 }
 
 export type ProviderSave = "refused" | "pending-sync" | "saved"
@@ -52,6 +59,133 @@ export function providerSecretsFor(
     key: string
   }) => Promise<Record<string, unknown>>,
 ) {
+  function voiceAvailable(side: VoiceKind) {
+    if (!db.desktop(owner) || teamMode(db) === "team") return false
+    try {
+      return !selectedService(db, owner, side)
+    } catch {
+      return false // A broken plugin selection still takes precedence.
+    }
+  }
+
+  // Preview through the same model/profile checks as Settings. Keep the raw
+  // config separate from the resolved credentials so a vault key stays linked.
+  function prepareModel(target: string) {
+    const match = /^(stt|tts)\/([a-z0-9-]+)\/([@a-zA-Z0-9._/-]{1,256})$/.exec(
+      target,
+    )
+    if (!match) return null
+    const spec = voiceProviders.find(
+      (v) => v.kind === match[1] && v.id === match[2],
+    )
+    const model = match[3]
+    if (!spec || !model || !voiceAvailable(spec.kind)) return null
+    const side = spec.kind
+    const current = db.getVoiceConfig(owner)
+    const save: Array<() => void> = []
+    const { next, error } = applyVoicePatch(
+      current,
+      { [side]: { provider: spec.id, model } },
+      { db, userId: owner, save },
+    )
+    // Reject aliases, silent defaulting, incompatible languages and models
+    // without a built-in or validated account-bound speech adapter.
+    if (
+      error ||
+      next[`${side}Model`] !== model ||
+      !voiceProfileFor(next, side) ||
+      (side === "tts" && voiceLanguageError(next))
+    )
+      return null
+    const same =
+      canonicalVoiceProviderId(current[`${side}Provider`]) === spec.id
+    if (side === "tts" && same)
+      next.ttsVoice = resolveVoice(
+        selectedSpec(spec, next),
+        model,
+        current.ttsVoice,
+      )
+    const vault = spec.vaultSlug ? db.getUserKey(owner, spec.vaultSlug) : null
+    const keyField = `${side}ApiKey` as const
+    const accountField = `${side}AccountId` as const
+    const key = next[keyField] || vault?.apiKey || ""
+    const account = next[accountField] || vault?.accountId || ""
+    const needsAccount =
+      !account && spec.fields.some((f) => f.key === "accountId" && f.required)
+    const purpose = side === "stt" ? "speech-to-text" : "text-to-speech"
+    const action = [`Set the account’s ${purpose} model.`]
+    if (!same && current[`${side}Provider`])
+      action.push(
+        "This replaces the previous provider and its settings for this service.",
+      )
+    if (
+      side === "tts" &&
+      current.ttsVoice &&
+      next.ttsVoice !== current.ttsVoice
+    )
+      action.push("Playback will use the model’s default speaker.")
+    action.push(
+      key ? "Reuse the saved key." : "Save a key for this service only.",
+    )
+    const card: ProviderCard = {
+      target,
+      scope: "voice",
+      modelKind: side,
+      label: `${spec.label} · ${purpose}`,
+      action: action.join(" "),
+      account: needsAccount,
+      configured: !!key,
+    }
+    return {
+      card,
+      revision: revision([
+        current,
+        target,
+        key,
+        account,
+        voiceProfileFor(next, side),
+        next.ttsVoice,
+      ]),
+      persist(token?: string, accountId?: string): ProviderSave {
+        if (Boolean(token) !== !key || Boolean(accountId) !== needsAccount)
+          return "refused"
+        if (token) next[keyField] = token
+        if (accountId) next[accountField] = accountId
+        const resolved = {
+          ...next,
+          [keyField]: next[keyField] || key,
+          [accountField]: next[accountField] || account,
+        }
+        if (voiceConfigError(resolved) || !voiceReady(resolved, side))
+          return "refused"
+        for (const persist of save) persist()
+        db.setVoiceConfig(owner, next)
+        return "saved"
+      },
+    }
+  }
+
+  function voiceModels() {
+    const choices: Record<VoiceKind, string[]> = { stt: [], tts: [] }
+    for (const spec of voiceProviders) {
+      const side = spec.kind
+      if (!voiceAvailable(side)) continue
+      const models = new Set(spec.models.map((m) => m.id))
+      if (spec.id === `cloudflare-${side}`) {
+        for (const row of cachedModels(db, owner, "personal", side, spec.id))
+          if (row.speech) models.add(row.id)
+        const current = db.getVoiceConfig(owner)
+        if (canonicalVoiceProviderId(current[`${side}Provider`]) === spec.id)
+          models.add(current[`${side}Model`])
+      }
+      for (const model of models) {
+        const pair = `${spec.id}/${model}`
+        if (prepareModel(`${side}/${pair}`)) choices[side].push(pair)
+      }
+    }
+    return choices
+  }
+
   function review(
     target: string,
   ): { card: ProviderCard; revision: string } | null {
@@ -59,12 +193,7 @@ export function providerSecretsFor(
     const voice = voiceProviders.find((item) => target === `voice/${item.id}`)
     if (voice) {
       const side = voice.kind
-      if (!db.desktop(owner)) return null
-      try {
-        if (selectedService(db, owner, side)) return null
-      } catch {
-        return null // A broken plugin selection still takes precedence.
-      }
+      if (!voiceAvailable(side)) return null
       const current = db.getVoiceConfig(owner)
       const provider = current[`${side}Provider`]
       if (side === "tts") {
@@ -120,12 +249,28 @@ export function providerSecretsFor(
 
   return {
     review,
+    reviewModel(target: string) {
+      const prepared = prepareModel(target)
+      return prepared && { card: prepared.card, revision: prepared.revision }
+    },
+    voiceModels,
     list() {
       const targets = [
         ...voiceProviders.map((item) => `voice/${item.id}`),
         ...slots.map((item) => item.target),
       ]
       return targets.flatMap((target) => review(target)?.card ?? [])
+    },
+    applyModel(
+      target: string,
+      expected: string,
+      token?: string,
+      accountId?: string,
+    ): ProviderSave {
+      if (!authorized()) return "refused"
+      const fresh = prepareModel(target)
+      if (!fresh || fresh.revision !== expected) return "refused"
+      return fresh.persist(token, accountId)
     },
     async apply(
       target: string,

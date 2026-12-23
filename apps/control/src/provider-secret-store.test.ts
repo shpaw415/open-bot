@@ -278,3 +278,131 @@ test("a provider card cannot switch a French voice to an English-only default", 
   expect(result.status).toBe(400)
   expect(db.getVoiceConfig(id).language).toBe("fr-CA")
 })
+
+test("speech selection reuses a vault key without copying it, binds the exact model and rejects stale approval", async () => {
+  const { db, id, call, sync } = fixture()
+  const fields = {
+    apiKey: token,
+    accountId: "",
+    baseUrl: "",
+    gatewayId: "",
+    gatewayToken: "",
+    gatewaySlug: "",
+  }
+  db.setUserKey(id, "openai", fields)
+  const target = "stt/openai-stt/gpt-4o-mini-transcribe"
+  const create = { sessionId, operation: "voice.select", target }
+  const body = { sessionId, providerTarget: target, modelKind: "stt" }
+  const first = await call("requests", create)
+  expect(first.data.provider).toMatchObject({
+    configured: true,
+    account: false,
+    modelKind: "stt",
+  })
+  const submit = (extra: object) =>
+    call("requests/" + first.data.id + "/submit", { ...body, ...extra }, true)
+  for (const extra of [
+    { token },
+    { accountId },
+    { modelKind: undefined },
+    { providerTarget: "stt/openai-stt/whisper-1" },
+  ])
+    expect((await submit(extra)).status).toBe(400)
+  db.setUserKey(id, "openai", {
+    ...fields,
+    apiKey: "different_synthetic_api_key",
+  })
+  expect((await submit({})).data.status).toBe("refused")
+  expect(db.getVoiceConfig(id).sttProvider).toBe("")
+  const second = await call("requests", create)
+  const path = "requests/" + second.data.id + "/submit"
+  expect((await call(path, body, true)).data.status).toBe("accepted")
+  expect((await call(path, body, true)).status).toBe(409)
+  expect(db.getVoiceConfig(id)).toMatchObject({
+    sttApiKey: "",
+    sttModel: "gpt-4o-mini-transcribe",
+  })
+  expect(resolveVoiceConfig(db, id).sttSource).toBe("vault")
+  expect(sync).toEqual([])
+})
+
+test("speech selection filters language, provider and model and checks plugin and team control again", async () => {
+  const { db, id, call } = fixture()
+  db.setVoiceConfig(id, { ...db.getVoiceConfig(id), language: "es-MX" })
+  const target = "tts/cloudflare-tts/@cf/deepgram/aura-2-es"
+  const create = { sessionId, operation: "voice.select", target }
+  const choices = (await call("providers")).data.voiceModels
+  expect(choices.tts).toContain(target.slice(4))
+  expect(choices.tts).not.toContain("cloudflare-tts/@cf/deepgram/aura-2-en")
+  for (const bad of [
+    "tts/cloudflare-tts/@cf/deepgram/aura-2-en",
+    "tts/openai-stt/whisper-1",
+    "tts/xai-tts/fake",
+    "stt/openai-stt/unknown",
+    "tts/openai-tts/",
+    "stt/cloudflare-stt/@cf/openai/whisper",
+    "voice/openai-tts",
+    "keys/openai",
+  ])
+    expect((await call("requests", { ...create, target: bad })).status).toBe(
+      400,
+    )
+  expect((await call("requests", { ...create, token })).status).toBe(400)
+  expect(
+    (await call("requests", { ...create, operation: "provider.store" })).status,
+  ).toBe(400)
+  const first = await call("requests", create)
+  const body = {
+    sessionId,
+    providerTarget: target,
+    modelKind: "tts",
+    token,
+    accountId,
+  }
+  const submit = (card: string, data = body) =>
+    call("requests/" + card + "/submit", data, true)
+  expect(first.data.provider).toMatchObject({
+    account: true,
+    configured: false,
+  })
+  expect(
+    (await submit(first.data.id, { ...body, accountId: "invalid" })).status,
+  ).toBe(400)
+  expect((await submit(first.data.id)).data.status).toBe("accepted")
+  expect(db.getVoiceConfig(id)).toMatchObject({
+    ttsProvider: "cloudflare-tts",
+    ttsModel: "@cf/deepgram/aura-2-es",
+    ttsApiKey: token,
+    ttsAccountId: accountId,
+    language: "es-MX",
+  })
+  const second = await call("requests", create)
+  db.setSetting(`plugin-service:${id}:tts`, JSON.stringify({ id: "gone" }))
+  expect((await call("providers")).data.voiceModels.tts).toEqual([])
+  expect(
+    (
+      await call(
+        "requests/" + second.data.id + "/submit",
+        { sessionId, providerTarget: target, modelKind: "tts" },
+        true,
+      )
+    ).data.status,
+  ).toBe("refused")
+  const stt = "stt/groq-stt/whisper-large-v3"
+  const third = await call("requests", { ...create, target: stt })
+  saveTeamConfig(db, { mode: "team" })
+  expect((await call("providers")).data.voiceModels).toEqual({
+    stt: [],
+    tts: [],
+  })
+  expect(
+    (
+      await call(
+        "requests/" + third.data.id + "/submit",
+        { sessionId, providerTarget: stt, modelKind: "stt", token },
+        true,
+      )
+    ).data.status,
+  ).toBe("refused")
+  expect(db.getVoiceConfig(id).sttProvider).toBe("")
+})

@@ -126,6 +126,24 @@ ob-config set-model chat PROVIDER/MODEL --session SESSION --default
 
 Choose one command. **Switch this chat** selects the provider and model for the next turn in this conversation. **Set chat default** changes the account default for new chats and those without their own model. Existing thread choices stay in place. The provider may receive conversation history and charge for future turns. The dashboard checks availability and team restrictions again when you approve.
 
+## ob-config — choose a speech provider and model
+
+List the choices for transcription (STT) or playback (TTS). Use one exact pair from the list, including the full model path for Cloudflare. Replace `SESSION` with the current conversation ID.
+
+```sh
+ob-config models stt
+ob-config set-model stt openai-stt/gpt-4o-transcribe --session SESSION
+
+ob-config models tts
+ob-config set-model tts openai-tts/tts-1-hd --session SESSION
+```
+
+**Set speech model** changes one service across your account. Review the provider before approving. Transcription sends audio and playback sends text to the selected provider. Usage charges may apply. The card reuses the matching Voice or API Keys credential and asks privately for any missing key or account ID. New keys stay in Voice for that service.
+
+Switching providers replaces the previous settings for that service. When changing models on the same provider, a compatible speaker stays selected. Otherwise playback uses the new model’s default speaker. The language and other speech service stay unchanged. Wait for the receipt before requesting another change.
+
+The list excludes incompatible languages, plugin-managed services and providers without model selection, such as xAI playback. Team administrators manage shared speech settings in Admin → Team.
+
 ## ob-api-key — provider keys for API calls
 
 ```sh

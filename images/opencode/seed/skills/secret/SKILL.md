@@ -24,6 +24,20 @@ ob-secret request --session SESSION --operation provider.store --target voice/gr
 - Point to the ten-minute card and end the turn. Only a status returns. Acceptance means saved, not verified. Never retry a declined or uncertain request automatically.
 - Never supply credentials, a URL or any other options. For unlisted providers use the relevant Settings page. Shared keys are managed under Admin → Team. Never use this flow for website logins, plugin secrets, or protected API operations.
 
+## Select a speech provider and model
+
+For an exact speech model, list the requested service and use one listed pair in the current ordinary chat. Keep the full model path including any slashes. These are examples.
+
+```sh
+ob-config models stt
+ob-config set-model stt openai-stt/gpt-4o-transcribe --session SESSION
+
+ob-config models tts
+ob-config set-model tts openai-tts/tts-1-hd --session SESSION
+```
+
+Explain that this changes transcription or playback across the account. A provider switch replaces that service’s settings. A compatible speaker stays selected on the same provider. The other service and language stay unchanged. Point to **Set speech model** and end the turn. Wait for the receipt before any second change. The private card reuses matching credentials and collects missing fields directly. Never pass keys or account IDs on the command line. Team, plugin-managed, incompatible and model-less choices are unavailable.
+
 ## Select a chat provider and model
 
 A key save does not select a chat model. When the user asks for a switch, run `ob-thread models` after the key receipt and use an exact connected pair. If the catalog is still refreshing, wait for it to become available before filing.

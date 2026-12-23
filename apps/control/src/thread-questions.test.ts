@@ -72,11 +72,13 @@ async function cli(
   token: string,
   args: string[],
   executable = script,
+  bin?: string,
 ) {
   const shell = executable.endsWith("/ob-secret.sh") ? "bash" : "sh"
   const proc = Bun.spawn([shell, executable, ...args], {
     env: {
       ...process.env,
+      ...(bin && { PATH: `${bin}:${process.env.PATH}` }),
       OPEN_BOT_CONTROL_URL: `http://127.0.0.1:${port}`,
       OPEN_BOT_LLM_TOKEN: token,
     },
@@ -2035,6 +2037,79 @@ test("ob-secret connects a voice provider through the owner's dashboard and queu
   }
 })
 
+function configCommand(w: ReturnType<typeof world>, bin: string, args: string[]) {
+  return cli(
+    Number(new URL(w.base).port),
+    "agent",
+    args,
+    join(import.meta.dir, "../../../scripts/ob-config.sh"),
+    bin,
+  )
+}
+
+test("ob-config lists and switches exact speech models independently through private approval", async () => {
+  const { mkdtempSync, copyFileSync, chmodSync, rmSync } = await import("node:fs")
+  const bin = mkdtempSync("/tmp/ob-config-speech-")
+  const w = world()
+  const command = (...args: string[]) => configCommand(w, bin, args)
+  const token = "synthetic_new_stt_credential"
+  const prior = {
+    ...w.db.getVoiceConfig("u"),
+    language: "fr-CA",
+    ttsProvider: "openai-tts",
+    ttsVoice: "nova",
+    ttsApiKey: "synthetic_existing_tts_key",
+    ttsModel: "tts-1",
+  }
+  try {
+    copyFileSync(join(import.meta.dir, "../../../scripts/ob-secret.sh"), join(bin, "ob-secret"))
+    chmodSync(join(bin, "ob-secret"), 0o755)
+    w.db.setVoiceConfig("u", prior)
+    expect(askLine(SESSION, true)).toContain("ob-config models")
+    for (const kind of ["stt", "tts"] as const) {
+      const pair = kind === "stt" ? "groq-stt/whisper-large-v3-turbo" : "openai-tts/tts-1-hd"
+      const list = await command("models", kind)
+      expect(list.code, list.stderr).toBe(0)
+      expect(JSON.parse(list.stdout)).toContain(pair)
+      const args = ["set-model", kind, pair, "--session", SESSION]
+      expect((await command(...args, "--default")).code).toBe(2)
+      const before = w.db.getVoiceConfig("u")
+      const request = await command(...args)
+      expect(request.code, request.stderr + request.stdout).toBe(0)
+      const card = JSON.parse(request.stdout)
+      expect(card.provider).toMatchObject({target: kind + "/" + pair, modelKind: kind, configured: kind === "tts"})
+      expect(w.db.getVoiceConfig("u")).toEqual(before)
+      const submit = await fetch(w.base + "/api/secrets/requests/" + card.id + "/submit", {
+        method: "POST",
+        headers: { ...w.cookie("phone"), origin: w.base, "content-type": "application/json" },
+        body: JSON.stringify({
+          sessionId: SESSION,
+          providerTarget: card.provider.target,
+          modelKind: kind,
+          ...(kind === "stt" && { token }),
+        }),
+      })
+      const receipt = await submit.json()
+      expect(receipt).toMatchObject({status: "accepted"})
+      const output = JSON.stringify([list, request, receipt, w.db.threadQueue("u", SESSION), w.emit.mock.calls])
+      expect(output).not.toContain(token)
+      expect(output).not.toContain(prior.ttsApiKey)
+    }
+    expect(w.db.getVoiceConfig("u")).toEqual({
+      ...prior,
+      sttProvider: "groq-stt",
+      sttApiKey: token,
+      sttModel: "whisper-large-v3-turbo",
+      ttsModel: "tts-1-hd",
+    })
+    expect(w.db.getUserKeys("u")).toHaveLength(0)
+  } finally {
+    secretRequests.clear("u")
+    rmSync(bin, { recursive: true, force: true })
+    await w.close()
+  }
+})
+
 test("ob-config switches an ordinary chat or its account default only after a current owner approval", async () => {
   const { mkdtempSync, copyFileSync, chmodSync, rmSync } = await import(
     "node:fs"
@@ -2058,33 +2133,8 @@ test("ob-config switches an ordinary chat or its account default only after a cu
     stderr: "",
   })
   const restart = spyOn(docker, "restartOpencode").mockResolvedValue(undefined)
-  const command = async (args: string[]) => {
-    const proc = Bun.spawn(
-      [
-        "sh",
-        join(import.meta.dir, "../../../scripts/ob-config.sh"),
-        "set-model",
-        "chat",
-        ...args,
-      ],
-      {
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          OPEN_BOT_CONTROL_URL: w.base,
-          OPEN_BOT_LLM_TOKEN: "agent",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    )
-    const [code, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    return { code, stdout, stderr }
-  }
+  const command = (args: string[]) =>
+    configCommand(w, bin, ["set-model", "chat", ...args])
   const request = async (scope: "thread" | "default") => {
     const result = await command([
       target,

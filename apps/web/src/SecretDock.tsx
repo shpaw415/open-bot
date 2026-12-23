@@ -41,6 +41,7 @@ type Card = {
     scope: "voice" | "keys"
     account: boolean
     configured: boolean
+    modelKind?: "stt" | "tts"
   }
   jsonBody?: string
   vault?: {
@@ -225,6 +226,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
           token,
           providerTarget: chat ? card.url : provider?.target,
           chatScope: chat?.scope,
+          modelKind: provider?.modelKind,
           accountId,
           automation,
           ...(gitLease ? { gitLease } : {}),
@@ -274,15 +276,19 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         <>
           <div>
             <code>
-              {card.chat ? "Provider/model:" : card.plugin || card.provider
-                ? "Saving into:"
-                : card.git
-                  ? card.git.mode === "push"
-                    ? "Git push:"
-                    : "Git read:"
-                  : card.vault && card.vault.mode !== "use"
-                    ? "Destination:"
-                    : card.method}{" "}
+              {card.provider?.modelKind
+                ? "Service/provider/model:"
+                : card.chat
+                  ? "Provider/model:"
+                  : card.plugin || card.provider
+                    ? "Saving into:"
+                    : card.git
+                      ? card.git.mode === "push"
+                        ? "Git push:"
+                        : "Git read:"
+                      : card.vault && card.vault.mode !== "use"
+                        ? "Destination:"
+                        : card.method}{" "}
               {card.plugin
                 ? `${card.plugin.target.pluginId} · ${card.plugin.target.kind === "vault" ? "vault key" : "setting"} ${card.plugin.target.key}`
                 : card.url}
@@ -327,25 +333,29 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
           <small>
             {card.chat
               ? "The selected provider may receive conversation history and charge for future turns."
-              : card.provider
-              ? card.provider.scope === "voice"
-                ? "Saved in Voice for this service only. This does not add a desktop API key."
-                : "Desktop tools, including the agent, can read this key. Services and authorized plugins that use it will receive the change."
-              : card.plugin
-                ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
-                : card.git
-                  ? gitLeaseEnabled
-                    ? `Time-bounded lease (${leaseDurationLabel(gitLeaseDuration)}) · Revocable in Keys · Raw token stays in vault`
-                    : `One-time git ${card.git.mode} · Grant expires in 5 minutes · Raw token stays in vault`
-                  : card.vault
-                    ? card.vault.mode === "use"
-                      ? `Use ${card.vault.slot.target} once`
-                      : card.vault.mode === "revoke"
-                        ? "Restarting automation requires a new authorization"
-                        : automatic
-                          ? "Automatic access · No per-request approval"
-                          : "Persistent change · Each use requires approval"
-                    : "One use"}{" "}
+              : card.provider?.modelKind
+                ? card.provider.modelKind === "stt"
+                  ? "Future transcriptions may send audio to this provider and incur charges."
+                  : "Future playback may send text to this provider and incur charges."
+                : card.provider
+                  ? card.provider.scope === "voice"
+                    ? "Saved in Voice for this service only. This does not add a desktop API key."
+                    : "Desktop tools, including the agent, can read this key. Services and authorized plugins that use it will receive the change."
+                  : card.plugin
+                    ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
+                    : card.git
+                      ? gitLeaseEnabled
+                        ? `Time-bounded lease (${leaseDurationLabel(gitLeaseDuration)}) · Revocable in Keys · Raw token stays in vault`
+                        : `One-time git ${card.git.mode} · Grant expires in 5 minutes · Raw token stays in vault`
+                      : card.vault
+                        ? card.vault.mode === "use"
+                          ? `Use ${card.vault.slot.target} once`
+                          : card.vault.mode === "revoke"
+                            ? "Restarting automation requires a new authorization"
+                            : automatic
+                              ? "Automatic access · No per-request approval"
+                              : "Persistent change · Each use requires approval"
+                        : "One use"}{" "}
             · Request expires {new Date(card.expiresAt).toLocaleTimeString()}.
             Only the result goes to chat.
           </small>
@@ -527,7 +537,9 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
               />
             )}
             {secure ? (
-              card.chat || (card.vault && card.vault.mode !== "store") ? null : (
+              card.chat ||
+              (card.provider?.modelKind && card.provider.configured) ||
+              (card.vault && card.vault.mode !== "store") ? null : (
                 <input
                   aria-label={card.label}
                   ref={field}
@@ -564,36 +576,40 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                 {busy
                   ? "Sending…"
                   : card.chat
-                    ? card.chat.scope === "default" ? "Set chat default" : "Switch this chat"
-                    : card.provider
-                    ? card.provider.scope === "voice"
-                      ? "Save voice settings"
-                      : "Save to API Keys"
-                    : card.plugin
-                      ? "Save to plugin"
-                      : card.git
-                        ? card.git.mode === "push"
-                          ? gitLeaseEnabled
-                            ? "Approve git push lease"
-                            : "Approve git push once"
-                          : gitLeaseEnabled
-                            ? "Approve git read lease"
-                            : "Approve git read once"
-                        : card.vault && card.vault.mode !== "use"
-                          ? {
-                              store: automatic
-                                ? "Save and allow automatic requests"
-                                : "Save securely",
-                              link: "Enable API access",
-                              revoke: "Disable API access",
-                            }[card.vault.mode]
-                          : card.method === "POST"
-                            ? binding
-                              ? "Approve POST"
-                              : "Approve redeploy"
-                            : binding
-                              ? "Approve GET"
-                              : "Verify once"}
+                    ? card.chat.scope === "default"
+                      ? "Set chat default"
+                      : "Switch this chat"
+                    : card.provider?.modelKind
+                      ? "Set speech model"
+                      : card.provider
+                        ? card.provider.scope === "voice"
+                          ? "Save voice settings"
+                          : "Save to API Keys"
+                        : card.plugin
+                          ? "Save to plugin"
+                          : card.git
+                            ? card.git.mode === "push"
+                              ? gitLeaseEnabled
+                                ? "Approve git push lease"
+                                : "Approve git push once"
+                              : gitLeaseEnabled
+                                ? "Approve git read lease"
+                                : "Approve git read once"
+                            : card.vault && card.vault.mode !== "use"
+                              ? {
+                                  store: automatic
+                                    ? "Save and allow automatic requests"
+                                    : "Save securely",
+                                  link: "Enable API access",
+                                  revoke: "Disable API access",
+                                }[card.vault.mode]
+                              : card.method === "POST"
+                                ? binding
+                                  ? "Approve POST"
+                                  : "Approve redeploy"
+                                : binding
+                                  ? "Approve GET"
+                                  : "Verify once"}
               </button>
             )}
           </form>
