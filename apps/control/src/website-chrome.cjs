@@ -339,60 +339,71 @@ async function main() {
       return state("unknown")
     }
     // Only read visible error text, never a whole page or a field value.
-    const failure = () => {
-      const readable = (el) =>
+    const failures = () => {
+      const messages = new Set()
+      const add = (text) => {
+        if (text && messages.size < 16) messages.add(text)
+      }
+      const message = (el) =>
         el &&
         visible(el) &&
         el.checkVisibility({ opacityProperty: true }) &&
         !el.closest('[aria-hidden="true"]')
-      const message = (el) => (readable(el) ? el.innerText?.trim() : "")
+          ? el.innerText?.trim()
+          : ""
+      const forms = new Set()
       for (const field of inputs) {
         if (!otp(field) && !sensitive(field) && !usernameField(field)) continue
-        if (field.matches(":user-invalid") && field.validationMessage)
-          return field.validationMessage
+        if (field.form) forms.add(field.form)
+        if (field.matches(":user-invalid")) add(field.validationMessage)
         if (field.getAttribute("aria-invalid") !== "true") continue
         const ids =
           field.getAttribute("aria-errormessage") ||
           field.getAttribute("aria-describedby") ||
           ""
-        for (const id of ids.split(/\s+/)) {
-          const text = message(document.getElementById(id))
-          if (text) return text
-        }
+        for (const id of ids.split(/\s+/))
+          add(message(document.getElementById(id)))
       }
-      const specific =
-        "#login_error,.login-error,.woocommerce-error,.alert-danger,.alert-error,.error-message,.form-error,.invalid-feedback,.validation-summary-errors,[data-login-error]"
-      const failed =
-        /incorrect|invalid|wrong|failed|failure|denied|expired|too many|locked|not (?:found|recognized|registered)|does not match|try again|invalide|erroné|échec|refusé|expiré|trop de|verrouillé|inconnu|non reconnu|réessayez/i
-      const login =
-        /password|credentials|username|email|sign[ -]?in|log[ -]?in|authentication|account|code|mot de passe|identifiant|connexion|courriel|compte|authentification/i
+      // Prefer explicit login errors over generic page notifications. A
+      // background alert (for example a broken image) says nothing about login.
       for (const el of document.querySelectorAll(
-        specific + ",[role=alert],[aria-live=assertive],.error,.errors",
+        "#login_error,.login-error,[data-login-error]",
+      ))
+        add(message(el))
+      const failed =
+        /(?<!\p{L})(?:incorrecte?s?|invalid(?:es?)?|wrong|failed|failure|denied|expired|too many|locked|not (?:found|recognized|registered)|does not match|try again|erroné(?:e?s?)|échec|refusée?s?|expirée?s?|trop de|verrouillée?s?|inconnue?s?|non reconnue?s?|réessayez)(?!\p{L})/iu
+      const login =
+        /\b(?:password|credentials|username|email|sign[ -]?in|log[ -]?in|authentication|account|code|mot de passe|identifiants?|connexion|courriel|compte|authentification)\b/i
+      const lockout =
+        /\b(?:too many (?:failed )?attempts|trop de tentatives)\b/i
+      const specific =
+        ".woocommerce-error,.alert-danger,.alert-error,.error-message,.form-error,.invalid-feedback,.validation-summary-errors,.error,.errors"
+      for (const el of document.querySelectorAll(
+        specific + ",[role=alert],[aria-live=assertive]",
       )) {
         const text = message(el)
         if (!text) continue
         if (
-          el.matches(specific) ||
-          (failed.test(text) &&
-            (login.test(text) ||
-              el.closest("form") ||
-              el.matches("[role=alert],[aria-live=assertive]"))) ||
-          (el.matches(".error,.errors") && el.closest("form"))
+          (forms.has(el.closest("form")) &&
+            (el.matches(specific) || failed.test(text))) ||
+          lockout.test(text) ||
+          (failed.test(text) && login.test(text))
         )
-          return text
+          add(text)
       }
       // Some sites return just a short sentence and no form or alert role.
       for (const el of document.querySelectorAll("p,li,span,div,h1,h2,body")) {
         if (el.childElementCount || !failed.test(el.textContent)) continue
         const text = message(el)
         if (text && text.length <= 320 && failed.test(text) && login.test(text))
-          return text
+          add(text)
       }
+      return [...messages]
     }
     if (action === "observe") {
       const seen = observe()
       if (checkFailure && seen.phase !== "account") {
-        seen.failure = failure()
+        seen.failures = failures()
         seen.documentTime = performance.timeOrigin
       }
       return seen
@@ -427,7 +438,10 @@ async function main() {
             : inputs.find(usernameField)
       if (!field || formKey(field, seen.phase) !== expected) return false
       const form = field.form
-      const prior = { failure: failure(), documentTime: performance.timeOrigin }
+      const prior = {
+        failures: failures(),
+        documentTime: performance.timeOrigin,
+      }
       if (action === "login") {
         const names = inputs.filter(
           (el) =>
@@ -511,7 +525,7 @@ async function main() {
   }
   let external = false
   const secrets = new Set()
-  let submission
+  let submission, codeError
   // The owner may see a site's message. Strip echoed credentials before
   // sending it out of private Chrome, including on subsequent observations.
   const normalize = (text) =>
@@ -560,6 +574,7 @@ async function main() {
       external = false
       if (["open", "navigate", "review"].includes(cmd.action)) {
         submission = undefined
+        codeError = undefined
         const review = cmd.action === "review"
         // Never replay a POST or an arbitrary redirect URL in the fresh tab.
         let path = cmd.path || "/"
@@ -613,13 +628,30 @@ async function main() {
         result.phase = seen.phase
         if (
           submission &&
-          seen.failure &&
-          (submission.documentTime !== seen.documentTime ||
-            submission.failure !== seen.failure) &&
+          seen.failures?.length &&
           (seen.phase !== "code" || submission.action === "code")
         ) {
-          result.siteError = privateError(seen.failure)
-          if (seen.phase !== "code") result.phase = "rejected"
+          // Ignore pre-existing banners without letting them hide a new error.
+          const failure = seen.failures.find(
+            (text) =>
+              !submission.failures.includes(text) ||
+              (seen.phase === "code" &&
+                text === codeError &&
+                submission.documentTime !== seen.documentTime),
+          )
+          if (failure) {
+            result.siteError = privateError(failure)
+            if (seen.phase === "code") codeError = failure
+            else result.phase = "rejected"
+          } else if (
+            seen.phase === "code" &&
+            codeError &&
+            seen.failures.includes(codeError)
+          ) {
+            // A site can reuse an identical inline error for a second bad
+            // code. Allow the old message time to disappear on success.
+            result.repeatedCodeError = privateError(codeError)
+          }
         }
         result.blocked = seen.blocked
         result.clean = clean

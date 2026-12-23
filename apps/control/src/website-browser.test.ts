@@ -22,6 +22,10 @@ require("node:https").createServer({cert,key:readFileSync("/tmp/key")},(req,res)
  req.on("end",()=>{
    res.setHeader("Content-Type","text/html")
    const form=new URLSearchParams(raw)
+   if(req.url==="/banner")return res.end('<form method=post action="/login" onsubmit="event.preventDefault(); document.getElementById(&quot;login_error&quot;).hidden=false"><p role=alert>Invalid username format</p><input name=email><input type=password></form><div hidden id=login_error>Wrong password.</div>')
+   if(req.url==="/unrelated")return res.end('<form method=post action="/login/notice"><input name=email><input type=password></form>')
+   if(req.url==="/login/notice")return res.end('<div role=alert>Image failed to load.</div><p>Account unlocked.</p>')
+   if(req.url==="/inline")return res.end('<form method=post action="/verify" onsubmit="event.preventDefault();document.getElementById(&quot;badcode&quot;).hidden=false"><input name=code><div role=alert hidden id=badcode>Invalid code</div></form>')
    if(req.url==="/bad")return res.end('<p role="alert">Cookies required</p><form method=post action="/login/error"><input name=email><input type=password name=pass></form>')
    if(req.url==="/login/error")return res.end('<p hidden role=alert>Hidden failure</p><div id=login_error><b>Erreur</b> : mot de passe incorrect pour owner (fake-password).</div><form method=post action="/login"><input name=email><input type=password name=pass></form>')
    if(req.url==="/name")return res.end('<form method=post action="/login/unknown"><input name=username></form>')
@@ -98,6 +102,13 @@ function publicAddress(){return false}
       { action: "username", username: "owner" },
       login,
       { action: "scroll", dy: 0 },
+      { action: "navigate", path: "/unrelated" },
+      login,
+      { action: "navigate", path: "/banner" },
+      login,
+      { action: "navigate", path: "/inline" },
+      { action: "code", code: "555555" },
+      { action: "code", code: "666666" },
     ]
     const stdout = await docker(
       [
@@ -171,7 +182,19 @@ function publicAddress(){return false}
       "password",
       "device",
       "account",
+      "credentials",
+      "unknown",
+      "credentials",
+      "rejected",
+      "code",
+      "code",
+      "code",
     ])
+    expect(responses[27].siteError).toBeUndefined()
+    expect(responses[29].siteError).toBe("Wrong password.")
+    expect(responses[31].siteError).toBe("Invalid code")
+    expect(responses[32].siteError).toBeUndefined()
+    expect(responses[32].repeatedCodeError).toBe("Invalid code")
     expect(responses[2].siteError).toBeUndefined()
     expect(responses[3].siteError).toBe(
       "Erreur : mot de passe incorrect pour ••• (•••).",

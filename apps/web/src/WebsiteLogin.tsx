@@ -95,6 +95,9 @@ export function WebsiteLogin({
     setExpanded(false)
   }, [])
   const [otherAccount, setOtherAccount] = useState(false)
+  // A rejected saved login always starts with a blank form. Choose it again
+  // explicitly for this revision only, even after a reload or lost reply.
+  const [savedRetry, setSavedRetry] = useState<string>()
   const [zoom, setZoom] = useState(false)
   done.current = answered
   const { state, revision, saved, image } = result
@@ -194,9 +197,15 @@ export function WebsiteLogin({
   const inspect = state === "inspect"
   const review = state === "review"
   const retry = state === "rejected"
-  const firstLogin = retry || (state === "ready" && (!saved || otherAccount))
+  const entry = state === "ready" || retry
+  const firstLogin =
+    entry && (!saved || (retry ? savedRetry !== revision : otherAccount))
+  const selectAccount = (manual: boolean) => {
+    if (retry) setSavedRetry(manual ? undefined : revision)
+    else setOtherAccount(manual)
+  }
   const form = ["username", "password", "credentials", "code"].includes(state)
-  const step = state === "ready" || state === "loading" ? 1 : review ? 3 : 2
+  const step = entry || state === "loading" ? 1 : review ? 3 : 2
   const titles: Record<string, string> = {
     ready: firstLogin
       ? t("Entrez vos identifiants", "Enter your credentials")
@@ -212,8 +221,8 @@ export function WebsiteLogin({
     ),
     inspect: t("Vérifiez le site en privé", "Check the site privately"),
     rejected: t(
-      "Échec de la connexion. Vérifiez vos identifiants.",
-      "Sign-in failed. Check your credentials.",
+      "Connexion non confirmée. Réessayez.",
+      "Sign-in couldn’t be confirmed. Try again.",
     ),
     unsupported: t("Connexion non prise en charge", "Unsupported sign-in"),
     interrupted: t("Connexion interrompue", "Sign-in interrupted"),
@@ -330,7 +339,7 @@ export function WebsiteLogin({
             </p>
           )}
           <fieldset disabled={!!busy}>
-            {state === "ready" && (
+            {entry && (
               <>
                 <p>
                   {t(
@@ -351,7 +360,7 @@ export function WebsiteLogin({
                       "open",
                       { saved: true },
                     )}
-                    <button type="button" onClick={() => setOtherAccount(true)}>
+                    <button type="button" onClick={() => selectAccount(true)}>
                       {t("Utiliser un autre compte", "Use another account")}
                     </button>
                   </>
@@ -453,7 +462,7 @@ export function WebsiteLogin({
                 </button>
               </form>
             )}
-            {firstLogin && !retry && (
+            {firstLogin && (
               <>
                 <button type="button" onClick={() => run("open")}>
                   {t(
@@ -462,7 +471,7 @@ export function WebsiteLogin({
                   )}
                 </button>
                 {saved && (
-                  <button type="button" onClick={() => setOtherAccount(false)}>
+                  <button type="button" onClick={() => selectAccount(false)}>
                     {t("Revenir au compte enregistré", "Back to saved account")}
                   </button>
                 )}

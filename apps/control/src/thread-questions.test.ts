@@ -1700,13 +1700,20 @@ test("first website sign-in accepts private credentials before opening Chrome an
     run
       .mockResolvedValueOnce({ phase: "username", image: "name" })
       .mockResolvedValueOnce({ phase: "password", image: "pass" })
+      .mockResolvedValueOnce({ phase: "unknown", image: "spinner" })
+      .mockResolvedValueOnce({ phase: "unknown", image: "loading" })
       .mockResolvedValueOnce({ phase: "code", image: "mfa" })
-    const mfa = await owner("start", another.revision, login)
+    const spinner = await owner("start", another.revision, login)
+    const loading = await owner("observe", spinner.revision)
+    expect(loading.state).toBe("checking")
+    const mfa = await owner("observe", loading.revision)
     expect(mfa.state).toBe("code")
-    expect(run.mock.calls.slice(-3)).toEqual([
+    expect(run.mock.calls.slice(-5)).toEqual([
       [{ action: "open", origin, path: "/login" }],
       [{ action: "username", username: login.username }],
       [{ action: "login", ...login }],
+      [{ action: "read" }],
+      [{ action: "read" }],
     ])
     expect((await owner("share", mfa.revision, { save: true })).error).toBe(
       "invalid",
@@ -1723,17 +1730,40 @@ test("first website sign-in accepts private credentials before opening Chrome an
       state: "code",
       siteError: "Invalid verification code.",
     })
+    const repeated = {
+      phase: "code" as const,
+      image: "code",
+      repeatedCodeError: "Invalid verification code.",
+    }
+    run.mockResolvedValueOnce(repeated).mockResolvedValueOnce(repeated)
+    const pendingCode = await owner("code", invalidCode.revision, { code: "333333" })
+    expect(pendingCode.state).toBe("checking")
+    expect(pendingCode.siteError).toBeUndefined()
+    const codeDeadline = spyOn(Date, "now").mockReturnValue(Date.now() + 7000)
+    try {
+      expect(await owner("observe", pendingCode.revision)).toMatchObject({
+        state: "code",
+        siteError: "Invalid verification code.",
+      })
+    } finally {
+      codeDeadline.mockRestore()
+    }
     const launches = launch.mock.calls.length
     run
       .mockResolvedValueOnce({ phase: "unknown", image: "loading" })
+      .mockResolvedValueOnce({ phase: "unknown", image: "spinner" })
       .mockResolvedValueOnce({
         phase: "rejected",
         image: "failure",
         siteError: "Your session expired.",
       })
-    const checking = await owner("code", invalidCode.revision, { code: "222222" })
+    const checking = await owner("code", (await owner("status")).revision, {
+      code: "222222",
+    })
     expect(checking.siteError).toBeUndefined()
-    const failure = await owner("observe", checking.revision)
+    const delayed = await owner("observe", checking.revision)
+    expect(delayed.state).toBe("checking")
+    const failure = await owner("observe", delayed.revision)
     expect(failure).toMatchObject({
       state: "rejected",
       siteError: "Your session expired.",
@@ -1743,7 +1773,7 @@ test("first website sign-in accepts private credentials before opening Chrome an
     expect(failure.image).toBeUndefined()
     expect((await owner("status")).siteError).toBe(failure.siteError)
     expect(run.mock.calls.slice(-3).map(([cmd]) => cmd.action)).toEqual([
-      "code", "code", "read",
+      "code", "read", "read",
     ])
     expect(launch.mock.calls.length).toBe(launches)
     expect((await owner("start", checking.revision, login)).state).toBe("stale")
@@ -1968,7 +1998,10 @@ test("website vault defaults on without a site catalog, requires private owner r
       .mockResolvedValueOnce({ phase: "unknown", image: "Welcome" })
     const checking = await owner("observe", mfa.revision)
     expect(checking.state).toBe("checking")
-    const review = await owner("observe", checking.revision)
+    const deadline = spyOn(Date, "now").mockReturnValue(Date.now() + 15000)
+    const review = await owner("observe", checking.revision).finally(() =>
+      deadline.mockRestore(),
+    )
     expect(run.mock.calls.slice(-2).map((c) => c[0])).toEqual([
       { action: "read" },
       { action: "review" },

@@ -56,6 +56,7 @@ execFileSync("bun", [
         c.height = 720
         return c.toDataURL("image/jpeg").split(",")[1]
       })
+      let saved = false
       let active = false,
         phase = "ready"
       await page.route("**/*", async (route) => {
@@ -112,7 +113,8 @@ execFileSync("bun", [
           json: {
             state: phase,
             revision: String(calls.length),
-            saved: false,
+            saved,
+            hint: saved ? "a••••" : undefined,
             siteError:
               phase === "rejected"
                 ? "Incorrect password. <b>Please try again.</b>"
@@ -192,11 +194,23 @@ execFileSync("bun", [
       ])
         assert.equal(calls.filter((c) => c.action === action).length, 1, action)
       phase = "ready"
+      saved = width === 1120
       await page.reload()
+      if (saved) await button("Use another account").click()
       await page.locator("input[name=username]").fill("first-user")
       await page.locator("input[name=password]").fill("fixture")
       await button("Sign in privately").click()
       await button("Try again").waitFor()
+      await page.getByText("Step 1/3").waitFor()
+      await page.getByText("/login", { exact: true }).waitFor()
+      await button("Check the sign-in page first").waitFor()
+      if (saved) {
+        await button("Back to saved account").click()
+        await button("Sign in with saved account").waitFor()
+        await button("Use another account").click()
+        await button("Try again").waitFor()
+        assert.equal(calls.filter((c) => c.action === "open").length, 1)
+      }
       const alert = page.getByRole("alert")
       assert.match(
         await alert.innerText(),
