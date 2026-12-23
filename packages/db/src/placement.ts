@@ -6,6 +6,7 @@ import {
   PROJECT_SLUG_PATTERN,
   PROJECT_VOLUME_PREFIX,
   RESERVED_PROJECT_SLUGS,
+  TEAM_DISPLAY_PREFIX,
 } from "../../team-projects"
 import {
   desktopMoves,
@@ -168,10 +169,14 @@ function teamStorage(input: TeamDesktopStorage, request: PlacementRequest) {
 function checkProjects(request: Reservation, rows: Placement[]) {
   const byId = new Map<string, string>()
   const byVolume = new Map<string, string>()
-  // Local project volumes outlive their last desktop. Even without an
+  // Project and display volumes may outlive their desktop. Even without an
   // active mount, new exclusive claims (including moves) must stay away.
   if (
-    request.volumes.some((volume) => volume.startsWith(PROJECT_VOLUME_PREFIX))
+    request.volumes.some(
+      (volume) =>
+        volume.startsWith(PROJECT_VOLUME_PREFIX) ||
+        volume.startsWith(TEAM_DISPLAY_PREFIX),
+    )
   )
     throw new PlacementError("conflict")
   for (const mount of request.teamStorage?.projects ?? []) {

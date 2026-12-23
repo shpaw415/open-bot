@@ -383,6 +383,12 @@ test("unmounted project names cannot become private claims, historical retries s
   store.register({ ...node, kinds: ["desktop", "worker"] })
   store.quota("worker", 2, 1)
   store.quota("desktop", 2, 1)
+  expect(() =>
+    store.reserve(
+      { ...job("alice"), volumes: ["ob-team-x11-test", "tools"] },
+      ready,
+    ),
+  ).toThrow("conflict")
   const named = { ...job("alice"), volumes: ["ob-proj-alpha", "tools"] }
   for (const kind of ["desktop", "worker"] as const)
     expect(() => store.reserve({ ...named, kind }, ready)).toThrow("conflict")

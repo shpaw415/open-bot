@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import { type Db, PlacementError, type TeamDesktopStorage } from "@open-bot/db"
 import { desktopPlacement } from "./desktop-placement"
+import { displayVolume } from "./nodes/team-grant"
 import { resolveUserSharedProjectMounts } from "./shared-projects"
 import { getTeamConfig } from "./team"
 import { projectSlugError } from "./viking-projects"
@@ -151,5 +152,68 @@ export function reserveTeamDesktops(
         throw new PlacementError("stale")
       return result
     })
+  })
+}
+
+// Once running, check the individual account on each lease renewal. A peer's
+// withdrawal stops that peer; it need not interrupt an unchanged mount.
+export function teamDesktopCurrent(
+  db: Db,
+  expected: ReturnType<Db["placement"]["active"]>[number],
+  inventory: readonly ProjectHost[],
+) {
+  return db.atomic(() => {
+    const {
+      owner,
+      generation,
+      region,
+      diskMiB,
+      teamStorage: storage,
+      node,
+    } = expected
+    const { mode, sharedViking } = getTeamConfig(db)
+    const user = db.userById(owner)
+    const desktop = db.desktop(owner)
+    // Legacy private claims can predate the reserved display namespace.
+    const display = displayVolume(generation)
+    if (
+      !storage ||
+      db.placement.active().some((row) => row.volumes.includes(display)) ||
+      mode !== "team" ||
+      !user ||
+      user.disabled ||
+      user.mustChangePassword ||
+      !desktop ||
+      storage.memoryMode !==
+        (sharedViking.enabled ? sharedViking.deployment : "personal") ||
+      !isDeepStrictEqual(db.placement.activeByGeneration(generation), expected)
+    )
+      return false
+    const request = desktopPlacement(
+      desktop,
+      { ...storage, region, diskMiB, pinnedNode: node },
+      generation,
+    )
+    if (
+      request.cpuMillis !== expected.cpuMillis ||
+      request.memoryMiB !== expected.memoryMiB
+    )
+      return false
+    const hosts = projectHosts(inventory)
+    const mounts = resolveUserSharedProjectMounts(db, owner)
+    const approved = new Map(storage.projects.map((m) => [m.projectId, m]))
+    return (
+      mounts.length === approved.size &&
+      mounts.every(({ projectId, volume, readOnly }) => {
+        const host = hosts.get(projectId)
+        const prior = approved.get(projectId)
+        return (
+          host?.node === node &&
+          host.volume === volume &&
+          prior?.volume === volume &&
+          prior.readOnly === readOnly
+        )
+      })
+    )
   })
 }

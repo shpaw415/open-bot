@@ -1,12 +1,15 @@
+import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
 import { binding } from "./nodes/protocol"
+import { displayVolume } from "./nodes/team-grant"
 import {
   reserveTeamDesktops,
   type TeamDesktopPlan,
+  teamDesktopCurrent,
 } from "./team-desktop-placement"
 
 const cleanup: (() => void)[] = []
@@ -111,7 +114,7 @@ function setup(slots = 11) {
   }
   const reserve = (...plans: TeamDesktopPlan[]) =>
     reserveTeamDesktops(db, plans, hosts, ["a", "b"])
-  return { db, open, reserve }
+  return { db, open, reserve, path: join(dir, "control.sqlite") }
 }
 
 test("overlapping projects share one slot per local volume and unrelated users can land elsewhere", () => {
@@ -264,4 +267,44 @@ test("Team memory is optional, changes of deployment or stale account state requ
   managed()
   db.setDisabled("alice", true)
   expect(() => reserve(shared)).toThrow("stale")
+})
+
+test("renewals stop only on changes to the live member, storage, pinned project or placement", () => {
+  const { db, reserve } = setup()
+  const [{ placement }] = reserve(alice)
+  const current = () => teamDesktopCurrent(db, placement, hosts)
+  expect(current()).toBe(true)
+  expect(teamDesktopCurrent(db, placement, [])).toBe(false)
+  expect(
+    teamDesktopCurrent(
+      db,
+      placement,
+      hosts.map((h) => ({ ...h, node: "b" })),
+    ),
+  ).toBe(false)
+  db.setDisabled("alice", true)
+  expect(current()).toBe(false)
+  db.setDisabled("alice", false)
+  db.removeVikingProjectMember("alpha", "bob")
+  expect(current()).toBe(true)
+  db.updateVikingProject("alpha", { archivedAt: 2 })
+  expect(current()).toBe(false)
+  db.updateVikingProject("alpha", { archivedAt: null })
+  expect(current()).toBe(true)
+  db.placement.stop(placement.node, placement.generation)
+  expect(current()).toBe(false)
+})
+
+test("a retained legacy private claim blocks the same display name", () => {
+  const { db, reserve, path } = setup()
+  const [{ placement }] = reserve(alice, bob)
+  const legacy = new Database(path)
+  try {
+    legacy
+      .query("UPDATE placements SET volumes = ? WHERE generation = ?")
+      .run(JSON.stringify([displayVolume(alice.generation)]), bob.generation)
+  } finally {
+    legacy.close()
+  }
+  expect(teamDesktopCurrent(db, placement, hosts)).toBe(false)
 })
