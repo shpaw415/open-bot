@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 4e · Assigned Worker loss.** The [loss and startup checks](node-supervision.md#assigned-worker-loss) interrupt four points in a ledger invocation and exercise orders during a separate desktop wake. They verify that uncertain work stays reserved and produces no local write or desktop action. These checks use real SSH and Docker on one host. Physical node failure, grouped runners and production routing remain open.
+
 **Stage 4d · Assigned room commands.** The [room exercise](node-supervision.md#assigned-room-commands) runs a single approved v1 or v2 command or due reset over SSH. Control retains state, replay, WebSockets and scheduling. The tests cover concurrent duplicate commands, cold replay, withdrawal and a separate alarm approval on one host. Grouped runners, physical failure tests and production routing remain open.
 
 **Stage 4c · Assigned order broker.** The [isolated order exercise](node-supervision.md#assigned-order-broker) runs the intake and provider through two restricted SSH invocations. Control authenticates each event and owns the receipt, replay and database write. The tests use one Docker host. Remote room execution, grouped runners, physical node failure tests and production routing remain open.
