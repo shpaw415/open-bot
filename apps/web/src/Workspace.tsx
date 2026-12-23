@@ -2,6 +2,7 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
+import ClickAwayListener from "@shpaw415/mui-lite/ClickAwayListener"
 import Divider from "@shpaw415/mui-lite/Divider"
 import Drawer from "@shpaw415/mui-lite/Drawer"
 import IconButton from "@shpaw415/mui-lite/IconButton"
@@ -141,6 +142,7 @@ import {
   useSubscriptionUsage,
 } from "./subscription-usage"
 import { useConversations } from "./conversations"
+import { useThreadDeletions } from "./thread-deletions"
 import {
   clearComposerSeed,
   consumeComposerSeed,
@@ -246,7 +248,6 @@ import {
   OPEN_THREAD_EVENT,
   seenThread,
   setNoticeFocus,
-  THREAD_KEY,
 } from "./notify"
 import {
   notifyPolicyUnsupported,
@@ -1210,6 +1211,49 @@ const MessageBubble = memo(function MessageBubble({
   )
 })
 
+function ThreadDeleteConfirmation({
+  targets,
+  cancel,
+  confirm,
+}: {
+  targets: SessionInfo[]
+  cancel: () => void
+  confirm: () => void
+}) {
+  const single = targets.length === 1
+  return (
+    <ClickAwayListener
+      mouseEvent="onMouseDown"
+      touchEvent="onTouchStart"
+      onClickAway={cancel}
+    >
+      <fieldset
+        className="ob-thread-delete-confirm"
+        aria-label={
+          single
+            ? THREADS_UI.deleteTitle
+            : THREADS_UI.deleteManyTitle(targets.length)
+        }
+        onKeyDown={(event) => {
+          if (event.key === "Escape") cancel()
+        }}
+      >
+        <p>
+          {single
+            ? THREADS_UI.deleteBody(threadTitle(targets[0]))
+            : THREADS_UI.deleteManyBody(targets.length)}
+        </p>
+        <Button autoFocus size="small" variant="text" onClick={cancel}>
+          Annuler
+        </Button>
+        <Button size="small" color="error" onClick={confirm}>
+          {THREADS_UI.delete}
+        </Button>
+      </fieldset>
+    </ClickAwayListener>
+  )
+}
+
 const ThreadsPanel = memo(function ThreadsPanel({
   sessions,
   sessionId,
@@ -1230,6 +1274,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   actionBusy,
   selectMode,
   selectedIds,
+  deleteConfirmation,
   dirs,
   threadDirMap,
   openMenuThreadId,
@@ -1260,6 +1305,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   actionBusy: boolean
   selectMode: boolean
   selectedIds: ReadonlySet<string>
+  deleteConfirmation: ReactNode
   dirs: ThreadDirInfo[]
   threadDirMap: Record<string, string>
   openMenuThreadId?: string | null
@@ -1519,7 +1565,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
         alignItems="center"
         sx={{ px: 1.5, py: 0.75 }}
       >
-        {selectMode ? (
+        {deleteConfirmation ?? (selectMode ? (
           <>
             <CheckBox
               checked={allSelected}
@@ -1581,7 +1627,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
               </IconButton>
             </Tip>
           </>
-        )}
+        ))}
       </Stack>
       {/* Search + new thread live under the header so they are identifiable
           controls, not small icon-only affordances. The filter is a compact
@@ -1589,7 +1635,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
           label geometry broke below the input edge at this height. It
           filters the threads already loaded on this device; it is not a
           server search. */}
-      {selectMode ? null : (
+      {selectMode || deleteConfirmation ? null : (
         <Box sx={{ px: 1, pt: 0.75, pb: 0.5 }}>
           <Stack spacing={0.75}>
             <label className="ob-filter-field">
@@ -3750,8 +3796,6 @@ export function Workspace({
   const dialogIdBase = useId()
   const dialogIds = {
     renameThread: `${dialogIdBase}-rename-thread`,
-    deleteThread: `${dialogIdBase}-delete-thread`,
-    batchDelete: `${dialogIdBase}-batch-delete`,
     folder: `${dialogIdBase}-folder`,
     folderDelete: `${dialogIdBase}-folder-delete`,
     threadProject: `${dialogIdBase}-thread-project`,
@@ -3819,10 +3863,8 @@ export function Workspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
-  // Threads deleted in this tab: Back can still land on their old
-  // ?thread= entries (and a delete dialog's own layer pop can, too) —
-  // those entries resolve to the blank composer, never a resurrection.
-  const deadThreadsRef = useRef(new Set<string>())
+  // Shared across panes and remounts so Back cannot resurrect a deleted chat.
+  const { job, deleted: deadThreadsRef, enqueue } = useThreadDeletions()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [lesson, setLesson] = useState<
     (Demonstration & { sessionId: string }) | null
@@ -3938,7 +3980,15 @@ export function Workspace({
   const [queueItems, setQueueItems] = useState<ThreadQueueItemView[]>([])
   const [queueBusyId, setQueueBusyId] = useState("")
   const [queueDeferredId, setQueueDeferredId] = useState("")
-  const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [loadedSessions, setSessions] = useState<SessionInfo[]>([])
+  // Hide queued rows immediately, including during an older history refresh.
+  // Failed rows reappear when the queue drains.
+  const sessions = useMemo(() => {
+    const queued = new Set(job.ids)
+    return loadedSessions.filter(
+      (item) => !queued.has(item.id) && !deadThreadsRef.current.has(item.id),
+    )
+  }, [loadedSessions, job.ids, deadThreadsRef])
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [threadsError, setThreadsError] = useState("")
   const [sessionStatus, setSessionStatus] = useState<
@@ -4046,15 +4096,12 @@ export function Workspace({
   const [renameTarget, setRenameTarget] = useState<SessionInfo | null>(null)
   const [relayTarget, setRelayTarget] = useState<SessionInfo | null>(null)
   const [renameTitle, setRenameTitle] = useState("")
-  const [deleteTarget, setDeleteTarget] = useState<SessionInfo | null>(null)
+  const [deleteTargets, setDeleteTargets] = useState<SessionInfo[]>([])
   const [actionBusy, setActionBusy] = useState(false)
   const [threadSelectMode, setThreadSelectMode] = useState(false)
   const [selectedThreads, setSelectedThreads] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
-  const [batchTarget, setBatchTarget] = useState<string[] | null>(null)
-  const [batchBusy, setBatchBusy] = useState(false)
-  const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0 })
   const [models, setModels] = useState<Model[]>([])
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState("")
@@ -4490,6 +4537,7 @@ export function Workspace({
   // Batch-select is a mode screen on phones: Back leaves it (and drops
   // the selection) before it can leave the thread.
   const exitSelectMode = useCallback(() => {
+    setDeleteTargets([])
     setThreadSelectMode(false)
     setSelectedThreads(new Set())
   }, [])
@@ -5533,6 +5581,7 @@ export function Workspace({
       setSelectedThreads(new Set())
     },
     toggleSelect: (id) => {
+      setDeleteTargets([])
       setSelectedThreads((current) => {
         const next = new Set(current)
         if (next.has(id)) next.delete(id)
@@ -5548,10 +5597,7 @@ export function Workspace({
       )
     },
     requestBatchDelete: () => {
-      const live = new Set(sessions.map((item) => item.id))
-      const ids = [...selectedThreads].filter((id) => live.has(id))
-      if (ids.length === 0) return
-      setBatchTarget(ids)
+      setDeleteTargets(sessions.filter((item) => selectedThreads.has(item.id)))
     },
   }
 
@@ -6165,6 +6211,47 @@ export function Workspace({
     return () => observer.disconnect()
   }, [loadOlder, pageMetaState.hasMore, olderError, messages.length, messagesLoading, tab])
 
+  const clearDeletedThread = useCallback((id: string) => {
+    joinedStore.current.delete(id)
+    setReceipts((prev) =>
+      prev.some((item) => item.sessionId === id)
+        ? prev.filter((item) => item.sessionId !== id)
+        : prev,
+    )
+    if (sessionIdRef.current !== id) return
+    sessionIdRef.current = ""
+    setQueueItems([])
+    const freshDraftId = createThreadDraftId()
+    activeDraftIdRef.current = freshDraftId
+    setActiveDraftId(freshDraftId)
+    setSessionId("")
+    setMessages([])
+    setMessagesLoading(false)
+    const last = readLastChatTarget()
+    if (last?.kind === "thread" && last.id === id) writeLastChatTarget(null)
+    paneNavRef.current.pushSearch(
+      {
+        [PARAM_THREAD]: null,
+        [PARAM_DRAFT]: null,
+        [PARAM_PREVIEW]: null,
+        [PARAM_SCREEN]: null,
+        [PARAM_COUNCIL]: null,
+        [PARAM_MEMBER]: null,
+        [PARAM_FILEVIEW]: null,
+      },
+      { replace: true },
+    )
+  }, [])
+
+  useEffect(() => {
+    for (const id of job.removed) clearDeletedThread(id)
+  }, [job.removed, clearDeletedThread])
+
+  useEffect(() => {
+    if (sessionId && deadThreadsRef.current.has(sessionId))
+      clearDeletedThread(sessionId)
+  }, [sessionId, deadThreadsRef, clearDeletedThread])
+
   useEffect(() => {
     if (!running) return
     return subscribe((event) => {
@@ -6207,26 +6294,7 @@ export function Workspace({
         removeScreenOutcome(sessionId)
         void conversations.remove(sessionId)
         forgetManifest(sessionId)
-        setReceipts((prev) => prev.filter((item) => item.sessionId !== sessionId))
-        setQueueItems([])
-        const freshDraftId = createThreadDraftId()
-        activeDraftIdRef.current = freshDraftId
-        setActiveDraftId(freshDraftId)
-        setSessionId("")
-        setMessages([])
-        localStorage.removeItem(THREAD_KEY)
-        pushSearch(
-          {
-            [PARAM_THREAD]: null,
-            [PARAM_DRAFT]: null,
-            [PARAM_PREVIEW]: null,
-            [PARAM_SCREEN]: null,
-            [PARAM_COUNCIL]: null,
-            [PARAM_MEMBER]: null,
-            [PARAM_FILEVIEW]: null,
-          },
-          { replace: true },
-        )
+        clearDeletedThread(sessionId)
         return
       }
       // Live deltas replace the per-event full refetch: message/part events
@@ -6290,7 +6358,8 @@ export function Workspace({
     sessionId,
     scheduleTick,
     scheduleMediaLoad,
-    pushSearch,
+    clearDeletedThread,
+    deadThreadsRef,
     conversations,
   ])
 
@@ -6308,6 +6377,11 @@ export function Workspace({
   }, [running, loadThreads, reconnects])
 
   const scheduleThreads = useDebounced(() => void loadThreads(), 300)
+  const wasDeleting = useRef(false)
+  useEffect(() => {
+    if (running && wasDeleting.current && !job.ids.length) scheduleThreads()
+    wasDeleting.current = job.ids.length > 0
+  }, [job.ids, running, scheduleThreads])
 
   useEffect(() => {
     if (!running) return
@@ -6679,7 +6753,7 @@ export function Workspace({
       activeDraftIdRef.current = freshId
       setActiveDraftId(freshId)
     }
-  }, [threadParam, draftParam, sessionId, blankChatRef, draftClient, pushSearch])
+  }, [threadParam, draftParam, sessionId, blankChatRef, draftClient, pushSearch, deadThreadsRef])
 
   // The intent arrives while this Workspace instance stays mounted (the
   // Home detour is a tab switch, not an unmount): landing on the chat tab
@@ -6789,7 +6863,8 @@ export function Workspace({
     if (joinedSessionRef.current === joinedBucketKey) return
     const previous = joinedSessionRef.current
     joinedSessionRef.current = joinedBucketKey
-    joinedStore.current.set(previous, joinedRef.current)
+    if (!deadThreadsRef.current.has(previous))
+      joinedStore.current.set(previous, joinedRef.current)
     if (
       previous.startsWith("draft:") &&
       sessionId &&
@@ -6808,7 +6883,7 @@ export function Workspace({
     const next = joinedStore.current.get(joinedBucketKey) ?? []
     joinedRef.current = next
     setJoined(next)
-  }, [sessionId, joinedBucketKey])
+  }, [sessionId, joinedBucketKey, deadThreadsRef])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey reloads the screen
   useEffect(() => {
@@ -8011,107 +8086,12 @@ export function Workspace({
     }
   }
 
-  async function deleteThread() {
-    const target = deleteTarget
-    if (!target || actionBusy) return
-    setActionBusy(true)
-    try {
-      await api(`/api/opencode/session/${target.id}`, { method: "DELETE" })
-      deadThreadsRef.current.add(target.id)
-      setDeleteTarget(null)
-      writeDraft(localStorage, target.id, "")
-      removeScreenOutcome(target.id)
-      void conversations.remove(target.id)
-      joinedStore.current.delete(target.id)
-      seenThread(target.id)
-      if (target.id === sessionId) {
-        const freshDraftId = createThreadDraftId()
-        activeDraftIdRef.current = freshDraftId
-        setActiveDraftId(freshDraftId)
-        setSessionId("")
-        setMessages([])
-        setMessagesLoading(false)
-        localStorage.removeItem(THREAD_KEY)
-        pushSearch(
-          {
-            [PARAM_THREAD]: null,
-            [PARAM_DRAFT]: null,
-            [PARAM_PREVIEW]: null,
-            [PARAM_SCREEN]: null,
-            [PARAM_COUNCIL]: null,
-            [PARAM_MEMBER]: null,
-            [PARAM_FILEVIEW]: null,
-          },
-          { replace: true },
-        )
-      }
-      await loadThreads()
-    } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : "Échec de la suppression",
-      )
-    } finally {
-      setActionBusy(false)
-    }
-  }
-
-  async function deleteThreadsBatch() {
-    const ids = batchTarget
-    if (!ids || ids.length === 0 || batchBusy) return
-    setError("")
-    setBatchBusy(true)
-    setBatchProgress({ done: 0, total: ids.length })
-    const failed: string[] = []
-    for (const [index, id] of ids.entries()) {
-      try {
-        await api(`/api/opencode/session/${id}`, { method: "DELETE" })
-        deadThreadsRef.current.add(id)
-        writeDraft(localStorage, id, "")
-        removeScreenOutcome(id)
-        void conversations.remove(id)
-        joinedStore.current.delete(id)
-        setReceipts((prev) => prev.filter((item) => item.sessionId !== id))
-        seenThread(id)
-        if (id === sessionIdRef.current) {
-          const freshDraftId = createThreadDraftId()
-          activeDraftIdRef.current = freshDraftId
-          setActiveDraftId(freshDraftId)
-          setSessionId("")
-          setMessages([])
-          setMessagesLoading(false)
-          localStorage.removeItem(THREAD_KEY)
-          pushSearch(
-            {
-              [PARAM_THREAD]: null,
-              [PARAM_DRAFT]: null,
-              [PARAM_PREVIEW]: null,
-              [PARAM_SCREEN]: null,
-              [PARAM_COUNCIL]: null,
-              [PARAM_MEMBER]: null,
-              [PARAM_FILEVIEW]: null,
-            },
-            { replace: true },
-          )
-        }
-      } catch {
-        failed.push(id)
-      }
-      setBatchProgress({ done: index + 1, total: ids.length })
-    }
-    setBatchBusy(false)
-    setBatchTarget(null)
-    if (failed.length === 0) {
-      setSelectedThreads(new Set())
-      setThreadSelectMode(false)
-    } else {
-      setSelectedThreads(new Set(failed))
-      if (failed.length === ids.length) setError("delete failed")
-      else
-        setError(
-          `${ids.length - failed.length} sur ${ids.length} conversations supprimées — les autres ont échoué`,
-        )
-    }
-    await loadThreads()
+  function confirmDelete() {
+    const ids = deleteTargets.map((item) => item.id)
+    enqueue(ids)
+    if (ids.includes(sessionId)) startBlankThread()
+    exitSelectMode()
+    closeThreadsPanel()
   }
 
   async function stopThread() {
@@ -9148,6 +9128,15 @@ export function Workspace({
                   actionBusy={actionBusy}
                   selectMode={threadSelectMode}
                   selectedIds={selectedThreads}
+                  deleteConfirmation={
+                    deleteTargets.length ? (
+                      <ThreadDeleteConfirmation
+                        targets={deleteTargets}
+                        cancel={() => setDeleteTargets([])}
+                        confirm={confirmDelete}
+                      />
+                    ) : null
+                  }
                   dirs={dirs}
                   threadDirMap={threadDirMap}
                   openMenuThreadId={menuThread?.id ?? null}
@@ -10672,7 +10661,7 @@ export function Workspace({
                 ) : null}
                 <ListItemButton
                   onClick={() => {
-                    setDeleteTarget(menuThread)
+                    setDeleteTargets([menuThread])
                     setMenuThread(null)
                   }}
                 >
@@ -10933,84 +10922,6 @@ export function Workspace({
             </AccessibleDialog>
           ) : null}
 
-          {deleteTarget ? (
-            <AccessibleDialog
-              open
-              onClose={() => setDeleteTarget(null)}
-              aria-labelledby={dialogIds.deleteThread}
-            >
-              <DialogTitle id={dialogIds.deleteThread}>
-                {THREADS_UI.deleteTitle}
-              </DialogTitle>
-              <DialogContent>
-                <Typography variant="body2">
-                  {THREADS_UI.deleteBody(
-                    deleteTarget ? threadTitle(deleteTarget) : "",
-                  )}
-                </Typography>
-              </DialogContent>
-              <DialogActions>
-                <Button variant="text" onClick={() => setDeleteTarget(null)}>
-                  Cancel
-                </Button>
-                <Button
-                  color="error"
-                  variant="contained"
-                  disabled={actionBusy}
-                  startIcon={<DeleteIcon />}
-                  onClick={() => void deleteThread()}
-                >
-                  Delete
-                </Button>
-              </DialogActions>
-            </AccessibleDialog>
-          ) : null}
-
-          {batchTarget ? (
-            <AccessibleDialog
-              open
-              onClose={() => {
-                if (!batchBusy) setBatchTarget(null)
-              }}
-              aria-labelledby={dialogIds.batchDelete}
-            >
-              <DialogTitle id={dialogIds.batchDelete}>
-                {batchTarget.length === 1
-                  ? THREADS_UI.deleteTitle
-                  : THREADS_UI.deleteManyTitle(batchTarget.length)}
-              </DialogTitle>
-              <DialogContent>
-                <Typography variant="body2">
-                  {batchBusy
-                    ? THREADS_UI.deletingProgress(
-                        batchProgress.done,
-                        batchProgress.total,
-                      )
-                    : batchTarget.length === 1
-                      ? THREADS_UI.deleteBody("")
-                      : THREADS_UI.deleteManyBody(batchTarget.length)}
-                </Typography>
-              </DialogContent>
-              <DialogActions>
-                <Button
-                  variant="text"
-                  disabled={batchBusy}
-                  onClick={() => setBatchTarget(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  color="error"
-                  variant="contained"
-                  disabled={batchBusy}
-                  startIcon={<DeleteIcon />}
-                  onClick={() => void deleteThreadsBatch()}
-                >
-                  Delete
-                </Button>
-              </DialogActions>
-            </AccessibleDialog>
-          ) : null}
           {folderDialog ? (
             <AccessibleDialog
               open

@@ -28,8 +28,9 @@ esac`,
       import {existsSync, readFileSync, readdirSync} from 'node:fs'
       import {backupRoot, createBackup, pruneLocalBackups, deleteBackup, withRestoreSource} from './backup'
       import {restoreDesktopVolumes, resetDesktop, startFactoryReset} from './reset'
-      let paused = 0
+      let paused = 0, cancelled = 0
       const db = {
+        clearThreadDeletion(id) {assert.equal(id, "test"); cancelled++},
         atomic(fn) { return fn() }, workers: {pause(id) {assert.equal(id,"test"); paused++}},
         getSetting: () => JSON.stringify({keepLocal:1}), setSetting() {},
         userById: () => ({email:'test@example.org'}), desktopUserIds: () => ['test'],
@@ -64,6 +65,7 @@ test("keepLocal=1 retains source through extraction and releases it afterward", 
     })
     await restoreDesktopVolumes(db,'test',source,{backup:true})
     assert.equal(paused,1)
+    assert.equal(cancelled,1)
     assert.match(readFileSync(dir+'/restored','utf8'), /archive/)
     assert.equal(readdirSync(backupRoot()).length,2)
     assert.deepEqual(pruneLocalBackups(1),[source])
@@ -91,6 +93,7 @@ test("failed volume inspection aborts the requested backup before mutation", () 
     await Bun.write(dir+'/fail','yes')
     await assert.rejects(restoreDesktopVolumes(db,'test',source,{backup:true}), /unavailable/)
     await assert.rejects(resetDesktop(db,'test',{backup:true}), /unavailable/)
+    assert.equal(cancelled,0)
     assert(!existsSync(dir+'/actions'))
     assert.deepEqual(pruneLocalBackups(0),[source])
   `)

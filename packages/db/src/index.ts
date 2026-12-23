@@ -49,6 +49,7 @@ import {
   sandboxThreads,
   sessions,
   teamKeys,
+  threadDeletions,
   threadDirAssignments,
   threadDirs,
   threadDrafts,
@@ -1334,6 +1335,8 @@ function desktopSettingKeys(userId: string) {
     `ai_grants:${userId}`,
   ]
 }
+
+export type ThreadDeletion = typeof threadDeletions.$inferSelect
 
 export function openDatabase(path: string) {
   mkdirSync(dirname(path), { recursive: true })
@@ -3292,6 +3295,63 @@ function databaseClient(sqlite: Database, path: string) {
       }
       orm.insert(threadQueue).values(stored).run()
       return stored
+    },
+    threadDeletion(userId: string) {
+      return orm
+        .select()
+        .from(threadDeletions)
+        .where(eq(threadDeletions.userId, userId))
+        .get()
+    },
+    saveThreadDeletion(job: ThreadDeletion) {
+      orm
+        .insert(threadDeletions)
+        .values(job)
+        .onConflictDoUpdate({ target: threadDeletions.userId, set: job })
+        .run()
+    },
+    // Compare the cursor as well as the job ID. Appending while the daemon
+    // is busy must not lose the tail or advance a replacement job.
+    updateThreadDeletion(
+      job: ThreadDeletion,
+      patch: Partial<
+        Pick<ThreadDeletion, "phase" | "done" | "failed" | "expiresAt">
+      >,
+    ) {
+      return (
+        orm
+          .update(threadDeletions)
+          .set(patch)
+          .where(
+            and(
+              eq(threadDeletions.userId, job.userId),
+              eq(threadDeletions.id, job.id),
+              eq(threadDeletions.done, job.done),
+              eq(threadDeletions.phase, job.phase),
+            ),
+          )
+          .returning({ id: threadDeletions.id })
+          .get() !== undefined
+      )
+    },
+    pendingThreadDeletions() {
+      return orm
+        .select({ userId: threadDeletions.userId })
+        .from(threadDeletions)
+        .where(isNull(threadDeletions.expiresAt))
+        .all()
+    },
+    expireThreadDeletions(now: number) {
+      orm
+        .delete(threadDeletions)
+        .where(lte(threadDeletions.expiresAt, now))
+        .run()
+    },
+    clearThreadDeletion(userId: string) {
+      orm
+        .delete(threadDeletions)
+        .where(eq(threadDeletions.userId, userId))
+        .run()
     },
     threadQueue(userId: string, sessionId: string) {
       return orm
@@ -6020,6 +6080,7 @@ function databaseClient(sqlite: Database, path: string) {
           .where(eq(threadRelayGrants.userId, userId))
           .run()
         tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
+        tx.delete(threadDeletions).where(eq(threadDeletions.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
         tx.delete(threadScreenOutcomes)
           .where(eq(threadScreenOutcomes.userId, userId))
@@ -6106,6 +6167,7 @@ function databaseClient(sqlite: Database, path: string) {
           .where(eq(threadRelayGrants.userId, userId))
           .run()
         tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
+        tx.delete(threadDeletions).where(eq(threadDeletions.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
         tx.delete(threadScreenOutcomes)
           .where(eq(threadScreenOutcomes.userId, userId))

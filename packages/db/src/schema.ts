@@ -421,6 +421,18 @@ export const threadQueue = sqliteTable(
   ],
 )
 
+// One active batch or recent receipt per account. The phase applies to
+// ids[done] and separates an uncertain DELETE from confirmed local cleanup.
+export const threadDeletions = sqliteTable("thread_deletions", {
+  userId: text("user_id").primaryKey(),
+  id: text("id").notNull(),
+  ids: text("ids", { mode: "json" }).$type<string[]>().notNull(),
+  done: integer("done").notNull(),
+  failed: text("failed", { mode: "json" }).$type<string[]>().notNull(),
+  phase: text("phase", { enum: ["queued", "deleting", "cleanup"] }).notNull(),
+  expiresAt: integer("expires_at"),
+})
+
 export const threadDirs = sqliteTable(
   "thread_dirs",
   {

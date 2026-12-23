@@ -214,7 +214,10 @@ export async function restoreDesktopVolumes(
           await stop()
           // The archive has passed preflight. Revoke before swapping any
           // private data and stay paused even on a partial extraction.
-          db.atomic(() => db.workers.pause(userId))
+          db.atomic(() => {
+            db.clearThreadDeletion(userId)
+            db.workers.pause(userId)
+          })
         }, passphrase),
       ),
     )
