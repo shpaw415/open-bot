@@ -7,7 +7,7 @@ description: Create, clone, update, or remove a lasting bot personality, or list
 
 A personality is a name plus how to behave. The user picks one when starting a thread. It stays for that thread only. Built-ins (Assistant, Open-bot Plugin Creator) cannot be renamed, re-instructed, or deleted — but their scope extends: by default they load only the desktop's built-in (seed) skills and MCP servers, and the user can add more. The Assistant is the exception on skills: it loads every skill (seed, plugin, and custom) so it can run any plugin integration on its own; only its MCP servers stay seed-based.
 
-When you lack know-how, a skill or an MCP tool, run `ob-persona list --verbose` before looking for a plugin. The short list truncates scopes. Match the task to a specialist whose scope allows what it needs and delegate that part as a council member with `--persona ID`. Never expand a scope to take the job yourself.
+If the requested persona is already active, do the task here. Never delegate your task to your own persona ID. When you lack know-how, a skill or an MCP tool, run `ob-persona list --verbose` before looking for a plugin. The short list truncates scopes. Match the task to a specialist whose scope allows what it needs and delegate that part as a council member with `--persona ID`. Never expand a scope to take the job yourself.
 
 Use `ob-persona`. It talks to the control plane. Do not print the token. Do not write a local file, and do not edit `AGENTS.md`, to change your voice.
 
@@ -94,8 +94,8 @@ Rules:
 - Use this when the user wants a lasting voice, not a one-off tone for this reply.
 - Creating or editing a personality does not change the current thread.
 - Tell the user to start a new thread and pick it.
-- To hand a task to a personality right away, delegate it as a council
-  member with `ob-thread start --council <job-slug> --persona "Name" --from
+- To hand a task to a different personality right away, delegate it as a council
+  member with `ob-thread start --council <job-slug> --persona ID --from
   <your session id> --message "task"` — see the `council` skill.
 - The instruction is how to behave, not a secret and not a tool recipe.
 - A skill scope curates what the personality is shown; it is not a security
