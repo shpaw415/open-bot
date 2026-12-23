@@ -19,6 +19,7 @@ import {
   pluginSetupDone,
 } from "./docker"
 import { applyThinkingEffort } from "./effort"
+import { hookMayWake, reserveHookRun } from "./plugin-hook-policy"
 import {
   ensurePluginPageServer,
   pageStateFor,
@@ -33,9 +34,6 @@ import { resolveThreadFolderAndProject } from "./viking-projects"
 // - cron-run: sessions are ignored too
 // - per-plugin daily cap + per-event concurrency cap
 
-const DAILY_CAP = 20
-const MAX_CONCURRENT_PER_EVENT = 2
-const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_PROMPT_CHARS = 8000
 
 type Lifecycle = Exclude<PluginHookEvent, "session.idle" | "thread.created">
@@ -46,21 +44,7 @@ const teardown = new Set<PluginHookEvent>([
   "plugin.disable",
 ])
 
-const runsByPlugin = new Map<string, number[]>()
 const spawnedSessions = new Set<string>()
-const inFlight = new Map<string, number>()
-
-function dailyAllowed(key: string): boolean {
-  const now = Date.now()
-  const recent = (runsByPlugin.get(key) ?? []).filter(
-    (time) => now - time < DAY_MS,
-  )
-  runsByPlugin.set(key, recent)
-  if (recent.length >= DAILY_CAP) return false
-  recent.push(now)
-  return true
-}
-
 export function dispatchPluginHooks(
   db: Db,
   userId: string,
@@ -129,7 +113,7 @@ async function dispatch(
     const prepare = async () => {
       if (event === "desktop.start") return true
       if ((await desktopPhase(userId)) !== "running") {
-        if (event !== "user.login" && event !== "user.online") return false
+        if (!hookMayWake(event)) return false
         if (!(await wakeDesktop(db, userId))) return false
       }
       if (!teardown.has(event)) await pluginSetupDone(userId)
@@ -170,16 +154,10 @@ async function dispatch(
               }
             : {}),
         })
-        const flightKey = `${userId}:${row.pluginId}:${hook.event}`
-        if ((inFlight.get(flightKey) ?? 0) >= MAX_CONCURRENT_PER_EVENT) continue
-        if (!dailyAllowed(`${userId}:${row.pluginId}`)) {
-          console.error(
-            `plugin ${row.pluginId} hook daily cap (${DAILY_CAP}) reached — skipping ${hook.event}`,
-          )
-          continue
-        }
+        const release = reserveHookRun(userId, row.pluginId, hook.event)
+        if (!release) continue
         ready ??= prepare()
-        jobs.push(runHook(db, row, hook, flightKey, payload, ready))
+        jobs.push(runHook(db, row, hook, release, payload, ready))
       }
     }
     await Promise.all(jobs)
@@ -192,7 +170,7 @@ async function runHook(
   db: Db,
   row: InstalledPlugin,
   hook: PluginHook,
-  flightKey: string,
+  release: () => void,
   payload: string,
   ready: Promise<boolean>,
 ) {
@@ -211,7 +189,6 @@ async function runHook(
       JSON.stringify(live.manifest.hooks) === JSON.stringify(row.manifest.hooks)
     )
   }
-  inFlight.set(flightKey, (inFlight.get(flightKey) ?? 0) + 1)
   try {
     if (!(await ready) || !current()) return
     const desktop = db.desktop(userId)
@@ -309,8 +286,6 @@ async function runHook(
   } catch {
     console.error(`plugin ${pluginId} hook failed: ${hookEvent}`)
   } finally {
-    const remaining = (inFlight.get(flightKey) ?? 1) - 1
-    if (remaining) inFlight.set(flightKey, remaining)
-    else inFlight.delete(flightKey)
+    release()
   }
 }

@@ -160,6 +160,10 @@ export function desktopFleet(
         return coordinator.shutdown()
       },
     },
+    hasService(owner: string, service: Service) {
+      const digest = owners.get(owner)
+      return !!digest && grants.get(digest)?.routes.has(service) === true
+    },
     generationFor(owner: string) {
       const digest = owners.get(owner)
       const grant = digest && grants.get(digest)

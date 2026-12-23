@@ -308,3 +308,76 @@ export async function readStaticFrame(
     close()
   }
 }
+
+// Only a private page server on the dedicated page route. A hook never
+// inherits a browser header, a daemon credential or a redirect target.
+export type PageServer = { token: string; ownerToken: string }
+export type PageHook = PageServer & { path: string; body: string }
+
+export function hookPath(path: unknown): path is string {
+  return (
+    typeof path === "string" &&
+    path.length <= 200 &&
+    /^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(path)
+  )
+}
+
+export function hookCredentials(server: PageServer) {
+  return (
+    typeof server.token === "string" &&
+    /^[0-9a-f]{64}$/.test(server.token) &&
+    typeof server.ownerToken === "string" &&
+    /^[0-9a-f]{64}$/.test(server.ownerToken) &&
+    server.ownerToken !== server.token
+  )
+}
+
+export async function submitPageHook(
+  stream: Stream,
+  signal: AbortSignal,
+  current: () => boolean,
+  delivery: PageHook,
+) {
+  const { client, close, flushed } = serviceClient(
+    stream,
+    signal,
+    1024,
+    current,
+  )
+  try {
+    if (
+      !hookCredentials(delivery) ||
+      !hookPath(delivery.path) ||
+      !delivery.body ||
+      Buffer.byteLength(delivery.body) > 1024 ||
+      signal.aborted ||
+      !current()
+    )
+      throw unavailable()
+    const { statusCode, headers, body } = await client.request({
+      method: "POST",
+      path: delivery.path,
+      headers: {
+        "content-type": "application/json",
+        "x-open-bot-page-token": delivery.token,
+        "x-open-bot-owner-token": delivery.ownerToken,
+      },
+      body: delivery.body,
+      signal,
+      idempotent: false,
+    })
+    body.on("error", () => {})
+    if (
+      !flushed() ||
+      signal.aborted ||
+      !current() ||
+      statusCode !== 204 ||
+      headers["transfer-encoding"] !== undefined ||
+      (headers["content-length"] !== undefined &&
+        headers["content-length"] !== "0")
+    )
+      throw unavailable()
+  } finally {
+    close()
+  }
+}
