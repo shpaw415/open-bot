@@ -1422,3 +1422,24 @@ export const placements = sqliteTable(
       .where(sql`${t.observed} <> 'removed'`),
   ],
 )
+
+// A pending move holds capacity on the destination. Only the original
+// placement owns the workload, quota and volume IDs until commit.
+export const desktopMoves = sqliteTable(
+  "desktop_moves",
+  {
+    generation: text("generation").primaryKey(),
+    source: text("source").notNull().references(() => placements.generation),
+    node: text("node").notNull(),
+    revision: integer("revision").notNull(),
+    owner: text("owner").notNull(),
+    destination: text("destination").notNull().references(() => placementNodes.id),
+    home: text("home").notNull(),
+    usrLocal: text("usr_local").notNull(),
+    personalMemory: text("personal_memory"),
+    state: text("state", { enum: ["reserved", "committed", "cancelled"] }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("desktop_moves_reserved").on(t.source).where(sql`${t.state} = 'reserved'`),
+  ],
+)

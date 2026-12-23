@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 2a · cold desktop handoff.** The [placement registry](node-supervision.md#cold-desktop-handoff) now reserves destination capacity across restarts, blocks a competing resume and atomically transfers the placement and exclusive volume ownership of an unpinned desktop after independent verification. Migration 0061 records moves and consumed generation IDs. The trial retains Docker volumes on a single host. Copying or attaching storage across physical machines, validating real OpenViking indexes and automating provider operations remain open. The earlier pilots retain their existing restrictions.
+
 **Stage 1r · desktop read gateway.** Operators can now [run the isolated loopback API](node-supervision.md#desktop-read-gateway) against their reviewed fleet. Approved logins can read their own chat history and personal OpenViking results from running desktops. The command leaves normal startup unchanged. The exercise uses two SSH endpoints on one Docker host. Real multi-host verification, dashboard sign-in on the gateway, remote writes and cloud provisioning remain separate work.
 
 **Stage 1q · operator preflight.** The [desktop fleet check](node-supervision.md#desktop-fleet-preflight) verifies the supplied running assignments against the control database, pinned SSH endpoints, desktop groups and required service endpoints. It reports failures in inventory order without starting, stopping or repairing a group. This is a prerequisite check for the physical multi-host trial. It grants no traffic or provisioning authority.

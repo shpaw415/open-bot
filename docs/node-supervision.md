@@ -402,6 +402,53 @@ TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SC
 bun run typecheck
 ```
 
+## Cold desktop handoff
+
+Stage 2a adds a durable reservation and an atomic change of placement to the [trusted scheduler API](../packages/db/src/placement.ts). Only the controller can call it. The database records what the operator verified. It cannot unmount a volume, prove physical exclusion or call a cloud provider. Use one active scheduler and independently verified, disposable pilot workloads. Keep the source machine available for recovery until validation succeeds.
+
+### Prepare a move
+
+1. Use an unpinned desktop with exclusive retained volumes and a different ready desktop node in the same region. A local pin, a shared writable project, a host device or an unresolved storage dependency requires separate handling. Never clear a pin to force a move. Verify backups and the exact mapping from volume IDs to home, installed tools and personal memory. The placement contains a sorted set of IDs, so the operator must check the mount roles independently. The first committed move records those roles and every later move must preserve them. Use `personalMemory: null` only for a two-volume group.
+2. Drain work, close routes and holds, flush storage and confirm [sleep](#reversible-sleep-pilot). Prepare a globally fresh generation and the exact current source revision. The registry also accepts an already stopped, acknowledged group for recovery.
+3. Call `reserveMove` with the current live ready list. The same transaction records terminal stop intent and charges CPU, memory, disk and volume slots on the destination. The source still holds its entire allocation, quota and volume ownership. A pending move has no routable destination. A competing resume or other reservation cannot take the same resources.
+
+```ts
+const plan = {
+  source: source.generation,
+  node: source.node,
+  revision: source.revision,
+  owner: source.owner,
+  destination: destinationNode,
+  generation: freshGeneration,
+  home, usrLocal, personalMemory,
+}
+const { created, move } = db.placement.reserveMove(plan, readyNodes)
+```
+
+A new reservation returns `created: true`. On a retry inspect the returned state and reconcile external work before doing anything else. A retry alone never authorizes another copy, mount or start.
+
+### Verify and commit
+
+1. Use the original approved coordinator to complete terminal stop and confirm the source is observed stopped. An inspection, sleep acknowledgement or expired heartbeat cannot replace the terminal stop acknowledgement. Revoke source credentials, remove the old group, verify no source or helper process can write, and confirm detachment of every volume. Preserve the original lifecycle lock. Do not call ordinary `removed` during the move.
+2. Outside the transaction, verify the authorized destination, the retained volume identities, contents, mount roles, ownership, permissions, browser profile and installed tools. For personal OpenViking check storage and embedding configuration compatibility. If any evidence is uncertain, keep the group offline with the reservation intact. Never substitute an empty volume. The controller supplies the exact approved plan and the independently confirmed volume list only after completing these checks.
+3. Call `db.placement.commitMove({ ...plan, sourceRemoved: true, detached, destinationVerified: true }, freshReadyNodes)`. The registry rechecks the source, complete volume set, quota, destination eligibility and capacity. One transaction retires the source and creates a pending destination placement at revision zero. A failed transaction keeps both reservations. A successful replay returns `created: false`.
+4. Provision a fresh grant directory, lock and keys for the new generation. Independently review the destination binding and use the new coordinator to start and probe the desktop. Verify a known personal memory, the workspace, tools and browser profile before approving dashboard traffic. No source approval transfers. Keep recovery material offline until verification completes.
+
+### Recovery, tests and rollback
+
+After a restart use `db.placement.pendingMoves()` to find reserved moves. If the commit reply was lost, use `db.placement.moveByGeneration(plan.generation)` to check its durable state and mount roles. Check actual mounts, running groups, identity and stop evidence again. If the destination is offline, draining or unverifiable, keep the hold. To abandon a reservation, independently confirm all destination work has ceased and no mount or container can use the volumes there. Then call `db.placement.cancelMove({ ...plan, destinationUnused: true })`. This releases only the destination capacity. It leaves source stop intent and volume ownership in place. A cancelled generation stays consumed. Retry with a new generation after confirming the original stop. A committed move requires a separate recovery operation.
+
+Ship the DB package, migration 0061 and control together after backing up the control database. Stop older schedulers first. Before downgrade resolve all pending moves and reconcile storage and active grants. Older code cannot account for destination holds or cancelled generations. Keep placement writers disabled on older versions and never reuse a consumed generation. Keep the schema, tombstones and locks on rollback. No image, public route, normal startup or provider change is required.
+
+Run the [host prerequisites](#run-the-verification) and these checks. The [handoff test](../apps/control/src/nodes/handoff-ssh.test.ts) moves three disposable Docker volumes between two successive SSH-supervised groups on one daemon. It checks marker files and metadata at test mount paths. It does not boot a real browser or OpenViking index, transfer cloud volumes or establish physical host isolation.
+
+```sh
+bun --no-env-file test --timeout 60000 packages/db/src
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,handoff-ssh}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

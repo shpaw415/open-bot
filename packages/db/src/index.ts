@@ -81,7 +81,7 @@ import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
 export { openDesktopInspection } from "./desktop-inspection"
-export { PlacementError, type PlacementRequest } from "./placement"
+export { PlacementError, type PlacementRequest, type DesktopMove, type DesktopMoveReceipt } from "./placement"
 export type { DomainClaim, DomainStatus } from "./hosting"
 export { SiteEventConflict, type SiteRoomScope } from "./site-live"
 export type { SiteBuild, SiteRecord } from "./sites"

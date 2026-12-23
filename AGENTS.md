@@ -1,5 +1,9 @@
 # open-bot
 
+## Cold desktop handoff
+
+See [Stage 2a](docs/node-supervision.md#cold-desktop-handoff). Ship DB migration 0061 and the matching controller together. Keep one scheduler and use the trusted placement API only. Reserve capacity before moving an unpinned desktop. Require the terminal stop acknowledgement, removal, independent detach evidence and verified destination storage before committing. Never reuse a cancelled generation or authorize traffic from a reservation. Keep migration 0061 on rollback and resolve every pending move before running older placement code. Run the DB and SSH suites in the guide. No production routing, cloud provisioning or image change.
+
 ## Assigned desktop read gateway
 
 See [Stage 1r](docs/node-supervision.md#desktop-read-gateway). Keep the gateway on loopback with a read-only database, an exact origin and a separate expiring approval per dashboard login and desktop revision. Use only passive history and personal memory reads. Never start a desktop or fall through to ordinary control routes. Run the gateway, preflight, database and SSH suites in the guide. Ship the operator command with matching control and DB sources. No production startup, migration or image change.

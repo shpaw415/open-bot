@@ -428,6 +428,13 @@
       "when": 1798032158060,
       "tag": "0060_desktop_sleep",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1798046063102,
+      "tag": "0061_desktop_moves",
+      "breakpoints": true
     }
   ]
 }

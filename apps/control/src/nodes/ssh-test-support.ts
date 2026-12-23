@@ -18,7 +18,11 @@ export function run(...args: string[]) {
 export const docker = (...args: string[]) =>
   run("/usr/bin/docker", "--host=unix:///var/run/docker.sock", ...args)
 
-export async function startNode(placement: Assignment, label = "") {
+export async function startNode(
+  placement: Assignment,
+  label = "",
+  storage?: { home: string; usrLocal: string; personalMemory: string },
+) {
   // sshd StrictModes checks the parent directory. Never relax it for /tmp.
   const dir = mkdtempSync(join(homedir(), ".ob-node-test-"))
   const containers: string[] = []
@@ -59,6 +63,15 @@ export async function startNode(placement: Assignment, label = "") {
         "--cap-drop=ALL",
         "--read-only",
         "--stop-signal=SIGKILL",
+        ...(storage && i === 0
+          ? [`--volume=${storage.personalMemory}:/pilot/memory`]
+          : []),
+        ...(storage && i === 1
+          ? [
+              `--volume=${storage.home}:/pilot/home`,
+              `--volume=${storage.usrLocal}:/pilot/tools`,
+            ]
+          : []),
         ...(i === 1
           ? [
               "--tmpfs=/home/agent/workspace:rw,nosuid,nodev,noexec,size=2m,uid=1000,gid=1000,mode=0700",
