@@ -33,12 +33,16 @@ export function account(db: Db, id: string, token = id) {
   }
 }
 
-export function personalMemory(db: Db, userId = "alice") {
+export function personalMemory(
+  db: Db,
+  userId = "alice",
+  vikingKey = "fixture-root",
+) {
   db.ensureDesktop({
     userId,
     llmToken: `llm-${userId}`,
     opencodePassword: "chat-only",
-    vikingKey: "fixture-root",
+    vikingKey,
     selectedProvider: null,
     selectedModel: null,
     thinkingEffort: null,

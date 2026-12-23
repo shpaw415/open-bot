@@ -272,6 +272,35 @@ bun run typecheck
 
 Ship control, dashboard and the node route command together. No migration or image rebuild. For rollback revoke approvals, close app tabs, stop the isolated listener and await coordinator shutdown. Revoke the page key and stop the dedicated server. Account for ordinary local plugin routes and hooks before restarting without the pilot.
 
+## Fixed desktop inventory
+
+Stage 1p uses [desktopFleet](../apps/control/src/nodes/fleet.ts) to share one coordinator and its existing preparation and connection limits across the isolated personal dashboard. Use the [provisioning steps](#trust-and-provisioning) and a separate trusted operator inventory. Keep the listener on loopback. Do not mount this adapter in normal control startup.
+
+1. For each node supply its registry ID as `node`, a fixed IPv4 or IPv6 address, port, SSH user and dedicated `knownHosts` file. Use plain IPv4 for IPv4 destinations. Unspecified addresses, IPv4-mapped IPv6 and zone identifiers are rejected. Group assignments for the same endpoint in one `grants` array. Verify that distinct endpoints really represent the intended hosts.
+2. For each grant supply the approved `owner`, `generation`, independently verified `digest`, lifecycle identity path and a `services` map of identity paths. Include `chat` and `screen`, plus `memory` exactly when personal OpenViking belongs to the group. Supply `files`, `uploads`, `preview` and `page` only when needed. Keep the separate dashboard approvals for those features. Use canonical absolute paths and dedicated, operator-owned keys. The adapter detects repeated paths. The operator must rule out symlinks, hard links, reused key material and changes to files during use.
+3. Construct the fleet once. Resolve the current OpenCode password from protected control storage by owner and exact digest. Keep the reviewed digests separate from the placement database. An inventory mismatch at construction rejects the inventory. An active reservation omitted from the inventory gets no access.
+
+```ts
+const fleet = desktopFleet(db.placement, inventory, passwordForGrant)
+const recovery = await fleet.coordinator.reconcile()
+const historyPilot = desktopHistory(db, fleet.coordinator, fleet.generationFor, {
+  memory: true,
+})
+```
+
+Use the existing isolated [history listener](#dashboard-history-pilot) with this pilot and its hub. Inspect the recovery counts. An offline node or an omitted desktop counts as unresolved and does not redirect traffic to another node. Selection survives sleep. A replacement generation needs fresh approval.
+
+To withdraw access, remove the grant from the durable operator inventory and call `fleet.revoke(digest)` on the running controller. Revocation is one-way in this process. It blocks new work and invalidates streams on the next read, write or periodic check. An SSH command already sent may complete. Revocation leaves reservations, storage and running containers in place. If a planned retirement needs a confirmed stop, complete it before removing authority. For replacement or rollback, close the listener, await `fleet.coordinator.shutdown()`, revoke old keys on the nodes and reconcile outstanding intents under reviewed grants. Rebuild the fleet from the current inventory after a restart. Ship pilot control only. No new migration, node command or image is required.
+
+Run the [host prerequisites](#run-the-verification) and the following checks. The [two-node exercise](../apps/control/src/nodes/fleet-ssh.test.ts) starts two loopback SSH daemons with separate host keys, grants and network-disabled containers on one Docker daemon. The service doubles use different chat and memory credentials. Repeat with the reviewed local images. These tests leave physical host independence, real application boot and OVHcloud scaling for a separate trial.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{fleet,coordinator,routes,history,memory}.test.ts
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,fleet-ssh}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

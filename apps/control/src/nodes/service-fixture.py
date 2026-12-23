@@ -12,13 +12,19 @@ import threading
 import time
 
 
+label = sys.argv[2] if len(sys.argv) > 2 else ""
+owner = label or "alice"
+password = "fixture" + label
+authorization = "Basic " + base64.b64encode(("opencode:" + password).encode()).decode()
+
+
 class Service(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
         port = self.server.server_port
         if self.path == {4096: "/global/health", 6080: "/vnc.html", 1933: "/health"}.get(port):
-            expected = "Basic b3BlbmNvZGU6Zml4dHVyZQ==" if port == 4096 else None
+            expected = authorization if port == 4096 else None
             if self.headers.get("Authorization") != expected:
                 return self.send_error(401)
             self.send_response(200)
@@ -30,8 +36,8 @@ class Service(http.server.BaseHTTPRequestHandler):
                 return self.send_error(400)
             if any(self.headers.get(key) for key in ("Authorization", "Cookie", "Origin", "Referer")):
                 return self.send_error(403)
-            label = "Test 🌍" if port == 4700 else "Plugin 🌍"
-            payload = ("<!doctype html><p>" + label * 12000 + "</p>").encode()
+            page_label = "Test 🌍" if port == 4700 else "Plugin 🌍"
+            payload = ("<!doctype html><p>" + page_label * 12000 + "</p>").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
@@ -40,12 +46,12 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if port == 4096 and self.path.startswith("/session"):
-            if self.headers.get("Authorization") != "Basic b3BlbmNvZGU6Zml4dHVyZQ==":
+            if self.headers.get("Authorization") != authorization:
                 return self.send_error(401)
             if self.headers.get("Cookie") or self.headers.get("Accept") != "application/json":
                 return self.send_error(400)
             if self.path == "/session":
-                data = [{"id": "ses_demo", "title": "Remote history"}]
+                data = [{"id": "ses_demo", "title": label or "Remote history"}]
             elif self.path == "/session/status":
                 data = {"ses_demo": {"type": "busy" if self.server.prompt else "idle"}}
             elif self.path == "/session/ses_demo/message":
@@ -69,7 +75,7 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if self.server.server_port == 4096 and self.path == "/event":
-            if self.headers.get("Authorization") == "Basic b3BlbmNvZGU6Zml4dHVyZQ==":
+            if self.headers.get("Authorization") == authorization:
                 if self.headers.get("Cookie") or self.headers.get("Accept") != "text/event-stream":
                     return self.send_error(400)
                 self.send_response(200)
@@ -120,7 +126,7 @@ class Service(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         payload = self.rfile.read(int(self.headers["Content-Length"]))
         if self.server.server_port == 4096 and self.path == "/session/ses_demo/prompt_async":
-            if self.headers.get("Authorization") != "Basic b3BlbmNvZGU6Zml4dHVyZQ==" or self.headers.get("Cookie"):
+            if self.headers.get("Authorization") != authorization or self.headers.get("Cookie"):
                 return self.send_error(401)
             if self.server.prompt or self.headers.get("Content-Type") != "application/json":
                 return self.send_error(409)
@@ -140,8 +146,10 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         if self.server.server_port == 1933 and self.path == "/api/v1/search/find":
-            if self.headers.get("X-OpenViking-Actor-Peer") == "user-alice":
-                key = "ZGVza3RvcA.YWdlbnQ.NWIwODJkNjM4MzRiNzhlY2VkY2Q4NGU1ZTY3ODExMTg5N2IxYjM3MzViOGU5NWEyOTM2NzZiM2FhMGYxNjI1MQ"
+            if self.headers.get("X-OpenViking-Actor-Peer") == "user-" + owner:
+                seed = ("agent\0fixture-root" + label).encode()
+                secret = hashlib.sha256(seed).hexdigest().encode()
+                key = "ZGVza3RvcA.YWdlbnQ." + base64.urlsafe_b64encode(secret).decode().rstrip("=")
                 if (self.headers.get("Authorization") != "Bearer " + key or
                         self.headers.get("X-API-Key") != key or self.headers.get("Cookie")):
                     return self.send_error(401)
@@ -150,7 +158,7 @@ class Service(http.server.BaseHTTPRequestHandler):
                 if query not in [{"query": "health probe", "target_uri": root, "limit": 1},
                                  {"query": "salut 🌍", "target_uri": root, "limit": 6}]:
                     return self.send_error(400)
-                hit = {"uri": root + "greeting.md", "abstract": "Bonjour 🌍"}
+                hit = {"uri": root + "greeting.md", "abstract": label or "Bonjour 🌍"}
                 body = json.dumps({"status": "ok", "result": {"memories": [hit]}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")

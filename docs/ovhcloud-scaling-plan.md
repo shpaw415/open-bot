@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1p · multiple assigned desktops.** A [fixed inventory](node-supervision.md#fixed-desktop-inventory) connects one isolated personal dashboard to independently approved desktop groups. The exercise uses two SSH endpoints on one Docker host. It checks separate chat histories and personal memory, recovery with a bad host pin and revocation during a screen connection. The physical two-machine trial, provisioning, shared projects, Worker placement and storage handoff remain open.
+
 **Stage 1o · installed plugin pages.** The [Classic page pilot](node-supervision.md#assigned-plugin-page-pilot) displays a reviewed, read-only app tab served by the assigned desktop. A change to the installation or frame revision invalidates access. Interactive plugin runtimes, page startup, Desktop Mode leases, agent callbacks and public hooks remain separate work.
 
 **Stage 1n · assigned desktop previews.** The [preview pilot](node-supervision.md#assigned-preview-pilot) loads a reviewed, self-contained HTML page from the running desktop inside the existing dashboard frame. The frame expires on sleep and never starts a desktop. Interactive previews, live reload and reverse callbacks still need separate integration.

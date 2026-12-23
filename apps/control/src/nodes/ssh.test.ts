@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, userInfo } from "node:os"
 import { join } from "node:path"
 import { desktopSupervisor } from "./controller"
 import { desktopCoordinator } from "./coordinator"
@@ -9,18 +7,8 @@ import { binding, command } from "./protocol"
 import { verifyRoutes } from "./route-test-support"
 import { desktopRoutes } from "./routes"
 import { sshExchange, sshOptions } from "./ssh"
+import { docker, run, startNode } from "./ssh-test-support"
 import { verifyUploadWriter } from "./upload-test-support"
-
-function run(...args: string[]) {
-  const result = Bun.spawnSync(args, {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: 15000,
-  })
-  if (result.exitCode !== 0) throw Error(`${args[0]} failed`)
-  return result.stdout.toString().trim()
-}
 
 test.skipIf(!Bun.which("/usr/bin/ssh"))(
   "missing assigned identity never selects ambient SSH keys",
@@ -46,170 +34,22 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
   "restricted SSH supervises only the granted containers and supports key rotation",
   async () => {
     const { db, placement, store, close } = fixture()
-    // sshd StrictModes checks the parent directory. Never relax it for /tmp.
-    const dir = mkdtempSync(join(homedir(), ".ob-node-test-"))
-    const containers: string[] = []
-    let daemon: ReturnType<typeof Bun.spawn> | undefined
-    const docker = (...args: string[]) =>
-      run("/usr/bin/docker", "--host=unix:///var/run/docker.sock", ...args)
+    let node: Awaited<ReturnType<typeof startNode>> | undefined
     try {
-      const supervisor = join(import.meta.dir, "supervisor.ts")
-      for (const path of [supervisor, dir, process.execPath]) {
-        if (!/^\/[A-Za-z0-9./@_-]+$/.test(path))
-          throw Error("Unsupported fixture path")
-      }
-      const image = docker(
-        "image",
-        "inspect",
-        "--format",
-        "{{.Id}}",
-        "python:3-alpine",
-      )
-      const agentImage = process.env.TEST_NODE_AGENT_IMAGE
-      if (agentImage && !/^sha256:[a-f0-9]{64}$/.test(agentImage))
-        throw Error("Use a pinned agent image ID")
-      const screenImage = process.env.TEST_NODE_SCREEN_IMAGE
-      if (screenImage && !/^sha256:[a-f0-9]{64}$/.test(screenImage))
-        throw Error("Use a pinned screen image ID")
-      for (let i = 0; i < 4; i++) {
-        const real = i === 2 && screenImage
-        const id = docker(
-          "create",
-          "--pull=never",
-          "--network=none",
-          "--cap-drop=ALL",
-          "--read-only",
-          "--stop-signal=SIGKILL",
-          ...(i === 1
-            ? [
-                "--tmpfs=/home/agent/workspace:rw,nosuid,nodev,noexec,size=2m,uid=1000,gid=1000,mode=0700",
-                "--user=1000:1000",
-              ]
-            : []),
-          ...(real
-            ? [
-                "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m",
-                "--entrypoint=/usr/bin/python3",
-                real,
-              ]
-            : i === 1 && agentImage
-              ? ["--entrypoint=/usr/bin/python3", agentImage]
-              : [image, "python3"]),
-          "-IS",
-          "-c",
-          readFileSync(
-            join(
-              import.meta.dir,
-              real ? "screen-fixture.py" : "service-fixture.py",
-            ),
-            "utf8",
-          ),
-          String([1933, 4096, 6080, 12345][i]),
-        )
-        if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Unexpected fixture ID")
-        containers.push(id)
-      }
-      const [memory, agent, screen, other] = containers
-      writeFileSync(
-        join(dir, "grant.json"),
-        JSON.stringify({ binding: binding(placement), memory, agent, screen }),
-      )
-      writeFileSync(join(dir, "lifecycle.lock"), binding(placement))
-      for (const name of [
-        "host",
-        "key",
-        "next",
-        "chat",
-        "memory",
-        "screen",
-        "files",
-        "uploads",
-        "preview",
-        "page",
-      ])
-        run(
-          "/usr/bin/ssh-keygen",
-          "-q",
-          "-t",
-          "ed25519",
-          "-N",
-          "",
-          "-f",
-          join(dir, name),
-        )
-      const pub = (name: string) =>
-        readFileSync(join(dir, `${name}.pub`), "utf8").trim()
-      const routeKeys = [
-        "chat",
-        "memory",
-        "screen",
-        "files",
-        "uploads",
-        "preview",
-        "page",
-      ]
-        .map(
-          (service) =>
-            `restrict,command="${process.execPath} --no-env-file ${join(import.meta.dir, "serve-route.ts")} ${dir} ${service}" ${pub(service)}\n`,
-        )
-        .join("")
-      const authorize = (name: string) =>
-        writeFileSync(
-          join(dir, "authorized_keys"),
-          `${routeKeys}restrict,command="${process.execPath} --no-env-file ${supervisor} ${dir}" ${pub(name)}\n`,
-        )
-      authorize("key")
-      const probe = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch: () => new Response(),
-      })
-      const port = probe.port
-      await probe.stop(true)
-      if (!port) throw Error("No loopback port")
-      const address = "127.0.0.1"
-      const user = userInfo().username
-      const knownHosts = join(dir, "known")
-      const pin = (name: string) =>
-        writeFileSync(knownHosts, `[${address}]:${port} ${pub(name)}\n`)
-      pin("host")
-      const config = join(dir, "sshd_config")
-      writeFileSync(
-        config,
-        `Port ${port}
-ListenAddress ${address}
-HostKey ${dir}/host
-PidFile ${dir}/pid
-AuthorizedKeysFile ${dir}/authorized_keys
-AuthenticationMethods publickey
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-AllowUsers ${user}
-DisableForwarding yes
-PermitUserRC no
-PermitTTY no
-UsePAM no
-`,
-      )
-      daemon = Bun.spawn(["/usr/sbin/sshd", "-D", "-e", "-f", config], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      })
-      const peer = {
-        address,
-        user,
-        port,
-        knownHosts,
-        identity: join(dir, "key"),
-      }
+      node = await startNode(placement)
+      const {
+        dir,
+        peer,
+        authorize,
+        pin,
+        agent,
+        memory,
+        screen,
+        other,
+        screenImage,
+      } = node
       let exchange = sshExchange(peer)
       const client = desktopSupervisor(store, () => exchange)
-      for (let i = 0; i < 30 && daemon.exitCode === null; i++) {
-        if (await Bun.file(join(dir, "pid")).exists()) break
-        await Bun.sleep(50)
-      }
-      expect(daemon.exitCode).toBeNull()
       expect(await client.inspect("wake1")).toBe("stopped")
       pin("next")
       await expect(client.wake("wake1")).rejects.toThrow()
@@ -325,13 +165,8 @@ UsePAM no
       )
       expect(store.active()[0].observed).toBe("stopped")
     } finally {
-      if (daemon) {
-        daemon.kill()
-        await daemon.exited
-      }
       close()
-      rmSync(dir, { recursive: true, force: true })
-      if (containers.length) docker("rm", "-f", ...containers)
+      await node?.close()
     }
   },
   60000,
