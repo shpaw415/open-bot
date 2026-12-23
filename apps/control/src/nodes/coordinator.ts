@@ -5,7 +5,7 @@ import { readExport } from "./files"
 import { type Assignment, binding, unavailable } from "./protocol"
 import { probeDesktop } from "./readiness"
 import {
-  type NetworkService,
+  type ReadinessService,
   requireService,
   type Service,
 } from "./route-protocol"
@@ -15,6 +15,7 @@ import {
   findMemory,
   type HistoryQuery,
   readHistory,
+  readPreview,
   submitPrompt,
 } from "./service-http"
 import { type Upload, writeUploads } from "./uploads"
@@ -93,7 +94,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
     const authorized = () => current().observed === "running"
     const access = { owner, generation, authorized }
-    const services: NetworkService[] = ["chat", "screen"]
+    const services: ReadinessService[] = ["chat", "screen"]
     if (row.volumes.length === 3) services.push("memory")
     for (const service of services) {
       if (!authorized()) throw unavailable()
@@ -248,7 +249,8 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     authorized,
   }: Route) {
     const request = { owner, generation }
-    if (service === "files" || service === "uploads") throw unavailable() // Dedicated adapters only.
+    if (service === "files" || service === "uploads" || service === "preview")
+      throw unavailable() // Dedicated adapters only.
     if (signal.aborted || authorized() !== true) throw unavailable()
     const { row, digest, key } = target(request)
     requireService(row, service) // Reject unsupported services before any wake.
@@ -312,6 +314,18 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
       }
     }
     return { generation, current, request }
+  }
+
+  async function preview(
+    target: Target,
+    authorized: () => boolean,
+    signal: AbortSignal,
+  ) {
+    const source = observe("preview", target, authorized)
+    if (!source) throw unavailable()
+    return source.request(signal, (stream) =>
+      readPreview(stream, signal, source.current),
+    )
   }
 
   async function file(
@@ -498,6 +512,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     open,
     events,
     file,
+    preview,
     history,
     memory,
     screen,

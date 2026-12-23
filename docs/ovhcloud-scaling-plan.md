@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1n · assigned desktop previews.** The [preview pilot](node-supervision.md#assigned-preview-pilot) loads a reviewed, self-contained HTML page from the running desktop inside the existing dashboard frame. The frame expires on sleep and never starts a desktop. Interactive previews, live reload, reverse callbacks and plugin pages still need separate integration.
+
 **Stage 1m · assigned chat attachments.** The [attachment pilot](node-supervision.md#dashboard-attachment-pilot) delivers approved dashboard files to the running desktop before posting the turn. Control checks the exact bytes, uses a separate write key and preserves inline images and PDFs within the event limit. This covers joined files in personal chat. General workspace writes, queued turns and plugin handoffs remain separate work.
 
 **Stage 1l · assigned workspace downloads.** The [export pilot](node-supervision.md#workspace-export-pilot) serves approved files, images, videos and 3D models from a running personal desktop through the existing dashboard links. Reads are confined to a dedicated export directory and expire on sleep. General folder browsing, automatic media snapshots and plugin file handoffs remain separate work.

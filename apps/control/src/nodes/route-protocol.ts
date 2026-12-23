@@ -9,12 +9,13 @@ import {
 export const services = {
   uploads: { role: "agent", port: null },
   files: { role: "agent", port: null },
+  preview: { role: "agent", port: 4700 },
   chat: { role: "agent", port: 4096 },
   screen: { role: "screen", port: 6080 },
   memory: { role: "memory", port: 1933 },
 } as const
 export type Service = keyof typeof services
-export type NetworkService = Exclude<Service, "files" | "uploads">
+export type ReadinessService = "chat" | "screen" | "memory"
 
 function validService(value: string): value is Service {
   return Object.hasOwn(services, value)
@@ -42,7 +43,7 @@ export function routeCommand(row: Assignment, service: Service) {
 // The operator pins the service in the forced command for each route key.
 export function parseRoute(line: string, allowed: string) {
   const match =
-    /^ob-stream-v1 ([a-f0-9]{64}) ([23]) (chat|screen|memory|files|uploads) ([a-f0-9-]{36})(?: ([1-9][0-9]{0,4}))?$/.exec(
+    /^ob-stream-v1 ([a-f0-9]{64}) ([23]) (chat|screen|memory|files|uploads|preview) ([a-f0-9-]{36})(?: ([1-9][0-9]{0,4}))?$/.exec(
       line,
     )
   if (!match || !validService(allowed) || allowed !== match[3])

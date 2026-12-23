@@ -1773,6 +1773,10 @@ export function createServer(
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
         }
+        if (history?.preview?.handles(url.pathname)) {
+          const cookie = readCookie(req)
+          return history.preview.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)
+        }
         if (history?.files?.handles(url.pathname)) {
           const cookie = readCookie(req)
           return history.files.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)

@@ -257,3 +257,54 @@ export async function submitPrompt(
   )
   response.close()
 }
+
+// A dedicated unauthenticated loopback service. Never forward a browser
+// path, credentials, headers, redirects or any part of a failed response.
+const maxPreviewBytes = 2 * 1024 * 1024
+export async function readPreview(
+  stream: Stream,
+  signal: AbortSignal,
+  current: () => boolean,
+) {
+  const { client, close } = serviceClient(
+    stream,
+    signal,
+    maxPreviewBytes,
+    current,
+  )
+  try {
+    const { statusCode, headers, body } = await client.request({
+      method: "GET",
+      path: "/",
+      headers: { accept: "text/html" },
+      signal,
+      idempotent: false,
+    })
+    body.on("error", () => {})
+    const mime = headers["content-type"]
+    if (
+      statusCode !== 200 ||
+      typeof mime !== "string" ||
+      !/^text\/html(?:\s*;\s*charset=utf-8)?$/i.test(mime) ||
+      headers["content-encoding"] !== undefined ||
+      headers["content-range"] !== undefined ||
+      (headers["content-length"] === undefined &&
+        headers["transfer-encoding"]?.toString().toLowerCase() !== "chunked")
+    )
+      throw unavailable()
+    const chunks: Buffer[] = []
+    let size = 0
+    for await (const chunk of body) {
+      size += chunk.length
+      if (size > maxPreviewBytes || signal.aborted || !current())
+        throw unavailable()
+      chunks.push(chunk)
+    }
+    if (!size || signal.aborted || !current()) throw unavailable()
+    const bytes = Buffer.concat(chunks, size)
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    return bytes
+  } finally {
+    close()
+  }
+}

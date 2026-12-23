@@ -7,7 +7,7 @@ Stage 1b of the [deployment plan](ovhcloud-scaling-plan.md) connects the placeme
 Use Bun 1.5.0 on Linux. The controller requires OpenSSH at `/usr/bin/ssh`. The node needs sshd, `/usr/bin/flock`, `/usr/bin/docker` and access to `/var/run/docker.sock`. Run this from a dedicated checkout. The normal [control image](../deploy/Dockerfile) lacks the SSH client and installs Docker under `/usr/local/bin`. The first command uses an in-memory Docker substitute, local pipe fixtures and real placement transactions. The final command also needs a disposable machine with local Docker access, a cached `python:3-alpine` image, OpenSSH client and server, a non-root account with a private writable home and permission to start a loopback test daemon. It does not change the system SSH configuration.
 
 ```sh
-bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory,screen,wake,files}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/nodes/{supervisor,routes,coordinator,event-hub,history,prompts,memory,screen,wake,files,preview}.test.ts apps/control/src/{events,messages-page,messages-sync,messages-trim}.test.ts
 bun --no-env-file test apps/web/src/{conversation-store,message-page}.test.ts
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 ```
@@ -41,15 +41,16 @@ Stage 1c adds a private [stream transport](../apps/control/src/nodes/routes.ts) 
 | `screen` | Screen sidecar | noVNC on 6080, including WebSocket upgrades |
 | `memory` | Personal memory | OpenViking on 1933. Unavailable with team or external memory. |
 | `files` | Agent | [Read-only export reader](#workspace-export-pilot), no port. |
+| `preview` | Agent | [Static preview](#assigned-preview-pilot) on 4700. |
 | `uploads` | Agent | [Create-only attachment writer](#dashboard-attachment-pilot), no port. |
 
-For each enabled service, provision a separate restricted SSH key with the same operator controls as the lifecycle key. Its forced command runs Bun with `--no-env-file`, the [route entry point](../apps/control/src/nodes/serve-route.ts), the fixed grant directory and one literal route name. For the three network services, the container must provide Python 3 and allow an unprivileged process running as 65534 to connect to its own loopback service. The node validates the grant and running container ID, then launches a fixed relay through local Docker. No request chooses a host, port, container, executable or command arguments. The relay echoes a fresh nonce after connecting. The client waits for that confirmation before accepting application data.
+For each enabled service, provision a separate restricted SSH key with the same operator controls as the lifecycle key. Its forced command runs Bun with `--no-env-file`, the [route entry point](../apps/control/src/nodes/serve-route.ts), the fixed grant directory and one literal route name. For each service that uses a loopback port, the container must provide Python 3 and allow an unprivileged process running as 65534 to connect to its own loopback service. The node validates the grant and running container ID, then launches a fixed relay through local Docker. No request chooses a host, port, container, executable or command arguments. The relay echoes a fresh nonce after connecting. The client waits for that confirmation before accepting application data.
 
 Create one `desktopRoutes` per controller. Its resolver selects the pinned peer by node, binding digest and service. Supply the authenticated owner, generation, service, abort signal and a synchronous authorization callback for the original session and requested service. Callers must keep their existing method, path, application credential and response policies. Never expose a channel or pass browser cookies directly to the remote service. The channel carries bytes, including sensitive service requests, under SSH. It grants access to the whole selected service, so keep keys on trusted control only.
 
 Read and write one chunk at a time, with writes up to 64 KiB. Close on disconnect. Each controller accepts 32 simultaneous streams with a 15-second handshake deadline and 15-minute connection lifetime. The controller rechecks permission and assignment during I/O and every 250 ms while idle. The node rechecks the grant and stop fence every 250 ms. Revoke active sessions through the authorization callback or abort signal as well as rotating keys. A stopped or replaced generation cannot be reused. Reconnect through fresh authorization. Never resend a potentially committed request on connection failure.
 
-The [loopback checks](../apps/control/src/nodes/route-test-support.ts) cover chat and memory requests, SSE, a binary WebSocket exchange, wrong-service credentials and revocation. All application responses come from fixtures. Full dashboard integration, reverse callbacks, previews and production recovery remain separate work.
+The [loopback checks](../apps/control/src/nodes/route-test-support.ts) cover chat and memory requests, SSE, a binary WebSocket exchange, wrong-service credentials and revocation. All application responses come from fixtures. Full dashboard integration, reverse callbacks, interactive previews and production recovery remain separate work.
 
 ## Desktop recovery pilot
 
@@ -212,6 +213,32 @@ bun run typecheck
 ```
 
 Ship control and the node route command together. No migration or image rebuild. For rollback revoke approvals, close the isolated listener, shut down the coordinator, revoke the uploads key and reconcile files and turns. Restore the text-only pilot without attachment approvals.
+
+## Assigned preview pilot
+
+Stage 1n serves one reviewed, self-contained page from an assigned personal desktop. It uses the existing dashboard preview marker and frame URLs. Only enable it on the disposable loopback listener. Production startup stays local.
+
+1. Prepare the assigned desktop. Run a dedicated HTTP server inside its agent at `127.0.0.1:4700` for one ordinary root conversation. Keep the listener private. Reserve this port exclusively for this page. Do not run a general proxy, credentialed application or state-changing GET handler on it. Verify the thread and server assignment independently. The pilot does not read the desktop registry, restart a missing server or probe this optional port on wake.
+2. Add a restricted SSH identity as in the application routing pilot with the literal service `preview`. Use the same grant directory and return this key only for that service. **The key can reach the whole service on agent port 4700.** Keep it private to control.
+3. Review the complete HTTP response body for `GET /` independently. Pin its lowercase SHA-256 digest. The [desktop preview server](../images/opencode/preview-server.ts) injects a reload script into static HTML, so hash the served bytes including that script. Review the document for sensitive data and outbound links. Use UTF-8 HTML up to 2 MiB with inline styles and embedded data images. Control applies a sandbox policy that blocks scripts, external resources and forms. Subpaths, query strings, redirects, WebSockets, live reload and agent relay requests are unsupported.
+4. Construct `desktopHistory(db, coordinator, generationFor, { previews: true })` for the loopback server. In trusted control code call `historyPilot.preview.approve({ owner, tokenHash, generation, thread, sha256 })` using the exact dashboard login token hash. See the [loopback exercise](../apps/control/src/nodes/event-test-support.ts). One approval per owner lasts up to five minutes or until login expiry. Replacement invalidates the previous URL. The returned function revokes that specific approval.
+5. Open the thread with a root marker such as `![Report](open-bot://preview)`. The dashboard posts `{ sessionId }` to `/api/preview/frame`. Control checks the assigned session list before issuing a login-bound URL. Frame GETs retrieve only the root document, with no browser headers, cookies or application credentials forwarded. Control checks the digest and current authority before releasing any bytes. HEAD checks authorization locally without fetching the document or extending expiry. It returns 401 on expiry so the dashboard offers Reload.
+
+The [adapter](../apps/control/src/nodes/preview.ts) allows two concurrent mints or reads per listener with a 30-second deadline. On failure verify the selected generation, login, root thread, dedicated server and digest. Review changed bytes again. Sleep and resume require a fresh approval. Revocation prevents future reads and cannot recall an already displayed page. Close the tab to discard it.
+
+Run separately with Bun 1.5.0 in addition to the node suite above. The pinned SSH test verifies a multi-chunk page, credential isolation and invalidation after resume using disposable service fixtures.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{preview,routes}.test.ts
+bun --no-env-file test apps/control/src/preview.test.ts apps/control/src/plugin-frame-proxy.test.ts
+bun --no-env-file test apps/web/src/preview-{view,power}.render.test.tsx
+bun --no-env-file test images/opencode/preview-server.test.ts
+bun --no-env-file test --timeout 60000 scripts/{ob-preview,preview-frame}.test.ts
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/ssh.test.ts
+bun run typecheck
+```
+
+Ship control and the node route command together. No migration or image rebuild. For rollback revoke approvals, close the isolated server and await coordinator shutdown. Revoke the preview key and stop the dedicated preview server. Account for the ordinary local preview routes before restarting without this pilot.
 
 ## Rollout and rollback
 

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import signal
 import sys
+import threading
 import time
 
 
@@ -23,6 +24,19 @@ class Service(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if port == 4700:
+            if self.path != "/" or self.headers.get("Accept") != "text/html":
+                return self.send_error(400)
+            if any(self.headers.get(key) for key in ("Authorization", "Cookie", "Origin", "Referer")):
+                return self.send_error(403)
+            payload = ("<!doctype html><p>" + "Test 🌍" * 12000 + "</p>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Set-Cookie", "forbidden=1")
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if port == 4096 and self.path.startswith("/session"):
             if self.headers.get("Authorization") != "Basic b3BlbmNvZGU6Zml4dHVyZQ==":
@@ -162,6 +176,8 @@ class Service(http.server.BaseHTTPRequestHandler):
 
 signal.alarm(120)
 if sys.argv[1] == "4096":
+    preview = http.server.ThreadingHTTPServer(("127.0.0.1", 4700), Service)
+    threading.Thread(target=preview.serve_forever, daemon=True).start()
     workspace = Path("/home/agent/workspace")
     (workspace / "uploads").mkdir(exist_ok=True)
     root = workspace / "exports"
