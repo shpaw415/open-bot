@@ -4,9 +4,13 @@ import {
   describe,
   expect,
   mock,
+  setSystemTime,
   spyOn,
   test,
 } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { type CronJob, type Db, openDatabase, type User } from "@open-bot/db"
 import * as docker from "./docker"
 import type { EventHub } from "./events"
@@ -36,10 +40,11 @@ mock.module("./docker", () => ({
   startDesktop: async () => {},
 }))
 
-const { fireCronJob } = await import("./cron")
+const { fireCronJob, startCronScheduler, nextRunMs } = await import("./cron")
 const {
   clearDeferredPosts,
   deferredPostDecision,
+  deferredPostFailure,
   newestTurnIsPost,
   parseDeferredAt,
   pendingDeferredPost,
@@ -310,8 +315,11 @@ function stalledTranscript(createdAt: number) {
 }
 
 /** A council member stalled on a usage limit, its relaunch scheduled. */
-function scheduled(message = "continue: finish the report"): CronJob {
-  db = openDatabase(":memory:")
+function scheduled(
+  message = "continue: finish the report",
+  path = ":memory:",
+): CronJob {
+  db = openDatabase(path)
   db.createUser(user)
   db.ensureDesktop({
     userId: "u1",
@@ -382,6 +390,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setSystemTime()
   globalThis.fetch = originalFetch
   startDesktop.mockRestore()
   db?.close()
@@ -505,6 +514,8 @@ describe("fireCronJob with a deferred post", () => {
     expect(armed.nextRunAt ?? 0).toBeGreaterThan(Date.now() - 1000)
     // Once the desktop can start, the re-armed row delivers like a direct post.
     startDesktop.mockResolvedValue(undefined)
+    expect(await fireCronJob(db, armed, false, hub)).toContain("no longer due")
+    setSystemTime(armed.nextRunAt ?? 0)
     expect(await fireCronJob(db, armed, false, hub)).toBeNull()
     expect(db.cronJobById(job.id, "u1")).toBeNull()
     expect(promptsTo("member")).toHaveLength(1)
@@ -515,6 +526,7 @@ describe("fireCronJob with a deferred post", () => {
     for (let fire = 0; fire < 3; fire++) {
       const current = db.cronJobById(job2.id, "u1")
       if (!current) throw new Error("pending post row missing")
+      setSystemTime(Math.max(Date.now(), current.nextRunAt ?? 0))
       last = await fireCronJob(db, current, false, hub)
     }
     // The give-up return is the bare error; the counted outcome is what is
@@ -699,6 +711,7 @@ describe("fireCronJob with a deferred post", () => {
     db.recordCronRun(job.id, "prompt failed (500)")
     const third = db.cronJobById(job.id, "u1") as CronJob
     expect(third.runCount).toBe(2)
+    setSystemTime(third.nextRunAt ?? 0)
     const last = await fireCronJob(db, third, false, hub)
     expect(last).toBe("prompt failed (500)")
     expect(landed).toHaveLength(2)
@@ -737,6 +750,7 @@ describe("fireCronJob with a deferred post", () => {
     const rearmed = db.cronJobById(job.id, "u1")
     expect(rearmed?.nextRunAt).not.toBeNull()
     promptStatus = 200
+    setSystemTime(rearmed?.nextRunAt ?? 0)
     expect(await fireCronJob(db, rearmed as CronJob, false)).toBeNull()
     // The second attempt found its own prompt and posted nothing more.
     expect(landed).toHaveLength(1)
@@ -761,4 +775,92 @@ describe("fireCronJob with a deferred post", () => {
       "deferred relaunch skipped (the job names no target session)",
     )
   })
+})
+
+test("a scheduled post survives controller loss after delivery without replay", async () => {
+  const childDir = process.env.TEST_CRON_CRASH_DIR
+  if (childDir) {
+    const job = scheduled(undefined, join(childDir, "control.sqlite"))
+    onPrompt = () => {
+      writeFileSync(join(childDir, "received"), job.id, { flag: "wx" })
+      // Simulate loss after the upstream accepted the request, before any
+      // local result, cleanup, or acknowledgement could be persisted.
+      process.kill(process.pid, "SIGKILL")
+    }
+    await fireCronJob(db, job)
+    throw Error("Expected the controller to stop at dispatch")
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "ob-cron-"))
+  try {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        "test",
+        import.meta.path,
+        "-t",
+        "a scheduled post survives controller loss",
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          TEST_CRON_CRASH_DIR: dir,
+        },
+        timeout: 15000,
+        stderr: "inherit",
+      },
+    )
+    await child.exited
+    expect(child.signalCode).toBe("SIGKILL")
+    const jobId = readFileSync(join(dir, "received"), "utf8")
+    db = openDatabase(join(dir, "control.sqlite"))
+    const timer = startCronScheduler(db)
+    clearInterval(timer)
+    expect(db.cronJobById(jobId, "u1")).toMatchObject({
+      nextRunAt: null,
+      runCount: 0,
+      lastError: expect.stringContaining("interrupted"),
+    })
+    expect(db.dueCronJobs(Date.now())).toEqual([])
+    const stale = db.updateCronJob(jobId, "u1", {
+      enabled: true,
+      nextRunAt: 5000,
+    })
+    if (!stale) throw Error("Missing interrupted post")
+    expect(stale.nextRunAt).toBeNull()
+    expect(await fireCronJob(db, { ...stale, nextRunAt: 5000 })).toContain(
+      "no longer due",
+    )
+    expect(startDesktop).not.toHaveBeenCalled()
+    expect(landed).toHaveLength(0)
+    expect(db.recoverCronDispatches()).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 20000)
+
+test("restarting after a deferred retry preserves the attempt count and time across enable changes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-retry-"))
+  try {
+    const path = join(dir, "control.sqlite")
+    const job = scheduled(undefined, path)
+    expect(db.claimCronOccurrence(job, 5000, null)).toBeString()
+    deferredPostFailure(db, job, "busy", hub, 5000)
+    db.close()
+    db = openDatabase(path)
+    expect(db.recoverCronDispatches()).toBe(1)
+    for (const enabled of [false, true]) {
+      const changed = db.updateCronJob(job.id, job.userId, {
+        enabled,
+        nextRunAt: nextRunMs(job),
+      })
+      expect(changed).toMatchObject({ runCount: 1, nextRunAt: 125000 })
+      expect(db.dueCronJobs(124999)).toHaveLength(0)
+      expect(db.dueCronJobs(125000)).toHaveLength(enabled ? 1 : 0)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

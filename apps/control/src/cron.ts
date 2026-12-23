@@ -61,7 +61,7 @@ import { parseSessionStatusMap } from "./session-state"
 import { resolveUserSharedProjectMounts } from "./shared-projects"
 import {
   DEFERRED_POST_MESSAGE_LIMIT,
-  deferredPostPreludeFailure,
+  deferredPostFailure,
   fireDeferredPost,
 } from "./thread-post"
 import { resolveDesktopSharedVikingMode } from "./viking-shared"
@@ -1559,12 +1559,31 @@ export async function fireCronJob(
   const fireKey = `${job.userId}:${job.id}`
   if (firingJobs.has(fireKey))
     return "Automation already running or awaiting a decision"
-  if (!manual) {
-    db.setCronNextRun(job.id, job.kind === "at" ? null : nextRunMs(job))
-  }
-  if (db.hasActiveCronRun(job.id, job.userId))
-    return "Automation already running or awaiting a decision"
+  const now = Date.now()
+  const dispatchId = manual
+    ? null
+    : db.claimCronOccurrence(
+        job,
+        now,
+        job.kind === "at" ? null : nextRunMs(job, now),
+      )
+  if (!manual && !dispatchId) return "Scheduled occurrence is no longer due"
   firingJobs.add(fireKey)
+  let interrupted = true
+  try {
+    const result = db.hasActiveCronRun(job.id, job.userId)
+      ? "Automation already running or awaiting a decision"
+      : await dispatchCronJob(db, job, hub)
+    interrupted = false
+    return result
+  } finally {
+    firingJobs.delete(fireKey)
+    if (dispatchId) db.finishCronDispatch(job, dispatchId, interrupted)
+  }
+}
+
+async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
+  let postStarted = false
   let error: string | null = null
   try {
     const account = db.userById(job.userId)
@@ -1604,8 +1623,8 @@ export async function fireCronJob(
     // its own skip rules; none of the run kinds below apply to it. On a
     // null return the job is spent and its outcome notice outlives the row.
     if (job.runKind === "post") {
+      postStarted = true
       error = await fireDeferredPost(db, job, base, headers, hub)
-      db.recordCronRun(job.id, error)
       if (!error) db.deleteCronJob(job.id, job.userId, { keepNotices: true })
       hub?.emit(job.userId, { type: "cron.changed" })
       return error
@@ -1938,14 +1957,14 @@ export async function fireCronJob(
     }
   } catch (caught) {
     error = caught instanceof Error ? caught.message : "cron run failed"
-    // A prelude failure (desktop start, endpoint) lands here with
-    // `nextRunAt` already nulled: without this the deferred relaunch sits
-    // on a row that is never due again, with no notice. Give it the same
-    // bounded retry the delivery gets, then retire it with a notice.
-    if (error && job.runKind === "post" && job.kind === "at")
-      error = deferredPostPreludeFailure(db, job, error, hub)
-  } finally {
-    firingJobs.delete(fireKey)
+    // Once delivery has started it owns its retry budget. A bookkeeping
+    // failure afterwards must not trigger another attempt.
+    if (job.runKind === "post" && job.kind === "at") {
+      if (postStarted) throw caught
+      const failure = deferredPostFailure(db, job, error, hub)
+      hub?.emit(job.userId, { type: "cron.changed" })
+      return failure
+    }
   }
   db.recordCronRun(job.id, error)
   if (!error && job.deleteAfterRun)
@@ -1955,6 +1974,7 @@ export async function fireCronJob(
 }
 
 export function startCronScheduler(db: Db, hub?: EventHub) {
+  db.recoverCronDispatches()
   let sweeping = false
   return setInterval(() => {
     if (sweeping) return

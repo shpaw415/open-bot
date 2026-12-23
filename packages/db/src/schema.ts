@@ -654,6 +654,10 @@ export const cronJobs = sqliteTable(
     createdAt: integer("created_at").notNull(),
     lastRunAt: integer("last_run_at"),
     nextRunAt: integer("next_run_at"),
+    // Scheduler-only. The last claimed due time survives completion. The
+    // dispatch ID stays set until the handler returns or recovery flags it.
+    claimedDueAt: integer("claimed_due_at"),
+    dispatchId: text("dispatch_id"),
     runCount: integer("run_count").notNull().default(0),
     lastError: text("last_error"),
     providerId: text("provider_id"),

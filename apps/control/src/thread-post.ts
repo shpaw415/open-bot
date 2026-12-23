@@ -571,20 +571,9 @@ async function runDeferredPost(
   return { kind: "delivered" }
 }
 
-/**
- * Fires a deferred post: delivers its message into the target session or
- * steps aside, and records the outcome. Returns an error string only when
- * the job stays armed for another attempt or has given up — the caller
- * records it on the row and deletes the row on a null return.
- */
-/**
- * The prelude (desktop start, endpoint) failed before the delivery could
- * run, with `nextRunAt` already nulled: without this the deferred relaunch
- * would sit on a row that is never due again, with no notice. Same bounded
- * retry as a delivery failure; the last attempt retires the job with a
- * failed outcome the coordinator can read. Returns the error to record.
- */
-export function deferredPostPreludeFailure(
+// Both desktop startup and delivery failures spend the same attempt budget.
+// Keep the retry and its count together across controller restarts.
+export function deferredPostFailure(
   db: Db,
   job: CronJob,
   error: string,
@@ -593,8 +582,9 @@ export function deferredPostPreludeFailure(
 ): string {
   const attempt = job.runCount + 1
   if (attempt < DEFERRED_POST_MAX_ATTEMPTS) {
-    db.setCronNextRun(job.id, now + DEFERRED_POST_RETRY_MS)
-    return `attempt ${attempt} of ${DEFERRED_POST_MAX_ATTEMPTS} failed (${error}); retrying in ${Math.round(DEFERRED_POST_RETRY_MS / 60_000)} min`
+    const message = `attempt ${attempt} of ${DEFERRED_POST_MAX_ATTEMPTS} failed (${error}); retrying in ${Math.round(DEFERRED_POST_RETRY_MS / 60_000)} min`
+    db.recordCronRun(job.id, message, now + DEFERRED_POST_RETRY_MS)
+    return message
   }
   try {
     recordOutcome(
@@ -624,15 +614,6 @@ export async function fireDeferredPost(
   now = Date.now(),
 ): Promise<string | null> {
   const target = job.targetSessionId ?? null
-  // The job is spent whatever the bookkeeping does: an outcome that fails
-  // to record must never re-arm a prompt that already went out.
-  const record = (outcome: DeferredPostResult) => {
-    try {
-      recordOutcome(db, job, target, outcome, hub, now)
-    } catch (caught) {
-      console.error("deferred post outcome not recorded", caught)
-    }
-  }
   let outcome: DeferredPostOutcome
   try {
     outcome = target
@@ -641,19 +622,13 @@ export async function fireDeferredPost(
   } catch (caught) {
     const error =
       caught instanceof Error ? caught.message : "deferred post failed"
-    const attempt = job.runCount + 1
-    if (attempt < DEFERRED_POST_MAX_ATTEMPTS) {
-      // Stays armed; the caller records the error and keeps the row.
-      db.setCronNextRun(job.id, now + DEFERRED_POST_RETRY_MS)
-      return `attempt ${attempt} of ${DEFERRED_POST_MAX_ATTEMPTS} failed (${error}); retrying in ${Math.round(DEFERRED_POST_RETRY_MS / 60_000)} min`
-    }
-    record({
-      kind: "failed",
-      error: `${attempt} attempts, last error: ${error}`,
-    })
-    db.deleteCronJob(job.id, job.userId, { keepNotices: true })
-    return error
+    return deferredPostFailure(db, job, error, hub, now)
   }
-  record(outcome)
+  // A failed receipt must never re-arm a prompt that already went out.
+  try {
+    recordOutcome(db, job, target, outcome, hub, now)
+  } catch (caught) {
+    console.error("deferred post outcome not recorded", caught)
+  }
   return null
 }
