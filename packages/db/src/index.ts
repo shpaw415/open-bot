@@ -80,6 +80,7 @@ import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
+export { openDesktopInspection } from "./desktop-inspection"
 export { PlacementError, type PlacementRequest } from "./placement"
 export type { DomainClaim, DomainStatus } from "./hosting"
 export { SiteEventConflict, type SiteRoomScope } from "./site-live"

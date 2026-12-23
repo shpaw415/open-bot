@@ -3,12 +3,8 @@ import type { RoutedEvents } from "../events"
 import { desktopSupervisor, type Exchange } from "./controller"
 import { readExport } from "./files"
 import { type Assignment, binding, unavailable } from "./protocol"
-import { probeDesktop } from "./readiness"
-import {
-  type ReadinessService,
-  requireService,
-  type Service,
-} from "./route-protocol"
+import { probeDesktop, readinessServices } from "./readiness"
+import { requireService, type Service } from "./route-protocol"
 import type { desktopRoutes, Route } from "./routes"
 import {
   connectEvents,
@@ -94,9 +90,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
     const authorized = () => current().observed === "running"
     const access = { owner, generation, authorized }
-    const services: ReadinessService[] = ["chat", "screen"]
-    if (row.volumes.length === 3) services.push("memory")
-    for (const service of services) {
+    for (const service of readinessServices(row)) {
       if (!authorized()) throw unavailable()
       await probeDesktop(routes, access, service, () =>
         policy.password(owner, digest),

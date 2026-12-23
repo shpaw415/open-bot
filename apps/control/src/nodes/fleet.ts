@@ -39,10 +39,9 @@ function endpoint(address: string, port: number) {
 
 // Fixed operator inventory for one isolated controller. A reservation alone
 // never grants access. Copy the approved routes before accepting any work.
-export function desktopFleet(
-  store: Db["placement"],
+export function desktopInventory(
+  store: Pick<Db["placement"], "activeByGeneration">,
   inventory: readonly DesktopNode[],
-  password: (owner: string, digest: string) => string,
 ) {
   const owners = new Map<string, string>()
   const grants = new Map<
@@ -51,6 +50,7 @@ export function desktopFleet(
       owner: string
       generation: string
       node: string
+      revision: number
       lifecycle: Peer
       routes: Map<Service, Peer>
     }
@@ -115,6 +115,7 @@ export function desktopFleet(
         owner,
         generation,
         node,
+        revision: row.revision,
         lifecycle: peer(lifecycle),
         routes,
       })
@@ -127,6 +128,15 @@ export function desktopFleet(
     if (!grant || grant.node !== node) throw unavailable()
     return grant
   }
+  return { owners, grants, lookup }
+}
+
+export function desktopFleet(
+  store: Db["placement"],
+  inventory: readonly DesktopNode[],
+  password: (owner: string, digest: string) => string,
+) {
+  const { owners, grants, lookup } = desktopInventory(store, inventory)
   const coordinator = desktopCoordinator(store, {
     approved: (node, digest) => grants.get(digest)?.node === node,
     lifecycle: (node, digest) => sshExchange(lookup(node, digest).lifecycle),

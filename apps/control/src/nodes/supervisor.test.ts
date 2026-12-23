@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { desktopSupervisor } from "./controller"
@@ -211,6 +211,15 @@ test("a failed screen stop does not leave the agent and memory behind", async ()
   expect(store.active()[0].desired).toBe("stopped")
   engine.change = mutate
   expect(await client.stop("wake1")).toBe("stopped")
+})
+
+test("inspection never creates a missing lifecycle lock", () => {
+  const { dir, placement, execute, changes } = setup()
+  const path = join(dir, "lifecycle.lock")
+  rmSync(path)
+  expect(() => execute(command(placement, "inspect").line)).toThrow()
+  expect(existsSync(path)).toBe(false)
+  expect(changes).toEqual([])
 })
 
 test("a lost sidecar never grants another wake", () => {

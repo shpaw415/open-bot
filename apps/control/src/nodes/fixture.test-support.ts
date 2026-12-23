@@ -31,8 +31,8 @@ export function fixture(path = ":memory:") {
   return { db, store, request, placement, close: () => db.close() }
 }
 
-export function fleetFixture() {
-  const first = fixture()
+export function fleetFixture(path = ":memory:") {
+  const first = fixture(path)
   first.store.register({
     id: "second",
     region: "east",

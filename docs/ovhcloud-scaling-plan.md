@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 1q · operator preflight.** The [desktop fleet check](node-supervision.md#desktop-fleet-preflight) verifies the supplied running assignments against the control database, pinned SSH endpoints, desktop groups and required service endpoints. It reports failures in inventory order without starting, stopping or repairing a group. This is a prerequisite check for the physical multi-host trial. It grants no traffic or provisioning authority.
+
 **Stage 1p · multiple assigned desktops.** A [fixed inventory](node-supervision.md#fixed-desktop-inventory) connects one isolated personal dashboard to independently approved desktop groups. The exercise uses two SSH endpoints on one Docker host. It checks separate chat histories and personal memory, recovery with a bad host pin and revocation during a screen connection. The physical two-machine trial, provisioning, shared projects, Worker placement and storage handoff remain open.
 
 **Stage 1o · installed plugin pages.** The [Classic page pilot](node-supervision.md#assigned-plugin-page-pilot) displays a reviewed, read-only app tab served by the assigned desktop. A change to the installation or frame revision invalidates access. Interactive plugin runtimes, page startup, Desktop Mode leases, agent callbacks and public hooks remain separate work.

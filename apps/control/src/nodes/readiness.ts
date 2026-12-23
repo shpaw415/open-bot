@@ -1,4 +1,4 @@
-import { unavailable } from "./protocol"
+import { type Assignment, unavailable } from "./protocol"
 import type { ReadinessService } from "./route-protocol"
 import type { desktopRoutes, Route } from "./routes"
 
@@ -7,6 +7,12 @@ const paths = {
   screen: "/vnc.html",
   memory: "/health",
 } as const
+
+export function readinessServices(row: Assignment): ReadinessService[] {
+  return row.volumes.length === 3
+    ? ["chat", "screen", "memory"]
+    : ["chat", "screen"]
+}
 
 // A single fixed GET per fresh connection. Only the bounded response head
 // matters. Never follow redirects, reuse the socket or forward the response.
