@@ -27,6 +27,7 @@ export type WebsiteView = {
   unavailable?: boolean
   blocked?: boolean
   siteError?: string
+  repeatedCodeError?: string
   image?: string
   text?: string
   controls?: unknown[]

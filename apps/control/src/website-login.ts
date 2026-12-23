@@ -512,12 +512,13 @@ export async function websiteOwner(
         return finish("device")
       }
       if (phase === "code" && row.submitted) {
-        if (view.siteError) {
-          row.siteError = view.siteError
+        if (!view.siteError && (row.codeUntil ?? 0) > Date.now())
+          return finish("checking")
+        if (view.siteError || view.repeatedCodeError) {
+          row.siteError = view.siteError ?? view.repeatedCodeError
           row.codeUntil = undefined
           return finish("code")
         }
-        if ((row.codeUntil ?? 0) > Date.now()) return finish("checking")
         return finish("code", row.codeUntil ? "codePending" : undefined)
       }
       if (
@@ -542,7 +543,10 @@ export async function websiteOwner(
           continue
         } else if (phase !== "password" || row.username) return finish(phase)
       }
+      // A spinner or blank SPA route can still turn into an error or MFA
+      // challenge. Keep observing that tab until the fallback deadline.
       const checkLanding =
+        Date.now() >= (row.until ?? 0) &&
         phase === "unknown" &&
         !row.triedProfile &&
         !view.clean &&
@@ -565,10 +569,11 @@ export async function websiteOwner(
           continue
         }
       }
+      if (waitingOnForm && (view.clean || cmd.action === "review"))
+        return reset("rejected")
       if (row.phase === "inspect" || cmd.action === "review" || view.clean)
         return finish("inspect")
-      if (row.phase !== "checking" && row.phase !== "device")
-        row.until = Date.now() + 12000
+      if (row.phase !== "checking") row.until = Date.now() + 12000
       if (Date.now() >= (row.until ?? 0))
         return waitingOnForm ? reset("rejected") : finish("inspect")
       return finish("checking")
