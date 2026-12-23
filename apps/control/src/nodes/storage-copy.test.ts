@@ -26,7 +26,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup()
 })
 
-function fixture(personal = true, stopped = true) {
+function prepare(personal = true) {
   const dir = mkdtempSync(join(tmpdir(), "ob cold move "))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, "pilot.sqlite")
@@ -55,38 +55,55 @@ function fixture(personal = true, stopped = true) {
     "first",
   )
   const { placement } = store.reserve(request, ["a"])
-  store.desktopIntent(placement, "sleeping")
-  store.observe("a", "first", "sleeping", "sleeping", 1)
-  const { move } = store.reserveMove(
-    {
-      ...roles,
-      source: "first",
-      generation: "second",
-      node: "a",
-      destination: "b",
-      owner: "alice",
-      revision: 1,
-    },
-    ["b"],
-  )
-  if (stopped) store.stopped("a", "first")
   const sourceRoot = join(dir, "original")
   const targetRoot = join(dir, "stage")
   for (const root of [sourceRoot, targetRoot]) mkdirSync(root, { mode: 0o700 })
   for (const id of request.volumes) {
     mkdirSync(join(sourceRoot, id))
-    writeFileSync(join(sourceRoot, id, "record"), id, { mode: 0o700 })
   }
-  const approval = join(dir, "approval.json")
-  const input = { move, sourceRoot, targetRoot }
-  const save = (value: unknown) =>
-    writeFileSync(approval, JSON.stringify(value), { mode: 0o600 })
-  save(input)
-  const args = [path, approval]
-  const copy = () => copyDesktopStorage(["copy", ...args])
-  const verify = () => copyDesktopStorage(["verify", ...args])
-  const destination = join(targetRoot, move.generation)
-  return { db, store, save, input, copy, verify, args, destination, ...input }
+
+  function reserve(stopped: boolean) {
+    store.desktopIntent(placement, "sleeping")
+    store.observe("a", "first", "sleeping", "sleeping", 1)
+    const { move } = store.reserveMove(
+      {
+        ...roles,
+        source: "first",
+        generation: "second",
+        node: "a",
+        destination: "b",
+        owner: "alice",
+        revision: 1,
+      },
+      ["b"],
+    )
+    if (stopped) store.stopped("a", "first")
+    const approval = join(dir, "approval.json")
+    const input = { move, sourceRoot, targetRoot }
+    const save = (value: unknown) =>
+      writeFileSync(approval, JSON.stringify(value), { mode: 0o600 })
+    save(input)
+    const args = [path, approval]
+    const copy = () => copyDesktopStorage(["copy", ...args])
+    const verify = () => copyDesktopStorage(["verify", ...args])
+    const destination = join(targetRoot, move.generation)
+    return { db, store, save, input, copy, verify, args, destination, ...input }
+  }
+  return {
+    db,
+    store,
+    sourceRoot,
+    targetRoot,
+    volumes: request.volumes,
+    reserve,
+  }
+}
+
+function fixture(personal = true, stopped = true) {
+  const { sourceRoot, volumes, reserve } = prepare(personal)
+  for (const id of volumes)
+    writeFileSync(join(sourceRoot, id, "record"), id, { mode: 0o700 })
+  return reserve(stopped)
 }
 
 storageTest(
@@ -322,6 +339,68 @@ test.skipIf(process.env.TEST_NODE_VIKING !== "1")(
     })
     expect(store.pendingMoves()).toEqual([move])
   },
+)
+
+test.skipIf(process.env.TEST_NODE_PROFILE !== "1")(
+  "full personal move restores Chrome, workspace, plugin settings, tools and scoped memory",
+  async () => {
+    const { exerciseProfile } = await import("./storage-profile.test-support")
+    const { exerciseMemory, embedding } = await import(
+      "./storage-viking.test-support"
+    )
+    const { db, store, sourceRoot, targetRoot, volumes, reserve } = prepare()
+    store.observe("a", "first", "running", "running")
+    const expected = exerciseProfile(sourceRoot, "seed")
+    const target = join(targetRoot, "second")
+    await exerciseMemory(
+      db,
+      join(sourceRoot, "viking"),
+      join(target, "viking"),
+      () => {
+        // Both source containers have exited and been removed before the reservation.
+        const { move, input, save, copy, args, destination } = reserve(true)
+        expect(destination).toBe(target)
+        save({ ...input, embedding })
+        const verified = { ok: true, volumes: 3, embedding: "matched" }
+        expect(copy()).toEqual(verified)
+        expect(copyDesktopStorage(["verify-memory", ...args])).toEqual(verified)
+        expect(
+          store.commitMove(
+            {
+              ...move,
+              sourceRemoved: true,
+              detached: volumes,
+              destinationVerified: true,
+            },
+            ["b"],
+          ).created,
+        ).toBe(true)
+      },
+    )
+    expect(exerciseProfile(target, "read")).toEqual(expected)
+    store.observe("b", "second", "running", "running")
+    expect(store.active()).toMatchObject([
+      { node: "b", generation: "second", observed: "running" },
+    ])
+
+    const config = join(target, "profile/.config")
+    const plugin = join(config, "open-bot/plugin-transfer.json")
+    chmodSync(plugin, 0o644)
+    expect(() => exerciseProfile(target, "read")).toThrow("failed at plugin")
+    chmodSync(plugin, 0o600)
+    const tool = join(target, "tools/bin/ob-transfer")
+    chmodSync(tool, 0o644)
+    expect(() => exerciseProfile(target, "read")).toThrow("failed at tool")
+    chmodSync(tool, 0o755)
+
+    // A new browser session must not silently initialize an empty profile.
+    for (const name of ["chromium", "chromium-threads"])
+      rmSync(join(config, name), { recursive: true })
+    expect(() => exerciseProfile(target, "read")).toThrow(
+      "failed at empty-browser",
+    )
+  },
+  240000,
 )
 
 const approved = { provider: "openai", model: "model-a", dimension: 768 }
