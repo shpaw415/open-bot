@@ -18,7 +18,8 @@ export function voiceService(db: Db, uid: string, kind: VoiceKind) {
     const user = db.userById(uid)
     if (!user || user.disabled) return null
     const choice = companionChoice(db, user)
-    return managedService(db, uid, kind, languageCode(value.language) || choice.lang,
+    const language = kind === "stt" ? value.sttLanguage ?? value.language : value.language
+    return managedService(db, uid, kind, languageCode(language) || choice.lang,
       guideVoices[guideName(choice.guide, choice.variant)])
   } catch {
     return "stale" as const

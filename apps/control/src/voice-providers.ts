@@ -46,6 +46,25 @@ export function voiceSharedFieldsPresent(
   )
 }
 
+// Old rows use one language for both services. Snapshot the previous
+// transcription choice before a playback-only edit, even when it was auto.
+export function withVoiceLanguages(
+  current: VoiceConfig,
+  body: Record<string, unknown>,
+): VoiceConfig {
+  const shared = body.language === undefined ? undefined : String(body.language ?? "").trim()
+  const language = body.ttsLanguage === undefined
+    ? shared ?? current.language
+    : String(body.ttsLanguage ?? "").trim()
+  const sttLanguage = body.sttLanguage === undefined
+    ? shared ?? current.sttLanguage ?? current.language
+    : String(body.sttLanguage ?? "").trim()
+  const next = { ...current, language }
+  if (sttLanguage === language) delete next.sttLanguage
+  else next.sttLanguage = sttLanguage
+  return next
+}
+
 // Merge a PUT body onto the saved voice config, field by field: an absent
 // section or field keeps the stored value, a present field replaces it (blank
 // clears). Provider config is shared in team mode; voice/language are
@@ -142,11 +161,7 @@ export function applyVoicePatch(
               : "")
     }
   }
-  next.language =
-    body.language === undefined
-      ? current.language
-      : String(body.language ?? "").trim()
-  return { next, error: null }
+  return { next: withVoiceLanguages(next, body), error: null }
 }
 
 export type ResolvedVoice = {

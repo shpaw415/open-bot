@@ -157,18 +157,23 @@ Choose **Set playback voice** on the private dashboard card. This changes your v
 
 When `allowCustom` is true, use `ob-config set-voice --custom --session SESSION` and enter your custom voice ID on the private card. The CLI hides a custom selection by returning `null` for `current`. Plugin-managed playback uses the plugin’s settings.
 
-## ob-config — choose the speech language
+## ob-config — choose transcription and playback languages
 
-Transcription (STT) and playback (TTS) share one personal language preference. Run `ob-config languages` to see the current code and the choices compatible with your playback model. Use a listed code, such as `fr` for French.
+Use `stt` for transcription and `tts` for playback. Each service has its own personal preference, including in Team mode. For example, you can dictate in French and use English playback.
 
 ```sh
-ob-config languages
-ob-config set-language fr --session SESSION
+ob-config languages stt
+ob-config set-language stt fr --session SESSION
+
+ob-config languages tts
+ob-config set-language tts en --session SESSION
 ```
 
-Choose **Set speech language** on the private dashboard card. The change applies across your conversations, including in Team mode. It leaves your chat language, models, voice and keys unchanged. Playback language support depends on the provider and model.
+Choose a code from the corresponding list. Confirm **Set speech language** on the private dashboard card and wait for the receipt before requesting another change. Approving one service preserves the other language, providers, models, voice, keys and chat language. This preference does not translate text.
 
-Use `ob-config set-language auto --session SESSION` to let transcription detect the language. Playback then follows the provider’s default behavior. For a language-specific playback model, choose a compatible model before requesting another language. Wait for each approval and list the choices again.
+For transcription, `auto` enables language detection. For playback, `auto` uses the provider default. Language-specific playback models restrict the TTS choices. They leave the transcription list unchanged.
+
+Run `ob-config languages` to see both choices. When they differ, the combined `current` is null. Use `ob-config set-language fr --session SESSION` without a service only when you want to change both to French.
 
 ## ob-api-key — provider keys for API calls
 

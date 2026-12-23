@@ -61,6 +61,20 @@ const EMPTY_VOICE = {
 }
 
 describe("voice providers", () => {
+  test("language patches preserve the other side including automatic detection", () => {
+    const playback = applyVoicePatch(EMPTY_VOICE, { ttsLanguage: "es" }).next
+    expect(playback).toMatchObject({ language: "es", sttLanguage: "" })
+    const split = applyVoicePatch(playback, { sttLanguage: "fr" }).next
+    expect(split).toMatchObject({ language: "es", sttLanguage: "fr" })
+    const model = applyVoicePatch(split, {
+      tts: { provider: "cloudflare-tts", model: "@cf/deepgram/aura-2-es" },
+    }).next
+    expect(model).toMatchObject({ language: "es", sttLanguage: "fr" })
+    const shared = applyVoicePatch(model, { language: "auto" }).next
+    expect(shared.language).toBe("auto")
+    expect(shared.sttLanguage).toBeUndefined()
+  })
+
   test("catalog is provider-aware: ids, fields, models and voices per provider", () => {
     expect(
       voiceProviders.filter((item) => item.kind === "stt").map((i) => i.id),

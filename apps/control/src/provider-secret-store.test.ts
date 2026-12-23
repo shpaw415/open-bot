@@ -567,7 +567,7 @@ test("speech language lists compatible choices and refuses stale or modified app
   }
   db.setVoiceConfig(id, prior)
   const languages = async () => (await call("providers")).data.speechLanguages
-  expect(await languages()).toEqual({
+  expect(await languages()).toMatchObject({
     current: "en",
     languages: [
       { code: "auto", label: "Auto (STT only)" },
@@ -657,4 +657,54 @@ test("Team speech language uses shared model restrictions and writes only the me
     ttsProvider: "cloudflare-tts",
     ttsApiKey: token,
   })
+})
+
+test("transcription is independent of the team playback language and legacy requests still set both", async () => {
+  const { db, id, call } = fixture()
+  saveTeamConfig(db, {
+    mode: "team",
+    providers: {
+      voice: {
+        ttsProvider: "cloudflare-tts",
+        ttsModel: "@cf/deepgram/aura-2-en",
+        ttsApiKey: token,
+        ttsAccountId: accountId,
+      },
+    },
+  })
+  const prior = { ...db.getVoiceConfig(id), language: "en", ttsVoice: "luna" }
+  db.setVoiceConfig(id, prior)
+  const choices = (await call("providers")).data.speechLanguages
+  expect(choices.stt.languages).toContainEqual({ code: "fr", label: "French" })
+  expect(choices.tts.languages).toEqual([
+    { code: "auto", label: "Provider default" },
+    { code: "en", label: "English" },
+  ])
+  const request = (target: string) =>
+    call("requests", { sessionId, operation: "voice.language", target })
+  for (const target of ["fr", "tts/fr", "stt/unknown", "stt/tts/en", "chat/fr"])
+    expect((await request(target)).status).toBe(400)
+  const change = async (target: string) => {
+    const result = await request(target)
+    expect(result.status).toBe(201)
+    const submit = (speechLanguage: string) =>
+      call(
+        "requests/" + result.data.id + "/submit",
+        { sessionId, speechLanguage },
+        true,
+      )
+    expect((await submit("tts/fr")).status).toBe(400)
+    expect((await submit(target)).data.status).toBe("accepted")
+  }
+  await change("stt/fr")
+  expect(db.getVoiceConfig(id)).toEqual({ ...prior, sttLanguage: "fr" })
+  expect(voiceReady(resolveVoiceConfig(db, id).value, "tts")).toBe(true)
+  await change("tts/auto")
+  expect(db.getVoiceConfig(id)).toEqual({
+    ...prior,
+    sttLanguage: "fr",
+    language: "auto",
+  })
+  await change("en")
+  expect(db.getVoiceConfig(id)).toEqual(prior)
 })

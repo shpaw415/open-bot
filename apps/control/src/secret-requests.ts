@@ -928,13 +928,23 @@ export class SecretRequests {
               "Language unavailable. Check ob-config languages and Settings → Voice.",
             )
           settingRevision = reviewed.revision
+          const transcription =
+            reviewed.code === "auto"
+              ? "Let transcription detect the language."
+              : `Use ${reviewed.label} for transcription.`
+          const playback =
+            reviewed.code === "auto"
+              ? "Use the playback provider’s default language behavior."
+              : `Use ${reviewed.label} for playback where supported.`
           op = {
-            speechLanguage: reviewed.code,
+            speechLanguage: input.target,
             label: "Speech language",
             action:
-              reviewed.code === "auto"
-                ? "Let transcription detect the language. Playback will use the provider’s default language behavior."
-                : `Use ${reviewed.label} for transcription and playback where supported.`,
+              reviewed.side === "stt"
+                ? transcription + " Playback stays unchanged."
+                : reviewed.side === "tts"
+                  ? playback + " Transcription stays unchanged."
+                  : transcription + " " + playback,
             url: reviewed.code,
             method: "POST",
           }
@@ -1100,18 +1110,18 @@ export class SecretRequests {
       if (card.speechLanguage) {
         const { providers } = ctx
         const { settingRevision } = row
-        const code = card.speechLanguage
+        const target = card.speechLanguage
         if (
           !providers ||
           !settingRevision ||
-          data?.speechLanguage !== code ||
+          data?.speechLanguage !== target ||
           Object.keys(data).some(
             (k) => !["sessionId", "speechLanguage"].includes(k),
           )
         )
           return fail(400, "Review the speech language in the dashboard")
         saveProvider = async () =>
-          providers.applyLanguage(code, settingRevision)
+          providers.applyLanguage(target, settingRevision)
       } else if (card.provider) {
         // Require an updated dashboard that displayed the exact storage scope.
         const { providers } = ctx

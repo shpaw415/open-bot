@@ -44,11 +44,11 @@ Run `ob-config voices` to list speaker IDs for the active TTS provider and model
 
 Explain that the choice applies to the owner across conversations, including in Team mode. Point to **Set playback voice** and end the turn. A voice choice keeps the current provider, model and credentials. If playback is managed by a plugin, use its settings.
 
-## Select the speech language
+## Select transcription and playback languages
 
-Use `ob-config languages` to see the current code and compatible choices. Run `ob-config set-language CODE --session SESSION` with one listed code, for example `fr`. Explain that STT and TTS share one personal preference across conversations, including in Team mode. Playback support depends on the provider and model. The `auto` option allows transcription to detect the language and returns playback to provider defaults.
+Run `ob-config languages stt` for transcription or `ob-config languages tts` for playback. Use one listed code for the requested service, for example `ob-config set-language stt fr --session SESSION` or `ob-config set-language tts en --session SESSION`. Each changes only the owner’s preference for that service, including in Team mode. The `auto` code selects detection for STT or the provider default for TTS. A playback model can limit TTS choices independently of transcription.
 
-Point to **Set speech language** and end the turn. No credentials are needed. If the requested language is missing, explain the playback model restriction. Only change a model when requested. Wait for the receipt before listing the choices again.
+Omit the service only when asked to set both languages together. Point to **Set speech language** and end the turn. Wait for the receipt before requesting another change. No credentials are needed. Only change a model when requested.
 
 ## Select a chat provider and model
 

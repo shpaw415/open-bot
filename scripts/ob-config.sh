@@ -10,8 +10,8 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-config set-model chat PROVIDER/MODEL --session SESSION [--default]
-  ob-config languages
-  ob-config set-language CODE --session SESSION
+  ob-config languages [stt|tts]
+  ob-config set-language [stt|tts] CODE --session SESSION
   ob-config voices
   ob-config set-voice VOICE_ID|--custom --session SESSION
   ob-config models stt|tts
@@ -28,8 +28,9 @@ Use a listed pair (e.g. openai-stt/gpt-4o-transcribe or openai-tts/tts-1).
 The owner approves one account-wide service and enters any missing credentials
 on the private card. End the turn and wait for the receipt.
 
-Language: choose one code from ob-config languages (e.g. fr) for both
-transcription and playback. auto removes the language hint for transcription.
+Language: use ob-config languages stt or ob-config languages tts. Choose a code
+for transcription (stt) or playback (tts). Omit the side to set both. auto
+enables transcription detection or restores the playback provider default.
 The owner approves the personal preference. End the turn and wait for the receipt.
 
 Voices: list the active TTS model's voices, then request a listed ID (e.g. nova).
@@ -46,14 +47,25 @@ EOF
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
   languages)
-    [ "$#" -eq 1 ] || { usage; exit 2; }
+    [ "$#" -le 2 ] || { usage; exit 2; }
+    if [ "$#" -eq 2 ]; then
+      case "$2" in stt|tts) ;; *) usage; exit 2 ;; esac
+    fi
     catalog=$(ob-secret providers)
-    printf '%s\n' "$catalog" | jq -e '.speechLanguages // error("Speech settings unavailable. Check Settings → Voice.")'
+    printf '%s\n' "$catalog" | jq -e --arg side "${2:-}" '
+      .speechLanguages | (if $side == "" then . else .[$side] end)
+      // error("Speech settings unavailable. Check Settings → Voice.")'
     exit
     ;;
   set-language)
-    [ "$#" -eq 4 ] && [ -n "$2" ] && [ "$3" = --session ] && [ -n "$4" ] || { usage; exit 2; }
-    exec ob-secret request --session "$4" --operation voice.language --target "$2"
+    prefix=""
+    if [ "$#" -eq 5 ]; then
+      case "$2" in stt|tts) prefix="$2/" ;; *) usage; exit 2 ;; esac
+      shift
+    fi
+    [ "$#" -eq 4 ] && [ "$3" = --session ] && [ -n "$4" ] || { usage; exit 2; }
+    case "$2" in auto|[a-z][a-z]) ;; *) usage; exit 2 ;; esac
+    exec ob-secret request --session "$4" --operation voice.language --target "$prefix$2"
     ;;
   voices)
     [ "$#" -eq 1 ] || { usage; exit 2; }

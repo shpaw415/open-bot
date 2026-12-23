@@ -2069,7 +2069,7 @@ test("ob-config requests a single approved language for transcription and playba
     )
     chmodSync(join(bin, "ob-secret"), 0o755)
     w.db.setVoiceConfig("u", prior)
-    expect(askLine(SESSION, true)).toContain("ob-config set-language CODE --session ses_work")
+    expect(askLine(SESSION, true)).toContain("ob-config set-language KIND CODE --session ses_work")
     expect(askLine(SESSION, false)).not.toContain("ob-config set-language")
     expect((await command("languages", "extra")).code).toBe(2)
     expect((await command("set-language", "es")).code).toBe(2)
@@ -2098,6 +2098,31 @@ test("ob-config requests a single approved language for transcription and playba
     expect((await submit("phone")).status).toBe(409)
     expect(w.db.getVoiceConfig("u")).toEqual({ ...prior, language: "es" })
     expect(JSON.parse((await command("languages")).stdout).current).toBe("es")
+    expect((await command("set-language", "chat", "fr", "--session", SESSION)).code).toBe(2)
+    for (const [side, code, stt, tts] of [
+      ["tts", "en", "es", "en"],
+      ["stt", "fr", "fr", "en"],
+      ["stt", "auto", "auto", "en"],
+    ] as const) {
+      const before = w.db.getVoiceConfig("u")
+      const filed = await command("set-language", side, code, "--session", SESSION)
+      expect(filed.code, filed.stdout + filed.stderr).toBe(0)
+      const pending = JSON.parse(filed.stdout)
+      expect(pending.speechLanguage).toBe(side + "/" + code)
+      expect(pending.action).toContain(side === "stt" ? "Playback stays unchanged" : "Transcription stays unchanged")
+      expect(w.db.getVoiceConfig("u")).toEqual(before)
+      const answer = (speechLanguage: string) =>
+        fetch(w.base + "/api/secrets/requests/" + pending.id + "/submit", {
+          method: "POST",
+          headers: { ...w.cookie("phone"), origin: w.base, "content-type": "application/json" },
+          body: JSON.stringify({sessionId: SESSION, speechLanguage}),
+        })
+      expect((await answer(code)).status).toBe(400)
+      expect((await (await answer(pending.speechLanguage)).json()).status).toBe("accepted")
+      expect(JSON.parse((await command("languages", "stt")).stdout).current).toBe(stt)
+      expect(JSON.parse((await command("languages", "tts")).stdout).current).toBe(tts)
+      expect(w.db.getVoiceConfig("u")).toEqual({...prior, language: tts, sttLanguage: stt})
+    }
     const output = JSON.stringify([list, request, receipt, w.db.threadQueue("u", SESSION), w.emit.mock.calls])
     for (const secret of [prior.sttApiKey, prior.ttsApiKey, prior.ttsVoice])
       expect(output).not.toContain(secret)

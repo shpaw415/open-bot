@@ -22,6 +22,7 @@ import {
   voiceProviderForKind,
   voiceProviders,
   voiceReady,
+  withVoiceLanguages,
 } from "./voice-providers"
 
 // Only these public fields go to the card. A snapshot of the affected setting
@@ -80,33 +81,52 @@ export function providerSecretsFor(
     return teamMode(db) !== "team" && builtinVoice(side)
   }
 
-  // Voice has one personal language hint for both services, including in
-  // Team mode. Check the saved profile and any active Auto fallback.
+  // Transcription hints are independent of playback profile constraints.
+  // The unscoped command still changes both and must satisfy playback.
   function languageState() {
     if (!db.desktop(owner)) return null
     const scope = teamMode(db)
     const { value } = resolveVoiceConfig(db, owner)
     const active = effectiveSpeech(db, owner, scope, "tts", value)
-    const languages = voiceLanguages
-      .filter(
-        ([language]) =>
-          !voiceLanguageError({ ...value, language }) &&
-          (!active ||
-            active === value ||
-            !voiceLanguageError({ ...active, language })),
-      )
-      .map(([code, label]) => ({ code, label }))
+    const stt = languageCode(value.sttLanguage ?? value.language) || "auto"
+    const tts = languageCode(value.language) || "auto"
+    const languages = voiceLanguages.map(([code, label]) => ({ code, label }))
+    const playback = languages.filter(
+      ({ code: language }) =>
+        !voiceLanguageError({ ...value, language }) &&
+        (!active ||
+          active === value ||
+          !voiceLanguageError({ ...active, language })),
+    )
+    const catalog = {
+      current: stt === tts ? stt : null,
+      languages: playback,
+      stt: { current: stt, languages },
+      tts: {
+        current: tts,
+        languages: playback.map((item) =>
+          item.code === "auto"
+            ? { code: item.code, label: "Provider default" }
+            : item,
+        ),
+      },
+    }
     return {
-      catalog: { current: languageCode(value.language) || "auto", languages },
-      revision: revision([scope, value, active?.ttsModel, languages]),
+      catalog,
+      revision: revision([scope, value, active?.ttsModel, catalog]),
     }
   }
 
   function reviewLanguage(target: string) {
+    const match = /^(?:(stt|tts)\/)?(auto|[a-z]{2})$/.exec(target)
+    if (!match) return null
     const state = languageState()
-    const choice = state?.catalog.languages.find(({ code }) => code === target)
-    if (!state || !choice) return null
-    return { ...choice, revision: revision([state.revision, choice.code]) }
+    if (!state) return null
+    const side = match[1] === "stt" || match[1] === "tts" ? match[1] : null
+    const choices = side ? state.catalog[side] : state.catalog
+    const choice = choices.languages.find(({ code }) => code === match[2])
+    if (!choice) return null
+    return { ...choice, side, revision: revision([state.revision, target]) }
   }
 
   // Team providers are shared, but the speaker belongs to the listener.
@@ -356,10 +376,17 @@ export function providerSecretsFor(
     review,
     speechLanguages: () => languageState()?.catalog ?? null,
     reviewLanguage,
-    applyLanguage(code: string, expected: string): ProviderSave {
-      if (!authorized() || reviewLanguage(code)?.revision !== expected)
-        return "refused"
-      db.setVoiceLanguage(owner, code)
+    applyLanguage(target: string, expected: string): ProviderSave {
+      if (!authorized()) return "refused"
+      const fresh = reviewLanguage(target)
+      if (!fresh || fresh.revision !== expected) return "refused"
+      const field = fresh.side ? `${fresh.side}Language` : "language"
+      db.setVoiceLanguages(
+        owner,
+        withVoiceLanguages(db.getVoiceConfig(owner), {
+          [field]: fresh.code,
+        }),
+      )
       return "saved"
     },
     ttsVoices: () => speakerState()?.catalog ?? null,

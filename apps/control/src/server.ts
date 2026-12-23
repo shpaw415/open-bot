@@ -4688,6 +4688,8 @@ async function api(
           : null,
       },
       language: saved.language,
+      sttLanguage: saved.sttLanguage ?? saved.language,
+      ttsLanguage: saved.language,
     })
   }
   if (url.pathname === "/api/voice" && req.method === "PUT") {
@@ -4868,6 +4870,7 @@ async function api(
         409,
       )
     const resolved = resolveVoiceConfig(db, user.id)
+    const sttLanguage = resolved.value.sttLanguage ?? resolved.value.language
     if (!service && !resolved.value.sttProvider) {
       return json({ error: "configure a speech-to-text provider first" }, 400)
     }
@@ -4902,7 +4905,7 @@ async function api(
             kind: "dictation",
             userId: user.id,
             config: sttConfig,
-            language: resolved.value.language,
+            language: sttLanguage,
           },
         })
       )
@@ -4924,7 +4927,7 @@ async function api(
           text: await serviceTranscription(
             service,
             file,
-            resolved.value.language,
+            sttLanguage,
             req.signal,
           ),
         })
@@ -4939,7 +4942,7 @@ async function api(
     try {
       const text = await runStt({
         config: sttConfig!,
-        language: resolved.value.language,
+        language: sttLanguage,
         audio,
         mime: file.type,
       })
