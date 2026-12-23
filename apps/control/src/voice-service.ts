@@ -26,7 +26,7 @@ export function voiceService(db: Db, uid: string, kind: VoiceKind) {
   }
 }
 
-type Service = NonNullable<ReturnType<typeof selectedService>>
+type Service = Exclude<ReturnType<typeof voiceService>, "stale" | null>
 
 export async function serviceTranscription(service: Service, file: File, language: string, signal: AbortSignal) {
   const form = new FormData()

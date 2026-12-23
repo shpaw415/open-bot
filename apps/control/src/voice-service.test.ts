@@ -16,7 +16,7 @@ test("speech routes honor personal selections and refuse stale models even with 
   const select = spyOn(providers, "selectedService").mockImplementation((_, uid, kind) => {
     if (uid !== id || stale) throw new Error("private-key")
     return {
-      id: `service-${kind}`, dimension: undefined, model: `my-${kind}`,
+      id: `service-${kind}`, dimension: undefined, model: `my-${kind}`, approvalRevision: () => "current",
       request: async (body, signal) => {
         signal.throwIfAborted()
         bodies.push(body)

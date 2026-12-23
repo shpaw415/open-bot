@@ -4,6 +4,7 @@ import { readBoundedBytes } from "./body-limit"
 import { companionChoice } from "./companion"
 import { suiteKey } from "./managed-ai"
 import { effectiveSpeech } from "./speech-auto"
+import { speechSampleMime } from "./speech-sample"
 import { teamMode } from "./team"
 import {
   parseSttConfig,
@@ -52,13 +53,21 @@ export function speechTestsFor(
       service?.model ?? (config && "model" in config ? config.model : "")
     const destination = [provider, model].filter(Boolean).join("/")
     if (!/^[a-zA-Z0-9@_+.~:/-]{1,512}$/.test(destination)) return null
-    const managed =
-      service?.id === "open-bot-ai"
-        ? [suiteKey(db, owner), companionChoice(db, user)]
-        : null
+    const serviceRevision = !service
+      ? null
+      : "approvalRevision" in service
+        ? service.approvalRevision()
+        : [suiteKey(db, owner), companionChoice(db, user)]
     const revision = createHash("sha256")
       .update(
-        JSON.stringify([scope, kind, destination, value, config, managed]),
+        JSON.stringify([
+          scope,
+          kind,
+          destination,
+          value,
+          config,
+          serviceRevision,
+        ]),
       )
       .digest("hex")
     return {
@@ -105,18 +114,7 @@ export function speechTestsFor(
               })
             ).bytes
         if (bytes.length > sampleLimit) throw Error("Sample too large")
-        // Serve only audio with a recognized signature, never an upstream
-        // Content-Type or a successful HTTP response containing an error page.
-        const prefix = Buffer.from(bytes.subarray(0, 12)).toString("latin1")
-        const mime =
-          prefix.startsWith("RIFF") && prefix.endsWith("WAVE")
-            ? "audio/wav"
-            : prefix.startsWith("ID3") ||
-                (bytes[0] === 255 && ((bytes[1] ?? 0) & 224) === 224)
-              ? "audio/mpeg"
-              : prefix.startsWith("OggS")
-                ? "audio/ogg"
-                : null
+        const mime = speechSampleMime(bytes)
         if (!mime) throw Error("Invalid audio")
         return {
           audio: new Response(Buffer.from(bytes), {

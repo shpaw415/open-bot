@@ -2058,7 +2058,9 @@ test("ob-config speech tests require owner action and return only a result to th
   const token = "synthetic_speech_credential"
   const transcript = "private transcript"
   const recording = "private recording"
-  const sample = "ID3-private-audio"
+  const { speechWav } = await import("./speech-chunks")
+  const marker = "private-sample"
+  const sample = speechWav([Buffer.from(marker.repeat(200))])
   const prior = {
     ...w.db.getVoiceConfig("u"),
     language: "en",
@@ -2092,8 +2094,8 @@ test("ob-config speech tests require owner action and return only a result to th
       if (String(url) === "https://api.x.ai/v1/tts") {
         sent.push(JSON.parse(String(init?.body)))
         if (mode === "failed") return new Response(token, { status: 502 })
-        return new Response(sample, {
-          headers: { "content-type": "audio/mpeg" },
+        return new Response(Buffer.from(sample), {
+          headers: { "content-type": "audio/wav" },
         })
       }
       throw Error("Unexpected upstream")
@@ -2188,7 +2190,8 @@ test("ob-config speech tests require owner action and return only a result to th
     const response = await tts.submit()
     expect(response.status).toBe(200)
     expect(response.headers.get("cache-control")).toBe("no-store")
-    expect(await response.text()).toBe(sample)
+    expect(response.headers.get("content-type")).toBe("audio/wav")
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array(sample))
     expect(sent[1]).toEqual({
       language: "en",
       voice_id: prior.ttsVoice,
@@ -2227,7 +2230,7 @@ test("ob-config speech tests require owner action and return only a result to th
     expect(w.db.getVoiceConfig("u")).toEqual({ ...prior, ttsVoice: "ash" })
     exposed.push(w.db.threadQueue("u", SESSION), w.emit.mock.calls)
     expect(JSON.stringify(exposed)).toContain("Transcription returned text")
-    for (const value of [token, transcript, sample, recording, prior.ttsVoice])
+    for (const value of [token, transcript, marker, recording, prior.ttsVoice])
       expect(JSON.stringify(exposed)).not.toContain(value)
   } finally {
     globalThis.fetch = local
