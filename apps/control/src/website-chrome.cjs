@@ -13,14 +13,28 @@ const { setTimeout: wait } = require("node:timers/promises")
 async function main() {
   // Proxy HTTPS only. Resolve and connect to the same public address even for
   // redirects, subresources and WebSockets. No implicit loopback exceptions.
+  // No live cross-origin route is approved. The hermetic pilot supplies a
+  // reviewed constant at build time, never from an agent request or a page.
+  const route = null
+  let provider = false,
+    returned = false,
+    sealed = false,
+    state,
+    popup,
+    popupExpected = false
+  const tunnels = new Set()
   const proxy = createServer((_, res) => res.writeHead(403).end())
   proxy.on("connect", async (req, socket, head) => {
     socket.on("error", () => socket.destroy())
     try {
       const match = /^([a-z0-9.-]+):443$/i.exec(req.url)
-      if (!match) throw Error()
+      if (!match || !origin || "https://" + match[1].toLowerCase() !== origin)
+        throw Error()
       const addresses = await resolve4(match[1])
       if (!addresses.length || !addresses.every(publicAddress)) throw Error()
+      if ("https://" + match[1].toLowerCase() !== origin) throw Error()
+      tunnels.add(socket)
+      socket.once("close", () => tunnels.delete(socket))
       const remote = connect(443, addresses[0], () => {
         socket.write("HTTP/1.1 200 Connection Established\r\n\r\n")
         remote.write(head)
@@ -75,10 +89,77 @@ async function main() {
     rest = parts.pop()
     for (const part of parts) {
       const msg = JSON.parse(part)
+      if (msg.method === "Target.attachedToTarget") {
+        const { targetInfo, sessionId, waitingForDebugger } = msg.params
+        if (!waitingForDebugger) continue
+        if (
+          !popupExpected ||
+          popup ||
+          targetInfo.type !== "page" ||
+          targetInfo.openerId !== tab ||
+          targetInfo.browserContextId !== browserContextId
+        ) {
+          void call("Target.closeTarget", {
+            targetId: targetInfo.targetId,
+          }).catch(() => {})
+          continue
+        }
+        popupExpected = false
+        popup = { tab: targetInfo.targetId, session: sessionId }
+        void configure(sessionId)
+          .then(() => call("Runtime.runIfWaitingForDebugger", {}, sessionId))
+          .catch(() => {
+            external = true
+          })
+        continue
+      }
       if (msg.method === "Fetch.requestPaused") {
         const { requestId, request } = msg.params
-        const permit = new URL(request.url).origin === origin
-        if (!permit && msg.sessionId === session && msg.params.frameId === tab)
+        const dest = new URL(request.url)
+        let permit = dest.origin === origin
+        if (route && provider && !sealed) {
+          const top =
+            msg.params.resourceType === "Document" &&
+            (msg.params.frameId === tab || msg.params.frameId === popup?.tab)
+          permit = false
+          if (
+            top &&
+            origin === route.service &&
+            dest.origin === route.provider &&
+            dest.pathname === route.entry &&
+            dest.searchParams.get("state") === state &&
+            request.method === "GET"
+          ) {
+            origin = route.provider
+            permit = true
+          } else if (
+            top &&
+            origin === route.provider &&
+            dest.origin === origin &&
+            route.posts.includes(dest.pathname) &&
+            request.method === "POST"
+          )
+            permit = true
+          else if (
+            top &&
+            origin === route.provider &&
+            dest.origin === route.service &&
+            dest.pathname === route.callback &&
+            dest.searchParams.get("state") === state &&
+            request.method === "GET" &&
+            submittedProvider
+          ) {
+            origin = route.service
+            returned = true
+            permit = true
+          }
+        }
+        if (
+          !permit &&
+          msg.params.resourceType === "Document" &&
+          msg.sessionId === session &&
+          msg.params.frameId === tab
+        )
           external = true
         void call(
           permit ? "Fetch.continueRequest" : "Fetch.failRequest",
@@ -96,7 +177,8 @@ async function main() {
       else waiter.resolve(msg.result)
     }
   })
-  const { browserContextId } = await call("Target.createBrowserContext")
+  let submittedProvider = false
+  let { browserContextId } = await call("Target.createBrowserContext")
   await call("Browser.setDownloadBehavior", {
     behavior: "deny",
     browserContextId,
@@ -121,15 +203,67 @@ async function main() {
       .sessionId
     if (tab && !keep) await call("Target.closeTarget", { targetId: tab })
     tab = targetId
-    await send("Emulation.setDeviceMetricsOverride", {
+    await configure(session)
+    await send("Page.navigate", { url })
+  }
+  async function configure(sid) {
+    const configureCall = (method, params) => call(method, params, sid)
+    await configureCall("Emulation.setDeviceMetricsOverride", {
       width: 960,
       height: 720,
       deviceScaleFactor: 1,
       mobile: false,
     })
-    await send("Page.enable")
-    await send("Fetch.enable", { patterns: [{ resourceType: "Document" }] })
-    await send("Page.navigate", { url })
+    await configureCall("Page.enable")
+    await configureCall("Fetch.enable", {
+      patterns: route ? [{}] : [{ resourceType: "Document" }],
+    })
+    await configureCall("Network.setBypassServiceWorker", { bypass: true })
+  }
+  async function isolateReturn() {
+    if (!returned || sealed || origin !== route.service) throw Error()
+    const { cookies } = await call("Storage.getCookies", { browserContextId })
+    const serviceCookie = cookies.find(
+      (c) =>
+        c.name === route.cookie &&
+        c.name.startsWith("__Host-") &&
+        c.domain === new URL(route.service).hostname &&
+        c.path === "/" &&
+        c.secure &&
+        c.httpOnly,
+    )
+    if (!serviceCookie) throw Error()
+    await call("Target.setAutoAttach", {
+      autoAttach: false,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+    })
+    await call("Target.disposeBrowserContext", { browserContextId })
+    for (const s of tunnels) s.destroy()
+    sealed = true
+    tab = session = previous = popup = undefined
+    ;({ browserContextId } = await call("Target.createBrowserContext"))
+    await call("Browser.setDownloadBehavior", {
+      behavior: "deny",
+      browserContextId,
+    })
+    await call("Storage.setCookies", {
+      browserContextId,
+      cookies: [
+        {
+          name: serviceCookie.name,
+          value: serviceCookie.value,
+          url: route.service,
+          path: "/",
+          secure: true,
+          httpOnly: true,
+          sameSite: "Strict",
+        },
+      ],
+    })
+    await fresh(route.service + route.review)
+    clean = true
+    submission = undefined
   }
   async function discardPrevious() {
     if (previous) await call("Target.closeTarget", { targetId: previous.tab })
@@ -145,15 +279,23 @@ async function main() {
     const { result, exceptionDetails } = await send("Runtime.evaluate", {
       contextId: executionContextId,
       returnByValue: true,
+      awaitPromise: true,
+      userGesture: args.action === "enter",
       expression:
-        "(" + fn.toString() + ")(" + JSON.stringify({ ...args, origin }) + ")",
+        "(" +
+        fn.toString() +
+        ")(" +
+        JSON.stringify({ ...args, origin, route }) +
+        ")",
     })
     if (exceptionDetails) throw Error()
     return result.value
   }
   // Never send page code from the client. Recheck in the exact document and
   // isolated JS world doing the fill, including form and submit destinations.
-  function interact({
+  async function interact({
+    route,
+    handle,
     origin,
     agent,
     action,
@@ -170,15 +312,104 @@ async function main() {
   }) {
     if (location.origin !== origin || !isSecureContext || window !== top)
       throw Error()
-    const visible = (el) =>
+    // Isolated-world handles bind a snapshot to these exact live nodes.
+    globalThis.__loginNodes ??= new WeakMap()
+    const ids = globalThis.__loginNodes
+    const id = (el) => {
+      if (!el) return null
+      if (!ids.has(el)) ids.set(el, crypto.randomUUID())
+      return ids.get(el)
+    }
+    const displayed = (el) =>
+      !!el &&
+      !el.closest('[hidden],[inert],[aria-hidden="true"]') &&
       el.getClientRects().length &&
-      getComputedStyle(el).visibility === "visible" &&
-      !el.disabled
-    const all = [...document.querySelectorAll("input")].filter(
-      (el) =>
-        el.getClientRects().length &&
-        getComputedStyle(el).visibility === "visible",
-    )
+      el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    const exposed = (el) => {
+      if (!displayed(el)) return false
+      const r = el.getBoundingClientRect()
+      const x = r.x + r.width / 2,
+        y = r.y + r.height / 2
+      return (
+        x >= 0 &&
+        x < innerWidth &&
+        y >= 0 &&
+        y < innerHeight &&
+        el.contains(document.elementFromPoint(x, y))
+      )
+    }
+    const visible = (el) =>
+      displayed(el) && !el.matches(":disabled,[aria-disabled=true]")
+    const all = [...document.querySelectorAll("input")].filter(displayed)
+    const label = (el) =>
+      [
+        el.getAttribute("aria-label"),
+        el.placeholder,
+        el.name,
+        el.id,
+        ...[...(el.labels ?? [])].map((l) => l.innerText),
+        ...(el.getAttribute("aria-labelledby") ?? "")
+          .split(/\s+/)
+          .map((ref) => document.getElementById(ref)?.innerText),
+      ].join(" ")
+    let unsupportedEntry = false
+    const entryLabel = (el) => {
+      if (
+        !visible(el) ||
+        !exposed(el) ||
+        el.closest("form,[form]") ||
+        el.hasAttribute("download")
+      )
+        return
+      const name = (el.innerText || el.getAttribute("aria-label") || "")
+        .trim()
+        .replace(/\s+/g, " ")
+      if (
+        !/^(?:sign in|log in|login|connexion|se connecter|me connecter|continue with facebook|continuer avec facebook)$/i.test(
+          name,
+        )
+      )
+        return
+      if (el.href) {
+        const u = new URL(el.href)
+        if (
+          route &&
+          origin === route.service &&
+          u.origin === route.provider &&
+          u.pathname === route.entry &&
+          !u.username &&
+          !u.password &&
+          /^[a-z0-9_-]{16,128}$/i.test(u.searchParams.get("state") ?? "") &&
+          /facebook/i.test(name)
+        )
+          return "facebook"
+        if (u.origin !== origin) unsupportedEntry = true
+        if (
+          u.origin !== origin ||
+          u.username ||
+          u.password ||
+          /signup|register|reset|logout|delete|recovery/i.test(u.pathname)
+        )
+          return
+      }
+      return /facebook/i.test(name) ? "facebook" : "sign_in"
+    }
+    if (action === "enter") {
+      const el = [
+        ...document.querySelectorAll("a[href],button,[role=button]"),
+      ].find((el) => id(el) === handle)
+      if (!el || !entryLabel(el) || all.some((el) => el.type === "password"))
+        return false
+      if (
+        !expected ||
+        entryLabel(el) !== expected.label ||
+        el.href !== expected.href ||
+        el.target !== expected.target
+      )
+        return false
+      el.click()
+      return true
+    }
     const inputs = all.filter(visible)
     const sensitive = (el) =>
       el.type === "password" ||
@@ -218,10 +449,68 @@ async function main() {
         )
       )
     }
+    const submitters = (form) =>
+      [...form.elements].filter(
+        (el) =>
+          displayed(el) &&
+          (["submit", "image"].includes(el.type) ||
+            (el.type === "button" &&
+              /^(next|continue|sign in|log in|suivant|continuer|connexion|se connecter)$/i.test(
+                (el.innerText || el.value || "").trim(),
+              ))),
+      )
+    let filledPassword = false
     const formKey = (field, phase) => {
       const form = field.form
-      if (!visible(field) || field.readOnly || !safe(form)) return null
+      if (!visible(field) || !exposed(field) || field.readOnly || !safe(form))
+        return null
+      const buttons = submitters(form)
+      if (
+        buttons.length > 1 ||
+        buttons.some(
+          (el) =>
+            (visible(el) && !exposed(el)) ||
+            /signup|sign up|register|forgot|reset|create account|inscri|oublié/i.test(
+              el.innerText || el.value,
+            ),
+        )
+      )
+        return null
+      const names = [...form.elements].filter(
+        (el) =>
+          el instanceof HTMLInputElement &&
+          textField(el) &&
+          displayed(el) &&
+          !otp(el),
+      )
+      if (
+        phase === "credentials" &&
+        (names.length !== 1 ||
+          !usernameField(names[0]) ||
+          !exposed(names[0]) ||
+          !visible(names[0]))
+      )
+        return null
+      if (
+        phase === "password" &&
+        names.some((el) => !el.readOnly || !loginName || el.value !== loginName)
+      )
+        return null
+      if (
+        phase !== "code" &&
+        [...form.elements].some(
+          (el) =>
+            el.type === "password" &&
+            el.value &&
+            (el !== field ||
+              (action === "observe" && !checkFailure) ||
+              (action === "login" && !filledPassword)),
+        )
+      )
+        return null
       const path = new URL(form.action).pathname
+      if (route && origin === route.provider && !route.posts.includes(path))
+        return null
       if (
         phase !== "code" &&
         (!/(?:^|[\/_-])(?:login|log-in|sign-?in|auth|authenticate|session[s]?|connexion)(?:[.\/_-]|$)/i.test(
@@ -234,6 +523,21 @@ async function main() {
         return null
       return JSON.stringify([
         phase,
+        id(form),
+        id(field),
+        id(buttons[0]),
+        buttons[0]?.type,
+        buttons[0]?.name,
+        buttons[0]?.value,
+        names.map((el) => [
+          id(el),
+          el.type,
+          el.name,
+          el.autocomplete,
+          label(el),
+        ]),
+        field.type,
+        field.autocomplete,
         location.href,
         form.action,
         form.id,
@@ -246,12 +550,34 @@ async function main() {
     const usernameField = (el) =>
       textField(el) &&
       (el.autocomplete === "username" ||
-        /^(email|username|user|login|identifier)$/i.test(el.name))
+        /^(email|username|user|login|identifier|log|user_login|user_email|phone|mobile)$/i.test(
+          el.name,
+        ) ||
+        /\b(?:user ?name|e-?mail|phone|mobile|courriel|identifiant|téléphone)\b/i.test(
+          label(el),
+        ))
     const observe = () => {
       const state = (phase) => ({ phase, blocked })
       const recognized = (field, phase) => {
         const key = formKey(field, phase)
-        return key ? { phase, blocked, key } : state("unsupported")
+        const name =
+          phase === "username"
+            ? field
+            : inputs.find((el) => el.form === field.form && usernameField(el))
+        const email =
+          name &&
+          (name.type === "email" || /e-?mail|courriel/i.test(label(name)))
+        const phone =
+          name && (name.type === "tel" || /phone|mobile/i.test(label(name)))
+        const identifier =
+          email && phone
+            ? "email_or_phone"
+            : phone
+              ? "phone"
+              : email
+                ? "email"
+                : "username"
+        return key ? { phase, blocked, key, identifier } : state("unsupported")
       }
       if (codes.length)
         return codes.length === 1 && !passwords.some((el) => !otp(el))
@@ -267,6 +593,7 @@ async function main() {
         const names = inputs.filter(
           (el) =>
             el.form === passwords[0].form &&
+            !el.readOnly &&
             ["text", "tel", "email"].includes(el.type) &&
             !sensitive(el),
         )
@@ -402,6 +729,34 @@ async function main() {
     }
     if (action === "observe") {
       const seen = observe()
+      if (
+        !seen.blocked &&
+        ["unknown", "unsupported"].includes(seen.phase) &&
+        !checkFailure
+      ) {
+        seen.entries = []
+        for (const el of document.querySelectorAll(
+          "a[href],button,[role=button]",
+        )) {
+          const name = entryLabel(el)
+          if (name)
+            seen.entries.push({
+              handle: id(el),
+              label: name,
+              href: el.href,
+              target: el.target,
+            })
+          if (seen.entries.length >= 8) break
+        }
+      }
+      if (unsupportedEntry && !seen.entries?.length) seen.phase = "unsupported"
+      if (
+        !seen.key &&
+        (passwords.length > 1 ||
+          codes.length > 1 ||
+          inputs.filter(usernameField).length > 1)
+      )
+        seen.ambiguous = true
       if (checkFailure && seen.phase !== "account") {
         seen.failures = failures()
         seen.documentTime = performance.timeOrigin
@@ -446,6 +801,7 @@ async function main() {
         const names = inputs.filter(
           (el) =>
             el.form === form &&
+            !el.readOnly &&
             ["email", "text", "tel"].includes(el.type) &&
             !sensitive(el),
         )
@@ -454,18 +810,45 @@ async function main() {
           inputs.filter((el) => el.type === "password").length !== 1
         )
           return false
-        if (names.length) fill(names[0], username)
+        if (names.length) {
+          fill(names[0], username)
+          if (names[0].value !== username) return false
+        }
       }
       if (field.form !== form || formKey(field, seen.phase) !== expected)
         return false
-      fill(
-        field,
-        action === "login" ? password : action === "code" ? code : username,
-      )
-      if (field.form !== form || formKey(field, seen.phase) !== expected)
-        return false
-      form.requestSubmit()
-      return prior
+      const value =
+        action === "login" ? password : action === "code" ? code : username
+      filledPassword = action === "login"
+      fill(field, value)
+      // Some sites advance on input. Do not click an old slide or a
+      // replacement button. A disabled Next may enable asynchronously.
+      for (let n = 0; n < 40; n++) {
+        if (!displayed(field) || !field.isConnected) return prior
+        if (
+          field.form !== form ||
+          field.value !== value ||
+          formKey(field, seen.phase) !== expected
+        )
+          return false
+        if (
+          seen.phase === "credentials" &&
+          inputs.find((el) => el.form === form && usernameField(el))?.value !==
+            username
+        )
+          return false
+        const button = submitters(form)[0]
+        if (!button) {
+          form.requestSubmit()
+          return prior
+        }
+        if (visible(button) && exposed(button)) {
+          button.click()
+          return prior
+        }
+        await new Promise((resolve) => setTimeout(resolve, 75))
+      }
+      return false
     }
     if (action === "scroll") window.scrollBy(0, dy)
     if (action === "click" || action === "type") {
@@ -525,6 +908,7 @@ async function main() {
   }
   let external = false
   const secrets = new Set()
+  let entries = []
   let submission, codeError
   // The owner may see a site's message. Strip echoed credentials before
   // sending it out of private Chrome, including on subsequent observations.
@@ -542,6 +926,10 @@ async function main() {
   }
   for await (const line of createInterface({ input: process.stdin })) {
     const cmd = JSON.parse(line)
+    const reply = (value) =>
+      console.log(JSON.stringify({ ...value, requestId: cmd.requestId }))
+    const discovery = ["discover", "enter", "verify"].includes(cmd.action)
+    if (cmd.action === "discover") cmd.action = "open"
     let filled = false
     try {
       if (cmd.password) secrets.add(cmd.password)
@@ -557,6 +945,7 @@ async function main() {
           loginName,
         })
         const confirmed =
+          (!provider || sealed) &&
           !!proof &&
           clean &&
           current.phase === "account" &&
@@ -567,7 +956,7 @@ async function main() {
           await discardPrevious()
           loginName = undefined
         }
-        console.log(JSON.stringify({ confirmed }))
+        reply({ confirmed })
         continue
       }
       proof = undefined
@@ -578,6 +967,7 @@ async function main() {
         const review = cmd.action === "review"
         // Never replay a POST or an arbitrary redirect URL in the fresh tab.
         let path = cmd.path || "/"
+        if (review && provider && !sealed) throw Error()
         if (review) {
           const { frameTree } = await send("Page.getFrameTree")
           const here = new URL(frameTree.frame.url)
@@ -601,10 +991,38 @@ async function main() {
         ;({ session, tab } = previous)
         previous = undefined
         clean = false
-      } else if (cmd.action !== "read") {
-        const dispatched = await evaluate(interact, { ...cmd, expected })
+      } else if (cmd.action !== "read" && cmd.action !== "verify") {
+        if (cmd.action === "enter") {
+          const info = entries.find((e) => e.handle === cmd.handle)
+          entries = []
+          if (!info) throw Error()
+          expected = info
+          if (
+            route &&
+            info.href &&
+            new URL(info.href).origin === route.provider &&
+            !sealed
+          ) {
+            provider = true
+            state = new URL(info.href).searchParams.get("state")
+            popupExpected = info.target === "_blank"
+            await call("Target.setAutoAttach", {
+              autoAttach: true,
+              waitForDebuggerOnStart: true,
+              flatten: true,
+              filter: [{ type: "page" }, { exclude: true }],
+            })
+          }
+        }
+        if (provider && ["login", "code"].includes(cmd.action))
+          submittedProvider = true
+        const dispatched = await evaluate(interact, {
+          ...cmd,
+          expected,
+          loginName,
+        })
         if (!dispatched) {
-          console.log(JSON.stringify({ refused: true }))
+          reply({ refused: true })
           continue
         }
         filled = cmd.action === "login"
@@ -613,19 +1031,66 @@ async function main() {
           clean = false
         }
       }
-      if (cmd.action !== "read") await wait(1100)
+      if (cmd.action !== "read" && cmd.action !== "verify")
+        await wait(discovery ? 350 : 1100)
       if (external) throw Error()
+      if (provider && !sealed) {
+        if (popupExpected) throw Error()
+        if (popup) {
+          session = popup.session
+          tab = popup.tab
+        }
+        if (returned) {
+          await isolateReturn()
+          await wait(600)
+        } else if (origin !== route.provider) throw Error()
+      }
       if (cmd.agent && (await evaluate(interact, { action: "guard" })))
         throw Error()
       const result = cmd.agent ? await evaluate(view, { agent: true }) : {}
       if (!cmd.agent) {
-        const seen = await evaluate(interact, {
-          action: "observe",
-          loginName,
-          checkFailure: !!submission,
-        })
+        const sample = () =>
+          evaluate(interact, {
+            action: "observe",
+            loginName,
+            checkFailure: !!submission,
+          })
+        let seen = await sample()
+        if (discovery || seen.key) {
+          const deadline = Date.now() + (discovery ? 3600 : 850)
+          for (;;) {
+            await wait(140)
+            const next = await sample()
+            const stable =
+              (seen.key && seen.key === next.key) ||
+              (seen.entries?.length &&
+                JSON.stringify(seen.entries) === JSON.stringify(next.entries))
+            seen = next
+            if (stable) break
+            if (Date.now() >= deadline) {
+              if (seen.key || seen.entries?.length) throw Error()
+              break
+            }
+          }
+        }
+        if (cmd.action === "verify" && (!expected || seen.key !== expected))
+          throw Error()
         expected = seen.key
-        result.phase = seen.phase
+        if (external) throw Error()
+        if (discovery) {
+          entries = seen.entries ?? []
+          result.entries = entries.map(({ handle, label }) => ({
+            handle,
+            label,
+          }))
+          result.ambiguous = seen.ambiguous
+        }
+        result.identifier = seen.identifier
+        result.recipient = origin
+        result.phase =
+          provider && !sealed && seen.phase === "account"
+            ? "unknown"
+            : seen.phase
         if (
           submission &&
           seen.failures?.length &&
@@ -668,16 +1133,15 @@ async function main() {
         )
       )
         throw Error()
-      console.log(JSON.stringify(result))
+      reply(result)
     } catch {
       if (previous && !cmd.agent && cmd.action === "review") {
         await call("Target.closeTarget", { targetId: tab }).catch(() => {})
         ;({ session, tab } = previous)
         previous = undefined
         clean = false
-        console.log(JSON.stringify({ restored: true }))
-      } else
-        console.log(JSON.stringify({ unavailable: true, filled, external }))
+        reply({ restored: true })
+      } else reply({ unavailable: true, filled, external })
     }
   }
   process.exit(0)
