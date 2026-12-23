@@ -4,6 +4,7 @@ import type {
   VikingProjectRole,
   VikingProjectVisibility,
 } from "@open-bot/db"
+import { PROJECT_VOLUME_PREFIX } from "../../../packages/team-projects"
 import {
   desktopBusy,
   desktopSharedProjectMounts,
@@ -55,7 +56,7 @@ export function sharedProjectPath(slug: string): string {
 }
 
 export function sharedProjectVolume(slug: string): string {
-  return `ob-proj-${slug}`
+  return `${PROJECT_VOLUME_PREFIX}${slug}`
 }
 
 export function sharedProjectApiId(projectId: string): string {

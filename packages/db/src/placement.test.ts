@@ -317,3 +317,103 @@ test("only desktop placements participate in sleep", () => {
   ])
   expect(() => store.desktopIntent(placement, "sleeping")).toThrow("stale")
 })
+
+test("shared project identities survive restart, exclude private storage and stay pinned until removal", () => {
+  const { store, open } = setup()
+  for (const id of ready) store.register({ ...node, id, volumeSlots: 8 })
+  store.quota("desktop", 4, 1)
+  const request = {
+    ...job("alice"),
+    pinnedNode: "a",
+    volumes: ["home", "tools"],
+  }
+  const mount = { projectId: "alpha", volume: "ob-proj-alpha", readOnly: false }
+  const storage = {
+    home: "home",
+    usrLocal: "tools",
+    personalMemory: null,
+    memoryMode: "managed" as const,
+    projects: [mount],
+  }
+  const invalid = [
+    { ...storage, home: "other" },
+    { ...storage, memoryMode: "personal" as const },
+    { ...storage, projects: [] },
+    { ...storage, projects: [mount, mount] },
+    { ...storage, projects: [mount, { ...mount, projectId: "other" }] },
+    { ...storage, projects: [{ ...mount, volume: "tools" }] },
+    { ...storage, projects: [{ ...mount, volume: "ob-proj-admin" }] },
+  ]
+  for (const value of invalid)
+    expect(() => store.reserveTeamDesktop(request, value, ready)).toThrow(
+      "invalid",
+    )
+  expect(() =>
+    store.reserveTeamDesktop({ ...request, pinnedNode: null }, storage, ready),
+  ).toThrow("invalid")
+  store.reserveTeamDesktop(request, storage, ready)
+  const other = open()
+  const next = { ...job("bob"), pinnedNode: "b", volumes: ["h", "t"] }
+  const copy = { ...storage, home: "h", usrLocal: "t" }
+  expect(() => other.reserve(request, ready)).toThrow("conflict")
+  expect(() =>
+    other.reserve({ ...next, volumes: [mount.volume] }, ready),
+  ).toThrow("conflict")
+  for (const change of [{ projectId: "other" }, { volume: "ob-proj-other" }]) {
+    expect(() =>
+      other.reserveTeamDesktop(
+        { ...next, pinnedNode: "a" },
+        { ...copy, projects: [{ ...mount, ...change }] },
+        ready,
+      ),
+    ).toThrow("conflict")
+  }
+  store.stop("a", request.generation)
+  store.stopped("a", request.generation)
+  expect(() => other.reserveTeamDesktop(next, copy, ready)).toThrow("conflict")
+  store.removed("a", request.generation)
+  expect(() =>
+    other.reserve({ ...next, volumes: [mount.volume] }, ready),
+  ).toThrow("conflict")
+  expect(other.reserveTeamDesktop(next, copy, ready).created).toBe(true)
+})
+
+test("unmounted project names cannot become private claims, historical retries stay idempotent", () => {
+  const { store, path } = setup()
+  store.register({ ...node, kinds: ["desktop", "worker"] })
+  store.quota("worker", 2, 1)
+  store.quota("desktop", 2, 1)
+  const named = { ...job("alice"), volumes: ["ob-proj-alpha", "tools"] }
+  for (const kind of ["desktop", "worker"] as const)
+    expect(() => store.reserve({ ...named, kind }, ready)).toThrow("conflict")
+  store.reserve(job("alice"), ready)
+  const old = new Database(path)
+  try {
+    old
+      .query("UPDATE placements SET volumes = ? WHERE generation = ?")
+      .run(JSON.stringify(named.volumes), named.generation)
+  } finally {
+    old.close()
+  }
+  const replay = store.reserve(named, [])
+  expect(replay.created).toBe(false)
+  store.desktopIntent(replay.placement, "sleeping")
+  store.observe("a", named.generation, "sleeping", "sleeping", 1)
+  expect(() =>
+    store.reserveMove(
+      {
+        owner: "alice",
+        generation: "replacement",
+        source: named.generation,
+        node: "a",
+        destination: "b",
+        revision: 1,
+        home: "ob-proj-alpha",
+        usrLocal: "tools",
+        personalMemory: null,
+      },
+      ready,
+    ),
+  ).toThrow("conflict")
+  expect(store.pendingMoves()).toEqual([])
+})

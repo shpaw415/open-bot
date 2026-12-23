@@ -596,6 +596,41 @@ TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SC
 bun run typecheck
 ```
 
+## Team project placement
+
+Stage 3a reserves Team desktops with existing node-local project volumes in the [trusted control API](../apps/control/src/team-desktop-placement.ts). It runs inside control SQLite, with no new public route. The personal SSH supervisor rejects these reservations. Keep normal startup on local Docker until a Team supervisor can independently verify physical mounts and enforce revocations.
+
+1. Back up control, apply migration 0062 and use one scheduler. Register nodes and quotas as in the [scaling plan](ovhcloud-scaling-plan.md#implementation-status). Budget retained project disk space before declaring allocatable disk. The registry reserves the `ob-proj-` prefix for project volumes even when unmounted. Check for older private IDs using this prefix before upgrading. Existing reservations remain visible for recovery. Each active shared project uses one volume slot on its host, even with several readers and writers. Each desktop still needs separate home and tools slots, plus a personal memory slot when shared OpenViking is off.
+2. Inventory each retained project by stable project ID, verified Docker volume name and sole node. Verify the private storage roles on that same node. Never infer a location from a project name, create an empty substitute or share a control, plugin, pack or OpenViking database through a project. Include every project connected through enabled members, even offline users, viewers, Team Pack grants and archived projects. An instance admin can connect all the projects. A company project can connect every user.
+3. Review the full mount list and read-only bits against current Team permissions. Supply fresh generations for the desktops being requested together. Use the actual memory mode. For managed or external shared memory set `personalMemory` to `null` and verify the separate service independently. Keep credentials and provider settings out of placement.
+
+```ts
+const reservations = reserveTeamDesktops(db, [{
+  owner: "alice", generation: "wake-alice-1", region: "east", diskMiB: 2048,
+  storage: {
+    home: "home-alice", usrLocal: "tools-alice",
+    memoryMode: "personal", personalMemory: "memory-alice",
+    projects: [{ projectId: "p1", volume: "ob-proj-design", readOnly: false }],
+  },
+}], [{ projectId: "p1", volume: "ob-proj-design", node: "east-a" }], readyNodes)
+```
+
+The call checks live access, desktop limits, host eligibility, capacity and quota inside one immediate transaction. Only requested owners consume desktop capacity. The first error rolls back all new reservations. A replay checks the current grants and returns `created: false` for matching retained rows. Replay cannot establish readiness. No result authorizes a mount, wake or data transfer.
+
+- For `capacity` check the pinned host, readiness, drain state and resources. For `quota` check the instance and account limits.
+- For `invalid`, `conflict` or `stale` check the approval, current permissions, memory mode, identities and existing assignments. Do not split connected projects across machines. If a membership or storage role changes, isolate affected desktops, independently verify removal and detachment, then use fresh generations. Stopped assignments retain their claims until confirmed removal.
+
+Ship DB and control together. On rollback freeze placement, drain or retire all Team assignments under the new controller and keep the column and retained volumes. Older controllers cannot account for shared mounts. No image change. Run these checks separately in addition to the SSH suite above.
+
+```sh
+bun --no-env-file test --timeout 60000 packages/db/src
+bun --no-env-file test apps/control/src/team-desktop-placement.test.ts
+bun --no-env-file test --timeout 60000 apps/control/src/shared-projects.test.ts
+bun --no-env-file test --timeout 60000 apps/control/src/team-packs.test.ts
+bun --no-env-file test apps/control/src/team.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

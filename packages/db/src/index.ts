@@ -80,6 +80,7 @@ import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
+export type { TeamDesktopStorage } from "./schema"
 export { openDesktopInspection } from "./desktop-inspection"
 export { PlacementError, type PlacementRequest, type DesktopMove, type DesktopMoveReceipt } from "./placement"
 export type { DomainClaim, DomainStatus } from "./hosting"

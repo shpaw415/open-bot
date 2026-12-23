@@ -1384,6 +1384,15 @@ export const placementQuotas = sqliteTable("placement_quotas", {
   perOwner: integer("per_owner").notNull(),
 })
 
+// Host-local Team projects are shared mounts, never exclusive desktop volumes.
+export type TeamDesktopStorage = {
+  home: string
+  usrLocal: string
+  personalMemory: string | null
+  memoryMode: "personal" | "managed" | "external"
+  projects: { projectId: string; volume: string; readOnly: boolean }[]
+}
+
 export const placements = sqliteTable(
   "placements",
   {
@@ -1399,6 +1408,7 @@ export const placements = sqliteTable(
     diskMiB: integer("disk_mib").notNull(),
     volumes: text("volumes", { mode: "json" }).$type<string[]>().notNull(),
     region: text("region").notNull(),
+    teamStorage: text("team_storage", { mode: "json" }).$type<TeamDesktopStorage>(),
     pinnedNode: text("pinned_node"),
     revision: integer("revision").notNull().default(0),
     desired: text("desired", {
