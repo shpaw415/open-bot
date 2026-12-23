@@ -25,16 +25,9 @@ export async function startNode(
   // sshd StrictModes checks the parent directory. Never relax it for /tmp.
   const dir = mkdtempSync(join(homedir(), ".ob-node-test-"))
   const containers: string[] = []
-  let daemon: ReturnType<typeof Bun.spawn> | undefined
-  async function disconnect() {
-    if (daemon) {
-      daemon.kill()
-      await daemon.exited
-      daemon = undefined
-    }
-  }
+  let listener: Awaited<ReturnType<typeof startListener>> | undefined
   async function close() {
-    await disconnect()
+    await listener?.disconnect()
     rmSync(dir, { recursive: true, force: true })
     if (containers.length) docker("rm", "-f", ...containers)
   }
@@ -155,6 +148,67 @@ export async function startNode(
         `${routeKeys}restrict,command="${process.execPath} --no-env-file ${supervisor} ${dir}" ${pub(name)}\n`,
       )
     authorize("key")
+    listener = await startListener(dir)
+    const { peer, pin, disconnect, connect } = listener
+    const services = {
+      chat: join(dir, "chat"),
+      memory: join(dir, "memory"),
+      screen: join(dir, "screen"),
+    }
+    return {
+      dir,
+      peer,
+      services,
+      authorize,
+      pin,
+      agent,
+      memory,
+      screen,
+      other,
+      screenImage,
+      disconnect,
+      connect,
+      close,
+    }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
+export type NodeFixture = Awaited<ReturnType<typeof startNode>>
+
+export function desktopEntry(row: Assignment, host: NodeFixture) {
+  const { identity: lifecycle, ...peer } = host.peer
+  const { owner, node, generation } = row
+  return {
+    ...peer,
+    node,
+    grants: [
+      {
+        owner,
+        generation,
+        digest: binding(row),
+        lifecycle,
+        services: host.services,
+      },
+    ],
+  }
+}
+
+// Run only the independently provisioned authorized_keys for this fixture.
+export async function startListener(dir: string) {
+  const pub = (name: string) =>
+    readFileSync(join(dir, `${name}.pub`), "utf8").trim()
+  let daemon: ReturnType<typeof Bun.spawn> | undefined
+  async function disconnect() {
+    if (daemon) {
+      daemon.kill()
+      await daemon.exited
+      daemon = undefined
+    }
+  }
+  try {
     const probe = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -214,48 +268,10 @@ UsePAM no
       knownHosts,
       identity: join(dir, "key"),
     }
-    const services = {
-      chat: join(dir, "chat"),
-      memory: join(dir, "memory"),
-      screen: join(dir, "screen"),
-    }
-    return {
-      dir,
-      peer,
-      services,
-      authorize,
-      pin,
-      agent,
-      memory,
-      screen,
-      other,
-      screenImage,
-      disconnect,
-      connect,
-      close,
-    }
+
+    return { peer, pin, disconnect, connect }
   } catch (error) {
-    await close()
+    await disconnect()
     throw error
-  }
-}
-
-export type NodeFixture = Awaited<ReturnType<typeof startNode>>
-
-export function desktopEntry(row: Assignment, host: NodeFixture) {
-  const { identity: lifecycle, ...peer } = host.peer
-  const { owner, node, generation } = row
-  return {
-    ...peer,
-    node,
-    grants: [
-      {
-        owner,
-        generation,
-        digest: binding(row),
-        lifecycle,
-        services: host.services,
-      },
-    ],
   }
 }

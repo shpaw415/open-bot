@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Team desktop supervision
+
+See [Stage 3b](docs/node-supervision.md#team-desktop-supervision). Use a dedicated one-use key and grant on a disposable node. Recheck each member’s authority before launch and at renewal. Preserve reservations on disconnect and require independent removal checks. Run the Team placement, grant, real SSH and workspace type checks in the guide. Ship DB, pilot control and the forced command together. Retain migration 0062. No production startup or image change.
+
 ## Team project placement
 
 See [Stage 3a](docs/node-supervision.md#team-project-placement). Use reviewed host pins and the Team reservation API for all requested desktops sharing project volumes. Keep the personal supervisor closed to Team placements. Run the placement, Team project, pack, SSH and type checks in the guide. Ship control and DB with migration 0062. On rollback drain Team assignments and retain the column. No image or production startup change.

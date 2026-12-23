@@ -598,7 +598,7 @@ bun run typecheck
 
 ## Team project placement
 
-Stage 3a reserves Team desktops with existing node-local project volumes in the [trusted control API](../apps/control/src/team-desktop-placement.ts). It runs inside control SQLite, with no new public route. The personal SSH supervisor rejects these reservations. Keep normal startup on local Docker until a Team supervisor can independently verify physical mounts and enforce revocations.
+Stage 3a reserves Team desktops with existing node-local project volumes in the [trusted control API](../apps/control/src/team-desktop-placement.ts). It runs inside control SQLite, with no new public route. The personal SSH supervisor rejects these reservations. Keep normal startup on local Docker. Use the [separate Team supervisor](#team-desktop-supervision) only for disposable exercises.
 
 1. Back up control, apply migration 0062 and use one scheduler. Register nodes and quotas as in the [scaling plan](ovhcloud-scaling-plan.md#implementation-status). Budget retained project disk space before declaring allocatable disk. The registry reserves the `ob-proj-` prefix for project volumes even when unmounted. Check for older private IDs using this prefix before upgrading. Existing reservations remain visible for recovery. Each active shared project uses one volume slot on its host, even with several readers and writers. Each desktop still needs separate home and tools slots, plus a personal memory slot when shared OpenViking is off.
 2. Inventory each retained project by stable project ID, verified Docker volume name and sole node. Verify the private storage roles on that same node. Never infer a location from a project name, create an empty substitute or share a control, plugin, pack or OpenViking database through a project. Include every project connected through enabled members, even offline users, viewers, Team Pack grants and archived projects. An instance admin can connect all the projects. A company project can connect every user.
@@ -629,6 +629,40 @@ bun --no-env-file test --timeout 60000 apps/control/src/shared-projects.test.ts
 bun --no-env-file test --timeout 60000 apps/control/src/team-packs.test.ts
 bun --no-env-file test apps/control/src/team.test.ts
 bun run typecheck
+```
+
+## Team desktop supervision
+
+Stage 3b tests access to a project on one node with a [dedicated forced command](../apps/control/src/nodes/supervise-team.ts). Use disposable files, one controller, a trusted Linux node with an exclusive Docker administrator and synchronized clocks. Keep real accounts, secrets, public routes and regular desktop startup outside this exercise. The test runs idle containers with the storage roles of a desktop. It does not start a desktop UI or connect to a memory service.
+
+1. Follow Stage 3a. Use only a newly created reservation. Budget one additional temporary volume per group outside the registry for X11. The registry rejects new private claims using `ob-team-x11-`. Check older claims and retained storage before provisioning. Require an absent name before creation and verify a fresh random label and empty contents afterwards. Pre-create all named volumes with the local driver and no driver options. Verify ownership, the absence of symlinks in mount paths and the existing project contents independently. Never let Docker substitute an empty volume.
+2. Create fresh containers from trusted pinned images with `--network=none --read-only --cap-drop=ALL --restart=no`. Use no devices, host namespaces, credentials or extra mounts. Inspect the images, commands, resource limits and isolation settings independently. Keep every container in the created state and exclude concurrent Docker changes throughout the exercise. Use `--mount type=volume,volume-nocopy,src=NAME,dst=PATH` for each row below, adding `,readonly` for each read-only project. The node checks full container IDs, declared and effective mounts, driver options and private attachments including stopped containers.
+
+| Container | Volume | Path |
+| --- | --- | --- |
+| Agent | Home and tools, respectively | `/home/agent` and `/usr/local` |
+| Agent | Each approved project | `/home/agent/workspace/shared/<slug>` |
+| Agent and screen | Fresh [displayVolume](../apps/control/src/nodes/team-grant.ts) for the generation | `/tmp/.X11-unix` |
+| Personal memory only | Personal memory | `/data` |
+
+3. Build a [TeamGrant](../apps/control/src/nodes/team-grant.ts) with the original pending `assignment`, full `agent`, `screen` and `memory` container IDs and `expiresAt` in Unix milliseconds at most 120 seconds ahead. For managed or external memory set `memory` to null and omit the memory container. Independently approve the result of `teamDigest(grant)` on both sides. Preserve JSON key order. In a new private node directory owned by the SSH user, write `JSON.stringify(grant)` to `team.json` (at most 64 KiB) and the 64 hex digest bytes without a newline to `team.lock`. Use mode 0600 for both. Never replace, reset or reuse a lock.
+4. Pin the node host key and use a separate SSH key for this group. Use the following authorized key prefix with the absolute Bun, checkout and grant directory paths. Keep the personal supervisor and service keys separate.
+
+```text
+restrict,command="/opt/bun/bin/bun --no-env-file /opt/open-bot/apps/control/src/nodes/supervise-team.ts /srv/open-bot/team/alice-1"
+```
+
+5. Await [runTeamDesktop](../apps/control/src/nodes/team-session.ts) with `(db, grant, { peer, digest, inventory }, signal)`. Bind the SSH peer to the approved node. Supply a callback returning current verified project host pins or null on withdrawal. The controller checks the placement, account, limits, memory mode and current project access before each start and at each renewal. It records running only after the entire group reports running. Abort the signal to finish early.
+
+The node consumes its grant before launch. It checks running members between renewals with a 500 ms pause and allows up to three seconds for a reply. Revocation takes effect on recheck. Docker calls and shutdown add latency. Loss of SSH, an expired or changed grant, partial startup or a failed renewal triggers an attempt to stop every attempted member in reverse order. Control records stopped only on a matching stop receipt and successful exit. The returned `wasRunning` reports whether the group reached running.
+
+On timeout, controller or host failure, a killed supervisor or missing receipt, isolate the node and independently verify every container and volume before reconciliation. A failed or delayed Docker command can leave a running container. Retain all claims, even after confirmed stop, until verified removal and detachment. Never retry a consumed grant. To roll back, withdraw approval, verify shutdown, revoke the key and retire disposable fixtures. Ship the DB package, pilot controller and forced command together. Keep migration 0062. No new migration or image change.
+
+Run the Stage 3a checks plus the following on a disposable Docker host with the SSH prerequisites above and a cached `python:3-alpine` image. The test resolves its local image ID before creating containers.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/team-grant.test.ts
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 120000 apps/control/src/nodes/team-ssh.test.ts
 ```
 
 ## Rollout and rollback
