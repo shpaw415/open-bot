@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Team storage verification
+
+See [Stage 3j](docs/node-supervision.md#team-storage-verification). Use empty disposable mounts, separate private backup storage and three independent restricted SSH keys. Keep Team placement pinned to one host. Run the documented Team, storage, SSH and type checks. Verify removal after interruptions. Ship the operator script and probe together. No migration, desktop rebuild or production rollout.
+
 ## Assigned lifecycle hooks
 
 See [Stage 3i](docs/node-supervision.md#assigned-lifecycle-hooks). Require an exclusive private page server and a single-use lifecycle approval. Check both page credentials, exact installation and placement during delivery. Keep the shared limits and login or online wake rules. Never retry an uncertain POST. Run the documented hook, page, node, pinned SSH and type checks. Ship control only. No migration, image or production routing change.

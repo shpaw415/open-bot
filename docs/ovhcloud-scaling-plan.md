@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 3j · Team storage verification.** The [offline filesystem check](node-supervision.md#team-storage-verification) tests two writers and a read-only viewer over SSH, including lock contention, atomic replacement and restoration of a private copy. The local fixture uses a single Docker host. Keep project placement pinned until physical cross-node validation, membership revocation, backup and failover checks pass.
+
 **Stage 3i · Assigned lifecycle hooks.** A [private endpoint exercise](node-supervision.md#assigned-lifecycle-hooks) delivers one approved lifecycle event over SSH with shared hook limits. Only login and online events may wake an assigned personal desktop. Operators provision the page process. Automatic remote startup, script and prompt hooks and production integration remain open.
 
 **Stage 3h · Assigned deferred posts.** An [isolated scheduler sweep](node-supervision.md#assigned-deferred-posts) claims approved one-time posts before waking the assigned personal desktop over SSH. Only preflight failures can retry. The normal scheduler, recurring jobs and manual runs keep their existing routes.

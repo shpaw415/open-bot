@@ -804,6 +804,50 @@ bun run typecheck
 
 Ship control only. No migration, route command change or image rebuild. On rollback stop issuing approvals, drain pending sends, reconcile uncertain deliveries and revoke the page key and tokens before stopping the server.
 
+## Team storage verification
+
+Stage 3j checks a candidate shared filesystem before a cross-node Team trial. Keep [Team placement](#team-project-placement) pinned to one host. The [controller](../scripts/verify-team-storage.ts) has no database access or placement authority. It operates on synthetic data in three disposable Linux clients.
+
+### Prepare the clients
+
+1. On two independently verified hosts, mount the same **empty disposable project directory** with the proposed filesystem and production mount options. Use separate writer clients called `source` and `peer`, one per host, and a third read-only client called `viewer`. Verify the backing share, host identities, mount options and isolation outside the tool. Two SSH addresses can lead to a single physical host. Keep every other process off the test mounts. Never use an existing project, a home directory or any control, plugin, pack or OpenViking database.
+2. Use a reviewed Linux Python 3 image pinned by local image ID. Run three isolated containers with no networking, a read-only root, dropped capabilities, no new privileges, UID and GID 1000, and a bounded lifetime. Mount the project as `/project` in each client. Use a read-only mount for the viewer. On the source alone mount a separate empty private backup directory as `/backup`. Both directories must have owner and group 1000 and mode 0700. Mount the [probe](../apps/control/src/nodes/team-storage.py) read-only as `/probe.py`. Verify every container and mount before connecting. The [integration fixture](../apps/control/src/nodes/team-storage.test.ts) shows the Docker arguments.
+3. Restrict a fresh SSH key per role to one exact command. For example, use the following authorized key template on the source. Replace the placeholders with the full verified container ID and key. Use the other clients' IDs and literal roles `peer` and `viewer` on their keys. Keep these accounts and Docker privileges exclusively under trusted operator control.
+
+```text
+restrict,command="exec /usr/bin/docker --host=unix:///var/run/docker.sock exec -i CONTAINER_ID python3 -IB /probe.py source" ssh-ed25519 PUBLIC_KEY
+```
+
+4. On control, prepare a private JSON file owned by the invoking user, mode 0600 or 0400. Replace the example addresses and paths. Pin each host key independently. Set `expiresAt` to an epoch millisecond time within five minutes, allowing at least 90 seconds for the run. The zero value below is deliberately expired. Keep the inventory and keys outside the repository.
+
+```json
+{
+  "source": {"address":"192.0.2.10","port":22,"user":"probe","identity":"/keys/source","knownHosts":"/keys/known"},
+  "peer": {"address":"192.0.2.11","port":22,"user":"probe","identity":"/keys/peer","knownHosts":"/keys/known"},
+  "viewer": {"address":"192.0.2.11","port":22,"user":"probe","identity":"/keys/viewer","knownHosts":"/keys/known"},
+  "expiresAt": 0
+}
+```
+
+### Run and interpret the check
+
+```sh
+bun --no-env-file scripts/verify-team-storage.ts /private/team-storage.json
+```
+
+The probe checks ownership, mode, an empty mount for each role and write refusal on the viewer. The writers contend in both directions for `flock` and POSIX record locks on separate files. One writer replaces a document while the other holds the old file open. Both check the resulting bytes. The viewer reads changes and the restored version. The source syncs and restores a private copy and removes the scratch files. Control requires acknowledgements for this run, observed removal and a clean exit from all three commands. Success returns `placementAuthorized: false`.
+
+Replacing or removing the approval file or letting it expire interrupts the controller. An interrupted run can leave files or blocked processes. Stop and verify all clients, revoke the three keys, inspect and retire the disposable mounts before a fresh exercise. Never reuse an incomplete run. Withdrawing the approval stops the test. Separately verify that revoking a Team membership removes filesystem access, including existing handles. Test real backups, failover and loss of a writer on the proposed hosts before changing placement policy.
+
+Run the [Stage 3a checks](#team-project-placement), [Team SSH and memory suites](#team-project-notes) and the following with Bun 1.5.0, UID and GID 1000, local Docker, OpenSSH and a cached `python:3-alpine` image. The fixture uses three real SSH connections to separate containers on one host. It exercises the protocol and local filesystem only.
+
+```sh
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/{fleet,team-storage}.test.ts
+bun run typecheck
+```
+
+Operator tools and tests only. Deploy the matching controller script and probe together. No migration, service rollout or desktop image change. To roll back, end the exercise and retire the keys, clients and scratch mounts.
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.
