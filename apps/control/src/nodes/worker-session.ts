@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import type { Db } from "@open-bot/db"
 import { digest, type Proposal, unavailable } from "../workers/placement"
-import { workerPool } from "../workers/pool"
+import { type DispatchBudget, workerPool } from "../workers/pool"
 import type { Runner } from "../workers/runner"
 import { leaseLine, leaseStopped } from "./node-lease"
 import { type Peer, sshOptions } from "./ssh"
@@ -30,6 +30,7 @@ export async function runWorkerCall(
   authorization: WorkerGrant,
   approval: Approval,
   caller: AbortSignal,
+  siteBudget?: DispatchBudget,
 ) {
   const began = performance.now()
   const beganAt = Date.now()
@@ -49,7 +50,7 @@ export async function runWorkerCall(
     !isDeepStrictEqual(grant, {
       assignment: row,
       expiresAt,
-      ...workerSnapshot(call, peer),
+      ...workerSnapshot(call, peer, siteBudget ? "site" : "plugin"),
     })
   )
     throw unavailable()
@@ -213,6 +214,7 @@ export async function runWorkerCall(
         call.input,
         signal,
         authorize,
+        siteBudget,
       )
     } finally {
       await pool.shutdown()

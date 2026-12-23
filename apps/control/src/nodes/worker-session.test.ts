@@ -1,11 +1,5 @@
 import { expect, test } from "bun:test"
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { digest } from "../workers/placement"
@@ -21,6 +15,7 @@ import {
   workerDigest,
 } from "./worker-grant"
 import { runWorkerCall } from "./worker-session"
+import { workerNode } from "./worker-test-support"
 
 const image = process.env.TEST_WORKER_IMAGE ?? `sha256:${"a".repeat(64)}`
 const peer = {
@@ -107,6 +102,9 @@ test("site, shared, room and unapproved requests cannot reserve a runner", () =>
   const { db, store, call, target, close } = setup()
   try {
     const p = call.placement
+    expect(() =>
+      reserveWorkerCall(db, call, target, "unknown" as never),
+    ).toThrow()
     for (const change of [
       { placement: { ...p, siteOnly: true as const } },
       { placement: { ...p, group: "shared" } },
@@ -226,25 +224,16 @@ for (const scenario of [
       const { db, store, call, target, owner, input, close } = setup(
         scenario === "binding" ? "intake" : "ledger",
       )
-      const dir = mkdtempSync(join(homedir(), ".ob-worker-node-"))
-      let listener: Awaited<ReturnType<typeof startListener>> | undefined
+      let listener: Awaited<ReturnType<typeof workerNode>> | undefined
       try {
-        const script = join(import.meta.dir, "supervise-worker.ts")
-        for (const path of [dir, script, process.execPath])
-          if (!/^\/[A-Za-z0-9./@_-]+$/.test(path))
-            throw Error("Unsupported test path")
-        forcedKeys(dir, `${process.execPath} --no-env-file ${script} ${dir}`)
-        listener = await startListener(dir)
+        listener = await workerNode()
+        const { dir } = listener
         if (scenario === "failure") input.amount = 0
         const grant = reserveWorkerCall(db, call, {
           ...target,
           peer: listener.peer,
         })
-        const hash = workerDigest(grant)
-        writeFileSync(join(dir, "worker.json"), JSON.stringify(grant), {
-          mode: 0o600,
-        })
-        writeFileSync(join(dir, "worker.lock"), hash, { mode: 0o600 })
+        const hash = listener.provision(grant)
         const { generation } = grant.assignment
         let charged = false
         let submitted = false
@@ -299,9 +288,11 @@ for (const scenario of [
         expect(db.desktop(owner)).toBeFalsy()
         await expect(send()).rejects.toThrow()
       } finally {
-        await listener?.disconnect()
-        rmSync(dir, { recursive: true, force: true })
-        close()
+        try {
+          await listener?.close()
+        } finally {
+          close()
+        }
       }
     },
     40000,
