@@ -8,6 +8,7 @@ const path = require("node:path")
 const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ob-media-"))
 process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }))
 const web = path.resolve("apps/web")
+const framePath = "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/"
 const entry = path.join(tmp, "shell.js")
 fs.writeFileSync(
   entry,
@@ -124,6 +125,53 @@ async function verifyMicrophone(page) {
   )
 }
 
+// A slow subresource can keep the document interactive after Start is usable.
+async function verifyEarlyCapture(page) {
+  let releaseImage
+  const waiting = new Promise((resolve) => { releaseImage = resolve })
+  await page.route("**/slow.png", async (route) => {
+    await waiting
+    await route.abort()
+  }, { times: 1 })
+  await page.route((url) => url.pathname === framePath, (route) =>
+    route.fulfill({ contentType: "text/html", body: shim + '<img src="/slow.png">' }),
+    { times: 1 },
+  )
+  await page.reload({ waitUntil: "domcontentloaded" })
+  const frame = await (await page.locator("iframe").elementHandle()).contentFrame()
+  await frame.waitForURL("**/api/pages/_frame/**", { waitUntil: "domcontentloaded" })
+  await page.evaluate(() => {
+    window.requests = 0
+    window.addEventListener("message", ({ data }) => {
+      if (data?.type === "media-request") window.requests++
+    })
+  })
+  try {
+    assert.equal(await frame.evaluate(async () => {
+      const timer = window.setTimeout
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms === 12000) window.expireAck = fn
+        return timer(fn, ms, ...args)
+      }
+      navigator.mediaDevices.getUserMedia({ video: true }).then(
+        (stream) => { window.camera = stream },
+        (error) => { window.failure = error.message },
+      )
+      window.expireAck?.()
+      await Promise.resolve()
+      return window.failure || document.readyState
+    }), "interactive")
+    assert.equal(await page.evaluate(() => requests), 0)
+  } finally {
+    releaseImage()
+  }
+  await frame.waitForFunction(() => window.camera || window.failure)
+  assert.equal(await frame.evaluate(() => window.failure), undefined)
+  await frame.evaluate(() => camera.getTracks().forEach((track) => track.stop()))
+  assert.equal(await page.evaluate(() => requests), 1)
+  console.log("PASS slow iframe load preserves the request and sends it once")
+}
+
 // Run the actual Plugin Creator examples in a fresh tab with no saved choices.
 async function verifyCreatorExamples(page) {
   const guide = fs.readFileSync(
@@ -136,7 +184,7 @@ async function verifyCreatorExamples(page) {
   fs.writeFileSync(source, code)
   const script = execFileSync("bun", ["build", source, "--target", "browser"])
   await page.route(
-    (url) => url.pathname === "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/",
+    (url) => url.pathname === framePath,
     (route) =>
       route.fulfill({
         contentType: "text/html",
@@ -211,8 +259,8 @@ async function verify() {
       if (url.pathname === "/shell.js")
         return route.fulfill({ path: path.join(tmp, "dist/shell.js") })
       if (url.pathname === "/api/pages/frame")
-        return route.fulfill({ json: { frameUrl: "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/", isolated: false } })
-      if (url.pathname === "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/")
+        return route.fulfill({ json: { frameUrl: framePath, isolated: false } })
+      if (url.pathname === framePath)
         return route.fulfill({ contentType: "text/html", body: shim })
       return route.fulfill({ json: {} })
     })
@@ -414,6 +462,7 @@ async function verify() {
     )
     console.log("PASS host watchdog stops an unanswered offer")
     await verifyMicrophone(page)
+    await verifyEarlyCapture(page)
     await verifyCreatorExamples(page)
     assert.deepEqual(errors, [])
   } finally {

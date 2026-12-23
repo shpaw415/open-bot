@@ -29,7 +29,8 @@ function finishMedia(p, reason, release) {
   if (!media.delete(p.id)) return;
   if (p.timer) clearTimeout(p.timer);
   stopPlayout(p);
-  if (release) say({type:"media-release",id:p.id});
+  if (p.beforeLoad) window.removeEventListener("load",p.beforeLoad);
+  else if (release) say({type:"media-release",id:p.id});
   if (p.port) p.port.close();
   if (p.pc) p.pc.close();
   var remaining = Array.from(p.tracks.values());
@@ -58,11 +59,12 @@ function ask(c, display) {
     var id = mediaPrefix + (++mid);
     var p = {id:id,resolve:resolve,reject:reject,tracks:new Map()};
     media.set(id,p);
-    waitMedia(p,12000);
     var request = {type:"media-request",id:id,relay:2,display:display,
       audio:c.audio || false,video:display ? (c.video || true) : (c.video || false)};
     function sendRequest() {
       if (!media.has(id)) return;
+      p.beforeLoad = null;
+      waitMedia(p,12000);
       if (display || !mediaFrame || typeof MessageChannel === "undefined") return say(request);
       var channel = new MessageChannel();
       p.port = channel.port1;
@@ -79,9 +81,12 @@ function ask(c, display) {
       catch(e) { finishMedia(p,"media bridge unavailable",false); }
     }
     // The dashboard retires the previous Classic document on iframe load.
-    if (!display && mediaFrame && document.readyState !== "complete")
+    // Waiting for page resources must not consume the host's acknowledgement time.
+    if (!display && mediaFrame && document.readyState !== "complete") {
+      p.beforeLoad = sendRequest;
+      p.timer = setTimeout(function(){ finishMedia(p,"App load timed out",false); },120000);
       window.addEventListener("load",sendRequest,{once:true});
-    else sendRequest();
+    } else sendRequest();
   });
 }
 function gUM(c) {
