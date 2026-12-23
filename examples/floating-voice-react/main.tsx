@@ -52,7 +52,7 @@ function Voice() {
   const [sample, setSample] = useState<string[]>([])
   const [phase, setPhase] = useState("")
   const [message, setMessage] = useState("")
-  const [offer, setOffer] = useState<{ label: string; seconds: number }>()
+  const [offer, setOffer] = useState<string>()
   const session = useRef<VoiceSession | null>(null)
   const generation = useRef(0)
   const unavailable = fr ? "Action indisponible" : "Action unavailable"
@@ -108,7 +108,6 @@ function Voice() {
         ?.availability()
         .then((info) => {
           if (!active || !info.available) return
-          const seconds = Math.min(info.maxDurationSeconds, 60)
           const price =
             info.billing === "payg"
               ? info.creditsPerMinute +
@@ -117,15 +116,9 @@ function Voice() {
               : fr
                 ? "Abonnement"
                 : "Subscription"
-          setOffer({
-            seconds,
-            label:
-              (fr ? "Essayer en direct" : "Try live voice") +
-              " · " +
-              seconds +
-              " s · " +
-              price,
-          })
+          setOffer(
+            `${fr ? "Essayer en direct · jusqu’à" : "Try live voice · up to"} ${info.maxDurationSeconds} s · ${price}`,
+          )
         })
         .catch(() => {})
     }
@@ -182,7 +175,6 @@ function Voice() {
       const call = await host.voice.start({
         personality: "user",
         language: "auto",
-        maxDurationSeconds: offer.seconds,
         instructions: fr
           ? "Aide-moi à répéter mon exposé."
           : "Help me rehearse a short talk.",
@@ -267,7 +259,7 @@ function Voice() {
               <span>{playLabel}</span>
               {offer && (
                 <Button disabled={!!phase} onClick={() => void live()}>
-                  {offer.label}
+                  {offer}
                 </Button>
               )}
               {phase && (

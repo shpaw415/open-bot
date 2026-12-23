@@ -67,6 +67,17 @@ function parseJsonc(text: string): unknown {
 }
 
 describe("docs drift", () => {
+  test("voice snippets leave the time limit to the host approval dialog", () => {
+    for (const path of [
+      seedSkill("plugin-creator/reference/shell-surfaces.md"),
+      join(repoRoot, "examples/floating-voice/CONFIG.md"),
+    ]) {
+      const snippets = [...readFileSync(path, "utf8").matchAll(/openbot\.voice\.start\(\{([^}]*)\}\)/g)]
+      expect(snippets.length).toBeGreaterThan(0)
+      for (const [, options] of snippets) expect(options).not.toContain("maxDurationSeconds")
+    }
+  })
+
   test("the creator guide shows both FAB calls and a valid opt-in widget", () => {
     const guide = readFileSync(seedSkill("plugin-creator/reference/shell-surfaces.md"), "utf8")
     for (const call of ["openbot.fab.show(id)", "openbot.fab.hide(id)"]) {

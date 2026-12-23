@@ -780,7 +780,8 @@ export interface OpenBot {
     start(options: {
       personality: string
       language: string
-      maxDurationSeconds: number
+      /** Omit to let the user choose within the host's current offer. */
+      maxDurationSeconds?: number
       instructions: string
     }): Promise<VoiceSession>
   }

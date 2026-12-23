@@ -1,6 +1,6 @@
 // Run against the real framed simulator. All plugin records live in its temporary database.
 const { chromium } = require("playwright")
-const { mkdtempSync, rmSync } = require("node:fs")
+const { mkdtempSync, readFileSync, rmSync } = require("node:fs")
 const { tmpdir } = require("node:os")
 const { join } = require("node:path")
 const { spawn, execFileSync } = require("node:child_process")
@@ -142,9 +142,25 @@ async function routes(browser, fixture) {
   const root = fixture.startsWith("react-")
     ? join(home, fixture)
     : "examples/" + fixture
-  const html = execFileSync("bun", ["packages/plugin-build/src/cli.ts", root], {
-    maxBuffer: 33554432,
-  })
+  let html
+  if (fixture === "floating-voice") {
+    execFileSync("bun", [
+      "build",
+      "--target=browser",
+      "--compile",
+      "--no-install",
+      "--no-macros",
+      "--no-env-file",
+      root + "/index.html",
+      "--outdir",
+      home,
+    ])
+    html = readFileSync(join(home, "index.html"))
+  } else {
+    html = execFileSync("bun", ["packages/plugin-build/src/cli.ts", root], {
+      maxBuffer: 33554432,
+    })
+  }
   const page = await browser.newPage()
   page.setDefaultTimeout(8000)
   const errors = []
@@ -161,6 +177,7 @@ async function routes(browser, fixture) {
       checkpoints: [],
       opened: [],
       dirty: [],
+      voice: [],
     })
     const context = { thread: { id: "one", title: "One" } }
     let expand, collapse
@@ -168,9 +185,21 @@ async function routes(browser, fixture) {
       context,
       system: { info: async () => ({ language: "en" }) },
       supports: (key) =>
-        /^(db|window|floating|modal)\./.test(key) &&
+        /^(db|window|floating|modal|voice)\./.test(key) &&
         !(location.search === "?desktop" && /^(floating|modal)\./.test(key)),
       onInput: subscribe,
+      voice: {
+        availability: async () => ({
+          available: true,
+          billing: "payg",
+          creditsPerMinute: 3,
+          maxDurationSeconds: 120,
+        }),
+        start: async (options) => {
+          log.voice.push(options)
+          return { on: subscribe, stop: noop }
+        },
+      },
       onContext: (fn) => {
         window.switchTo = (id, title) => {
           context.thread = { id, title }
@@ -222,6 +251,23 @@ async function routes(browser, fixture) {
   const button = (name) => page.getByRole("button", { name, exact: true })
   const log = () => page.evaluate(() => window.calls)
   try {
+    if (fixture === "floating-voice" || fixture === "floating-voice-react") {
+      await go("floating")
+      await button(
+        fixture === "floating-voice" ? "Open Floating Voice" : "Open",
+      ).click()
+      const live = button("Try live voice · up to 120 s · 3 credits/min")
+      await live.waitFor()
+      assert.deepEqual((await log()).voice, [])
+      await live.click()
+      await page.waitForFunction(() => window.calls.voice.length === 1)
+      assert.ok(!("maxDurationSeconds" in (await log()).voice[0]))
+      if (fixture === "floating-voice") {
+        assert.deepEqual(errors, [])
+        console.log("PASS live voice offer", fixture)
+        return
+      }
+    }
     if (fixture === "stock-dashboard-react") {
       await go("notes")
       const note = page.getByLabel("Note", { exact: true })
@@ -301,6 +347,7 @@ async function routes(browser, fixture) {
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
   })
   try {
+    await routes(browser, "floating-voice")
     for (const fixture of [
       "react-dashboard",
       "react-floating",
