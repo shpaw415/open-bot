@@ -248,6 +248,8 @@ test("discovered voice profiles stay scoped to credentials and survive a cold ca
       ttsApiKey: "",
       ttsAccountId: "",
     })
+    expect(providers.reviewLanguage("fr")).toBeNull()
+    expect(providers.reviewLanguage("en")?.label).toBe("English")
     expect(providers.ttsVoices()?.voices).toEqual(["ash", "river"])
     expect(providers.reviewSpeaker("luna")).toBeNull()
     const speaker = providers.reviewSpeaker("ash")

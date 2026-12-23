@@ -1982,6 +1982,13 @@ export function openDatabase(path: string) {
         language: row?.language ?? "",
       }
     },
+    setVoiceLanguage(userId: string, voiceLanguage: string) {
+      orm
+        .update(desktops)
+        .set({ voiceLanguage })
+        .where(eq(desktops.userId, userId))
+        .run()
+    },
     setTtsVoice(userId: string, ttsVoice: string) {
       orm
         .update(desktops)

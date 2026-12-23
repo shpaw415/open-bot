@@ -116,6 +116,7 @@ export function publicAddress(ip: string) {
 
 type Operation = {
   chat?: ChatPick
+  speechLanguage?: string
   provider?: Omit<ProviderCard, "label" | "action">
   jsonBody?: string
   vault?: {
@@ -826,6 +827,7 @@ export class SecretRequests {
           providers: ctx.providers.list(),
           voiceModels: ctx.providers.voiceModels(),
           ttsVoices: ctx.providers.ttsVoices(),
+          speechLanguages: ctx.providers.speechLanguages(),
         },
         200,
         capabilityHeaders(req, agent),
@@ -907,7 +909,8 @@ export class SecretRequests {
       } else if (
         input?.operation === "provider.store" ||
         input?.operation === "voice.select" ||
-        input?.operation === "voice.speaker"
+        input?.operation === "voice.speaker" ||
+        input?.operation === "voice.language"
       ) {
         if (
           typeof input.target !== "string" ||
@@ -917,25 +920,45 @@ export class SecretRequests {
           )
         )
           return fail(400, "Expected only a provider target and session")
-        const voice = input.operation === "voice.select"
-        const speaker = input.operation === "voice.speaker"
-        const reviewed = speaker
-          ? ctx.providers?.reviewSpeaker(input.target)
-          : voice
-            ? ctx.providers?.reviewModel(input.target)
-            : ctx.providers?.review(input.target)
-        if (!reviewed)
-          return fail(
-            400,
-            speaker
-              ? "Voice unavailable. Check ob-config voices and Settings → Voice."
-              : voice
-                ? "Speech model unavailable. Check ob-config models stt or tts and Settings → Voice."
-                : "Provider unavailable. Check ob-secret providers or Settings.",
-          )
-        settingRevision = reviewed.revision
-        const { label, action, ...provider } = reviewed.card
-        op = { provider, label, action, url: provider.target, method: "POST" }
+        if (input.operation === "voice.language") {
+          const reviewed = ctx.providers?.reviewLanguage(input.target)
+          if (!reviewed)
+            return fail(
+              400,
+              "Language unavailable. Check ob-config languages and Settings → Voice.",
+            )
+          settingRevision = reviewed.revision
+          op = {
+            speechLanguage: reviewed.code,
+            label: "Speech language",
+            action:
+              reviewed.code === "auto"
+                ? "Let transcription detect the language. Playback will use the provider’s default language behavior."
+                : `Use ${reviewed.label} for transcription and playback where supported.`,
+            url: reviewed.code,
+            method: "POST",
+          }
+        } else {
+          const voice = input.operation === "voice.select"
+          const speaker = input.operation === "voice.speaker"
+          const reviewed = speaker
+            ? ctx.providers?.reviewSpeaker(input.target)
+            : voice
+              ? ctx.providers?.reviewModel(input.target)
+              : ctx.providers?.review(input.target)
+          if (!reviewed)
+            return fail(
+              400,
+              speaker
+                ? "Voice unavailable. Check ob-config voices and Settings → Voice."
+                : voice
+                  ? "Speech model unavailable. Check ob-config models stt or tts and Settings → Voice."
+                  : "Provider unavailable. Check ob-secret providers or Settings.",
+            )
+          settingRevision = reviewed.revision
+          const { label, action, ...provider } = reviewed.card
+          op = { provider, label, action, url: provider.target, method: "POST" }
+        }
       } else {
         op = this.resolve(
           userId,
@@ -1029,6 +1052,7 @@ export class SecretRequests {
       : ((await req.json().catch(() => null)) as {
           sessionId?: unknown
           token?: unknown
+          speechLanguage?: unknown
           speaker?: unknown
           customVoice?: unknown
           modelKind?: unknown
@@ -1073,7 +1097,22 @@ export class SecretRequests {
       const v = card.vault
       const token = typeof data?.token === "string" ? data.token : undefined
       let saveProvider: (() => Promise<ProviderSave>) | undefined
-      if (card.provider) {
+      if (card.speechLanguage) {
+        const { providers } = ctx
+        const { settingRevision } = row
+        const code = card.speechLanguage
+        if (
+          !providers ||
+          !settingRevision ||
+          data?.speechLanguage !== code ||
+          Object.keys(data).some(
+            (k) => !["sessionId", "speechLanguage"].includes(k),
+          )
+        )
+          return fail(400, "Review the speech language in the dashboard")
+        saveProvider = async () =>
+          providers.applyLanguage(code, settingRevision)
+      } else if (card.provider) {
         // Require an updated dashboard that displayed the exact storage scope.
         const { providers } = ctx
         const { settingRevision } = row
@@ -1170,11 +1209,13 @@ export class SecretRequests {
               ? "Provider settings unavailable or changed. Check Settings."
               : saved === "pending-sync"
                 ? "Key saved. Desktop sync incomplete. Check Settings before continuing."
-                : card.provider?.speaker
-                  ? "Playback voice saved for this account."
-                  : card.provider?.modelKind
-                    ? "Speech model saved for this account. Provider access has not been tested."
-                    : "Provider settings saved. The credential has not been tested."
+                : card.speechLanguage
+                  ? "Speech language saved for this account."
+                  : card.provider?.speaker
+                    ? "Playback voice saved for this account."
+                    : card.provider?.modelKind
+                      ? "Speech model saved for this account. Provider access has not been tested."
+                      : "Provider settings saved. The credential has not been tested."
         } else if (card.plugin) {
           // The write is the operation: the user-typed value goes straight
           // into the plugin's own configuration. It is never dispatched to a

@@ -1,5 +1,5 @@
 #!/bin/sh
-# ob-config — change a chat, speech or media model or playback voice from inside the desktop.
+# ob-config — configure models, playback voice and speech language from inside the desktop.
 # Persists on the control plane (config page source of truth) and applies to
 # this desktop. Never prints or edits auth files.
 set -eu
@@ -10,6 +10,8 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-config set-model chat PROVIDER/MODEL --session SESSION [--default]
+  ob-config languages
+  ob-config set-language CODE --session SESSION
   ob-config voices
   ob-config set-voice VOICE_ID|--custom --session SESSION
   ob-config models stt|tts
@@ -26,6 +28,10 @@ Use a listed pair (e.g. openai-stt/gpt-4o-transcribe or openai-tts/tts-1).
 The owner approves one account-wide service and enters any missing credentials
 on the private card. End the turn and wait for the receipt.
 
+Language: choose one code from ob-config languages (e.g. fr) for both
+transcription and playback. auto removes the language hint for transcription.
+The owner approves the personal preference. End the turn and wait for the receipt.
+
 Voices: list the active TTS model's voices, then request a listed ID (e.g. nova).
 When allowCustom is true, --custom lets the owner enter a private voice ID.
 Approval changes only the owner's playback voice. Wait for the receipt.
@@ -39,6 +45,16 @@ EOF
 
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
+  languages)
+    [ "$#" -eq 1 ] || { usage; exit 2; }
+    catalog=$(ob-secret providers)
+    printf '%s\n' "$catalog" | jq -e '.speechLanguages // error("Speech settings unavailable. Check Settings → Voice.")'
+    exit
+    ;;
+  set-language)
+    [ "$#" -eq 4 ] && [ -n "$2" ] && [ "$3" = --session ] && [ -n "$4" ] || { usage; exit 2; }
+    exec ob-secret request --session "$4" --operation voice.language --target "$2"
+    ;;
   voices)
     [ "$#" -eq 1 ] || { usage; exit 2; }
     catalog=$(ob-secret providers)

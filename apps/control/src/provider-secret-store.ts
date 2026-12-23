@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Db, UserKeyFields } from "@open-bot/db"
+import { voiceLanguages } from "../../../packages/ai/src/voice-languages"
 import { keyVault, keyVaultFieldError } from "./key-vault"
 import { cachedModels } from "./model-inventory-service"
 import { selectedService } from "./plugin-providers"
@@ -8,6 +9,7 @@ import { teamMode } from "./team"
 import {
   applyVoicePatch,
   canonicalVoiceProviderId,
+  languageCode,
   parseTtsConfig,
   resolveVoice,
   resolveVoiceConfig,
@@ -76,6 +78,35 @@ export function providerSecretsFor(
 
   function voiceAvailable(side: VoiceKind) {
     return teamMode(db) !== "team" && builtinVoice(side)
+  }
+
+  // Voice has one personal language hint for both services, including in
+  // Team mode. Check the saved profile and any active Auto fallback.
+  function languageState() {
+    if (!db.desktop(owner)) return null
+    const scope = teamMode(db)
+    const { value } = resolveVoiceConfig(db, owner)
+    const active = effectiveSpeech(db, owner, scope, "tts", value)
+    const languages = voiceLanguages
+      .filter(
+        ([language]) =>
+          !voiceLanguageError({ ...value, language }) &&
+          (!active ||
+            active === value ||
+            !voiceLanguageError({ ...active, language })),
+      )
+      .map(([code, label]) => ({ code, label }))
+    return {
+      catalog: { current: languageCode(value.language) || "auto", languages },
+      revision: revision([scope, value, active?.ttsModel, languages]),
+    }
+  }
+
+  function reviewLanguage(target: string) {
+    const state = languageState()
+    const choice = state?.catalog.languages.find(({ code }) => code === target)
+    if (!state || !choice) return null
+    return { ...choice, revision: revision([state.revision, choice.code]) }
   }
 
   // Team providers are shared, but the speaker belongs to the listener.
@@ -323,6 +354,14 @@ export function providerSecretsFor(
 
   return {
     review,
+    speechLanguages: () => languageState()?.catalog ?? null,
+    reviewLanguage,
+    applyLanguage(code: string, expected: string): ProviderSave {
+      if (!authorized() || reviewLanguage(code)?.revision !== expected)
+        return "refused"
+      db.setVoiceLanguage(owner, code)
+      return "saved"
+    },
     ttsVoices: () => speakerState()?.catalog ?? null,
     reviewSpeaker,
     applySpeaker(

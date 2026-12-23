@@ -535,3 +535,44 @@ test("playback voice approval binds the preset or collects a private custom ID w
     globalThis.fetch = original
   }
 })
+
+test("speech language approval has no credential field and sends only the reviewed language and session", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    const view = await mount(
+      <SecretCard
+        refresh={() => {}}
+        dismiss={() => {}}
+        card={{
+          id: "sr_lang",
+          sessionId: "ses_lang",
+          speechLanguage: "fr",
+          label: "Speech language",
+          action: "Use French for transcription and playback where supported.",
+          method: "POST",
+          url: "fr",
+          status: "pending",
+          expiresAt: Date.now() + 600000,
+        }}
+      />,
+    )
+    expect(view.textContent).toContain("French")
+    expect(view.textContent).toContain("Set speech language")
+    expect(view.textContent).toContain("across your account")
+    expect(view.querySelector("input")).toBeNull()
+    const form = view.querySelector("form")!
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))
+    })
+    expect(bodies).toHaveLength(0)
+    await act(async () => trustedSubmit(form))
+    expect(bodies).toEqual([{ sessionId: "ses_lang", speechLanguage: "fr" }])
+  } finally {
+    globalThis.fetch = original
+  }
+})

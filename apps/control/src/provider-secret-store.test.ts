@@ -553,3 +553,108 @@ test("xAI custom speaker IDs are supplied privately and never echoed in the cata
     JSON.stringify([notices, result, list, await call(path)]),
   ).not.toContain(customVoice)
 })
+
+test("speech language lists compatible choices and refuses stale or modified approvals", async () => {
+  const { db, id, call, state } = fixture()
+  const prior = {
+    ...db.getVoiceConfig(id),
+    language: "en",
+    ttsProvider: "cloudflare-tts",
+    ttsModel: "@cf/deepgram/aura-2-en",
+    ttsVoice: "luna",
+    ttsApiKey: token,
+    ttsAccountId: accountId,
+  }
+  db.setVoiceConfig(id, prior)
+  const languages = async () => (await call("providers")).data.speechLanguages
+  expect(await languages()).toEqual({
+    current: "en",
+    languages: [
+      { code: "auto", label: "Auto (STT only)" },
+      { code: "en", label: "English" },
+    ],
+  })
+  const create = { sessionId, operation: "voice.language", target: "auto" }
+  for (const extra of [
+    { target: "fr" },
+    { target: "unknown" },
+    { target: "" },
+    { target: "auto/other" },
+    { token },
+    { source: "elsewhere" },
+  ])
+    expect((await call("requests", { ...create, ...extra })).status).toBe(400)
+  const request = async () => {
+    const result = await call("requests", create)
+    expect(result.status).toBe(201)
+    const path = "requests/" + result.data.id + "/"
+    return (extra = {}, action = "submit") =>
+      call(path + action, { sessionId, speechLanguage: "auto", ...extra }, true)
+  }
+  const first = await request()
+  for (const extra of [
+    { speechLanguage: "en" },
+    { speechLanguage: undefined },
+    { accountId },
+    { token },
+    { speaker: "zeus" },
+  ])
+    expect((await first(extra)).status).toBe(400)
+  db.setVoiceConfig(id, { ...prior, ttsVoice: "zeus" })
+  expect((await first()).data.status).toBe("refused")
+  const second = await request()
+  state.authorized = false
+  expect((await second()).data.status).toBe("refused")
+  state.authorized = true
+  const third = await request()
+  expect((await third({}, "decline")).data.status).toBe("declined")
+  expect(db.getVoiceConfig(id).language).toBe("en")
+  const fourth = await request()
+  expect((await fourth()).data.status).toBe("accepted")
+  expect(db.getVoiceConfig(id)).toEqual({
+    ...prior,
+    ttsVoice: "zeus",
+    language: "auto",
+  })
+})
+
+test("Team speech language uses shared model restrictions and writes only the member preference", async () => {
+  const { db, id, call } = fixture()
+  const prior = {
+    ...db.getVoiceConfig(id),
+    language: "auto",
+    ttsProvider: "openai-tts",
+    ttsVoice: "ash",
+    ttsApiKey: "private_personal_credential",
+  }
+  db.setVoiceConfig(id, prior)
+  const create = { sessionId, operation: "voice.language", target: "es" }
+  const first = await call("requests", create)
+  saveTeamConfig(db, {
+    mode: "team",
+    providers: {
+      voice: {
+        ttsProvider: "cloudflare-tts",
+        ttsModel: "@cf/deepgram/aura-2-es",
+        ttsApiKey: token,
+        ttsAccountId: accountId,
+      },
+    },
+  })
+  const submit = (card: string) =>
+    call(
+      "requests/" + card + "/submit",
+      { sessionId, speechLanguage: "es" },
+      true,
+    )
+  expect((await submit(first.data.id)).data.status).toBe("refused")
+  expect((await call("requests", { ...create, target: "en" })).status).toBe(400)
+  const second = await call("requests", create)
+  expect((await submit(second.data.id)).data.status).toBe("accepted")
+  expect(db.getVoiceConfig(id)).toEqual({ ...prior, language: "es" })
+  expect(resolveVoiceConfig(db, id).value).toMatchObject({
+    language: "es",
+    ttsProvider: "cloudflare-tts",
+    ttsApiKey: token,
+  })
+})

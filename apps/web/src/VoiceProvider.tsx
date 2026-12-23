@@ -4,6 +4,7 @@ import Divider from "@shpaw415/mui-lite/Divider"
 import Select from "@shpaw415/mui-lite/Select"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
+import { voiceLanguages } from "../../../packages/ai/src/voice-languages"
 import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
@@ -40,23 +41,6 @@ type SideState = {
   hasKey: boolean
   keySource: "setup" | "vault" | null
 }
-
-const LANGUAGES: [string, string][] = [
-  ["auto", "Auto (STT only)"],
-  ["en", "English"],
-  ["fr", "French"],
-  ["es", "Spanish"],
-  ["de", "German"],
-  ["it", "Italian"],
-  ["pt", "Portuguese"],
-  ["nl", "Dutch"],
-  ["ru", "Russian"],
-  ["ar", "Arabic"],
-  ["hi", "Hindi"],
-  ["zh", "Chinese"],
-  ["ja", "Japanese"],
-  ["ko", "Korean"],
-]
 
 const emptySide: SideState = {
   provider: "",
@@ -423,7 +407,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
           disabled={busy}
           onSelect={setLanguage}
         >
-          {LANGUAGES.map(([value, label]) => (
+          {voiceLanguages.map(([value, label]) => (
             <option key={value} value={value}>
               {label}
             </option>

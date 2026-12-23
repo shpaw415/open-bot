@@ -2047,6 +2047,67 @@ function configCommand(w: ReturnType<typeof world>, bin: string, args: string[])
   )
 }
 
+test("ob-config requests a single approved language for transcription and playback", async () => {
+  const { mkdtempSync, copyFileSync, chmodSync, rmSync } = await import("node:fs")
+  const bin = mkdtempSync("/tmp/ob-config-language-")
+  const w = world()
+  const command = (...args: string[]) => configCommand(w, bin, args)
+  const prior = {
+    ...w.db.getVoiceConfig("u"),
+    language: "fr-CA",
+    sttProvider: "openai-stt",
+    sttApiKey: "synthetic_prior_stt_key",
+    sttModel: "whisper-1",
+    ttsProvider: "xai-tts",
+    ttsVoice: "private_custom_voice",
+    ttsApiKey: "synthetic_prior_tts_key",
+  }
+  try {
+    copyFileSync(
+      join(import.meta.dir, "../../../scripts/ob-secret.sh"),
+      join(bin, "ob-secret"),
+    )
+    chmodSync(join(bin, "ob-secret"), 0o755)
+    w.db.setVoiceConfig("u", prior)
+    expect(askLine(SESSION, true)).toContain("ob-config set-language CODE --session ses_work")
+    expect(askLine(SESSION, false)).not.toContain("ob-config set-language")
+    expect((await command("languages", "extra")).code).toBe(2)
+    expect((await command("set-language", "es")).code).toBe(2)
+    expect((await command("set-language", "es", "--session", SESSION, "--default")).code).toBe(2)
+    const list = await command("languages")
+    expect(list.code, list.stderr).toBe(0)
+    expect(JSON.parse(list.stdout)).toMatchObject({
+      current: "fr",
+      languages: expect.arrayContaining([{ code: "es", label: "Spanish" }]),
+    })
+    const request = await command("set-language", "es", "--session", SESSION)
+    expect(request.code, request.stderr + request.stdout).toBe(0)
+    const card = JSON.parse(request.stdout)
+    expect(card.speechLanguage).toBe("es")
+    expect(card.action).toContain("Spanish")
+    expect(w.db.getVoiceConfig("u")).toEqual(prior)
+    const submit = (who: string) =>
+      fetch(w.base + "/api/secrets/requests/" + card.id + "/submit", {
+        method: "POST",
+        headers: { ...w.cookie(who), origin: w.base, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: SESSION, speechLanguage: "es" }),
+      })
+    expect((await submit("other-phone")).status).toBe(404)
+    const receipt = await (await submit("phone")).json()
+    expect(receipt.status).toBe("accepted")
+    expect((await submit("phone")).status).toBe(409)
+    expect(w.db.getVoiceConfig("u")).toEqual({ ...prior, language: "es" })
+    expect(JSON.parse((await command("languages")).stdout).current).toBe("es")
+    const output = JSON.stringify([list, request, receipt, w.db.threadQueue("u", SESSION), w.emit.mock.calls])
+    for (const secret of [prior.sttApiKey, prior.ttsApiKey, prior.ttsVoice])
+      expect(output).not.toContain(secret)
+  } finally {
+    secretRequests.clear("u")
+    rmSync(bin, { recursive: true, force: true })
+    await w.close()
+  }
+})
+
 test("ob-config lists and switches exact speech models independently through private approval", async () => {
   const { mkdtempSync, copyFileSync, chmodSync, rmSync } = await import("node:fs")
   const bin = mkdtempSync("/tmp/ob-config-speech-")

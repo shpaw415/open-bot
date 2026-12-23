@@ -157,6 +157,19 @@ Choose **Set playback voice** on the private dashboard card. This changes your v
 
 When `allowCustom` is true, use `ob-config set-voice --custom --session SESSION` and enter your custom voice ID on the private card. The CLI hides a custom selection by returning `null` for `current`. Plugin-managed playback uses the plugin’s settings.
 
+## ob-config — choose the speech language
+
+Transcription (STT) and playback (TTS) share one personal language preference. Run `ob-config languages` to see the current code and the choices compatible with your playback model. Use a listed code, such as `fr` for French.
+
+```sh
+ob-config languages
+ob-config set-language fr --session SESSION
+```
+
+Choose **Set speech language** on the private dashboard card. The change applies across your conversations, including in Team mode. It leaves your chat language, models, voice and keys unchanged. Playback language support depends on the provider and model.
+
+Use `ob-config set-language auto --session SESSION` to let transcription detect the language. Playback then follows the provider’s default behavior. For a language-specific playback model, choose a compatible model before requesting another language. Wait for each approval and list the choices again.
+
 ## ob-api-key — provider keys for API calls
 
 ```sh
