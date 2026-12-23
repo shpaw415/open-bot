@@ -28,7 +28,12 @@ import {
 } from "@open-bot/plugin-kit"
 import * as dockerModule from "./docker"
 import { httpErrorResponse, RetryableError } from "./http-error"
-import { applyPersonaScope, listPersonas, resolvePersona } from "./personas"
+import {
+  applyPersonaScope,
+  listPersonas,
+  personaSystemLine,
+  resolvePersona,
+} from "./personas"
 import * as pluginArtifactModule from "./plugin-artifact"
 import * as pluginLocal from "./plugin-local"
 import * as pluginPages from "./plugin-pages"
@@ -1196,12 +1201,14 @@ describe("plugins router", () => {
       version: string,
       personas: PluginPersona[],
       id = manifest.id,
+      skills?: PluginManifest["skills"],
     ) {
       const result = validatePluginManifest({
         ...manifest,
         id,
         version,
         personas,
+        skills,
       })
       if (!result.ok) throw new Error(JSON.stringify(result.issues))
       return applyPluginInstall(
@@ -1235,6 +1242,188 @@ describe("plugins router", () => {
       return listPersonas(db, "a").find((persona) => persona.id === id)
     }
 
+    const radar = {
+      name: "radar",
+      description: "Read the latest radar.",
+      body: "# Radar\nCheck for rain.",
+    }
+    const updated = {
+      name: "forecaster",
+      instruction: "Check radar before answering.",
+      skills: [radar.name],
+    }
+
+    function setupSkills() {
+      db.ensureDesktop({
+        userId: "a",
+        llmToken: "tok",
+        opencodePassword: "pw",
+        vikingKey: "vk",
+        selectedProvider: null,
+        selectedModel: null,
+        thinkingEffort: null,
+        lastActiveAt: 1,
+      })
+      const fake = fakeVikingSkills([])
+      fakeSkills = fake.client
+      return fake
+    }
+
+    test("one local upgrade delivers a new skill and the matching instruction without warnings", async () => {
+      const id = onlyPersonaId(await install("1.0.0", [restricted]))
+      db.updatePersona(id, "a", { skillsExtra: ["charts"], mcpNone: true })
+      const path = "/home/agent/plugins/weather-pro"
+      const next = validatePluginManifest({
+        ...manifest,
+        version: "2.0.0",
+        skills: [radar],
+        personas: [updated],
+      })
+      if (!next.ok) throw Error(JSON.stringify(next.issues))
+      const { saves } = setupSkills()
+      const phase = spyOn(dockerModule, "desktopPhase").mockResolvedValue(
+        "running",
+      )
+      const loaded = spyOn(
+        pluginLocal,
+        "readLocalPluginManifest",
+      ).mockResolvedValue({
+        path,
+        manifest: next.manifest,
+        readme: null,
+      })
+      const files = spyOn(
+        pluginLocal,
+        "readLocalPluginFiles",
+      ).mockResolvedValue([])
+      const guide = spyOn(
+        pluginLocal,
+        "readLocalPluginConfigGuide",
+      ).mockResolvedValue(null)
+      const mirror = spyOn(
+        dockerModule,
+        "writeVikingSkillFile",
+      ).mockResolvedValue(true)
+      try {
+        const operationId = "upgrade-with-persona-478"
+        const start = route("/api/plugins/install", "POST", {
+          path,
+          confirm: true,
+          operationId,
+        })
+        const response = await handlePlugins(
+          start.req,
+          start.url,
+          db,
+          user(),
+          hub,
+        )
+        expect(response?.status).toBe(202)
+        const get = async (path: string) => {
+          const { req, url } = route(path)
+          const res = await handlePlugins(req, url, db, user(), hub)
+          if (!res?.ok) throw Error("Failed GET " + path)
+          return res.json()
+        }
+        const status = () => get(`/api/plugins/install-status/${operationId}`)
+        let receipt = await status()
+        for (let i = 0; i < 200 && receipt.operation.state === "running"; i++) {
+          await Bun.sleep(10)
+          receipt = await status()
+        }
+        expect(receipt.operation.state).toBe("completed")
+        expect(saves).toEqual([
+          { name: radar.name, description: radar.description },
+        ])
+        expect(mirror).toHaveBeenCalledWith(
+          "a",
+          radar.name,
+          expect.stringContaining(radar.body),
+        )
+        expect(receipt.plugin).toMatchObject({ version: "2.0.0", warnings: [] })
+        const listed = await get("/api/plugins/installed?preview=1")
+        expect(listed.plugins[0]).toMatchObject({
+          pluginId: manifest.id,
+          warnings: [],
+        })
+        expect(db.installedPlugin("a", manifest.id)?.applied.skills).toEqual([
+          radar.name,
+        ])
+        expect(roster(id)).toMatchObject({
+          instruction: updated.instruction,
+          skills: [radar.name],
+          skillsEffective: [radar.name, "charts"],
+          mcpNone: true,
+        })
+        const line = await personaSystemLine(
+          db,
+          "a",
+          resolvePersona(db, "a", id),
+        )
+        expect(line).toContain(updated.instruction)
+        expect(line).toContain('skills="radar charts"')
+      } finally {
+        fakeSkills = null
+        phase.mockRestore()
+        loaded.mockRestore()
+        files.mockRestore()
+        guide.mockRestore()
+        mirror.mockRestore()
+      }
+    })
+
+    test("same-manifest references do not hide real unknown names or failed skill saves", async () => {
+      const { client } = setupSkills()
+      client.save = async () => {
+        throw new Error("quota reached")
+      }
+      try {
+        const row = await install(
+          "1.0.0",
+          [{ ...updated, skills: ["radar", "missing"] }],
+          manifest.id,
+          [radar],
+        )
+        expect(row.applied.skills).toEqual([])
+        expect(row.applied.warnings).toEqual([
+          'persona "forecaster" allows unknown skill "missing"',
+          expect.stringContaining(
+            "plugin skill radar could not be synced to OpenViking: quota reached",
+          ),
+        ])
+      } finally {
+        fakeSkills = null
+      }
+    })
+
+    test("user instructions survive upgrades while plugin scopes follow the manifest", async () => {
+      const id = onlyPersonaId(await install("1.0.0", [restricted]))
+      db.updatePersona(id, "a", { instruction: "My wording." })
+      await install("2.0.0", [updated])
+      await install("3.0.0", [unrestricted])
+      expect(roster(id)).toMatchObject({
+        instruction: "My wording.",
+        skills: null,
+        mcp: null,
+      })
+    })
+
+    test("missing or ambiguous previous instruction defaults are preserved", async () => {
+      const id = onlyPersonaId(await install("1.0.0", [restricted]))
+      for (const personas of [[], [restricted, unrestricted]]) {
+        db.updateInstalledPlugin("a", manifest.id, {
+          version: "1.0.0",
+          manifest: JSON.stringify({ ...manifest, personas }),
+          readme: null,
+        })
+        await install("2.0.0", [updated])
+        expect(roster(id)).toMatchObject({
+          instruction: restricted.instruction,
+          skills: updated.skills,
+        })
+      }
+    })
+
     test("omitted bases restore all on upgrade and stay cleared across disable/enable", async () => {
       const first = await install("1.0.0", [restricted])
       const id = onlyPersonaId(first)
@@ -1249,7 +1438,7 @@ describe("plugins router", () => {
       expect(upgraded.applied.personaIds).toEqual([id])
       const expected = {
         ...extras,
-        instruction: restricted.instruction,
+        instruction: unrestricted.instruction,
         plugin: { id: manifest.id },
         skills: null,
         skillsEffective: null,

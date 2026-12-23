@@ -3155,7 +3155,14 @@ EOF
   list)
     out=$(request GET /api/plugins/installed)
     fail_on_error "$out"
-    printf '%s' "$out" | jq -r '.plugins[] | "- \(.pluginId) v\(.version)\(if .updateAvailable then " -> v\(.updateAvailable) available" else "" end)\(if .source == "local" then " (local)" else "" end)\(if .enabled then "" else " (disabled)" end)\(if .managed then " (team pack)" else "" end)\(if .packReleased then " (pack removed)" else "" end)\(if .init and .init.ok == false then " (setup failed — ob-plugin setup \(.pluginId))" else "" end)\(if ((.warnings // []) | length) > 0 then " (skill sync warning — re-run the install)" else "" end) \(.name) — \(.description)"'
+    printf '%s' "$out" | jq -r '
+      def warning_marker:
+        if any(.warnings[]?; startswith("OpenViking ") or startswith("plugin skill ")) then
+          " (skill sync warning — re-run the install)"
+        elif ((.warnings // []) | length) > 0 then
+          " (install warning — check Config → Plugins)"
+        else "" end;
+      .plugins[] | "- \(.pluginId) v\(.version)\(if .updateAvailable then " -> v\(.updateAvailable) available" else "" end)\(if .source == "local" then " (local)" else "" end)\(if .enabled then "" else " (disabled)" end)\(if .managed then " (team pack)" else "" end)\(if .packReleased then " (pack removed)" else "" end)\(if .init and .init.ok == false then " (setup failed — ob-plugin setup \(.pluginId))" else "" end)\(warning_marker) \(.name) — \(.description)"'
     ;;
   outdated)
     out=$(request GET /api/plugins/installed)

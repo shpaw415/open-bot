@@ -971,14 +971,18 @@ describe("docs drift", () => {
     cites(reviewStatus, "0 is `pass`")
     cites(reviewStatus, "3 still in flight")
     // What `ob-plugin list` marks, and the pause / retry commands.
+    const status = guide("status")
     for (const marker of [
       "(disabled)",
       "(team pack)",
       "(pack removed)",
       "(setup failed — ob-plugin setup ",
       "(skill sync warning — re-run the install)",
-    ])
+      "(install warning — check Config → Plugins)",
+    ]) {
       cites(cliSource, marker)
+      cites(status, marker)
+    }
     // An install a team pack provides is updated from the pack, and the CLI
     // says so instead of answering "up to date" or reinstalling over it.
     cites(cliSource, "is managed by a team pack: its version is the pack's")
