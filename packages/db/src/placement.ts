@@ -3,10 +3,16 @@ import { isDeepStrictEqual } from "node:util"
 import { asc, eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import {
+  PROJECT_SLUG_PATTERN,
+  PROJECT_VOLUME_PREFIX,
+  RESERVED_PROJECT_SLUGS,
+} from "../../team-projects"
+import {
   desktopMoves,
   placementNodes,
   placementQuotas,
   placements,
+  type TeamDesktopStorage,
 } from "./schema"
 
 const kinds = ["desktop", "memory", "worker", "sandbox"] as const
@@ -27,7 +33,7 @@ type NodeSpec = Omit<
 }
 export type PlacementRequest = Omit<
   Placement,
-  "desired" | "observed" | "node" | "kind" | "revision"
+  "desired" | "observed" | "node" | "kind" | "revision" | "teamStorage"
 > & { kind: Kind }
 
 export class PlacementError extends Error {
@@ -116,13 +122,82 @@ function moveRequest(input: DesktopMove): DesktopMove {
   }
 }
 
+type Reservation = PlacementRequest & { teamStorage: TeamDesktopStorage | null }
+
+// Project identities and Docker volume names must agree in both directions.
+// Keep the role mapping in the replay key even if the exclusive ID set matches.
+function teamStorage(input: TeamDesktopStorage, request: PlacementRequest) {
+  const { home, usrLocal, personalMemory, memoryMode, projects } = input
+  const ids =
+    personalMemory === null
+      ? [home, usrLocal]
+      : [home, usrLocal, personalMemory]
+  validate(
+    request.kind === "desktop" &&
+      request.owner === request.workload &&
+      request.pinnedNode !== null &&
+      ["personal", "managed", "external"].includes(memoryMode) &&
+      (memoryMode === "personal") === (personalMemory !== null) &&
+      isDeepStrictEqual(unique(ids), unique(request.volumes)) &&
+      Array.isArray(projects) &&
+      projects.length > 0,
+  )
+  const names = new Set<string>()
+  const keys = new Set<string>()
+  const mounts = projects.map(({ projectId, volume, readOnly }) => {
+    id(projectId)
+    validate(
+      typeof volume === "string" && volume.startsWith(PROJECT_VOLUME_PREFIX),
+    )
+    const slug = volume.slice(PROJECT_VOLUME_PREFIX.length)
+    validate(
+      PROJECT_SLUG_PATTERN.test(slug) &&
+        !RESERVED_PROJECT_SLUGS.has(slug) &&
+        typeof readOnly === "boolean" &&
+        !names.has(volume) &&
+        !keys.has(projectId),
+    )
+    names.add(volume)
+    keys.add(projectId)
+    return { projectId, volume, readOnly }
+  })
+  mounts.sort((a, b) => (a.volume < b.volume ? -1 : 1))
+  return { home, usrLocal, personalMemory, memoryMode, projects: mounts }
+}
+
+function checkProjects(request: Reservation, rows: Placement[]) {
+  const byId = new Map<string, string>()
+  const byVolume = new Map<string, string>()
+  // Local project volumes outlive their last desktop. Even without an
+  // active mount, new exclusive claims (including moves) must stay away.
+  if (
+    request.volumes.some((volume) => volume.startsWith(PROJECT_VOLUME_PREFIX))
+  )
+    throw new PlacementError("conflict")
+  for (const mount of request.teamStorage?.projects ?? []) {
+    byId.set(mount.projectId, mount.volume)
+    byVolume.set(mount.volume, mount.projectId)
+  }
+  for (const row of rows) {
+    if (row.volumes.some((volume) => byVolume.has(volume)))
+      throw new PlacementError("conflict")
+    for (const { projectId, volume } of row.teamStorage?.projects ?? []) {
+      if (!byId.has(projectId) && !byVolume.has(volume)) continue
+      if (byId.get(projectId) !== volume || row.node !== request.pinnedNode)
+        throw new PlacementError("conflict")
+    }
+  }
+}
+
 function fits(
   node: typeof placementNodes.$inferSelect,
-  request: PlacementRequest,
+  request: Reservation,
   active: Placement[],
 ) {
   let { cpuMillis, memoryMiB, diskMiB, volumeSlots } = node
+  const projects = new Set(request.teamStorage?.projects.map((p) => p.volume))
   for (const row of active) {
+    for (const p of row.teamStorage?.projects ?? []) projects.add(p.volume)
     cpuMillis -= row.cpuMillis
     memoryMiB -= row.memoryMiB
     diskMiB -= row.diskMiB
@@ -132,7 +207,7 @@ function fits(
     cpuMillis >= request.cpuMillis &&
     memoryMiB >= request.memoryMiB &&
     diskMiB >= request.diskMiB &&
-    volumeSlots >= request.volumes.length
+    volumeSlots >= request.volumes.length + projects.size
   )
 }
 
@@ -172,11 +247,12 @@ export function placementStore(sqlite: Database) {
   }
 
   function chooseNode(
-    request: PlacementRequest,
+    request: Reservation,
     ready: readonly string[],
     replacing?: string,
   ) {
     const rows = active().filter((row) => row.generation !== replacing)
+    checkProjects(request, rows)
     const byNode = new Map<string, Placement[]>()
     for (const row of rows) {
       const list = byNode.get(row.node) ?? []
@@ -236,7 +312,11 @@ export function placementStore(sqlite: Database) {
   // A generation is also the stable operation key. A replay returns the
   // recorded outcome, including a tombstone, never permission to launch again.
   const reserve = sqlite.transaction(
-    (input: PlacementRequest, ready: readonly string[]) => {
+    (
+      input: PlacementRequest,
+      ready: readonly string[],
+      storage: TeamDesktopStorage | null,
+    ) => {
       const { workload, owner, generation, pinnedNode, kind } = input
       id(workload)
       id(owner)
@@ -251,6 +331,7 @@ export function placementStore(sqlite: Database) {
         kind,
         ...resources(input),
         volumes: unique(input.volumes),
+        teamStorage: storage === null ? null : teamStorage(storage, input),
       }
       const previous = find(request.generation)
       if (previous) {
@@ -609,7 +690,15 @@ export function placementStore(sqlite: Database) {
         .immediate()
     },
     reserve: (input: PlacementRequest, ready: readonly string[]) =>
-      reserve.immediate(input, ready),
+      reserve.immediate(input, ready, null),
+    reserveTeamDesktop: (
+      input: PlacementRequest,
+      storage: TeamDesktopStorage,
+      ready: readonly string[],
+    ) => {
+      validate(storage != null)
+      return reserve.immediate(input, ready, storage)
+    },
     started: (node: string, generation: string) =>
       transition.immediate(node, generation, "started"),
     stop: (node: string, generation: string) =>

@@ -10,6 +10,8 @@ export const unavailable = () => new Error("Desktop supervisor unavailable")
 // assignment. SSH authenticates the peers. No user data crosses the wire.
 export function binding(row: Assignment) {
   if (
+    // The personal supervisor has no authority over Team project mounts.
+    row.teamStorage !== null ||
     row.kind !== "desktop" ||
     row.owner !== row.workload ||
     ![2, 3].includes(row.volumes.length)

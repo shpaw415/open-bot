@@ -1,0 +1,1 @@
+ALTER TABLE `placements` ADD `team_storage` text;

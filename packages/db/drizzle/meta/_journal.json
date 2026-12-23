@@ -435,6 +435,13 @@
       "when": 1798046063102,
       "tag": "0061_desktop_moves",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1798058303464,
+      "tag": "0062_team_desktop_storage",
+      "breakpoints": true
     }
   ]
 }
