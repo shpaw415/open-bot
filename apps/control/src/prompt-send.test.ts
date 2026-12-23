@@ -128,7 +128,11 @@ test("plugin-creator threads prioritize building plugins, suppress help-mode, an
     expect(system).toContain(
       "FIRST ACTION before replying, planning, or running other tools: load and read the plugin-creator skill's guide",
     )
+    expect(system).toContain("Your active persona ID is plugin-creator.")
     expect(system).toContain("never delegate plugin creation away")
+    expect(system).toContain(
+      "a qualified council member with a different roster ID",
+    )
     expect(system).not.toContain("ob-ask help-mode")
     expect(system).toContain("inline ![screen](open-bot://screen)")
   } finally {
@@ -212,6 +216,11 @@ test("a coordinator can hand off even when its own skill loader is blocked", asy
   try {
     const system = String((await prepare()).system)
     expect(system).not.toContain("You are Elena.")
+    expect(system).toContain("Your active persona ID is limited.")
+    expect(system).toContain("Do work within your expertise and scope here")
+    expect(system).toContain(
+      "a qualified council member with a different roster ID",
+    )
     expect(system).toContain('open-bot-persona-scope skills="" mcp=""')
     expect(system).toContain("ob-persona list --verbose")
     expect(system).toContain("ob-thread start --council")
@@ -224,6 +233,12 @@ test("a coordinator can hand off even when its own skill loader is blocked", asy
 test("an unbound coordinator gets the roster and a member returns blockers instead", async () => {
   setup()
   const coordinator = String((await prepare()).system)
+  expect(coordinator).toContain(
+    "the default Assistant (roster ID assistant) as yourself",
+  )
+  expect(coordinator).toContain(
+    "Start a separate thread only when the user explicitly asks for one",
+  )
   expect(coordinator).toContain("ob-persona list --verbose")
   expect(coordinator).toContain(
     "ob-thread start --council SLUG --persona ID --from SESSION",
@@ -243,6 +258,9 @@ test("an unbound coordinator gets the roster and a member returns blockers inste
   })
   const member = String((await prepare()).system)
   expect(member).toContain("report the gap to your coordinator")
+  expect(member).toContain(
+    "Never re-delegate this brief or start a separate conversation",
+  )
   expect(member).not.toContain("ob-thread start")
 })
 
