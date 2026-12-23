@@ -4,6 +4,7 @@ import { safeMemoryText } from "../companion"
 import { userKey } from "../env"
 import { HttpError } from "../http-error"
 import { resolveVikingProvider } from "../key-vault"
+import { sha256 } from "../passwords"
 import { teamMode } from "../team"
 import { classifySemanticProbe, type VikingHealth } from "../viking-health"
 import { vikingUserId, vikingUserKey } from "../viking-user"
@@ -44,45 +45,82 @@ async function recallQuery(req: Request, signal: AbortSignal) {
 }
 
 // Do not turn a malformed or cross-scope reply into a successful empty recall.
-// The voice companion only receives short, scrubbed excerpts.
-function memories(value: unknown, maximum: number, secrets: string[]) {
+function checkedHits(value: unknown, maximum: number, secrets: string[]) {
   if (!record(value) || value.status !== "ok" || !record(value.result))
     throw unavailable()
   const rows = value.result.memories
   if (!Array.isArray(rows) || rows.length > maximum) throw unavailable()
-  return rows
-    .map((row) => {
-      if (
-        !record(row) ||
-        (row.context_type !== undefined && row.context_type !== "memory") ||
-        typeof row.uri !== "string" ||
-        row.uri.length > 1024 ||
-        !row.uri.startsWith(root) ||
-        safeMemoryText(row.uri, 1024) !== row.uri ||
-        row.uri
-          .slice(root.length)
-          .split("/")
-          .some(
-            (part) =>
-              !part ||
-              part === "." ||
-              part === ".." ||
-              /[%?#\\\p{C}]/u.test(part),
-          )
-      )
-        throw unavailable()
-      const excerpt = [row.abstract, row.overview, row.content, row.text].find(
-        (v) => typeof v === "string",
-      )
-      const uri = row.uri
-      if (
-        typeof excerpt !== "string" ||
-        secrets.some((key) => uri.includes(key) || excerpt.includes(key))
-      )
-        throw unavailable()
-      return { uri: row.uri, text: safeMemoryText(excerpt, 300) }
-    })
+  return rows.map((row) => {
+    if (
+      !record(row) ||
+      (row.context_type !== undefined && row.context_type !== "memory") ||
+      typeof row.uri !== "string" ||
+      row.uri.length > 1024 ||
+      !row.uri.startsWith(root) ||
+      safeMemoryText(row.uri, 1024) !== row.uri ||
+      row.uri
+        .slice(root.length)
+        .split("/")
+        .some(
+          (part) =>
+            !part ||
+            part === "." ||
+            part === ".." ||
+            /[%?#\\\p{C}]/u.test(part),
+        )
+    )
+      throw unavailable()
+    const excerpt = [row.abstract, row.overview, row.content, row.text].find(
+      (v) => typeof v === "string",
+    )
+    const uri = row.uri
+    if (
+      typeof excerpt !== "string" ||
+      secrets.some((key) => uri.includes(key) || excerpt.includes(key))
+    )
+      throw unavailable()
+    return { uri, excerpt, abstract: row.abstract }
+  })
+}
+
+// The voice companion only receives short, scrubbed excerpts.
+function memories(value: unknown, maximum: number, secrets: string[]) {
+  return checkedHits(value, maximum, secrets)
+    .map(({ uri, excerpt }) => ({ uri, text: safeMemoryText(excerpt, 300) }))
     .filter((row) => row.text)
+}
+
+// Never send the expected marker or its fingerprint to the replacement.
+// Compare the exact indexed abstract before any UI redaction or truncation.
+export const handoffSearch = {
+  query: "Open Bot handoff",
+  target_uri: root,
+  limit,
+} as const
+export const handoffUri = `${root}preferences/desktop-handoff.md`
+
+export function isHandoffNonce(value: string) {
+  return /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+    value,
+  )
+}
+
+export function matchesHandoffMemory(
+  value: unknown,
+  expected: string,
+  secrets: string[],
+) {
+  const matches = checkedHits(value, limit, secrets).filter(
+    (hit) => hit.uri === handoffUri,
+  )
+  const marker = matches[0]?.abstract
+  return (
+    matches.length === 1 &&
+    typeof marker === "string" &&
+    marker.startsWith(`${handoffSearch.query} `) &&
+    isHandoffNonce(marker.slice(handoffSearch.query.length + 1)) &&
+    sha256(marker) === expected
+  )
 }
 
 export function memoryPath(path: string) {

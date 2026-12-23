@@ -4,8 +4,14 @@ import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import { vikingConfig } from "../docker"
 import { userKey } from "../env"
+import { sha256 } from "../passwords"
 import { ensureVikingUser, vikingUserKey } from "../viking-user"
 import { account } from "./event-test-support"
+import {
+  handoffSearch,
+  matchesHandoffMemory,
+  handoffUri as uri,
+} from "./memory"
 import { docker } from "./ssh-test-support"
 
 export const embedding = {
@@ -13,11 +19,9 @@ export const embedding = {
   dimension: 1536,
   provider: "openai",
 }
-const root = "viking://user/agent/memories/"
-const uri = `${root}preferences/cold-move.md`
 
 // Local OpenAI-compatible fixture. Only OpenViking handles storage and search.
-async function model(req: Request, marker: string) {
+async function model(req: Request) {
   const data = await req.json()
   if (new URL(req.url).pathname === "/v1/embeddings") {
     const inputs =
@@ -29,7 +33,7 @@ async function model(req: Request, marker: string) {
       model: data.model,
       data: inputs.map((text: unknown, index: number) => {
         const vector = new Float32Array(embedding.dimension)
-        vector[String(text).includes(marker) ? 1 : 0] = 1
+        vector[String(text).includes(handoffSearch.query) ? 1 : 0] = 1
         return {
           index,
           object: "embedding",
@@ -80,7 +84,7 @@ export async function exerciseMemory(
   })
   const desktop = db.desktop(owner)
   if (!desktop) throw Error("Missing desktop")
-  const marker = `cold move ${crypto.randomUUID()}`
+  const marker = `${handoffSearch.query} ${crypto.randomUUID()}`
   const network = docker(
     "network",
     "create",
@@ -98,7 +102,7 @@ export async function exerciseMemory(
     const server = Bun.serve({
       hostname: host,
       port: 0,
-      fetch: (req) => model(req, marker),
+      fetch: model,
     })
     try {
       const baseURL = `http://${host}:${server.port}/v1`
@@ -249,17 +253,12 @@ async function boot(
     )
     await denied.body?.cancel()
     expect([401, 403]).toContain(denied.status)
-    const found = await api("search/find", {
-      query: marker,
-      target_uri: root,
-      limit: 6,
-    })
-
+    const found = await api("search/find", handoffSearch)
     expect(
-      found.memories.some(
-        (row: { uri: string; abstract: string }) =>
-          row.uri === uri && row.abstract === marker,
-      ),
+      matchesHandoffMemory({ status: "ok", result: found }, sha256(marker), [
+        key,
+        vikingUserKey(key),
+      ]),
     ).toBe(true)
     expect(await api(`content/read?uri=${encodeURIComponent(uri)}`)).toContain(
       marker,

@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { verifyDesktopHandoff } from "../../../../scripts/verify-desktop-handoff"
 import { desktopPlacement } from "../desktop-placement"
+import { sha256 } from "../passwords"
+import { account, personalMemory } from "./event-test-support"
 import { desktopFleet } from "./fleet"
 import {
   desktopEntry,
@@ -12,7 +18,9 @@ import {
 test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
   "a stopped SSH desktop hands all retained volumes to a fresh generation without overlapping mounts",
   async () => {
-    const db = openDatabase(":memory:")
+    const dir = mkdtempSync(join(tmpdir(), "ob-move-"))
+    const database = join(dir, "pilot.sqlite")
+    const db = openDatabase(database)
     const store = db.placement
     // A cold service can still be binding its port after Docker confirms
     // startup. Allow one more probe pass only for a fully running group.
@@ -50,6 +58,8 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
     let host: NodeFixture | undefined
     let fleet: ReturnType<typeof desktopFleet> | undefined
     try {
+      account(db, "alice")
+      personalMemory(db, "alice", "fixture-root", "fixture")
       const storage = {
         home: volume(),
         usrLocal: volume(),
@@ -89,6 +99,19 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
           value,
           path,
         )
+      const workspace = crypto.randomUUID()
+      const memory = `Open Bot handoff ${crypto.randomUUID()}`
+      write(host.agent, "/pilot/home/marker", workspace)
+      docker(
+        "exec",
+        "--user",
+        "0:0",
+        host.agent,
+        "chmod",
+        "644",
+        "/pilot/home/marker",
+      )
+      write(host.memory, "/pilot/memory/marker", memory)
       const records = [
         [storage.home, "home", "workspace", "report"],
         [storage.home, "home", "profile", "browser"],
@@ -172,6 +195,65 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       expect(fleet.coordinator.status(replacement)).toEqual({
         phase: "running",
       })
+      const entry = desktopEntry(replacement, host)
+      const grant = entry.grants[0]
+      const inventory = join(dir, "fleet.json")
+      const approval = join(dir, "check.json")
+      const args = [database, inventory, approval]
+      writeFileSync(
+        inventory,
+        JSON.stringify([
+          {
+            ...entry,
+            grants: [
+              {
+                ...grant,
+                services: { ...grant.services, files: join(host.dir, "files") },
+              },
+            ],
+          },
+        ]),
+        { mode: 0o600 },
+      )
+      const check = {
+        digest: grant.digest,
+        move: store.moveByGeneration("second"),
+        revision: 0,
+        expiresAt: Date.now() + 120000,
+        workspaceSha256: sha256(workspace),
+        memorySha256: sha256(memory),
+      }
+      const save = (value: unknown) =>
+        writeFileSync(approval, JSON.stringify(value), { mode: 0o600 })
+      const before = store.active()
+      async function cli(exit: number) {
+        const script = join(
+          import.meta.dir,
+          "../../../../scripts/verify-desktop-handoff.ts",
+        )
+        const child = Bun.spawn(
+          [process.execPath, "--no-env-file", script, ...args],
+          { stdout: "pipe", stderr: "pipe", timeout: 30000 },
+        )
+        expect(await child.exited).toBe(exit)
+        expect(await new Response(child.stderr).text()).toBe("")
+        expect(await new Response(child.stdout).text()).toBe(
+          exit === 0
+            ? '{"ok":true}\n'
+            : '{"ok":false,"error":"handoff unavailable"}\n',
+        )
+      }
+      save(check)
+      await cli(0)
+      save({ ...check, memorySha256: sha256("missing") })
+      await cli(2)
+      save({ ...check, workspaceSha256: sha256("missing") })
+      await expect(verifyDesktopHandoff(args)).rejects.toThrow()
+      save(check)
+      const running = verifyDesktopHandoff(args)
+      save({ ...check, expiresAt: 1 })
+      await expect(running).rejects.toThrow()
+      expect(store.active()).toEqual(before)
       for (const [, role, file, value] of records) {
         const member = role === "memory" ? host.memory : host.agent
         const path = `/pilot/${role}/${file}`
@@ -193,8 +275,9 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       await fleet?.coordinator.shutdown()
       await host?.close()
       db.close()
+      rmSync(dir, { recursive: true, force: true })
       if (volumes.length) docker("volume", "rm", ...volumes)
     }
   },
-  60000,
+  120000,
 )
