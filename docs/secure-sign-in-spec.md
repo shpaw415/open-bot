@@ -1,5 +1,7 @@
 # Chrome sign-in and the website vault
 
+The [discovery plan](website-login-discovery-plan.md) and its [review record](website-login-discovery-reviews.md) describe a proposed change to when the wizard opens. The current behavior is documented below.
+
 ## Interactive website login
 
 The agent uses an existing authorized session when available. A new website login defaults to `ob-chrome --session SESSION login https://accounts.example.org/login`. The agent finds the login page on the intended site and includes its path. Use a public HTTPS origin on port 443 and a plain path without a query, credentials, tokens or fragment. An origin alone opens `/`. Control keeps the path with the live request. Saved credentials remain scoped to the exact origin. No site catalog is required. The agent ends its turn immediately after requesting access.
