@@ -1,5 +1,9 @@
 # open-bot
 
+## Personal OpenViking storage transfer
+
+See [Stage 2c](docs/node-supervision.md#personal-openviking-transfer-check). Require the independently approved embedding settings and `verify-memory` for personal index handoffs. Keep shared storage separate. Never rebuild on mismatch. Confirm live scoped recall before publishing traffic. Run the storage and Docker exercise with the pinned OpenViking image, the handoff suites and type checks. Ship the operator CLI with matching control and DB code. No migration, image or production change.
+
 ## Offline desktop storage copy
 
 See [Stage 2b](docs/node-supervision.md#offline-storage-copy). Keep the CLI separate from startup and placement changes. Require a stopped reserved source, a verified backup, exclusive operator control, read-only source storage and a fresh private target. Keep the original offline and quarantine incomplete copies. Recheck physical exclusion and OpenViking independently before releasing capacity. Run the Linux storage tests and Stage 2a suites in the guide. Ship the tool with matching DB and control code. No new migration, image or production deployment.

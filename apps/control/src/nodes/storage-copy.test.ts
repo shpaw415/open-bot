@@ -86,7 +86,7 @@ function fixture(personal = true, stopped = true) {
   const copy = () => copyDesktopStorage(["copy", ...args])
   const verify = () => copyDesktopStorage(["verify", ...args])
   const destination = join(targetRoot, move.generation)
-  return { store, save, input, copy, verify, args, destination, ...input }
+  return { db, store, save, input, copy, verify, args, destination, ...input }
 }
 
 storageTest(
@@ -289,5 +289,129 @@ storageTest(
     renameSync(approval, inside)
     expect(() => copyDesktopStorage(["copy", db, inside])).toThrow()
     expect(readdirSync(targetRoot)).toEqual([])
+  },
+)
+
+test.skipIf(process.env.TEST_NODE_VIKING !== "1")(
+  "personal OpenViking survives cold storage transfer",
+  async () => {
+    const { exerciseMemory, embedding } = await import(
+      "./storage-viking.test-support"
+    )
+    const {
+      db,
+      store,
+      move,
+      sourceRoot,
+      destination,
+      copy,
+      args,
+      save,
+      input,
+    } = fixture()
+    save({ ...input, embedding })
+    const source = join(sourceRoot, "viking")
+    rmSync(join(source, "record"))
+    await exerciseMemory(db, source, join(destination, "viking"), () => {
+      expect(copy()).toEqual({ ok: true, volumes: 3, embedding: "matched" })
+      expect(copyDesktopStorage(["verify-memory", ...args])).toEqual({
+        ok: true,
+        volumes: 3,
+        embedding: "matched",
+      })
+    })
+    expect(store.pendingMoves()).toEqual([move])
+  },
+)
+
+const approved = { provider: "openai", model: "model-a", dimension: 768 }
+function metadata() {
+  return {
+    CollectionName: "context",
+    Description: `Context\n[openviking.embedding]\n${JSON.stringify(approved)}`,
+    Fields: [{ FieldName: "vector", FieldType: "vector", Dim: 768 }],
+  }
+}
+
+storageTest(
+  "personal index approval checks both trees and never permits a silent downgrade",
+  () => {
+    const { input, args, copy, save, sourceRoot, destination } = fixture()
+    const relative = "viking/vectordb/context"
+    const source = join(sourceRoot, relative)
+    mkdirSync(source, { recursive: true })
+    writeFileSync(
+      join(source, "collection_meta.json"),
+      JSON.stringify(metadata()),
+    )
+    const verify = () => copyDesktopStorage(["verify-memory", ...args])
+    save({ ...input, embedding: approved })
+    expect(copy()).toEqual({ ok: true, volumes: 3, embedding: "matched" })
+    expect(verify()).toEqual({ ok: true, volumes: 3, embedding: "matched" })
+    save(input)
+    expect(verify).toThrow()
+    for (const mismatch of [
+      { provider: "other" },
+      { model: "model-b" },
+      { dimension: 1024 },
+      { provider: "" },
+      { apiKey: "forbidden" },
+    ]) {
+      save({ ...input, embedding: { ...approved, ...mismatch } })
+      expect(verify).toThrow()
+    }
+    save({ ...input, embedding: approved })
+    const target = join(destination, relative, "collection_meta.json")
+    rmSync(target)
+    symlinkSync(join(source, "collection_meta.json"), target)
+    expect(verify).toThrow()
+  },
+)
+
+storageTest(
+  "rejects ambiguous, missing, oversized or indirect embedding metadata before copying",
+  () => {
+    const { input, copy, save, sourceRoot, targetRoot } = fixture()
+    save({ ...input, embedding: approved })
+    expect(copy).toThrow()
+    const dir = join(sourceRoot, "viking/vectordb/context")
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, "collection_meta.json")
+    const valid = metadata()
+    const tag = valid.Description
+    for (const change of [
+      { CollectionName: "other" },
+      { Dimension: 1024 },
+      { Fields: [] },
+      { Fields: [...valid.Fields, ...valid.Fields] },
+      {
+        Fields: [
+          ...valid.Fields,
+          { FieldName: "other", FieldType: "vector", Dim: 42 },
+        ],
+      },
+      { Fields: [{ ...valid.Fields[0], FieldName: "other" }] },
+      { Fields: [{ ...valid.Fields[0], Dim: 42 }] },
+      { Description: "legacy" },
+      { Description: tag + tag },
+      { Description: tag.replace("{", '{"model":"other",') },
+      { Description: tag.replace("{", '{"model_identity":"different",') },
+      {
+        Description: tag.replace(',"dimension":768', ""),
+      },
+      { padding: "x".repeat(65536) },
+    ]) {
+      writeFileSync(path, JSON.stringify({ ...valid, ...change }))
+      expect(copy).toThrow()
+    }
+    writeFileSync(path, JSON.stringify(valid))
+    renameSync(dir, join(sourceRoot, "viking/other"))
+    symlinkSync("../other", dir)
+    expect(copy).toThrow()
+    expect(readdirSync(targetRoot)).toEqual([])
+    const external = fixture(false)
+    external.save({ ...external.input, embedding: approved })
+    expect(external.copy).toThrow()
+    expect(readdirSync(external.targetRoot)).toEqual([])
   },
 )
