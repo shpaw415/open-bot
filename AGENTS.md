@@ -1,5 +1,9 @@
 # open-bot
 
+## Desktop node supervision pilot
+
+See [Stage 1b](docs/node-supervision.md) for the restricted SSH command, grant directory, tests and rollback. Keep this isolated from normal startup. Retain the stop fence and capacity after a stop. Ship DB and control together. Keep migration 0058. No new migration or desktop image change.
+
 ## Instance placement pilot
 
 See [scaling and placement](docs/ovhcloud-scaling-plan.md#implementation-status) for migration 0058, tests and rollback. Keep the registry internal until authenticated node supervision and reconciliation are ready. Only confirmed removal and storage detachment release capacity. Ship control and DB together. Keep the tables on rollback. No desktop image change.

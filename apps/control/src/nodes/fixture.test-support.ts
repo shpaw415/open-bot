@@ -1,0 +1,32 @@
+import { openDatabase } from "@open-bot/db"
+import { desktopPlacement } from "../desktop-placement"
+
+export function fixture() {
+  const db = openDatabase(":memory:")
+  const store = db.placement
+  store.register({
+    id: "node",
+    region: "east",
+    kinds: ["desktop", "worker"],
+    cpuMillis: 8000,
+    memoryMiB: 16384,
+    diskMiB: 10000,
+    volumeSlots: 10,
+  })
+  store.quota("desktop", 2, 1)
+  store.quota("worker", 2, 1)
+  const request = desktopPlacement(
+    { userId: "alice", cpuCores: null, memoryMb: null },
+    {
+      home: "home",
+      usrLocal: "local",
+      personalMemory: "viking",
+      pinnedNode: "node",
+      region: "east",
+      diskMiB: 1000,
+    },
+    "wake1",
+  )
+  const { placement } = store.reserve(request, ["node"])
+  return { store, request, placement, close: () => db.close() }
+}

@@ -1401,7 +1401,7 @@ export const placements = sqliteTable(
     pinnedNode: text("pinned_node"),
     desired: text("desired", { enum: ["running", "stopped"] }).notNull(),
     observed: text("observed", {
-      enum: ["pending", "running", "removed"],
+      enum: ["pending", "running", "partial", "inactive", "stopped", "removed"],
     }).notNull(),
   },
   (t) => [

@@ -1,0 +1,201 @@
+import { expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { homedir, userInfo } from "node:os"
+import { join } from "node:path"
+import { desktopSupervisor } from "./controller"
+import { fixture } from "./fixture.test-support"
+import { binding, command } from "./protocol"
+import { sshExchange, sshOptions } from "./ssh"
+
+function run(...args: string[]) {
+  const result = Bun.spawnSync(args, {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 15000,
+  })
+  if (result.exitCode !== 0) throw Error(`${args[0]} failed`)
+  return result.stdout.toString().trim()
+}
+
+test.skipIf(!Bun.which("/usr/bin/ssh"))(
+  "missing assigned identity never selects ambient SSH keys",
+  () => {
+    const identity = "/nonexistent/open-bot-missing-key"
+    const options = sshOptions({
+      address: "127.0.0.1",
+      port: 2222,
+      user: "node",
+      identity,
+      knownHosts: "/nonexistent/known",
+    })
+    const config = run("/usr/bin/ssh", "-G", ...options).split("\n")
+    expect(config.filter((line) => line.startsWith("identityfile "))).toEqual([
+      `identityfile ${identity}`,
+    ])
+    expect(config).toContain("certificatefile none")
+    expect(config).toContain("identityagent none")
+  },
+)
+
+test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
+  "restricted SSH supervises only the granted containers and supports key rotation",
+  async () => {
+    const { placement, store, close } = fixture()
+    // sshd StrictModes checks the parent directory. Never relax it for /tmp.
+    const dir = mkdtempSync(join(homedir(), ".ob-node-test-"))
+    const containers: string[] = []
+    let daemon: ReturnType<typeof Bun.spawn> | undefined
+    const docker = (...args: string[]) =>
+      run("/usr/bin/docker", "--host=unix:///var/run/docker.sock", ...args)
+    try {
+      const supervisor = join(import.meta.dir, "supervisor.ts")
+      for (const path of [supervisor, dir, process.execPath]) {
+        if (!/^\/[A-Za-z0-9./@_-]+$/.test(path))
+          throw Error("Unsupported fixture path")
+      }
+      const image = docker(
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        "alpine:latest",
+      )
+      for (let i = 0; i < 4; i++) {
+        const id = docker(
+          "create",
+          "--pull=never",
+          "--network=none",
+          "--cap-drop=ALL",
+          "--read-only",
+          "--stop-signal=SIGKILL",
+          image,
+          "sleep",
+          "300",
+        )
+        if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Unexpected fixture ID")
+        containers.push(id)
+      }
+      const [memory, agent, screen, other] = containers
+      writeFileSync(
+        join(dir, "grant.json"),
+        JSON.stringify({ binding: binding(placement), memory, agent, screen }),
+      )
+      writeFileSync(join(dir, "lifecycle.lock"), binding(placement))
+      for (const name of ["host", "key", "next"])
+        run(
+          "/usr/bin/ssh-keygen",
+          "-q",
+          "-t",
+          "ed25519",
+          "-N",
+          "",
+          "-f",
+          join(dir, name),
+        )
+      const pub = (name: string) =>
+        readFileSync(join(dir, `${name}.pub`), "utf8").trim()
+      const authorize = (name: string) =>
+        writeFileSync(
+          join(dir, "authorized_keys"),
+          `restrict,command="${process.execPath} --no-env-file ${supervisor} ${dir}" ${pub(name)}\n`,
+        )
+      authorize("key")
+      const probe = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => new Response(),
+      })
+      const port = probe.port
+      await probe.stop(true)
+      if (!port) throw Error("No loopback port")
+      const address = "127.0.0.1"
+      const user = userInfo().username
+      const knownHosts = join(dir, "known")
+      const pin = (name: string) =>
+        writeFileSync(knownHosts, `[${address}]:${port} ${pub(name)}\n`)
+      pin("host")
+      const config = join(dir, "sshd_config")
+      writeFileSync(
+        config,
+        `Port ${port}
+ListenAddress ${address}
+HostKey ${dir}/host
+PidFile ${dir}/pid
+AuthorizedKeysFile ${dir}/authorized_keys
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowUsers ${user}
+DisableForwarding yes
+PermitUserRC no
+PermitTTY no
+UsePAM no
+`,
+      )
+      daemon = Bun.spawn(["/usr/sbin/sshd", "-D", "-e", "-f", config], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+      const peer = {
+        address,
+        user,
+        port,
+        knownHosts,
+        identity: join(dir, "key"),
+      }
+      let exchange = sshExchange(peer)
+      const client = desktopSupervisor(store, () => exchange)
+      for (let i = 0; i < 30 && daemon.exitCode === null; i++) {
+        if (await Bun.file(join(dir, "pid")).exists()) break
+        await Bun.sleep(50)
+      }
+      expect(daemon.exitCode).toBeNull()
+      expect(await client.inspect("wake1")).toBe("stopped")
+      pin("next")
+      await expect(client.wake("wake1")).rejects.toThrow()
+      pin("host")
+      const next = sshExchange({ ...peer, identity: join(dir, "next") })
+      await expect(next(command(placement, "wake").line)).rejects.toThrow()
+      await expect(
+        exchange(command({ ...placement, generation: "wrong" }, "wake").line),
+      ).rejects.toThrow()
+      expect(await client.inspect("wake1")).toBe("stopped")
+      expect(await client.wake("wake1")).toBe("running")
+      const started = () =>
+        docker(
+          "inspect",
+          "--format",
+          "{{.State.StartedAt}}",
+          memory,
+          agent,
+          screen,
+        )
+      const stamp = started()
+      authorize("next")
+      await expect(client.stop("wake1")).rejects.toThrow()
+      expect(store.active()[0]).toMatchObject({
+        desired: "stopped",
+        observed: "running",
+      })
+      exchange = next
+      expect(await client.stop("wake1")).toBe("stopped")
+      await expect(exchange(command(placement, "wake").line)).rejects.toThrow()
+      expect(started()).toBe(stamp)
+      expect(docker("inspect", "--format", "{{.State.Status}}", other)).toBe(
+        "created",
+      )
+      expect(store.active()[0].observed).toBe("stopped")
+    } finally {
+      if (daemon) {
+        daemon.kill()
+        await daemon.exited
+      }
+      close()
+      rmSync(dir, { recursive: true, force: true })
+      if (containers.length) docker("rm", "-f", ...containers)
+    }
+  },
+  60000,
+)
