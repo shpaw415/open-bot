@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5c · One extra machine.** The [isolated controller](#one-machine-scaling-pilot) checks live placement pressure, records one outstanding operation and drains empty capacity. Its tests use a simulated provider and real SQLite. OVHcloud provisioning, physical fleet verification, routing, automatic sampling and live billing remain open.
+
 **Stage 5b · Manual fleet registration.** The [bootstrap command](node-supervision.md#manual-fleet-registration) checks each approved host over restricted SSH. It can add the entire manual fleet to an empty pilot registry in one transaction, with scheduling paused. The real SSH test covers one machine with two identities. Verify two physical machines before enabling any automatic VM. Cloud infrastructure, automatic scaling, upgrades and live cost enforcement remain open.
 
 **Stage 5a · Setup preview.** The [read-only planning command](#preview-capacity-and-cost) validates a proposed manual fleet and an optional pool of replaceable nodes. It shows fixed charges and full-month scenarios using operator-supplied estimates. Registration, infrastructure provisioning, automatic scaling and live budget enforcement remain separate steps.
@@ -141,6 +143,41 @@ Copy the example outside the checkout and pass its path instead. Use one regiona
 - Use a regular JSON file up to 64 KiB. Use plain decimal integers, the exact keys shown and unescaped ASCII labels. Start region, flavor and node IDs with a letter or digit and use only letters, digits, dots, hyphens or underscores, up to 63 characters. Duplicate keys and unknown fields fail validation.
 
 The JSON report gives monetary totals as decimal strings with six fractional digits. Each scenario assumes full-month use at the supplied hourly rate. `belowBudgetNodes` counts additional machines that fit strictly below the threshold, including any warm machines, capped by the configured maximum. Exit 0 means all scenarios fit. Exit 3 preserves the report and names the first scenario at or above budget in `budgetReachedAt`. Exit 2 indicates invalid input or usage. No status confirms provider availability, readiness, workload fit or actual spend.
+
+## One-machine scaling pilot
+
+Stage 5c adds [scaleFleet](../scripts/scale-fleet.ts) and [migration 0065](../packages/db/drizzle/0065_scaling_nodes.sql). The pilot has no production entry point or OVHcloud credentials. Use the [tests](../scripts/scale-fleet.test.ts) to rehearse with a simulated provider. Before any cloud trial, verify two physical hosts under [manual fleet registration](node-supervision.md#manual-fleet-registration). Keep production Worker routes and marketplace distribution closed.
+
+### Controller contract
+
+1. Use a dedicated SQLite connection to the migrated pilot DB, an approved plan in its original JSON form, one stable deployment ID and a trusted `FleetAdapter`. Construct `scaleFleet(sqlite, planText, deployment, provider)`. Require 2–32 manual nodes, matching undrained registry entries, one optional extra machine with `pool.max` set to 1, and independently confirmed quota and spending authority. Keep the plan and deployment ID stable until the operation ends. Each change to the validated plan can change the operation binding.
+2. Call `reconcile` with a fresh sample. Its `healthyManual` array must cover all approved manual nodes. Supply a synchronous `current()` check for live authorization, verified inventory freshness, queue eligibility, budget, provider quota and emergency stop. Never perform network I/O inside this callback. Return false on uncertainty. Use a separate provider operation deadline and pass only verified, deployment-scoped inventory to the controller. Check authority again at the provider boundary. Do not expose this interface to users or agents.
+3. Supply `queued` only for an authorized, portable request waiting on capacity. Pass the complete unpinned placement shape before destination selection. Include screen and personal memory in desktop demand. Team projects and pinned data require independent storage preparation. Use separate upstream wait thresholds for sandbox and Worker pressure. Keep Worker deadlines unchanged and use warm capacity for HTTP. Each invocation still needs its own reviewed grant. The controller only assesses fit. The scheduler must reserve again against fresh ready IDs and authorize before dispatch.
+4. Supply `blocked` for policy or account denials, model saturation, storage contention and other bottlenecks that another VM cannot fix. Supply `idle` with the continuously measured idle duration only after confirming there is no eligible work. The pilot keeps one machine when `warm` is 1. With zero warm capacity it requires five idle minutes before draining. The configured budget threshold includes a full month of the added VM. A missing or stale spend check must stop the controller even if the estimate fits.
+
+### Inventory and recovery
+
+The [operation journal](../packages/db/src/scaling.ts) records a generated node ID, policy digest, provider machine ID once known and lifecycle phase. Use the node ID as the operation key, scoped to this deployment. The adapter must constrain every action to its assigned project, role, region, flavor and ownership. It must never identify a control or manual host as a dedicated managed machine.
+
+| Provider report | Required evidence and result |
+| --- | --- |
+| `unknown` | Return this for stale, ambiguous, partial or multiple matches. Keep reservations and reconcile again. |
+| `empty` | Confirm the complete managed inventory is empty. A pending or deleting machine still occupies the slot. |
+| `busy` | Identify the pending or occupied machine. Bind its ID during startup. Keep waiting for readiness or safe detachment. |
+| `verified` | Verify the exact image set, capacity, keys, machine identity and health through independent checks. Only then admit the node. |
+| `never-created` | Require conclusive evidence that creation never took effect and cannot complete later. Only an unbound start can be retired this way. |
+| `detached` | Independently verify drain, stopped workloads, no remaining owners or memory services, and detachment of every retained disk. Only the matching disposable VM may be deleted. |
+| `deleted` | Confirm terminal removal of that exact machine before freeing the slot. Keep its identity retired and preserve retained data. |
+
+An active placement, even asleep or stopped, or a pending move blocks drain. A database trigger prevents reopening a drained or retired managed node. Each create or delete intent commits before the provider call. A timeout, interruption or withdrawal after commit can leave an operation unresolved even if the call never began. Do not replay it. Inspect `status()`, fence prior senders and compare authoritative provider history and inventory with the journal. A missing list entry alone proves neither failure nor deletion. A stuck deletion requires independent reconciliation, renewed approval and verified removal before reporting `deleted`. Never infer new authority from a restored journal.
+
+Back up before upgrading. Ship the DB package and pilot tools together. For rollback stop the pilot, reconcile outstanding work offline, leave affected hosts drained and preserve migration 0065, its trigger and retired identities. Keep controllers disabled after restore until the previous writer is fenced and every managed resource has been reconciled. No image change.
+
+```sh
+bun --no-env-file test --timeout 60000 packages/db/src
+bun --no-env-file test --timeout 60000 scripts/{scale-fleet,scaling-plan}.test.ts apps/control/src/desktop-placement.test.ts
+bun run typecheck
+```
 
 ## Delivery sequence
 

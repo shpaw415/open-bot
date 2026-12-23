@@ -1,0 +1,259 @@
+import type { Database } from "bun:sqlite"
+import { createHash } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
+import {
+  PlacementError,
+  type PlacementRequest,
+} from "../packages/db/src/placement"
+import { type Lifecycle, scalingJournal } from "../packages/db/src/scaling"
+import { previewScalingPlan } from "./scaling-plan"
+
+type Target = { node: string; policy: string; region: string; flavor: string }
+type Machine = Target & { machine: string }
+type Observation =
+  | { state: "unknown" | "empty" }
+  | (Target & { state: "never-created" })
+  | (Machine & {
+      state: "verified" | "busy" | "detached" | "deleted"
+      dedicated: true
+    })
+
+export type Demand =
+  | { kind: "idle"; idleMs: number }
+  | { kind: "blocked" }
+  | { kind: "queued"; request: PlacementRequest }
+
+export type FleetAdapter = {
+  // Trusted observations only. Unknown inventory, unverified ownership or
+  // multiple matching machines must never become an empty pool.
+  observe: (target: Target | null) => Promise<Observation>
+  create: (target: Target) => Promise<void>
+  remove: (machine: Machine) => Promise<void>
+}
+
+export type ScaleSample = {
+  demand: Demand
+  healthyManual: string[]
+  // Synchronous revocation fence for the sampled demand, approved plan,
+  // provider inventory, spend and emergency stop. No I/O under the DB lock.
+  current: () => boolean
+}
+
+const stale = () => new PlacementError("stale")
+function group(request: PlacementRequest) {
+  switch (request.kind) {
+    case "desktop":
+      return (
+        request.owner === request.workload &&
+        ((request.volumes.length === 2 &&
+          request.cpuMillis >= 1000 &&
+          request.memoryMiB >= 1024) ||
+          (request.volumes.length === 3 &&
+            request.cpuMillis >= 2000 &&
+            request.memoryMiB >= 2560))
+      )
+    case "sandbox":
+      return (
+        request.volumes.length === 1 &&
+        request.volumes[0] === `scratch-${request.generation}` &&
+        request.workload === request.generation &&
+        request.cpuMillis === 1000 &&
+        request.memoryMiB === 1024 &&
+        request.diskMiB >= 1
+      )
+    case "worker":
+      return (
+        !request.volumes.length &&
+        request.cpuMillis === 2000 &&
+        request.memoryMiB === 512
+      )
+    default:
+      return false
+  }
+}
+
+// Isolated controller only. Nothing here grants access to a workload, runs
+// a queued request or authorizes reuse of a machine after a restore.
+export function scaleFleet(
+  sqlite: Database,
+  text: string,
+  deployment: string,
+  provider: FleetAdapter,
+) {
+  const plan = previewScalingPlan(text)
+  if (
+    !plan.pool ||
+    plan.pool.max !== 1 ||
+    plan.manual.length < 2 ||
+    plan.manual.length > 32 ||
+    typeof deployment !== "string" ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/.test(deployment)
+  )
+    throw stale()
+  const pool = plan.pool
+  const policy = createHash("sha256")
+    .update(JSON.stringify([deployment, plan]))
+    .digest("hex")
+  const journal = scalingJournal(sqlite)
+  const capacity = { region: plan.region, ...pool.capacity }
+  const target = (row: Lifecycle): Target => ({
+    node: row.node,
+    policy,
+    region: plan.region,
+    flavor: pool.flavor,
+  })
+  const ids = plan.manual.map((m) => m.id).sort()
+  function baseline(healthy: string[]) {
+    const rows = journal.manual()
+    return (
+      rows.length === ids.length &&
+      isDeepStrictEqual([...healthy].sort(), ids) &&
+      plan.manual.every(({ monthly: _, ...node }) =>
+        isDeepStrictEqual(
+          rows.find((row) => row.id === node.id),
+          { ...node, draining: false },
+        ),
+      )
+    )
+  }
+  function pressure(demand: Demand) {
+    if (demand.kind === "blocked") return "blocked"
+    if (demand.kind === "idle") {
+      if (!Number.isSafeInteger(demand.idleMs) || demand.idleMs < 0)
+        throw stale()
+      return pool.warm ? "warm" : "idle"
+    }
+    if (demand.kind !== "queued") throw stale()
+    const r = demand.request
+    if (
+      r.pinnedNode !== null ||
+      r.region !== plan.region ||
+      !capacity.kinds.includes(r.kind) ||
+      r.cpuMillis > capacity.cpuMillis ||
+      r.memoryMiB > capacity.memoryMiB ||
+      r.diskMiB > capacity.diskMiB ||
+      r.volumes.length > capacity.volumeSlots ||
+      !group(r)
+    )
+      return "ineligible"
+    try {
+      journal.assess(r, ids)
+      return "fits"
+    } catch (error) {
+      if (!(error instanceof PlacementError)) throw error
+      return error.code
+    }
+  }
+
+  function decide(
+    previous: Lifecycle | null,
+    observation: Observation,
+    sample: ScaleSample,
+  ) {
+    if (
+      !isDeepStrictEqual(previous, journal.latest()) ||
+      !baseline(sample.healthyManual)
+    )
+      throw stale()
+    if (observation.state === "unknown") return "unknown"
+    if (!previous || previous.phase === "removed") {
+      if (observation.state !== "empty") return "unreconciled"
+      if (plan.budgetReachedAt) return "budget"
+      const reason = pressure(sample.demand)
+      if (reason !== "capacity" && reason !== "warm") return reason
+      const row = journal.next(previous, { phase: "starting", policy })
+      return { action: "create" as const, target: target(row) }
+    }
+    if (!("node" in observation)) return "unreconciled"
+    const expected = target(previous)
+    if (
+      previous.policy !== policy ||
+      observation.node !== expected.node ||
+      observation.policy !== policy ||
+      observation.region !== expected.region ||
+      observation.flavor !== expected.flavor ||
+      ids.includes(previous.node)
+    )
+      throw stale()
+    if (observation.state === "never-created") {
+      if (previous.phase !== "starting") throw stale()
+      return journal.next(previous, { phase: "removed" }).phase
+    }
+    const machine = observation.machine
+    if (
+      observation.dedicated !== true ||
+      typeof machine !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(machine)
+    )
+      throw stale()
+    if (previous.phase === "starting") {
+      if (previous.machine !== null && previous.machine !== machine)
+        throw stale()
+      if (observation.state === "busy") {
+        if (previous.machine === null)
+          journal.next(previous, { phase: "binding", machine })
+        return "starting"
+      }
+      if (observation.state !== "verified") throw stale()
+      return journal.next(previous, { phase: "ready", machine, capacity }).phase
+    }
+    if (machine !== previous.machine) throw stale()
+    if (previous.phase === "deleting") {
+      if (observation.state !== "deleted") return "deleting"
+      return journal.next(previous, { phase: "removed" }).phase
+    }
+    if (previous.phase === "ready") {
+      const demand = sample.demand
+      if (
+        observation.state !== "verified" ||
+        pool.warm ||
+        demand.kind !== "idle" ||
+        !Number.isSafeInteger(demand.idleMs) ||
+        demand.idleMs < 300000 ||
+        journal.held(previous.node)
+      )
+        return "keep"
+      return journal.next(previous, { phase: "draining" }).phase
+    }
+    if (previous.phase !== "draining") throw stale()
+    if (observation.state !== "detached" || journal.held(previous.node))
+      return "draining"
+    journal.next(previous, { phase: "deleting" })
+    return { action: "delete" as const, target: { ...expected, machine } }
+  }
+
+  async function reconcile(input: ScaleSample) {
+    if (sqlite.inTransaction) throw stale()
+    const { current } = input
+    const sample = {
+      current,
+      ...structuredClone({
+        healthyManual: input.healthyManual,
+        demand: input.demand,
+      }),
+    }
+    if (current() !== true || sqlite.inTransaction) throw stale()
+    const previous = journal.latest()
+    if (previous && previous.phase !== "removed" && previous.policy !== policy)
+      throw stale()
+    const observation = structuredClone(
+      await provider.observe(
+        previous && previous.phase !== "removed" ? target(previous) : null,
+      ),
+    )
+    const decision = journal.atomic(() => {
+      if (current() !== true) throw stale()
+      const result = decide(previous, observation, sample)
+      if (current() !== true) throw stale()
+      return result
+    })
+    if (typeof decision === "string") return decision
+    // Only the transaction that inserted the intent may dispatch it. An
+    // uncertain response leaves the slot occupied for inventory reconciliation.
+    if (current() !== true || sqlite.inTransaction) throw stale()
+    if (decision.action === "create") await provider.create(decision.target)
+    else await provider.remove(decision.target)
+    return decision.action
+  }
+  return { reconcile, status: journal.latest }
+}
