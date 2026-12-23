@@ -111,30 +111,3 @@ export function teamMembers({
     throw unavailable()
   return members
 }
-
-// One outstanding challenge at a time. Reject trailing or oversized frames.
-export async function teamLine(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-) {
-  let line = ""
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done || value.length + line.length > 160) throw unavailable()
-    line += Buffer.from(value).toString("latin1")
-    if (line.includes("\n")) {
-      if (line.indexOf("\n") !== line.length - 1) throw unavailable()
-      return line.slice(0, -1)
-    }
-  }
-}
-
-export async function teamStopped(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  nonce: string,
-) {
-  if (
-    (await teamLine(reader)) !== `stopped ${nonce}` ||
-    !(await reader.read()).done
-  )
-    throw unavailable()
-}

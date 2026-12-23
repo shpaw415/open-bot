@@ -1,0 +1,142 @@
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  writeSync,
+} from "node:fs"
+import { join } from "node:path"
+import { lockSidecar } from "../workers/lease"
+import { unavailable } from "./protocol"
+
+export type Phase = "start" | "starting" | "running"
+export type Renew = (
+  phase: Phase,
+  receive?: (payload: string) => void,
+) => Promise<boolean>
+
+// The forced command owns this one-use lease. Even an incomplete launch
+// consumes the grant. The receipt follows successful cleanup only.
+export async function runNodeLease(
+  directory: string,
+  kind: "team" | "sandbox",
+  digest: string,
+  expiresAt: number,
+  currentFile: () => boolean,
+  run: (renew: Renew) => Promise<void>,
+  verify?: () => void,
+) {
+  const lease = lockSidecar(join(directory, `${kind}.lock`))
+  try {
+    const remaining = expiresAt - Date.now()
+    if (
+      remaining <= 0 ||
+      remaining > 120000 ||
+      !process.getuid ||
+      lease.stat.uid !== BigInt(process.getuid()) ||
+      (lease.stat.mode & 0o7777n) !== 0o600n ||
+      lease.stat.size !== 64n ||
+      readFileSync(lease.fd, "utf8") !== digest
+    )
+      throw unavailable()
+    const deadline = performance.now() + remaining
+    verify?.()
+    if (writeSync(lease.fd, "X") !== 1) throw unavailable()
+    fsyncSync(lease.fd)
+    const fd = openSync(directory, "r")
+    try {
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+
+    const reader = Bun.stdin.stream().getReader()
+    let interrupted = false
+    const interrupt = () => {
+      interrupted = true
+    }
+    for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const)
+      process.on(signal, interrupt)
+    function current() {
+      return (
+        !interrupted &&
+        Date.now() < expiresAt &&
+        performance.now() < deadline &&
+        currentFile()
+      )
+    }
+    let stopNonce: string | undefined
+    async function ask(phase: Phase, receive?: (payload: string) => void) {
+      if (!current()) throw unavailable()
+      const nonce = crypto.randomUUID()
+      const limit = Math.min(3000, deadline - performance.now())
+      const until = performance.now() + limit
+      const text = `${phase} ${nonce}\n`
+      if (writeSync(1, text) !== text.length) throw unavailable()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        const reply = await Promise.race([
+          leaseLine(reader, receive ? 11000 : 160),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(unavailable()), limit)
+          }),
+        ])
+        if (reply === `stop ${nonce}`) {
+          stopNonce = nonce
+          return false
+        }
+        if (
+          !(receive
+            ? reply.startsWith(`allow ${nonce} `)
+            : reply === `allow ${nonce}`) ||
+          !current() ||
+          performance.now() >= until
+        )
+          throw unavailable()
+        receive?.(reply.slice(7 + nonce.length))
+        return true
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    try {
+      await run(ask)
+    } finally {
+      for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const)
+        process.off(signal, interrupt)
+    }
+    if (!stopNonce) throw unavailable()
+    const receipt = `stopped ${stopNonce}\n`
+    if (writeSync(1, receipt) !== receipt.length) throw unavailable()
+  } finally {
+    lease.release()
+  }
+}
+
+// One outstanding challenge at a time. Reject trailing or oversized frames.
+export async function leaseLine(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  max = 160,
+) {
+  let line = ""
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done || value.length + line.length > max) throw unavailable()
+    line += Buffer.from(value).toString("latin1")
+    if (line.includes("\n")) {
+      if (line.indexOf("\n") !== line.length - 1) throw unavailable()
+      return line.slice(0, -1)
+    }
+  }
+}
+
+export async function leaseStopped(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  nonce: string,
+) {
+  if (
+    (await leaseLine(reader)) !== `stopped ${nonce}` ||
+    !(await reader.read()).done
+  )
+    throw unavailable()
+}

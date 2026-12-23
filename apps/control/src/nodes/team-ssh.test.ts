@@ -1,11 +1,5 @@
 import { expect, test } from "bun:test"
-import {
-  chmodSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
@@ -14,14 +8,10 @@ import { reserveTeamDesktops } from "../team-desktop-placement"
 import { projectAccountId } from "../viking-projects"
 import type { SharedVikingUpstream } from "../viking-target"
 import { account, personalMemory } from "./event-test-support"
+import { leaseLine } from "./node-lease"
 import { sshOptions } from "./ssh"
-import { docker, run, startListener } from "./ssh-test-support"
-import {
-  displayVolume,
-  type TeamGrant,
-  teamDigest,
-  teamLine,
-} from "./team-grant"
+import { docker, leaseKeys, startListener } from "./ssh-test-support"
+import { displayVolume, type TeamGrant, teamDigest } from "./team-grant"
 import type { TeamNotes } from "./team-memory"
 import { runTeamDesktop } from "./team-session"
 
@@ -183,31 +173,8 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       }
       const dir = mkdtempSync(join(homedir(), ".ob-team-"))
       cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
-      const script = join(import.meta.dir, "supervise-team.ts")
-      for (const file of [script, dir, process.execPath])
-        if (!/^\/[A-Za-z0-9./@_-]+$/.test(file))
-          throw Error("unsupported fixture path")
-      for (const name of ["host", "key"])
-        run(
-          "/usr/bin/ssh-keygen",
-          "-q",
-          "-t",
-          "ed25519",
-          "-N",
-          "",
-          "-f",
-          join(dir, name),
-        )
-      const pub = readFileSync(join(dir, "key.pub"), "utf8").trim()
-      writeFileSync(
-        join(dir, "authorized_keys"),
-        `restrict,command="${process.execPath} --no-env-file ${script} ${dir}" ${pub}\n`,
-      )
       const digest = teamDigest(grant)
-      writeFileSync(join(dir, "team.json"), JSON.stringify(grant), {
-        mode: 0o600,
-      })
-      writeFileSync(join(dir, "team.lock"), digest, { mode: 0o600 })
+      leaseKeys(dir, "team", grant, digest)
       const { peer, disconnect } = await startListener(dir)
       cleanup.push(disconnect)
       const approval = {
@@ -333,12 +300,12 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
     try {
       const reader = child.stdout.getReader()
       for (let i = 0; i < 3; i++) {
-        const challenge = await teamLine(reader)
+        const challenge = await leaseLine(reader)
         expect(challenge).toStartWith("start ")
         await child.stdin.write(`allow ${challenge.slice(6)}\n`)
         await child.stdin.flush()
       }
-      expect(await teamLine(reader)).toStartWith("running ")
+      expect(await leaseLine(reader)).toStartWith("running ")
     } finally {
       child.kill("SIGKILL")
       await child.exited

@@ -275,3 +275,35 @@ UsePAM no
     throw error
   }
 }
+
+export function leaseKeys(
+  dir: string,
+  kind: "team" | "sandbox",
+  grant: unknown,
+  digest: string,
+) {
+  const script = join(import.meta.dir, `supervise-${kind}.ts`)
+  for (const file of [script, dir, process.execPath])
+    if (!/^\/[A-Za-z0-9./@_-]+$/.test(file))
+      throw Error("unsupported fixture path")
+  for (const name of ["host", "key"])
+    run(
+      "/usr/bin/ssh-keygen",
+      "-q",
+      "-t",
+      "ed25519",
+      "-N",
+      "",
+      "-f",
+      join(dir, name),
+    )
+  const pub = readFileSync(join(dir, "key.pub"), "utf8").trim()
+  writeFileSync(
+    join(dir, "authorized_keys"),
+    `restrict,command="${process.execPath} --no-env-file ${script} ${dir}" ${pub}\n`,
+  )
+  writeFileSync(join(dir, `${kind}.json`), JSON.stringify(grant), {
+    mode: 0o600,
+  })
+  writeFileSync(join(dir, `${kind}.lock`), digest, { mode: 0o600 })
+}

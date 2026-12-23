@@ -1,14 +1,9 @@
 import type { Db } from "@open-bot/db"
 import { type ProjectHost, teamDesktopCurrent } from "../team-desktop-placement"
+import { leaseLine, leaseStopped } from "./node-lease"
 import { unavailable } from "./protocol"
 import { type Peer, sshOptions } from "./ssh"
-import {
-  type TeamGrant,
-  teamDigest,
-  teamLine,
-  teamMembers,
-  teamStopped,
-} from "./team-grant"
+import { type TeamGrant, teamDigest, teamMembers } from "./team-grant"
 import { type MemoryApproval, teamNotes } from "./team-memory"
 
 type Approval = {
@@ -84,7 +79,7 @@ export async function runTeamDesktop(
   try {
     const reader = child.stdout.getReader()
     for (;;) {
-      const line = await teamLine(reader)
+      const line = await leaseLine(reader)
       const match = /^(start|running) ([a-f0-9-]{36})$/.exec(line)
       if (!match || match[1] !== (started < count ? "start" : "running"))
         throw unavailable()
@@ -110,7 +105,7 @@ export async function runTeamDesktop(
           .catch(() => lifetime.abort())
       }
       if (!allow) {
-        await teamStopped(reader, match[2])
+        await leaseStopped(reader, match[2])
         if ((await child.exited) !== 0) throw unavailable()
         store.stopped(node, generation)
         return { wasRunning: running }
