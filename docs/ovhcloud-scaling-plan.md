@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 4b · Assigned site HTTP handlers.** The [site pilot](node-supervision.md#assigned-site-http-handlers) sends one approved HTTP request and its reviewed data snapshot through the assigned Worker path. Control keeps access checks, shared limits and static delivery. The mixed live example still runs locally. Remote rooms, broker integration, grouped runners, multi-host testing and production routing remain open.
+
 **Stage 4a · Assigned Worker invocation.** The [one-call pilot](node-supervision.md#assigned-worker-invocation) routes a reviewed plugin handler through the shared pool to a pinned offline Supabase container over SSH. Control validates the proposal after confirmed cleanup. Site handlers, rooms, grouped runners, production routing and physical multi-host verification remain open. Stage 3 storage and automation restrictions remain in force.
 
 **Stage 3j · Team storage verification.** The [offline filesystem check](node-supervision.md#team-storage-verification) tests two writers and a read-only viewer over SSH, including lock contention, atomic replacement and restoration of a private copy. The local fixture uses a single Docker host. Keep project placement pinned until physical cross-node validation, membership revocation, backup and failover checks pass.

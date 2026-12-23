@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
   chmodSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,6 +15,9 @@ import { openDatabase } from "@open-bot/db"
 import { type Site, sitesPath } from "../../../../packages/hosting"
 import * as wake from "../desktop-wake"
 import * as docker from "../docker"
+import { docker as dockerNode } from "../nodes/ssh-test-support"
+import { workerDigest } from "../nodes/worker-grant"
+import { workerNode } from "../nodes/worker-test-support"
 import { hashPassword, sha256 } from "../passwords"
 import * as hooks from "../plugin-hooks"
 import * as pages from "../plugin-pages"
@@ -22,6 +26,7 @@ import { generateRecoveryCodes, normalizeRecoveryCode } from "../totp"
 import { connect } from "../workers/room.test-support"
 import * as runner from "../workers/runner"
 import { siteBudget } from "./access"
+import { assignedSitePilot } from "./assigned"
 import { verifyDomain } from "./domains"
 import { type SiteConfig, startSites } from "./index"
 import { sitePilot } from "./pilot"
@@ -936,6 +941,219 @@ test("normal hosting refuses a Worker archive and keeps existing /live SPA navig
 })
 
 const siteImage = process.env.TEST_WORKER_IMAGE
+async function assignedNotes(image: string) {
+  const db = openDatabase(":memory:")
+  const pilot = assignedSitePilot(db, image)
+  const h = harness(undefined, { runtime: pilot.runtime }, db)
+  const site = await h.create()
+  const path = resolve(
+    import.meta.dir,
+    "../../../../examples/sites/field-notes-live",
+  )
+  cpSync(path, h.checkout, { recursive: true })
+  const manifest = join(h.checkout, "open-bot.app.json")
+  const app = JSON.parse(readFileSync(manifest, "utf8"))
+  delete app.bindings.ROOMS
+  delete app.sockets
+  writeFileSync(manifest, JSON.stringify(app))
+  const archive = Bun.spawnSync(
+    ["tar", "--format=ustar", "-cf", "-", "open-bot.app.json", "public", "src"],
+    { cwd: h.checkout },
+  )
+  expect(archive.exitCode).toBe(0)
+  const { build } = await (
+    await h.upload(site, new Uint8Array(archive.stdout))
+  ).json()
+  const { domain, builds } = await h.view()
+  const review = {
+    owner: "alice",
+    site,
+    build,
+    digest: builds[0].digest,
+    public: true,
+  }
+  db.placement.register({
+    id: "node",
+    region: "east",
+    kinds: ["worker"],
+    cpuMillis: 4000,
+    memoryMiB: 1024,
+    diskMiB: 2048,
+    volumeSlots: 1,
+  })
+  db.placement.quota("worker", 4, 2)
+  db.sites.seed("alice", site, ["Juniper", "Wren"])
+  const input = {
+    handler: "search",
+    body: '{"query":"W"}',
+    data: db.sites.data(site),
+  }
+  const search = (cookie: string, body = input.body) =>
+    h.visit(domain, "/api/search", {
+      method: "POST",
+      headers: {
+        origin: `https://${domain}`,
+        cookie,
+        "content-type": "application/json",
+      },
+      body,
+    })
+  return { db, pilot, h, site, build, domain, review, input, search }
+}
+
+test("assigned sites require HTTP-only review, an exact audience, input and current notes", async () => {
+  const { db, pilot, h, site, build, domain, review, input, search } =
+    await assignedNotes(`sha256:${"a".repeat(64)}`)
+  const live = await (await h.upload(site, mixedSite())).json()
+  const digest = (await h.view()).builds.find(
+    (b) => b.id === live.build,
+  )?.digest
+  expect(digest).toBeString()
+  expect(() =>
+    pilot.approve({ ...review, build: live.build, digest: String(digest) }),
+  ).toThrow()
+  expect(() => pilot.approve({ ...review, digest: "b".repeat(64) })).toThrow()
+  pilot.approve(review)
+  expect(pilot.runtime.approved({ ...review, public: false })).toBeFalse()
+  await h.activate(site, build)
+  const target = {
+    peer: {
+      address: "127.0.0.1",
+      port: 2222,
+      user: "test",
+      identity: "/keys/test",
+      knownHosts: "/keys/hosts",
+    },
+    node: "node",
+    region: "east",
+    diskMiB: 128,
+    expiresAt: Date.now() + 90000,
+  }
+  for (const change of [
+    { handler: "increment" },
+    { data: "[]" },
+    { body: "null" },
+    { handler: "listNotes" },
+    { body: JSON.stringify({ q: "x".repeat(8150) }) },
+  ])
+    expect(() => pilot.reserve({ ...input, ...change }, target)).toThrow()
+  const cookie = await memberSession(h, site, build, domain)
+  const { grant, arm } = pilot.reserve(input, target)
+  expect(grant.audience).toBe("member")
+  expect(JSON.stringify(grant)).not.toContain("Juniper")
+  const hash = workerDigest(grant)
+  expect(() => arm("wrong", () => true)).toThrow()
+  let checks = 0
+  arm(hash, () => {
+    checks++
+    return false
+  })
+  expect(() => arm(hash, () => true)).toThrow()
+  expect((await search("")).status).toBe(404)
+  expect((await search(cookie, "{}")).status).toBe(503)
+  db.sites.seed("alice", site, ["New"])
+  expect((await search(cookie)).status).toBe(503)
+  expect(checks).toBe(0)
+  db.sites.seed("alice", site, ["Juniper", "Wren"])
+  expect((await search(cookie)).status).toBe(503)
+  expect(checks).toBe(1)
+  expect(
+    db.placement.activeByGeneration(grant.assignment.generation)?.observed,
+  ).toBe("pending")
+  expect((await h.visit(domain)).status).toBe(200)
+  await pilot.runtime.shutdown()
+  expect(pilot.runtime.approved(review)).toBeFalse()
+  expect(() => pilot.approve(review)).toThrow()
+}, 30000)
+
+// The release verifier runs the local site matrix without SSH prerequisites.
+if (
+  process.env.TEST_NODE_DOCKER === "1" &&
+  process.env.TEST_WORKER_DOCKER === "1"
+)
+  test("assigned Field Notes dispatches one approved search over SSH and rejects a stale result", async () => {
+    const { db, pilot, h, site, build, domain, review, input, search } =
+      await assignedNotes(String(siteImage))
+    pilot.approve(review)
+    await h.activate(site, build)
+    const cookie = await memberSession(h, site, build, domain)
+    for (const scenario of ["ok", "expired", "changed"]) {
+      const node = await workerNode()
+      try {
+        const { grant, arm } = pilot.reserve(input, {
+          peer: node.peer,
+          node: "node",
+          region: "east",
+          diskMiB: 128,
+          expiresAt: Date.now() + 90000,
+        })
+        const { generation } = grant.assignment
+        let submitted = false
+        let changed = false
+        let expired = false
+        const clock = spyOn(Date, "now")
+        try {
+          arm(node.provision(grant), () => {
+            if (
+              scenario === "expired" &&
+              db.placement.activeByGeneration(generation)?.observed ===
+                "stopped"
+            ) {
+              expired = true
+              clock.mockReturnValue(grant.expiresAt)
+            }
+            if (
+              db.placement.activeByGeneration(generation)?.observed ===
+              "running"
+            ) {
+              if (submitted && scenario === "changed" && !changed) {
+                db.sites.seed("alice", site, ["Changed"])
+                changed = true
+              }
+              submitted = true
+            }
+            return true
+          })
+          const responses = await Promise.all([search(cookie), search(cookie)])
+          expect(responses.map((r) => r.status).sort()).toEqual(
+            scenario === "ok" ? [200, 503] : [503, 503],
+          )
+          expect(submitted).toBeTrue()
+          expect(changed).toBe(scenario === "changed")
+          expect(expired).toBe(scenario === "expired")
+          if (scenario === "ok")
+            expect(await responses.find((r) => r.ok)?.json()).toEqual({
+              notes: ["Wren"],
+            })
+        } finally {
+          clock.mockRestore()
+        }
+        expect((await search(cookie)).status).toBe(503)
+        expect(db.placement.activeByGeneration(generation)?.observed).toBe(
+          "stopped",
+        )
+        expect(
+          dockerNode(
+            "ps",
+            "-aq",
+            "--filter",
+            `label=open-bot.worker=node-${generation}`,
+          ),
+        ).toBe("")
+        db.placement.removed("node", generation)
+      } finally {
+        await node.close()
+      }
+    }
+    await pilot.runtime.shutdown()
+    expect((await h.view()).operations?.worker).toMatchObject({
+      workerCalls: 3,
+      coldStarts: 3,
+    })
+    expect((await h.visit(domain)).status).toBe(200)
+    expect(db.desktop("alice")).toBeFalsy()
+  }, 60000)
+
 test.skipIf(process.env.TEST_WORKER_DOCKER !== "1")(
   "the archived field notes example runs HTTP and live commands on Supabase with no desktop",
   async () => {

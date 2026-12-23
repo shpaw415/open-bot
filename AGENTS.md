@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Assigned site HTTP handlers
+
+See [Stage 4b](docs/node-supervision.md#assigned-site-http-handlers). Keep the isolated gateway, site budget, exact source, request and notes review, one-use SSH grant and confirmed cleanup. Run both site verifiers, the assigned HTTP and Worker SSH tests, pool and placement tests and workspace types. Ship pilot control with the Stage 4a node command. Keep normal hosting static-only. No migration or image change.
+
 ## Assigned Worker invocation
 
 See [Stage 4a](docs/node-supervision.md#assigned-worker-invocation). Keep independent approval of remote plugin source and input, one fresh assignment and one restricted SSH key per call. Never replay an uncertain dispatch. Retain capacity on missing cleanup and keep effects on control. Run the pinned Worker verifier, remote invocation, pool, placement, Team and sandbox SSH suites and workspace types. Ship pilot control and node command together. Keep production Worker ingress closed. No migration or image change.

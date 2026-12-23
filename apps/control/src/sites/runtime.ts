@@ -94,7 +94,7 @@ export async function checkSiteSource(entry: string, source: string) {
   if ((await child.exited) !== 0) throw unavailable()
 }
 
-function identity({
+export function siteIdentity({
   owner,
   site,
   build,
@@ -102,6 +102,34 @@ function identity({
   public: visible,
 }: SiteRevision) {
   return JSON.stringify([owner, site, build, digest, visible])
+}
+
+export function siteMember(ref: SiteApproval): Approval {
+  const { owner, site, build, group, source } = ref
+  if (
+    typeof owner !== "string" ||
+    !owner ||
+    !uuid.test(site) ||
+    !uuid.test(build) ||
+    !/^[a-f0-9]{64}$/.test(ref.digest) ||
+    typeof ref.public !== "boolean" ||
+    (group !== undefined &&
+      (typeof group !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(group)))
+  )
+    throw unavailable()
+  return {
+    account: owner,
+    installation: site,
+    revision: build,
+    authority: digest(JSON.stringify([siteIdentity(ref), ref.entry])),
+    digest: digest(source),
+    entry: moduleName(ref.entry, source),
+    source,
+    trust: "operator-approved-local",
+    sharing: group,
+    input: siteInput,
+    target: { effect: "site.json" },
+  }
 }
 
 // The operator pins one revision per site for the life of this pilot. The
@@ -127,37 +155,14 @@ export function siteRuntime(
   const revisions = new Map<string, string>()
   const handles = new Map<string, ReturnType<typeof pool.register>>()
   for (const ref of approvals) {
-    const { owner, site, build, group, source } = ref
-    if (
-      typeof owner !== "string" ||
-      !owner ||
-      !uuid.test(site) ||
-      !uuid.test(build) ||
-      !/^[a-f0-9]{64}$/.test(ref.digest) ||
-      typeof ref.public !== "boolean" ||
-      revisions.has(site) ||
-      (group !== undefined &&
-        (typeof group !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(group)))
-    )
-      throw unavailable()
-    const authority = identity(ref)
+    const { site, group } = ref
+    if (revisions.has(site)) throw unavailable()
+    const authority = siteIdentity(ref)
     revisions.set(site, authority)
     budgets.set(site, siteWorkerBudget())
     const key = group === undefined ? `site:${site}` : `group:${group}`
     const members = groups.get(key) ?? []
-    members.push({
-      account: owner,
-      installation: site,
-      revision: build,
-      authority: digest(JSON.stringify([authority, ref.entry])),
-      digest: digest(source),
-      entry: moduleName(ref.entry, source),
-      source,
-      trust: "operator-approved-local",
-      sharing: group,
-      input: siteInput,
-      target: { effect: "site.json" },
-    })
+    members.push(siteMember(ref))
     groups.set(key, members)
   }
   for (const members of groups.values()) {
@@ -172,7 +177,7 @@ export function siteRuntime(
     for (const member of members) handles.set(member.installation, handle)
   }
   function approved(ref: SiteRevision) {
-    return revisions.get(ref.site) === identity(ref)
+    return revisions.get(ref.site) === siteIdentity(ref)
   }
   return {
     approved,

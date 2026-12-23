@@ -887,6 +887,41 @@ bun run typecheck
 
 Ship the trusted pilot controller, lease code and node command together. No migration or runtime image change. For rollback stop issuing grants, drain calls, withdraw keys, reconcile reservations and retain the placement tables. The [Worker release gates](../images/worker/README.md#limited-rollout-and-release-decision) still apply.
 
+## Assigned site HTTP handlers
+
+Stage 4b connects one [HTTP-only site](../apps/control/src/sites/assigned.ts) to the [assigned Worker](#assigned-worker-invocation) in a disposable, isolated listener. Use synthetic notes and one trusted operator. Control keeps the domain, preview, origin, member session, request and traffic checks. Only the compiled handler and its input go to the assigned node. A read binding sends **the entire notes snapshot**, even for a filtered search. No visitor credentials, private keys or database connection travel with the request. The guest can return inert JSON only.
+
+1. Follow the Stage 4a host, quota, image, SSH and clock requirements. Use one control process and one pilot for the listener lifetime. Create `const pilot = assignedSitePilot(db, image)` and pass `pilot.runtime` to the [isolated site gateway](standalone-sites.md#dynamic-site-pilot). No production startup flag activates this runtime.
+2. Stage a fresh archive. For the [Field Notes test](../apps/control/src/sites/hosting.test.ts), copy the live example, drop `sockets` and `bindings.ROOMS` from the manifest, and rebuild the tar. Review its own digest, source, routes and exposure. Use a distinct handler per route. Groups, mixed live builds and room commands are excluded. Call `pilot.approve({ owner, site, build, digest, public: true })` for a public build or use `false` for a private one. Promote that exact revision and audience through the normal pilot controls.
+3. Review the exact handler, body bytes and notes. Use `"{}"` for a GET and `""` as data without a database binding. Reserve a single transfer. The full compiled source frame, input envelope and response must each fit in 8 KiB before base64. Approve the destination, assignment, image, source and input independently. Provision the private grant files and one-use forced command as in Stage 4a. Keep the digest private.
+
+```ts
+// On the new disposable test site only
+db.sites.seed(owner, site, ["Juniper", "Wren"])
+const { grant, arm } = pilot.reserve(
+  { handler: "search", body: '{"query":"W"}', data: '["Juniper","Wren"]' },
+  { peer, node, region, diskMiB, expiresAt: Date.now() + 90_000 },
+)
+const hash = workerDigest(grant)
+// After independent approval and provisioning on the assigned node
+arm(hash, current)
+```
+
+4. Supply a synchronous `current()` that verifies continued operator permission through delivery. The first matching authorized request consumes the approval. It is scoped to the route audience, so any eligible member with that exact request can use it. The gateway rechecks the requesting session. Control rejects changes to the active promotion or notes and rejects withdrawn or uncertain replies. The site shares the process runner limits and retains its meter across grants. Each dispatch counts as a cold start, with a maximum of six starts and 120 calls per minute. Static files remain on control. No desktop or local Worker takes over on failure.
+5. Follow [delivery and recovery](#delivery-and-recovery) after every attempt, including unused grants. Verify removal independently before releasing capacity. Close the isolated listener, then await `pilot.runtime.shutdown()` to withdraw approval and drain dispatch. Reconcile before rollback. Ship control with the Stage 4a node command. No migration or image change. Keep ordinary hosting static-only.
+
+Run the following with the Stage 4a prerequisites. The SSH test uses a real local Docker daemon and three fresh restricted keys. Verify that both assigned tests ran. The separate site verifier also exercises the original mixed live archive locally. These tests do not establish multi-host performance or production readiness.
+
+```sh
+export TEST_WORKER_IMAGE="$(bun run images --worker)"
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/sites/hosting.test.ts -t "assigned "
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/worker-session.test.ts
+bun --no-env-file scripts/verify-sites.ts
+bun --no-env-file scripts/verify-sites.ts --with-workers
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/workers/{pool,ack}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.

@@ -467,12 +467,18 @@ describe("setup config", () => {
     const fresh = renderDeployEnv(quickStartAnswers())
     expect(fresh).not.toMatch(/^OPEN_BOT_SERVICE_WORKERS=/m)
     expect(compose).toContain(
-      "OPEN_BOT_SERVICE_WORKERS: ${OPEN_BOT_SERVICE_WORKERS:-}",
+      `OPEN_BOT_SERVICE_WORKERS: \${OPEN_BOT_SERVICE_WORKERS:-}`,
     )
     const registries = [
       "OPEN_BOT_CONNECTOR_OAUTH",
       "OPEN_BOT_LOCAL_CONNECTORS",
     ].map((name) => `${name}=[]`)
+    // The model switches are operator overrides. Fresh installs use Compose defaults.
+    for (const name of ["OPEN_BOT_MODEL_REFRESH", "OPEN_BOT_MODEL_AUTO"]) {
+      expect(compose).toContain(`${name}: \${${name}:-1}`)
+      expect(fresh).not.toMatch(new RegExp(`^${name}=`, "m"))
+      registries.push(`${name}=0`)
+    }
     registries.push(
       `OPEN_BOT_WORKER_IMAGE=sha256:${"a".repeat(64)}`,
       `OPEN_BOT_SERVICE_WORKERS=accounting@3.0.0/quote.ts=${"b".repeat(64)},accounting@3.0.0/tax.ts=${"c".repeat(64)}`,

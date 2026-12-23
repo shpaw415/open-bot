@@ -88,24 +88,33 @@ export function checkWorkerGrant(grant: WorkerGrant) {
 export function workerWorkload(call: WorkerCall) {
   return digest(
     JSON.stringify([
-      "plugin",
+      call.placement.siteOnly ? "site" : "plugin",
       call.placement.account,
       call.placement.members[0].installation,
     ]),
   )
 }
 
-export function workerSnapshot(call: WorkerCall, peer: Peer) {
+export function workerSnapshot(
+  call: WorkerCall,
+  peer: Peer,
+  kind: "plugin" | "site",
+) {
   const { placement, image, audience, input } = call
   if (
-    placement.siteOnly !== undefined ||
+    (kind !== "plugin" && kind !== "site") ||
+    placement.siteOnly !== (kind === "site" ? true : undefined) ||
     placement.group !== undefined ||
     placement.members.length !== 1
   )
     throw unavailable()
   const plan = prepare(placement, image)
   const slot = plan.slots[0]
-  if ("effect" in slot.target && slot.target.effect !== "database.receipt")
+  if (
+    kind === "plugin" &&
+    "effect" in slot.target &&
+    slot.target.effect !== "database.receipt"
+  )
     throw unavailable()
   const body = payload(slot, input)
   encodeWorkerFrame({ deadline: Number.MAX_SAFE_INTEGER, source: slot.source })
@@ -120,20 +129,23 @@ export function workerSnapshot(call: WorkerCall, peer: Peer) {
   }
 }
 
-// Reserve only a fresh single-member plugin call. The grant contains hashes,
+export type WorkerTarget = {
+  peer: Peer
+  node: string
+  region: string
+  diskMiB: number
+  expiresAt: number
+}
+
+// Reserve only a fresh single-member call. The grant contains hashes,
 // never the handler, its input, a credential or authority to apply an effect.
 export function reserveWorkerCall(
   db: Db,
   call: WorkerCall,
-  target: {
-    peer: Peer
-    node: string
-    region: string
-    diskMiB: number
-    expiresAt: number
-  },
+  target: WorkerTarget,
+  kind: "plugin" | "site" = "plugin",
 ): WorkerGrant {
-  const snapshot = workerSnapshot(call, target.peer)
+  const snapshot = workerSnapshot(call, target.peer, kind)
   return db.atomic(() => {
     const owner = call.placement.account
     const user = db.userById(owner)
