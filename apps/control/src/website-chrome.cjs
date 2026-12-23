@@ -166,6 +166,7 @@ async function main() {
     dy,
     loginName,
     expected,
+    checkFailure,
   }) {
     if (location.origin !== origin || !isSecureContext || window !== top)
       throw Error()
@@ -258,15 +259,6 @@ async function main() {
           : state("unknown")
       if (device) return state("device")
       if (passwords.length) {
-        const alert =
-          document.querySelector("#login_error,[role=alert],.login-error")
-            ?.innerText || ""
-        if (
-          /incorrect password|invalid (credentials|password)|wrong password|password.*is incorrect|mot de passe.*incorrect|identifiants invalides/i.test(
-            alert,
-          )
-        )
-          return state("rejected")
         if (
           passwords.length !== 1 ||
           passwords[0].autocomplete === "new-password"
@@ -346,7 +338,65 @@ async function main() {
       if (names.length === 1 && !logout) return recognized(names[0], "username")
       return state("unknown")
     }
-    if (action === "observe") return observe()
+    // Only read visible error text, never a whole page or a field value.
+    const failure = () => {
+      const readable = (el) =>
+        el &&
+        visible(el) &&
+        el.checkVisibility({ opacityProperty: true }) &&
+        !el.closest('[aria-hidden="true"]')
+      const message = (el) => (readable(el) ? el.innerText?.trim() : "")
+      for (const field of inputs) {
+        if (!otp(field) && !sensitive(field) && !usernameField(field)) continue
+        if (field.matches(":user-invalid") && field.validationMessage)
+          return field.validationMessage
+        if (field.getAttribute("aria-invalid") !== "true") continue
+        const ids =
+          field.getAttribute("aria-errormessage") ||
+          field.getAttribute("aria-describedby") ||
+          ""
+        for (const id of ids.split(/\s+/)) {
+          const text = message(document.getElementById(id))
+          if (text) return text
+        }
+      }
+      const specific =
+        "#login_error,.login-error,.woocommerce-error,.alert-danger,.alert-error,.error-message,.form-error,.invalid-feedback,.validation-summary-errors,[data-login-error]"
+      const failed =
+        /incorrect|invalid|wrong|failed|failure|denied|expired|too many|locked|not (?:found|recognized|registered)|does not match|try again|invalide|erroné|échec|refusé|expiré|trop de|verrouillé|inconnu|non reconnu|réessayez/i
+      const login =
+        /password|credentials|username|email|sign[ -]?in|log[ -]?in|authentication|account|code|mot de passe|identifiant|connexion|courriel|compte|authentification/i
+      for (const el of document.querySelectorAll(
+        specific + ",[role=alert],[aria-live=assertive],.error,.errors",
+      )) {
+        const text = message(el)
+        if (!text) continue
+        if (
+          el.matches(specific) ||
+          (failed.test(text) &&
+            (login.test(text) ||
+              el.closest("form") ||
+              el.matches("[role=alert],[aria-live=assertive]"))) ||
+          (el.matches(".error,.errors") && el.closest("form"))
+        )
+          return text
+      }
+      // Some sites return just a short sentence and no form or alert role.
+      for (const el of document.querySelectorAll("p,li,span,div,h1,h2,body")) {
+        if (el.childElementCount || !failed.test(el.textContent)) continue
+        const text = message(el)
+        if (text && text.length <= 320 && failed.test(text) && login.test(text))
+          return text
+      }
+    }
+    if (action === "observe") {
+      const seen = observe()
+      if (checkFailure && seen.phase !== "account") {
+        seen.failure = failure()
+        seen.documentTime = performance.timeOrigin
+      }
+      return seen
+    }
     if (action === "guard") return blocked
     const fill = (el, value) => {
       if (!el || el.readOnly || !visible(el)) throw Error()
@@ -377,6 +427,7 @@ async function main() {
             : inputs.find(usernameField)
       if (!field || formKey(field, seen.phase) !== expected) return false
       const form = field.form
+      const prior = { failure: failure(), documentTime: performance.timeOrigin }
       if (action === "login") {
         const names = inputs.filter(
           (el) =>
@@ -400,7 +451,7 @@ async function main() {
       if (field.form !== form || formKey(field, seen.phase) !== expected)
         return false
       form.requestSubmit()
-      return true
+      return prior
     }
     if (action === "scroll") window.scrollBy(0, dy)
     if (action === "click" || action === "type") {
@@ -460,6 +511,21 @@ async function main() {
   }
   let external = false
   const secrets = new Set()
+  let submission
+  // The owner may see a site's message. Strip echoed credentials before
+  // sending it out of private Chrome, including on subsequent observations.
+  const normalize = (text) =>
+    text.replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim()
+  function privateError(message) {
+    let text = normalize(message)
+    for (const value of [...secrets, loginName]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)) {
+      const secret = normalize(value)
+      if (secret) text = text.replaceAll(secret, "•••")
+    }
+    return text.slice(0, 320)
+  }
   for await (const line of createInterface({ input: process.stdin })) {
     const cmd = JSON.parse(line)
     let filled = false
@@ -493,6 +559,7 @@ async function main() {
       proof = undefined
       external = false
       if (["open", "navigate", "review"].includes(cmd.action)) {
+        submission = undefined
         const review = cmd.action === "review"
         // Never replay a POST or an arbitrary redirect URL in the fresh tab.
         let path = cmd.path || "/"
@@ -520,13 +587,16 @@ async function main() {
         previous = undefined
         clean = false
       } else if (cmd.action !== "read") {
-        if (!(await evaluate(interact, { ...cmd, expected }))) {
+        const dispatched = await evaluate(interact, { ...cmd, expected })
+        if (!dispatched) {
           console.log(JSON.stringify({ refused: true }))
           continue
         }
         filled = cmd.action === "login"
-        if (filled || cmd.action === "code" || cmd.action === "username")
+        if (filled || cmd.action === "code" || cmd.action === "username") {
+          submission = { ...dispatched, action: cmd.action }
           clean = false
+        }
       }
       if (cmd.action !== "read") await wait(1100)
       if (external) throw Error()
@@ -534,9 +604,23 @@ async function main() {
         throw Error()
       const result = cmd.agent ? await evaluate(view, { agent: true }) : {}
       if (!cmd.agent) {
-        const seen = await evaluate(interact, { action: "observe", loginName })
+        const seen = await evaluate(interact, {
+          action: "observe",
+          loginName,
+          checkFailure: !!submission,
+        })
         expected = seen.key
         result.phase = seen.phase
+        if (
+          submission &&
+          seen.failure &&
+          (submission.documentTime !== seen.documentTime ||
+            submission.failure !== seen.failure) &&
+          (seen.phase !== "code" || submission.action === "code")
+        ) {
+          result.siteError = privateError(seen.failure)
+          if (seen.phase !== "code") result.phase = "rejected"
+        }
         result.blocked = seen.blocked
         result.clean = clean
         result.canBack = !!previous

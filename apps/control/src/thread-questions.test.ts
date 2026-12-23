@@ -1711,10 +1711,73 @@ test("first website sign-in accepts private credentials before opening Chrome an
     expect((await owner("share", mfa.revision, { save: true })).error).toBe(
       "invalid",
     )
+    // A rejected code can be retried on the same challenge, without sending
+    // credentials again. A subsequent sign-in failure discards the browser.
+    run.mockResolvedValueOnce({
+      phase: "code",
+      image: "code",
+      siteError: "Invalid verification code.",
+    })
+    const invalidCode = await owner("code", mfa.revision, { code: "111111" })
+    expect(invalidCode).toMatchObject({
+      state: "code",
+      siteError: "Invalid verification code.",
+    })
+    const launches = launch.mock.calls.length
+    run
+      .mockResolvedValueOnce({ phase: "unknown", image: "loading" })
+      .mockResolvedValueOnce({
+        phase: "rejected",
+        image: "failure",
+        siteError: "Your session expired.",
+      })
+    const checking = await owner("code", invalidCode.revision, { code: "222222" })
+    expect(checking.siteError).toBeUndefined()
+    const failure = await owner("observe", checking.revision)
+    expect(failure).toMatchObject({
+      state: "rejected",
+      siteError: "Your session expired.",
+      canSave: false,
+      submitted: false,
+    })
+    expect(failure.image).toBeUndefined()
+    expect((await owner("status")).siteError).toBe(failure.siteError)
+    expect(run.mock.calls.slice(-3).map(([cmd]) => cmd.action)).toEqual([
+      "code", "code", "read",
+    ])
+    expect(launch.mock.calls.length).toBe(launches)
+    expect((await owner("start", checking.revision, login)).state).toBe("stale")
+    run
+      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
+      .mockResolvedValueOnce({ phase: "account", image: "account" })
+      .mockResolvedValueOnce({ phase: "account", clean: true, image: "profile" })
+    const retried = await owner("start", failure.revision, login)
+    expect(launch.mock.calls.length).toBe(launches + 1)
+    expect(retried.state).toBe("review")
+    expect(retried.siteError).toBeUndefined()
+    // A site can silently return the login form. Check once more after the
+    // deadline, without posting again or reporting an unverified account.
+    const again = await owner("correct", retried.revision)
+    run
+      .mockResolvedValueOnce({ phase: "credentials", image: "form" })
+      .mockResolvedValueOnce({ phase: "credentials", image: "pending" })
+      .mockResolvedValueOnce({ phase: "credentials", image: "still here" })
+    const silent = await owner("start", again.revision, login)
+    expect(silent.state).toBe("checking")
+    const future = spyOn(Date, "now").mockReturnValue(Date.now() + 15000)
+    try {
+      const timeout = await owner("observe", silent.revision)
+      expect(timeout.state).toBe("rejected")
+      expect(timeout.siteError).toBeUndefined()
+      expect(run.mock.calls.at(-1)?.[0]).toEqual({ action: "read" })
+    } finally {
+      future.mockRestore()
+    }
+    expect(w.send).not.toHaveBeenCalled()
     expect((await owner("cancel")).state).toBe("cancelled")
     expect(save).not.toHaveBeenCalled()
     expect(JSON.stringify(w.db.userQuestion(id, "u"))).not.toMatch(
-      /first-user|first-password/,
+      /first-user|first-password|111111|222222|Your session expired|Invalid verification code/,
     )
   } finally {
     launch.mockRestore()

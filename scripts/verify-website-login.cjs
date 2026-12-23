@@ -95,7 +95,7 @@ execFileSync("bun", [
         phase =
           {
             open: "username",
-            start: "review",
+            start: phase === "ready" ? "rejected" : "review",
             username: "password",
             login: "code",
             code: "checking",
@@ -113,6 +113,10 @@ execFileSync("bun", [
             state: phase,
             revision: String(calls.length),
             saved: false,
+            siteError:
+              phase === "rejected"
+                ? "Incorrect password. <b>Please try again.</b>"
+                : undefined,
             submitted: ["code", "checking", "inspect", "review"].includes(
               phase,
             ),
@@ -192,11 +196,27 @@ execFileSync("bun", [
       await page.locator("input[name=username]").fill("first-user")
       await page.locator("input[name=password]").fill("fixture")
       await button("Sign in privately").click()
+      await button("Try again").waitFor()
+      const alert = page.getByRole("alert")
+      assert.match(
+        await alert.innerText(),
+        /Incorrect password\. <b>Please try again\.<\/b>/,
+      )
+      assert.equal(await alert.locator("b").count(), 0)
+      assert.equal(await page.locator("input[name=password]").inputValue(), "")
+      assert.equal(await button("Confirm account and grant access").count(), 0)
+      assert.equal(calls.filter((c) => c.action === "start").length, 1)
+      await page.locator("input[name=username]").fill("first-user")
+      await page.locator("input[name=password]").fill("corrected")
+      await button("Try again").click()
+      await page.getByText("Signed in. Is this the right account?").waitFor()
       await button("Confirm account and grant access").waitFor()
+      assert.equal(await alert.count(), 0)
       assert.equal(active, false)
       assert.equal(await page.locator("input[name=save]").isChecked(), false)
       const direct = calls.filter((c) => c.action === "start")
-      assert.equal(direct.length, 1)
+      assert.equal(direct.length, 2)
+      assert.equal(direct[1].password, "corrected")
       assert.equal(direct[0].username, "first-user")
       assert.equal(direct[0].password, "fixture")
       assert.ok(!direct[0].saved)

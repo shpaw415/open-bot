@@ -13,6 +13,7 @@ type Result = {
   saved?: boolean
   canSave?: boolean
   submitted?: boolean
+  siteError?: string
   watching?: boolean
   hint?: string
   canBack?: boolean
@@ -192,7 +193,8 @@ export function WebsiteLogin({
     void send(action, revision, data)
   const inspect = state === "inspect"
   const review = state === "review"
-  const firstLogin = state === "ready" && (!saved || otherAccount)
+  const retry = state === "rejected"
+  const firstLogin = retry || (state === "ready" && (!saved || otherAccount))
   const form = ["username", "password", "credentials", "code"].includes(state)
   const step = state === "ready" || state === "loading" ? 1 : review ? 3 : 2
   const titles: Record<string, string> = {
@@ -204,11 +206,14 @@ export function WebsiteLogin({
     credentials: t("Entrez vos identifiants", "Enter your credentials"),
     code: t("Entrez le code de vérification", "Enter the verification code"),
     device: t("Confirmez sur votre appareil", "Approve on your device"),
-    review: t("Est-ce le bon compte ?", "Is this the right account?"),
+    review: t(
+      "Connexion réussie. Est-ce le bon compte ?",
+      "Signed in. Is this the right account?",
+    ),
     inspect: t("Vérifiez le site en privé", "Check the site privately"),
     rejected: t(
-      "Le site a refusé les identifiants.",
-      "The site rejected the credentials.",
+      "Échec de la connexion. Vérifiez vos identifiants.",
+      "Sign-in failed. Check your credentials.",
     ),
     unsupported: t("Connexion non prise en charge", "Unsupported sign-in"),
     interrupted: t("Connexion interrompue", "Sign-in interrupted"),
@@ -312,6 +317,13 @@ export function WebsiteLogin({
               ? t("Connexion en cours…", "Working…")
               : (titles[state] ?? t("Chargement…", "Loading…"))}
           </h3>
+          {result.siteError && (
+            <p role="alert" className="ob-private-error">
+              <strong>{t("Message du site", "Message from the site")}</strong>
+              <br />
+              <bdi>{result.siteError}</bdi>
+            </p>
+          )}
           {result.error && (
             <p role="alert" className="ob-private-error">
               {errors[result.error]}
@@ -429,17 +441,19 @@ export function WebsiteLogin({
                   </label>
                 )}
                 <button type="submit">
-                  {firstLogin
-                    ? t("Se connecter en privé", "Sign in privately")
-                    : state === "code"
-                      ? t("Vérifier le code", "Verify code")
-                      : state === "username"
-                        ? t("Continuer", "Continue")
-                        : t("Se connecter", "Sign in")}
+                  {retry
+                    ? t("Réessayer", "Try again")
+                    : firstLogin
+                      ? t("Se connecter en privé", "Sign in privately")
+                      : state === "code"
+                        ? t("Vérifier le code", "Verify code")
+                        : state === "username"
+                          ? t("Continuer", "Continue")
+                          : t("Se connecter", "Sign in")}
                 </button>
               </form>
             )}
-            {firstLogin && (
+            {firstLogin && !retry && (
               <>
                 <button type="button" onClick={() => run("open")}>
                   {t(
@@ -695,11 +709,7 @@ export function WebsiteLogin({
                 </button>
               </>
             )}
-            {(review ||
-              inspect ||
-              form ||
-              state === "rejected" ||
-              state === "unsupported") && (
+            {(review || inspect || form || state === "unsupported") && (
               <button
                 type="button"
                 onClick={() => {

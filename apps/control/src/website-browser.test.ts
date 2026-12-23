@@ -22,6 +22,11 @@ require("node:https").createServer({cert,key:readFileSync("/tmp/key")},(req,res)
  req.on("end",()=>{
    res.setHeader("Content-Type","text/html")
    const form=new URLSearchParams(raw)
+   if(req.url==="/bad")return res.end('<p role="alert">Cookies required</p><form method=post action="/login/error"><input name=email><input type=password name=pass></form>')
+   if(req.url==="/login/error")return res.end('<p hidden role=alert>Hidden failure</p><div id=login_error><b>Erreur</b> : mot de passe incorrect pour owner (fake-password).</div><form method=post action="/login"><input name=email><input type=password name=pass></form>')
+   if(req.url==="/name")return res.end('<form method=post action="/login/unknown"><input name=username></form>')
+   if(req.url==="/login/unknown")return res.end('<p>Account not found.</p>')
+   if(req.url==="/verify" && form.get("code")==="111111")return res.end('<form method=post action="/verify"><input name=code aria-invalid=true aria-errormessage=problem><span id=problem>Code 111111 expired.</span></form>')
    if(req.url==="/newsletter")return res.end('<form method=post action="/subscribe"><input name=email></form>')
    if(req.url==="/public")return res.end('<p>Bonjour, visiteur</p><p>help@example.org</p><a>Log out</a>')
    if(req.url==="/start")return res.end('<form method=post action="/login/name"><input name=search><input name=username></form>')
@@ -65,8 +70,13 @@ function publicAddress(){return false}
     const actions = [
       { action: "open", origin: "https://vault.example.org", path: "/unsafe" },
       login,
+      { action: "navigate", path: "/bad" },
+      login,
+      { action: "navigate", path: "/name" },
+      { action: "username", username: "owner" },
       { action: "navigate", path: "/login" },
       login,
+      { action: "code", code: "111111" },
       { action: "code", code: "123456" },
       { action: "review" },
       { action: "confirm" },
@@ -138,6 +148,11 @@ function publicAddress(){return false}
       "unsupported",
       "refused",
       "credentials",
+      "rejected",
+      "username",
+      "rejected",
+      "credentials",
+      "code",
       "code",
       "unknown",
       "account",
@@ -157,9 +172,16 @@ function publicAddress(){return false}
       "device",
       "account",
     ])
-    expect(responses[5].clean).toBe(true)
-    expect(responses[15].clean).toBe(true)
-    expect(JSON.stringify(responses.slice(7, 10))).not.toMatch(
+    expect(responses[2].siteError).toBeUndefined()
+    expect(responses[3].siteError).toBe(
+      "Erreur : mot de passe incorrect pour ••• (•••).",
+    )
+    expect(responses[5].siteError).toBe("Account not found.")
+    expect(responses[8].siteError).toBe("Code ••• expired.")
+    expect(responses[9].siteError).toBeUndefined()
+    expect(responses[10].clean).toBe(true)
+    expect(responses[20].clean).toBe(true)
+    expect(JSON.stringify(responses.slice(12, 15))).not.toMatch(
       /fake-password|123456|account=1|challenge=1|image/,
     )
   },
