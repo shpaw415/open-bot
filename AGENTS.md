@@ -1,5 +1,9 @@
 # open-bot
 
+## Assigned desktop read gateway
+
+See [Stage 1r](docs/node-supervision.md#desktop-read-gateway). Keep the gateway on loopback with a read-only database, an exact origin and a separate expiring approval per dashboard login and desktop revision. Use only passive history and personal memory reads. Never start a desktop or fall through to ordinary control routes. Run the gateway, preflight, database and SSH suites in the guide. Ship the operator command with matching control and DB sources. No production startup, migration or image change.
+
 ## Assigned desktop preflight
 
 See [Stage 1q](docs/node-supervision.md#desktop-fleet-preflight). Keep the operator check read-only. Use the trusted private inventory and existing pilot database. Inspect only reviewed running assignments, keep reports free of identifiers and credentials, and never infer permission to route from a successful probe. Run the CLI, node, Worker lease and pinned SSH checks in the guide. Deploy the updated supervisor and lock helper first so inspection never creates a missing lock. Ship the operator script with matching control and DB sources. No migration, startup or image change.

@@ -1329,6 +1329,22 @@ export function openDatabase(path: string) {
   // write at once; without a busy timeout they die instantly on SQLITE_BUSY.
   sqlite.exec("PRAGMA busy_timeout = 10000")
   applyMigrations(sqlite, migrationsFolder)
+  return databaseClient(sqlite, path)
+}
+
+// Pilot readers use the dashboard's existing queries against a live file.
+// Never initialize the schema, enable WAL or fall back to a writable handle.
+export function openDatabaseReader(path: string) {
+  const sqlite = new Database(path, { readonly: true })
+  try {
+    return databaseClient(sqlite, path)
+  } catch (error) {
+    sqlite.close()
+    throw error
+  }
+}
+
+function databaseClient(sqlite: Database, path: string) {
   const orm = drizzle(sqlite, {
     schema: {
       users,
