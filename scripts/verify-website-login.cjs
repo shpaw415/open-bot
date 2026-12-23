@@ -95,6 +95,7 @@ execFileSync("bun", [
         phase =
           {
             open: "username",
+            start: "review",
             username: "password",
             login: "code",
             code: "checking",
@@ -111,7 +112,11 @@ execFileSync("bun", [
           json: {
             state: phase,
             revision: String(calls.length),
-            canSave: true,
+            saved: false,
+            submitted: ["code", "checking", "inspect", "review"].includes(
+              phase,
+            ),
+            canSave: phase === "review",
             loginPath: "/login",
             image: ["inspect", "review"].includes(phase) ? image : undefined,
           },
@@ -120,7 +125,14 @@ execFileSync("bun", [
       await page.goto("https://wizard.test/")
       const button = (name, where = page) =>
         where.getByRole("button", { name, exact: true })
-      await button("Continue privately").click()
+      await button("Cancel request").waitFor()
+      await page
+        .getByText("No saved login for this site.")
+        .waitFor({ timeout: 2000 })
+      assert.equal(await page.locator("input[name=username]").count(), 1)
+      assert.equal(await page.locator("input[name=password]").count(), 1)
+      assert.ok(!calls.some((c) => c.action === "open" || c.action === "start"))
+      await button("Check the sign-in page first").click()
       await page.locator("input[name=username]").fill("owner")
       assert.equal(await page.locator("input").count(), 1)
       await button("Continue").click()
@@ -142,9 +154,12 @@ execFileSync("bun", [
       await dialog.waitFor({ state: "hidden" })
       assert.ok(await center.isVisible())
       await button("Open private view", center).click()
-      await dialog.locator(".ob-web-image").focus()
-      await page.keyboard.press("ArrowRight")
-      await page.keyboard.press("Enter")
+      // The dialog focuses Back on open. Target both keys at the private page.
+      const site = dialog.locator(".ob-web-image")
+      await site.press("ArrowRight")
+      await site.locator("i").waitFor()
+      await site.press("Enter")
+      await button("Confirm account and grant access", center).waitFor()
       await dialog.waitFor({ state: "hidden" })
       assert.equal(active, false)
       await page.keyboard.press("Escape")
@@ -174,6 +189,17 @@ execFileSync("bun", [
         assert.equal(calls.filter((c) => c.action === action).length, 1, action)
       phase = "ready"
       await page.reload()
+      await page.locator("input[name=username]").fill("first-user")
+      await page.locator("input[name=password]").fill("fixture")
+      await button("Sign in privately").click()
+      await button("Confirm account and grant access").waitFor()
+      assert.equal(active, false)
+      assert.equal(await page.locator("input[name=save]").isChecked(), false)
+      const direct = calls.filter((c) => c.action === "start")
+      assert.equal(direct.length, 1)
+      assert.equal(direct[0].username, "first-user")
+      assert.equal(direct[0].password, "fixture")
+      assert.ok(!direct[0].saved)
       await button("Cancel request").click()
       assert.equal(calls.filter((c) => c.action === "cancel").length, 1)
       assert.equal(active, false)

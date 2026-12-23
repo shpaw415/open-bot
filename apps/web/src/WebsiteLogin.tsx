@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useOverlayA11y } from "./dialog-a11y"
 import type { Question } from "./AgentQuestions"
+import { useOverlayA11y } from "./dialog-a11y"
 import { LockIcon } from "./icons"
 import "./secure-sign-in.css"
 
@@ -12,6 +12,7 @@ type Result = {
   image?: string
   saved?: boolean
   canSave?: boolean
+  submitted?: boolean
   watching?: boolean
   hint?: string
   canBack?: boolean
@@ -92,6 +93,7 @@ export function WebsiteLogin({
     dialog.current?.close()
     setExpanded(false)
   }, [])
+  const [otherAccount, setOtherAccount] = useState(false)
   const [zoom, setZoom] = useState(false)
   done.current = answered
   const { state, revision, saved, image } = result
@@ -190,10 +192,13 @@ export function WebsiteLogin({
     void send(action, revision, data)
   const inspect = state === "inspect"
   const review = state === "review"
+  const firstLogin = state === "ready" && (!saved || otherAccount)
   const form = ["username", "password", "credentials", "code"].includes(state)
   const step = state === "ready" || state === "loading" ? 1 : review ? 3 : 2
   const titles: Record<string, string> = {
-    ready: t("Connexion au site", "Sign in to this site"),
+    ready: firstLogin
+      ? t("Entrez vos identifiants", "Enter your credentials")
+      : t("Connexion au site", "Sign in to this site"),
     username: t("Entrez votre identifiant", "Enter your username"),
     password: t("Entrez votre mot de passe", "Enter your password"),
     credentials: t("Entrez vos identifiants", "Enter your credentials"),
@@ -250,10 +255,15 @@ export function WebsiteLogin({
       {label}
     </button>
   )
-  const guide = t(
-    "Ouvrez le menu du compte puis le profil pour vérifier votre identité. Si vous avez un doute, annulez.",
-    "Open the account menu and your profile to check your identity. Cancel if unsure.",
-  )
+  const guide = !result.submitted
+    ? t(
+        "Ouvrez la page de connexion du site. Saisissez vos identifiants uniquement dans le formulaire privé du tableau de bord.",
+        "Open the site’s sign-in page. Enter your credentials only in the dashboard’s private form.",
+      )
+    : t(
+        "Ouvrez le menu du compte puis le profil pour vérifier votre identité. Si vous avez un doute, annulez.",
+        "Open the account menu and your profile to check your identity. Cancel if unsure.",
+      )
   const address = (
     <bdi dir="ltr">
       {item.spec.signIn?.origin}
@@ -316,7 +326,7 @@ export function WebsiteLogin({
                     "The agent is waiting. You’ll check the account before granting access.",
                   )}
                 </p>
-                {saved ? (
+                {!firstLogin ? (
                   <>
                     <div className="ob-private-scope">
                       {t("Compte enregistré", "Saved account")} · {result.hint}
@@ -329,16 +339,23 @@ export function WebsiteLogin({
                       "open",
                       { saved: true },
                     )}
-                    <button type="button" onClick={() => run("open")}>
+                    <button type="button" onClick={() => setOtherAccount(true)}>
                       {t("Utiliser un autre compte", "Use another account")}
                     </button>
                   </>
                 ) : (
-                  primary(t("Continuer en privé", "Continue privately"), "open")
+                  !saved && (
+                    <strong>
+                      {t(
+                        "Aucun compte enregistré pour ce site.",
+                        "No saved login for this site.",
+                      )}
+                    </strong>
+                  )
                 )}
               </>
             )}
-            {form && (
+            {(firstLogin || form) && (
               <form
                 key={state}
                 autoComplete="off"
@@ -348,22 +365,31 @@ export function WebsiteLogin({
                   const data = Object.fromEntries(new FormData(e.currentTarget))
                   e.currentTarget.reset()
                   run(
-                    state === "code"
-                      ? "code"
-                      : state === "username"
-                        ? "username"
-                        : "login",
+                    firstLogin
+                      ? "start"
+                      : state === "code"
+                        ? "code"
+                        : state === "username"
+                          ? "username"
+                          : "login",
                     data,
                   )
                 }}
               >
                 <small>
-                  {t(
-                    "Ces informations restent privées. L’agent attend.",
-                    "Your details stay private. The agent is waiting.",
-                  )}
+                  {firstLogin
+                    ? t(
+                        "L’agent ne voit pas vos identifiants. Vous pourrez choisir de les enregistrer après la connexion.",
+                        "The agent cannot see your credentials. You can choose to save them after sign-in.",
+                      )
+                    : t(
+                        "Ces informations restent privées. L’agent attend.",
+                        "Your details stay private. The agent is waiting.",
+                      )}
                 </small>
-                {(state === "credentials" || state === "username") && (
+                {(firstLogin ||
+                  state === "credentials" ||
+                  state === "username") && (
                   <label>
                     {t("Courriel ou identifiant", "Email or username")}
                     <input
@@ -375,7 +401,9 @@ export function WebsiteLogin({
                     />
                   </label>
                 )}
-                {(state === "credentials" || state === "password") && (
+                {(firstLogin ||
+                  state === "credentials" ||
+                  state === "password") && (
                   <label>
                     {t("Mot de passe", "Password")}
                     <input
@@ -401,13 +429,30 @@ export function WebsiteLogin({
                   </label>
                 )}
                 <button type="submit">
-                  {state === "code"
-                    ? t("Vérifier le code", "Verify code")
-                    : state === "username"
-                      ? t("Continuer", "Continue")
-                      : t("Se connecter", "Sign in")}
+                  {firstLogin
+                    ? t("Se connecter en privé", "Sign in privately")
+                    : state === "code"
+                      ? t("Vérifier le code", "Verify code")
+                      : state === "username"
+                        ? t("Continuer", "Continue")
+                        : t("Se connecter", "Sign in")}
                 </button>
               </form>
+            )}
+            {firstLogin && (
+              <>
+                <button type="button" onClick={() => run("open")}>
+                  {t(
+                    "Voir d’abord la page de connexion",
+                    "Check the sign-in page first",
+                  )}
+                </button>
+                {saved && (
+                  <button type="button" onClick={() => setOtherAccount(false)}>
+                    {t("Revenir au compte enregistré", "Back to saved account")}
+                  </button>
+                )}
+              </>
             )}
             {(state === "device" || state === "checking") && (
               <>
@@ -440,10 +485,11 @@ export function WebsiteLogin({
             )}
             {inspect && (
               <p>
-                {t(
-                  "Impossible de confirmer la connexion. ",
-                  "Sign-in could not be confirmed. ",
-                )}
+                {result.submitted &&
+                  t(
+                    "Impossible de confirmer la connexion. ",
+                    "Sign-in could not be confirmed. ",
+                  )}
                 {guide}
               </p>
             )}
@@ -596,7 +642,7 @@ export function WebsiteLogin({
                             {t("Onglet précédent", "Previous tab")}
                           </button>
                         )}
-                        {!result.watching && (
+                        {result.submitted && !result.watching && (
                           <button type="button" onClick={() => run("read")}>
                             {t("Examiner ce compte", "Review this account")}
                           </button>
@@ -654,8 +700,16 @@ export function WebsiteLogin({
               form ||
               state === "rejected" ||
               state === "unsupported") && (
-              <button type="button" onClick={() => run("correct")}>
-                {t("Changer de compte", "Change account")}
+              <button
+                type="button"
+                onClick={() => {
+                  setOtherAccount(true)
+                  run("correct")
+                }}
+              >
+                {saved || review
+                  ? t("Changer de compte", "Change account")
+                  : t("Recommencer", "Start over")}
               </button>
             )}
           </fieldset>
