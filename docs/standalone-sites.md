@@ -4,6 +4,8 @@ Standalone hosting is an opt-in pilot for one trusted instance. Open Bot control
 
 See [hosting operations](#hosting-operations-and-release-checks) for the local release verifier, limits, metrics and recovery steps.
 
+The [Open Bot deployment plan for OVHcloud](ovhcloud-scaling-plan.md) covers desktops, OpenViking, shared storage, sandboxes and the [Workers API](ovhcloud-scaling-plan.md#4-scale-the-open-bot-workers-api-independently). A hosted app can serve visitors while its owner's desktop sleeps.
+
 ## Publish the example
 
 Ask the operator to configure the [dedicated listener](#operator-setup) first. From the repository root, package the [sample project](../examples/sites/field-notes/open-bot.app.json) with GNU tar.

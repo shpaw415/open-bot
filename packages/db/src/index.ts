@@ -75,10 +75,12 @@ import {
 } from "./schema"
 
 import { hostingStore } from "./hosting"
+import { placementStore } from "./placement"
 import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
+export { PlacementError, type PlacementRequest } from "./placement"
 export type { DomainClaim, DomainStatus } from "./hosting"
 export { SiteEventConflict, type SiteRoomScope } from "./site-live"
 export type { SiteBuild, SiteRecord } from "./sites"
@@ -1353,6 +1355,7 @@ export function openDatabase(path: string) {
   const workers = workerStore(sqlite)
   return {
     workers,
+    placement: placementStore(sqlite),
     sites: siteStore(sqlite),
     hosting: hostingStore(sqlite),
     objects: objectStore(sqlite, path),

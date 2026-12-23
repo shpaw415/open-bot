@@ -1363,3 +1363,50 @@ export const chatRendererFiles = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.installId, table.source] })],
 )
+
+// Infrastructure identifiers are opaque. These rows confer no authority to
+// connect to a node, launch an image or attach storage.
+export const placementNodes = sqliteTable("placement_nodes", {
+  id: text("id").primaryKey(),
+  region: text("region").notNull(),
+  kinds: text("kinds", { mode: "json" }).$type<string[]>().notNull(),
+  cpuMillis: integer("cpu_millis").notNull(),
+  memoryMiB: integer("memory_mib").notNull(),
+  diskMiB: integer("disk_mib").notNull(),
+  volumeSlots: integer("volume_slots").notNull(),
+  draining: integer("draining", { mode: "boolean" }).notNull().default(false),
+})
+
+export const placementQuotas = sqliteTable("placement_quotas", {
+  kind: text("kind").primaryKey(),
+  total: integer("total").notNull(),
+  perOwner: integer("per_owner").notNull(),
+})
+
+export const placements = sqliteTable(
+  "placements",
+  {
+    generation: text("generation").primaryKey(),
+    node: text("node")
+      .notNull()
+      .references(() => placementNodes.id),
+    kind: text("kind").notNull(),
+    workload: text("workload").notNull(),
+    owner: text("owner").notNull(),
+    cpuMillis: integer("cpu_millis").notNull(),
+    memoryMiB: integer("memory_mib").notNull(),
+    diskMiB: integer("disk_mib").notNull(),
+    volumes: text("volumes", { mode: "json" }).$type<string[]>().notNull(),
+    region: text("region").notNull(),
+    pinnedNode: text("pinned_node"),
+    desired: text("desired", { enum: ["running", "stopped"] }).notNull(),
+    observed: text("observed", {
+      enum: ["pending", "running", "removed"],
+    }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("placements_active")
+      .on(t.kind, t.workload)
+      .where(sql`${t.observed} <> 'removed'`),
+  ],
+)

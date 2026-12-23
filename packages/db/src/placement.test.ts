@@ -1,0 +1,273 @@
+import { Database } from "bun:sqlite"
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { openDatabase, type PlacementRequest } from "./index"
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  for (const close of cleanups.splice(0).reverse()) close()
+})
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), "open-bot-placement-"))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, "db.sqlite")
+  function open() {
+    const db = openDatabase(path)
+    cleanups.push(() => db.close())
+    return db.placement
+  }
+  return { path, open, store: open() }
+}
+
+const node = {
+  id: "a",
+  region: "east",
+  kinds: ["desktop" as const, "memory" as const],
+  cpuMillis: 4000,
+  memoryMiB: 8192,
+  diskMiB: 1000,
+  volumeSlots: 2,
+}
+function job(workload: string): PlacementRequest {
+  return {
+    generation: `wake-${workload}`,
+    kind: "desktop",
+    workload,
+    owner: workload,
+    region: "east",
+    pinnedNode: null,
+    cpuMillis: 2000,
+    memoryMiB: 4096,
+    diskMiB: 500,
+    volumes: [`home-${workload}`],
+  }
+}
+const ready = ["b", "a"]
+test("pending reservations replay across database handles", () => {
+  const { store, path, open } = setup()
+  store.register(node)
+  store.quota("desktop", 3, 1)
+  const request = { ...job("alice"), volumes: ["memory", "home"] }
+  const first = store.reserve(request, ready)
+  expect(first.created).toBe(true)
+  expect(first.placement).toMatchObject({
+    desired: "running",
+    observed: "pending",
+    node: "a",
+  })
+  const other = open()
+  expect(other.active()).toEqual([first.placement])
+  expect(
+    other.reserve({ ...request, volumes: ["home", "memory"] }, []),
+  ).toEqual({ ...first, created: false })
+  for (const change of [
+    { owner: "bob" },
+    { pinnedNode: "a" },
+    { volumes: ["home"] },
+    { cpuMillis: 1 },
+    { region: "other" },
+  ])
+    expect(() => other.reserve({ ...request, ...change }, ready)).toThrow(
+      "conflict",
+    )
+  const raw = new Database(path)
+  try {
+    expect(raw.query("PRAGMA integrity_check").get()).toEqual({
+      integrity_check: "ok",
+    })
+  } finally {
+    raw.close()
+  }
+})
+
+test("lost node, late replies, and stop intent never free storage before confirmation", () => {
+  const { store, open } = setup()
+  store.register(node)
+  store.register({ ...node, id: "b" })
+  store.quota("desktop", 5, 5)
+  store.quota("memory", 5, 5)
+  const request = job("alice")
+  const key = request.generation
+  store.reserve(request, ready)
+  expect(() => store.started("b", key)).toThrow("stale")
+  expect(() => store.removed("a", key)).toThrow("stale")
+  expect(store.started("a", key).observed).toBe("running")
+  store.stop("a", key)
+  const other = open()
+  expect(other.active()[0]).toMatchObject({
+    desired: "stopped",
+    observed: "running",
+  })
+  expect(() => other.started("a", key)).toThrow("stale")
+  const next = { ...request, generation: "new" }
+  expect(() => other.reserve({ ...next, volumes: [] }, ["b"])).toThrow(
+    "conflict",
+  )
+  expect(() => other.reserve({ ...next, kind: "memory" }, ["b"])).toThrow(
+    "conflict",
+  )
+  expect(() => other.removed("b", key)).toThrow("stale")
+  other.removed("a", key)
+  const replacement = other.reserve(next, ["b"])
+  expect(replacement.placement.node).toBe("b")
+  store.removed("a", key)
+  expect(store.reserve(request, ready)).toMatchObject({
+    created: false,
+    placement: { observed: "removed" },
+  })
+  expect(store.active()).toEqual([replacement.placement])
+  store.stop("b", "new")
+  store.removed("b", "new")
+  expect(store.active()).toEqual([])
+})
+
+test("persistent drains, live inventory, pin, region, and role all restrict placement", () => {
+  const { store, open } = setup()
+  store.register(node)
+  store.register({ ...node, id: "b" })
+  store.quota("desktop", 3, 3)
+  store.quota("worker", 3, 3)
+  store.drain("a", true)
+  const other = open()
+  other.register({ ...node, kinds: ["memory", "desktop"] })
+  expect(() => other.register({ ...node, cpuMillis: 1 })).toThrow("conflict")
+  expect(() => other.drain("missing", true)).toThrow("stale")
+  const req = job("alice")
+  expect(() => other.reserve(req, [])).toThrow("capacity")
+  for (const override of [
+    { pinnedNode: "a" },
+    { region: "west" },
+    { kind: "worker" as const },
+  ])
+    expect(() => other.reserve({ ...req, ...override }, ready)).toThrow(
+      "capacity",
+    )
+  expect(other.reserve(req, ready).placement.node).toBe("b")
+  store.drain("a", false)
+  expect(other.reserve(job("bob"), ready).placement.node).toBe("a")
+})
+
+test("shared quotas across nodes fail closed, count stopping work and never evict", () => {
+  const { store } = setup()
+  store.register(node)
+  store.register({ ...node, id: "b" })
+  const a = job("alice")
+  expect(() => store.reserve(a, ready)).toThrow("quota")
+  store.quota("desktop", 2, 1)
+  store.reserve(a, ready)
+  store.stop("a", a.generation)
+  expect(() =>
+    store.reserve({ ...job("second"), owner: "alice" }, ["b"]),
+  ).toThrow("quota")
+  store.reserve(job("bob"), ["b"])
+  expect(() => store.reserve(job("carol"), ready)).toThrow("quota")
+  store.quota("desktop", 0, 0)
+  expect(store.active()).toHaveLength(2)
+})
+
+test("all resource dimensions bind across workload kinds, including pending starts", () => {
+  const { store } = setup()
+  store.register(node)
+  store.quota("desktop", 5, 5)
+  store.quota("memory", 5, 5)
+  store.reserve(job("alice"), ready)
+  const second = { ...job("bob"), kind: "memory" as const }
+  for (const over of [
+    { cpuMillis: 2001 },
+    { memoryMiB: 4097 },
+    { diskMiB: 501 },
+    { volumes: ["x", "y"] },
+  ])
+    expect(() => store.reserve({ ...second, ...over }, ready)).toThrow(
+      "capacity",
+    )
+  expect(store.reserve(second, ready).created).toBe(true)
+})
+
+test("malformed requests cannot inflate capacity or leak reservations", () => {
+  const { store } = setup()
+  expect(() => store.register({ ...node, volumeSlots: -1 })).toThrow("invalid")
+  store.register(node)
+  store.quota("desktop", 5, 5)
+  for (const bad of [
+    { cpuMillis: 0 },
+    { memoryMiB: Infinity },
+    { diskMiB: -1 },
+    { cpuMillis: 1.5 },
+    { volumes: ["v", "v"] },
+    { workload: "a\0b" },
+    { generation: "" },
+    { diskMiB: 2 ** 40 },
+  ])
+    expect(() => store.reserve({ ...job("a"), ...bad }, ready)).toThrow(
+      "invalid",
+    )
+  expect(store.active()).toEqual([])
+})
+
+test("independent processes contest the final slot under the same write lock", async () => {
+  const { store, path } = setup()
+  store.register({ ...node, cpuMillis: 2000 })
+  store.quota("desktop", 5, 5)
+  const children = ["alice", "bob"].map((name) =>
+    Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        "-e",
+        `
+    import {openDatabase,PlacementError} from "./index.ts"
+    const db=openDatabase(${JSON.stringify(path)})
+    console.log("ready")
+    await Bun.stdin.text()
+    try {db.placement.reserve(${JSON.stringify(job(name))},["a"])}
+    catch(e){if(!(e instanceof PlacementError && e.code==="capacity"))throw e;process.exitCode=2}
+    finally{db.close()}
+  `,
+      ],
+      {
+        cwd: import.meta.dir,
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "inherit",
+      },
+    ),
+  )
+  try {
+    await Promise.all(
+      children.map(async (p) => {
+        const result = await p.stdout.getReader().read()
+        expect(result.done).toBe(false)
+      }),
+    )
+    for (const p of children) p.stdin.end()
+    expect((await Promise.all(children.map((p) => p.exited))).sort()).toEqual([
+      0, 2,
+    ])
+    expect(store.active()).toHaveLength(1)
+  } finally {
+    for (const p of children) if (p.exitCode === null) p.kill()
+    await Promise.all(children.map((p) => p.exited))
+  }
+})
+
+test("retries compare only canonical persisted fields, including zero budgets", () => {
+  const { store, open } = setup()
+  const spec = { ...node, diskMiB: -0, volumeSlots: -0, traceId: "local" }
+  store.register(spec)
+  store.quota("desktop", 1, 1)
+  const request = {
+    ...job("alice"),
+    diskMiB: -0,
+    volumes: [],
+    traceId: "first",
+  }
+  expect(store.reserve(request, ready).created).toBe(true)
+  const again = open()
+  again.register(spec)
+  const retry = { ...request, traceId: "second" }
+  expect(again.reserve(retry, []).created).toBe(false)
+  expect(again.active()[0]).not.toHaveProperty("traceId")
+})
