@@ -12,12 +12,16 @@ function validService(value: string): value is Service {
   return Object.hasOwn(services, value)
 }
 
-export function routeCommand(row: Assignment, service: Service) {
+export function requireService(row: Assignment, service: Service) {
   if (
     !validService(service) ||
     (service === "memory" && row.volumes.length !== 3)
   )
     throw unavailable()
+}
+
+export function routeCommand(row: Assignment, service: Service) {
+  requireService(row, service)
   const digest = binding(row)
   const nonce = randomUUID()
   return {
