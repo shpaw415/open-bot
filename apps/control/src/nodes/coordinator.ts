@@ -11,8 +11,10 @@ import {
   connectEvents,
   findMemory,
   type HistoryQuery,
+  type PageHook,
   readHistory,
   readStaticFrame,
+  submitPageHook,
   submitPrompt,
 } from "./service-http"
 import { type Upload, writeUploads } from "./uploads"
@@ -358,6 +360,19 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     )
   }
 
+  async function pageHook(
+    target: Target,
+    authorized: () => boolean,
+    signal: AbortSignal,
+    delivery: PageHook,
+  ) {
+    const source = observe("page", target, authorized)
+    if (!source) throw unavailable()
+    return source.request(signal, (stream) =>
+      submitPageHook(stream, signal, source.current, delivery),
+    )
+  }
+
   async function file(
     target: Target,
     authorized: () => boolean,
@@ -543,6 +558,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     events,
     file,
     staticFrame,
+    pageHook,
     history,
     memory,
     screen,

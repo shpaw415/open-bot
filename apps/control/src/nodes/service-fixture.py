@@ -128,6 +128,25 @@ class Service(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = self.rfile.read(int(self.headers["Content-Length"]))
+        if label == "hook" and self.server.server_port == 4740:
+            if self.path != "/events/login" or self.headers.get("Content-Type") != "application/json":
+                return self.send_error(400)
+            if any(self.headers.get(key) for key in ("Authorization", "Cookie", "Origin", "Referer", "X-Open-Bot-Webhook-Secret")):
+                return self.send_error(401)
+            if self.headers.get("X-Open-Bot-Page-Token") != "a" * 64 or self.headers.get("X-Open-Bot-Owner-Token") != "b" * 64:
+                return self.send_error(403)
+            event = json.loads(payload)
+            if not isinstance(event.pop("at", None), int) or event != {
+                "event": "user.login", "pluginId": "report",
+                "presence": {"online": False, "connections": 0, "graceMs": 60000},
+            }:
+                return self.send_error(400)
+            if getattr(self.server, "received", False):
+                return self.send_error(409)
+            self.server.received = True
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.server.server_port == 4096 and self.path == "/session/ses_demo/prompt_async":
             if self.headers.get("Authorization") != authorization or self.headers.get("Cookie"):
                 return self.send_error(401)
