@@ -9,6 +9,7 @@ import { csrfErrorForCookieMutation } from "../backup-api"
 import { readBoundedBytes } from "../body-limit"
 import type { EventHub } from "../events"
 import { HttpError } from "../http-error"
+import type { AssignedOrders } from "./assigned-orders"
 import { workerAudit } from "./audit"
 import { workerBroker } from "./broker"
 import type { deploymentService } from "./deployments"
@@ -21,6 +22,7 @@ import { roomGateway } from "./room-gateway"
 // Only an isolated listener may opt in before the release verification stage.
 // The trusted TLS proxy must replace forwarded headers and retain the Host.
 export type WorkerPilot = {
+  assignedOrders?: AssignedOrders
   objects?: true
   sockets?: true
   audit?: ReturnType<typeof workerAudit>
@@ -124,7 +126,8 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
   )
     throw unavailable()
   const audit = pilot.audit ?? workerAudit()
-  const broker = workerBroker(db, service, hub)
+  pilot.assignedOrders?.verify(db, service, owner)
+  const broker = workerBroker(db, service, hub, pilot.assignedOrders)
   if (pilot.sockets && !pilot.objects) throw unavailable()
   const objects = pilot.objects && workerObjects(db, service, owner)
   const rooms =

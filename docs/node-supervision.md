@@ -922,6 +922,41 @@ bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/worker
 bun run typecheck
 ```
 
+## Assigned order broker
+
+Stage 4c runs the [order intake and ledger](../examples/workers/README.md#order-walkthrough) through separate approved SSH invocations. Use one trusted admin, synthetic orders, a disposable installation and the [isolated HTTPS pilot](../images/worker/README.md#authenticated-order-pilot). Control authenticates the request, checks the service grant, serializes duplicate events, validates both proposals and owns the private SQLite ledger. The remote handlers receive only approved code and order input. Keep credentials, the event header and approval records on control.
+
+1. Follow [Stage 4a](#assigned-worker-invocation) for the pinned image, trusted checkout, synchronized clocks, resource limits and restricted keys. Provide two available Worker slots for the account. Both reservations count against placement capacity until individually reconciled. The two offline containers run sequentially under the shared pool limits.
+2. On control create `const assignedOrders = assignedOrderPilot(db, service, owner)` from the [operator module](../apps/control/src/workers/assigned-orders.ts). Pass it as `workerPilot.assignedOrders` when creating the isolated listener with that database, deployment service and owner. Leave normal startup unchanged. Keep the pilot dedicated to the two order handlers. Use the existing dashboard to activate reviewed revisions of both examples, issue the intake credential, then approve the private `LEDGER.record` binding. The dashboard then prompts for a local process. For this SSH exercise, skip both **Share process** and **Use dedicated process** on both handlers. Choose **Disconnect process** for any existing local placement before reserving the pair.
+3. Read the current intake plugin ID and revision after rotation into `consumer`. Supply separate Stage 4a targets, each with its own key, host pin, node, region, disk reservation and expiry. Choose an event ID and exact synthetic input. This pilot only accepts `/orders` with unchanged input between handlers. Use a single operator and one outstanding pair at a time.
+
+```ts
+const { grants, arm } = assignedOrders.reserve(
+  { user: owner, consumer, eventId: "event-1", input: { id: "sample", amount: 2 } },
+  { intake: intakeTarget, ledger: ledgerTarget },
+)
+const hashes = {
+  intake: workerDigest(grants.intake),
+  ledger: workerDigest(grants.ledger),
+}
+// After independent approval and provisioning of both invocations
+arm(hashes, current)
+```
+
+4. For each grant, review its destination, image, owner, revision, source and exact input. Install each private grant and lock on its assigned node as in Stage 4a. Use a separate directory and forced command per key. Keep `current()` synchronous and true only while both transfers and the order are authorized. Complete both approvals before reading the HTTP body. Send the order through the authenticated route with the matching event ID. The ten-second delivery budget covers both invocations and the ledger operation.
+5. A new order consumes its matching approval once. A committed duplicate reads its receipt locally under fresh authorization. Changing the input under that event ID conflicts. Missing approval, withdrawn authority, loss of contact or missing cleanup prevents further dispatch. No handler falls back to a desktop or local runner. Withdrawal after SQLite has received a write can leave a committed order with a lost acknowledgement. Inspect receipts and the ledger before considering another attempt. Never rearm uncertain work or reset a lock.
+6. Close the listener, await `assignedOrders.shutdown()` and shut down the deployment service. Follow [recovery](#delivery-and-recovery) for both placements, including any unused grant. Retire both keys and reconcile before rollback. Ship pilot control with the Stage 4a node command. No migration or image change. Keep public Worker routes and marketplace distribution closed.
+
+Run the following on a disposable Stage 4a host. The [integration tests](../apps/control/src/nodes/assigned-orders.test.ts) use the real loopback HTTP listener with simulated proxy headers, two SSH listeners and one Docker daemon. Verify all four order tests ran. This does not verify public TLS, physical node separation or cloud failover.
+
+```sh
+export TEST_WORKER_IMAGE="$(bun run images --worker)"
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/{assigned-orders,worker-session}.test.ts
+bun --no-env-file scripts/verify-workers.ts
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/workers/{pool,ack}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.
