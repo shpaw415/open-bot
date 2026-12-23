@@ -43,7 +43,7 @@ async function freshFrame(page) {
   const frame = await (
     await page.locator("iframe").elementHandle()
   ).contentFrame()
-  await frame.waitForURL("**/frame/**")
+  await frame.waitForURL("**/api/pages/_frame/**")
   return frame
 }
 
@@ -51,6 +51,11 @@ async function freshFrame(page) {
 // zeros. The plugin must hear Chrome's fake microphone without a preview.
 async function verifyMicrophone(page) {
   const frame = await freshFrame(page)
+  // An app can be the content of the topmost modal itself.
+  await page.locator("main").evaluate((el) => {
+    el.setAttribute("role", "dialog")
+    el.setAttribute("aria-modal", "true")
+  })
   await frame.evaluate(() => {
     navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
       window.mic = stream
@@ -131,7 +136,7 @@ async function verifyCreatorExamples(page) {
   fs.writeFileSync(source, code)
   const script = execFileSync("bun", ["build", source, "--target", "browser"])
   await page.route(
-    (url) => url.pathname === "/frame/",
+    (url) => url.pathname === "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/",
     (route) =>
       route.fulfill({
         contentType: "text/html",
@@ -206,8 +211,8 @@ async function verify() {
       if (url.pathname === "/shell.js")
         return route.fulfill({ path: path.join(tmp, "dist/shell.js") })
       if (url.pathname === "/api/pages/frame")
-        return route.fulfill({ json: { frameUrl: "/frame/", isolated: false } })
-      if (url.pathname === "/frame/")
+        return route.fulfill({ json: { frameUrl: "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/", isolated: false } })
+      if (url.pathname === "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/")
         return route.fulfill({ contentType: "text/html", body: shim })
       return route.fulfill({ json: {} })
     })
@@ -216,7 +221,7 @@ async function verify() {
       .locator("iframe")
       .elementHandle()
       .then((element) => element.contentFrame())
-    await frame.waitForURL("**/frame/**")
+    await frame.waitForURL("**/api/pages/_frame/**")
     assert.equal(await frame.evaluate(() => origin), "null")
     await page.evaluate(() => {
       window.sources = []
