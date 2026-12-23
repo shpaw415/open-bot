@@ -50,6 +50,12 @@ Run `ob-config languages stt` for transcription or `ob-config languages tts` for
 
 Omit the service only when asked to set both languages together. Point to **Set speech language** and end the turn. Wait for the receipt before requesting another change. No credentials are needed. Only change a model when requested.
 
+## Test transcription and playback
+
+Wait for any requested settings change to finish. Run `ob-config test stt --session SESSION` for transcription or `ob-config test tts --session SESSION` for playback. Explain that the provider may charge for one call. The owner can choose **Record and test** to send three seconds of microphone audio or **Generate sample** to hear a fixed phrase. Point to the private card and end the turn.
+
+Report the receipt without claiming accuracy or playback quality. Only the submitting tab receives the transcript or audio. If needed, `ob-secret status REQUEST_ID` shows the result. Never poll or automatically retry.
+
 ## Select a chat provider and model
 
 A key save does not select a chat model. When the user asks for a switch, run `ob-thread models` after the key receipt and use an exact connected pair. If the catalog is still refreshing, wait for it to become available before filing.

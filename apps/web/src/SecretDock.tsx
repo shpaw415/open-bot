@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import type { useEventStream } from "./hooks"
+import { recordSample } from "./record-sample"
 
 export type VaultAutomation = {
   parameters: string[]
@@ -32,6 +33,8 @@ function leaseDurationLabel(seconds: number) {
 
 type Card = {
   speechLanguage?: string
+  speechTest?: "stt" | "tts"
+  speechResult?: string
   chat?: {
     scope: "thread" | "default"
     providerID: string
@@ -282,7 +285,9 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
       }}
     >
       <strong>🔒 {card.label}</strong> · {card.action}
-      {card.status === "pending" ? (
+      {card.speechTest ? (
+        <SpeechTestForm card={card} refresh={refresh} dismiss={dismiss} />
+      ) : card.status === "pending" ? (
         <>
           <div>
             <code>
@@ -662,5 +667,178 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         </output>
       )}
     </section>
+  )
+}
+
+// Keep the private result in this tab only. A status event may arrive before
+// the owner's response, so keep this component mounted across status changes.
+function SpeechTestForm({ card, refresh, dismiss }: CardProps) {
+  const current = useRef<AbortController | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState("")
+  const [sample, setSample] = useState("")
+  const secure = window.isSecureContext && window.top === window.self
+  const submitted = useRef(false)
+  const mic = card.speechTest === "stt"
+  const pending = card.status === "pending"
+  useEffect(() => () => current.current?.abort(), [])
+  useEffect(
+    () => () => {
+      if (sample) URL.revokeObjectURL(sample)
+    },
+    [sample],
+  )
+  useEffect(() => {
+    function stopRecording() {
+      if (!submitted.current && current.current) {
+        current.current.abort()
+        setMessage("")
+      }
+    }
+    if (!pending) {
+      stopRecording()
+      return
+    }
+    const timer = setTimeout(
+      stopRecording,
+      Math.max(0, card.expiresAt - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [pending, card.expiresAt])
+
+  async function test() {
+    if (current.current || !pending || !secure || Date.now() >= card.expiresAt)
+      return
+    const controller = new AbortController()
+    const { signal } = controller
+    current.current = controller
+    submitted.current = false
+    setBusy(true)
+    try {
+      let audio: Blob | undefined
+      if (mic) {
+        setMessage("Waiting for microphone permission…")
+        audio = await recordSample(signal, () =>
+          setMessage("Recording for 3 seconds. Speak now…"),
+        )
+        signal.throwIfAborted()
+        if (!audio.size || audio.size > 512 * 1024) {
+          setMessage("No usable recording. Check your microphone.")
+          return
+        }
+      }
+      submitted.current = true
+      setMessage(mic ? "Transcribing…" : "Generating voice sample…")
+      const response = await fetch(`${endpoint}/${card.id}/test`, {
+        method: "POST",
+        redirect: "error",
+        cache: "no-store",
+        signal,
+        headers: {
+          "X-Open-Bot-Session": card.sessionId,
+          "X-Open-Bot-Speech-Test": card.speechTest!,
+          ...(audio && { "Content-Type": audio.type || "audio/webm" }),
+        },
+        body: audio,
+      })
+      if (!response.ok) {
+        setMessage(
+          response.status === 422
+            ? "No speech detected."
+            : "Test unavailable or failed. Check Voice settings.",
+        )
+      } else if (mic) {
+        const { text } = await response.json()
+        if (!signal.aborted) setMessage(`Transcript: ${text}`)
+      } else {
+        const blob = await response.blob()
+        signal.throwIfAborted()
+        setSample(URL.createObjectURL(blob))
+        setMessage("Sample ready. Press play to listen.")
+      }
+    } catch {
+      if (!signal.aborted)
+        setMessage("Test interrupted. Check your permissions and connection.")
+    } finally {
+      if (current.current === controller) {
+        current.current = null
+        setBusy(false)
+        refresh()
+      }
+    }
+  }
+
+  return (
+    <div>
+      <div>
+        Provider and model · <code>{card.url}</code>
+      </div>
+      {pending && (
+        <>
+          <small>
+            Provider charges may apply. Only the test status goes to chat.{" "}
+            Expires {new Date(card.expiresAt).toLocaleTimeString()}.
+          </small>
+          {secure ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (e.isTrusted) void test()
+              }}
+            >
+              {!busy && (
+                <button type="submit">
+                  {mic ? "Record and test" : "Generate sample"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async (e) => {
+                  if (!e.isTrusted) return
+                  current.current?.abort()
+                  setMessage("")
+                  try {
+                    const res = await fetch(`${endpoint}/${card.id}/decline`, {
+                      method: "POST",
+                      redirect: "error",
+                      cache: "no-store",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ sessionId: card.sessionId }),
+                    })
+                    if (!res.ok) setMessage("Request no longer pending.")
+                  } catch {
+                    setMessage("Unable to decline. Check your connection.")
+                  } finally {
+                    refresh()
+                  }
+                }}
+              >
+                {busy ? "Cancel test" : "Decline"}
+              </button>
+            </form>
+          ) : (
+            <span> Open the dashboard directly over HTTPS.</span>
+          )}
+        </>
+      )}
+      <output style={{ display: "block" }}>
+        {message || card.speechResult || (!pending && card.status)}
+      </output>
+      {sample && (
+        // biome-ignore lint/a11y/useMediaCaption: the fixed phrase is shown on this card
+        <audio
+          aria-label="Voice sample"
+          controls
+          src={sample}
+          style={{ maxWidth: "100%" }}
+          onError={() => setMessage("The browser could not play this sample.")}
+        />
+      )}
+      {!pending && card.status !== "running" && (
+        <button type="button" onClick={dismiss}>
+          Dismiss
+        </button>
+      )}
+    </div>
   )
 }

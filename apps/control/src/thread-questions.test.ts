@@ -2047,6 +2047,196 @@ function configCommand(w: ReturnType<typeof world>, bin: string, args: string[])
   )
 }
 
+test("ob-config speech tests require owner action and return only a result to the CLI and chat", async () => {
+  const { mkdtempSync, copyFileSync, chmodSync, rmSync } = await import(
+    "node:fs"
+  )
+  const bin = mkdtempSync("/tmp/ob-config-tests-")
+  const w = world()
+  const command = (...args: string[]) => configCommand(w, bin, args)
+  const local = globalThis.fetch
+  const token = "synthetic_speech_credential"
+  const transcript = "private transcript"
+  const recording = "private recording"
+  const sample = "ID3-private-audio"
+  const prior = {
+    ...w.db.getVoiceConfig("u"),
+    language: "en",
+    sttLanguage: "fr",
+    sttProvider: "openai-stt",
+    sttModel: "gpt-4o-transcribe",
+    sttApiKey: token,
+    ttsProvider: "xai-tts",
+    ttsVoice: "private_custom_voice",
+    ttsApiKey: token,
+  }
+  const sent: unknown[] = []
+  let mode = "ok"
+  try {
+    copyFileSync(
+      join(import.meta.dir, "../../../scripts/ob-secret.sh"),
+      join(bin, "ob-secret"),
+    )
+    chmodSync(join(bin, "ob-secret"), 0o755)
+    globalThis.fetch = (async (url, init) => {
+      if (String(url).startsWith("http://127.0.0.1:")) return local(url, init)
+      if (String(url) === "https://api.openai.com/v1/audio/transcriptions") {
+        const form = init?.body as FormData
+        sent.push([
+          form.get("language"),
+          form.get("model"),
+          await (form.get("file") as File).text(),
+        ])
+        return Response.json({ text: mode === "silent" ? " " : transcript })
+      }
+      if (String(url) === "https://api.x.ai/v1/tts") {
+        sent.push(JSON.parse(String(init?.body)))
+        if (mode === "failed") return new Response(token, { status: 502 })
+        return new Response(sample, {
+          headers: { "content-type": "audio/mpeg" },
+        })
+      }
+      throw Error("Unexpected upstream")
+    }) as typeof fetch
+    expect((await command("test", "chat", "--session", SESSION)).code).toBe(2)
+    expect(
+      (await command("test", "tts", "--session", SESSION, "--text", "other"))
+        .code,
+    ).toBe(2)
+    expect((await command("test", "stt", "--session", SESSION)).code).not.toBe(
+      0,
+    )
+    w.db.setVoiceConfig("u", prior)
+    const exposed: unknown[] = []
+    const start = async (kind: string) => {
+      const result = await command("test", kind, "--session", SESSION)
+      expect(result.code, result.stdout + result.stderr).toBe(0)
+      exposed.push(result)
+      const card = JSON.parse(result.stdout)
+      expect(card).toMatchObject({ speechTest: kind, status: "pending" })
+      const path = w.base + "/api/secrets/requests/" + card.id
+      const submit = (
+        headers: Record<string, string> = {},
+        body: string | undefined = kind === "stt" ? recording : undefined,
+      ) =>
+        local(path + "/test", {
+          method: "POST",
+          headers: {
+            ...w.cookie("phone"),
+            origin: w.base,
+            "x-open-bot-session": SESSION,
+            "x-open-bot-speech-test": kind,
+            ...(kind === "stt" && { "content-type": "audio/webm" }),
+            ...headers,
+          },
+          body,
+        })
+      const status = async () => {
+        const answer = await w.ask(
+          ["status", card.id],
+          "agent",
+          join(import.meta.dir, "../../../scripts/ob-secret.sh"),
+        )
+        expect(answer.code).toBe(0)
+        exposed.push(answer)
+        return JSON.parse(answer.stdout)
+      }
+      return { submit, status, path }
+    }
+    const stt = await start("stt")
+    expect((await stt.submit(w.cookie("other-phone"))).status).toBe(404)
+    expect((await stt.submit({ authorization: "Bearer agent" })).status).toBe(
+      403,
+    )
+    expect((await stt.submit({ origin: "https://wrong.test" })).status).toBe(
+      403,
+    )
+    expect(
+      (await stt.submit({ "x-open-bot-session": "ses_wrong" })).status,
+    ).toBe(403)
+    expect((await stt.submit({ "x-open-bot-speech-test": "tts" })).status).toBe(
+      403,
+    )
+    expect(
+      (await stt.submit({ "content-type": "application/json" })).status,
+    ).toBe(400)
+    expect((await stt.submit({}, "")).status).toBe(400)
+    expect((await stt.submit({}, "x".repeat(524289))).status).toBe(400)
+    expect(
+      (
+        await local(stt.path + "/submit", {
+          method: "POST",
+          headers: {
+            ...w.cookie("phone"),
+            origin: w.base,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ sessionId: SESSION, token }),
+        })
+      ).status,
+    ).toBe(400)
+    expect(sent).toHaveLength(0)
+    const responses = await Promise.all([stt.submit(), stt.submit()])
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409])
+    expect(await responses.find((r) => r.ok)!.json()).toEqual({
+      text: transcript,
+    })
+    expect(sent).toEqual([["fr", prior.sttModel, recording]])
+    expect((await stt.status()).speechResult).toContain("returned text")
+    const tts = await start("tts")
+    expect((await tts.submit({}, "unapproved")).status).toBe(400)
+    const response = await tts.submit()
+    expect(response.status).toBe(200)
+    expect(response.headers.get("cache-control")).toBe("no-store")
+    expect(await response.text()).toBe(sample)
+    expect(sent[1]).toEqual({
+      language: "en",
+      voice_id: prior.ttsVoice,
+      text: "Hello, this is a voice test.",
+    })
+    expect((await tts.status()).speechResult).toContain(
+      "generated an audio sample",
+    )
+    const stale = await start("tts")
+    w.db.setTtsVoice("u", "ash")
+    expect((await stale.submit()).status).toBe(409)
+    expect((await stale.status()).status).toBe("refused")
+    expect(sent).toHaveLength(2)
+    mode = "silent"
+    const silent = await start("stt")
+    expect((await silent.submit()).status).toBe(422)
+    expect((await silent.status()).speechResult).toContain("no speech")
+    mode = "failed"
+    const failed = await start("tts")
+    const error = await failed.submit()
+    expect(error.status).toBe(502)
+    exposed.push(await error.text())
+    expect((await failed.status()).status).toBe("unknown")
+    const declined = await start("stt")
+    await local(declined.path + "/decline", {
+      method: "POST",
+      headers: {
+        ...w.cookie("phone"),
+        origin: w.base,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ sessionId: SESSION }),
+    })
+    expect((await declined.submit()).status).toBe(409)
+    expect(sent).toHaveLength(4)
+    expect(w.db.getVoiceConfig("u")).toEqual({ ...prior, ttsVoice: "ash" })
+    exposed.push(w.db.threadQueue("u", SESSION), w.emit.mock.calls)
+    expect(JSON.stringify(exposed)).toContain("Transcription returned text")
+    for (const value of [token, transcript, sample, recording, prior.ttsVoice])
+      expect(JSON.stringify(exposed)).not.toContain(value)
+  } finally {
+    globalThis.fetch = local
+    secretRequests.clear("u")
+    rmSync(bin, { recursive: true, force: true })
+    await w.close()
+  }
+})
+
 test("ob-config requests a single approved language for transcription and playback", async () => {
   const { mkdtempSync, copyFileSync, chmodSync, rmSync } = await import("node:fs")
   const bin = mkdtempSync("/tmp/ob-config-language-")

@@ -324,6 +324,7 @@ export type SttInput = {
   config: SttConfig
   language: string
   audio: Uint8Array
+  signal?: AbortSignal
   mime: string
   fetchImpl?: FetchImpl
 }
@@ -388,6 +389,7 @@ async function cloudflareStt(
     {
       method: "POST",
       headers,
+      signal: input.signal,
       body: bodyInit,
     },
     60_000,
@@ -451,6 +453,7 @@ async function multipartStt(
     {
       method: "POST",
       headers: { authorization: `Bearer ${target.apiKey}` },
+      signal: input.signal,
       body: form,
     },
     60_000,
@@ -514,6 +517,7 @@ export async function runStt(input: SttInput): Promise<string> {
 }
 
 export type TtsInput = {
+  maxBytes?: number
   config: TtsConfig
   language: string
   text: string
@@ -544,7 +548,7 @@ async function cloudflareTts(
     ? AbortSignal.any([input.signal, timeout])
     : timeout
   const parts: Uint8Array[] = []
-  let remaining = SPEECH_MAX_BYTES
+  let remaining = Math.min(input.maxBytes ?? SPEECH_MAX_BYTES, SPEECH_MAX_BYTES)
   for (const [index, text] of chunks.entries()) {
     try {
       signal.throwIfAborted()
@@ -629,6 +633,17 @@ async function cloudflareTts(
   return { bytes: speechWav(parts), mime: "audio/wav" }
 }
 
+async function playbackBytes(response: Response, input: TtsInput) {
+  if (input.maxBytes === undefined) return new Uint8Array(await response.arrayBuffer())
+  return readBoundedBytes(
+    response,
+    input.maxBytes,
+    "audio_too_large",
+    "Speech audio too large",
+    input.signal,
+  )
+}
+
 export async function runTts(input: TtsInput): Promise<TtsAudio> {
   const fetchImpl = input.fetchImpl ?? fetch
   const config = input.config
@@ -649,6 +664,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
             authorization: `Bearer ${config.apiKey}`,
             "content-type": "application/json",
           },
+          signal: input.signal,
           body: JSON.stringify({
             model: config.model,
             input: text,
@@ -661,7 +677,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
       if (!response.ok)
         throw new Error(await providerError(response, "OpenAI", "tts"))
       return {
-        bytes: new Uint8Array(await response.arrayBuffer()),
+        bytes: await playbackBytes(response, input),
         mime: "audio/mpeg",
       }
     }
@@ -676,6 +692,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
             authorization: `Bearer ${config.apiKey}`,
             "content-type": "application/json",
           },
+          signal: input.signal,
           body: JSON.stringify({
             text,
             voice_id: config.voice || "eve",
@@ -687,7 +704,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
       if (!response.ok)
         throw new Error(await providerError(response, "xAI", "tts"))
       return {
-        bytes: new Uint8Array(await response.arrayBuffer()),
+        bytes: await playbackBytes(response, input),
         mime:
           response.headers.get("content-type")?.split(";")[0] || "audio/wav",
       }

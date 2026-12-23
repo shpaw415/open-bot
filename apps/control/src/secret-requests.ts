@@ -2,7 +2,12 @@
 // one-shot dispatch: a desktop bearer is shared, never a thread capability.
 import { resolve4 } from "node:dns/promises"
 import { isIPv4 } from "node:net"
-import { type ChatPick, type chatModelRequests, chatPick } from "./chat-model-request"
+import { readBoundedBytes } from "./body-limit"
+import {
+  type ChatPick,
+  type chatModelRequests,
+  chatPick,
+} from "./chat-model-request"
 import {
   applicationTarget,
   type Binding,
@@ -117,6 +122,8 @@ export function publicAddress(ip: string) {
 type Operation = {
   chat?: ChatPick
   speechLanguage?: string
+  speechTest?: "stt" | "tts"
+  speechResult?: string
   provider?: Omit<ProviderCard, "label" | "action">
   jsonBody?: string
   vault?: {
@@ -401,6 +408,7 @@ export class SecretRequests {
       owner: string
       card: Card
       settingRevision?: string
+      testController?: AbortController
       timer: ReturnType<typeof setTimeout>
     }
   >()
@@ -431,6 +439,7 @@ export class SecretRequests {
       )
         continue
       clearTimeout(row.timer)
+      row.testController?.abort()
       this.rows.delete(id)
     }
     if (!owner) this.starts.clear()
@@ -456,7 +465,9 @@ export class SecretRequests {
     if (status !== "cancelled") {
       const instruction =
         status === "accepted"
-          ? "Continue the task. Acceptance does not confirm deployment completion."
+          ? card.speechTest
+            ? "Report the test result."
+            : "Continue the task. Acceptance does not confirm deployment completion."
           : "Do not retry or ask for credentials in chat."
       ctx.wake(
         card.sessionId,
@@ -711,6 +722,96 @@ export class SecretRequests {
     }
     return fail(502, "API response unavailable; do not replay")
   }
+  // This endpoint is dashboard-only. Return the sample directly to the
+  // submitting tab. The shared card, status API and wake contain only a result.
+  private async testSpeech(req: Request, id: string, ctx: Context) {
+    const row = this.rows.get(id)
+    if (!row || row.owner !== ctx.userId) return fail(404, "Request not found")
+    const { card, settingRevision } = row
+    const kind = card.speechTest
+    const tests = ctx.providers?.tests
+    if (
+      !kind ||
+      !tests ||
+      !settingRevision ||
+      req.headers.get("x-open-bot-session") !== card.sessionId ||
+      req.headers.get("x-open-bot-speech-test") !== kind
+    )
+      return fail(403, "Wrong chat or speech test")
+    if (card.status !== "pending") return fail(409, "Test no longer pending")
+    let recording: { audio: Uint8Array; mime: string } | undefined
+    if (kind === "stt") {
+      const mime = req.headers
+        .get("content-type")
+        ?.split(";")[0]
+        ?.trim()
+        .toLowerCase()
+      if (!mime || !/^audio\/(webm|ogg|mp4|wav)$/.test(mime))
+        return fail(400, "Expected a microphone recording")
+      const bytes = await readBoundedBytes(req, 512 * 1024).catch(() => null)
+      if (!bytes?.length) return fail(400, "Missing or oversized recording")
+      recording = { audio: bytes, mime }
+    } else if (
+      req.body &&
+      (await readBoundedBytes(req, 0).catch(() => null)) === null
+    )
+      return fail(400, "Playback uses a fixed sample")
+    if (!(await ctx.valid(card.sessionId))) return fail(409, "Chat unavailable")
+    if (
+      this.rows.get(id) !== row ||
+      card.status !== "pending" ||
+      Date.now() >= card.expiresAt ||
+      req.signal.aborted
+    )
+      return fail(409, "Test no longer pending")
+    card.status = "running"
+    ctx.changed(card.sessionId)
+    const controller = new AbortController()
+    row.testController = controller
+    const signal = AbortSignal.any([
+      controller.signal,
+      req.signal,
+      AbortSignal.timeout(120000),
+    ])
+    const finish = (status: Result, message: string) => {
+      card.speechResult = message
+      this.finish(ctx, card, status, message)
+    }
+    const failed = (code: number, message: string) => {
+      finish(code === 502 ? "unknown" : "refused", message)
+      return fail(code, message)
+    }
+    try {
+      const sample = await tests.run(kind, settingRevision, signal, recording)
+      signal.throwIfAborted()
+      if (!sample)
+        return failed(
+          409,
+          "Speech settings changed or became unavailable. No test was run.",
+        )
+      if (sample.audio) {
+        finish(
+          "accepted",
+          "Playback generated an audio sample. Listening quality was not verified.",
+        )
+        return sample.audio
+      }
+      if (!sample.text) return failed(422, "Transcription returned no speech.")
+      finish(
+        "accepted",
+        "Transcription returned text. Accuracy was not verified.",
+      )
+      return reply({ text: sample.text })
+    } catch {
+      return failed(
+        502,
+        "Speech test failed or was interrupted. Check Voice settings before retrying.",
+      )
+    } finally {
+      delete row.testController
+    }
+  }
+
   async handle(req: Request, url: URL, ctx: Context) {
     try {
       return await this.route(req, url, ctx)
@@ -738,6 +839,11 @@ export class SecretRequests {
         )
       )
         return fail(403, "Secure same-origin dashboard required")
+    }
+    const testId = /^requests\/(sr_[a-f0-9-]+)\/test$/.exec(path)?.[1]
+    if (testId && req.method === "POST") {
+      if (agent) return fail(403, "Dashboard approval required")
+      return this.testSpeech(req, testId, ctx)
     }
     if (path.startsWith("git/")) {
       const githubMeta = this.vault.metadata(userId, GITHUB_SLOT)
@@ -910,7 +1016,8 @@ export class SecretRequests {
         input?.operation === "provider.store" ||
         input?.operation === "voice.select" ||
         input?.operation === "voice.speaker" ||
-        input?.operation === "voice.language"
+        input?.operation === "voice.language" ||
+        input?.operation === "voice.test"
       ) {
         if (
           typeof input.target !== "string" ||
@@ -920,7 +1027,25 @@ export class SecretRequests {
           )
         )
           return fail(400, "Expected only a provider target and session")
-        if (input.operation === "voice.language") {
+        if (input.operation === "voice.test") {
+          const kind = input.target
+          if (kind !== "stt" && kind !== "tts")
+            return fail(400, "Expected stt or tts")
+          const reviewed = ctx.providers?.tests.review(kind)
+          if (!reviewed)
+            return fail(
+              409,
+              "Speech service unavailable. Check Settings → Voice.",
+            )
+          settingRevision = reviewed.revision
+          op = {
+            speechTest: kind,
+            label: kind === "stt" ? "Test microphone" : "Test playback",
+            action: reviewed.action,
+            url: reviewed.destination,
+            method: "POST",
+          }
+        } else if (input.operation === "voice.language") {
           const reviewed = ctx.providers?.reviewLanguage(input.target)
           if (!reviewed)
             return fail(
@@ -1051,6 +1176,8 @@ export class SecretRequests {
     if (!row || row.owner !== userId) return fail(404, "Request not found")
     const { card } = row
     if (!action && req.method === "GET") return reply(card)
+    if (action === "submit" && card.speechTest)
+      return fail(400, "Use the speech test card")
     if (
       agent
         ? action || req.method !== "DELETE"

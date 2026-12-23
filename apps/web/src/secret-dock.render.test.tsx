@@ -576,3 +576,129 @@ test("speech language approval has no credential field and sends only the review
     globalThis.fetch = original
   }
 })
+
+function speechTestCard(kind: "stt" | "tts", status = "pending") {
+  return (
+    <SecretCard
+      refresh={() => {}}
+      dismiss={() => {}}
+      card={{
+        id: "sr_test",
+        sessionId: "ses_test",
+        speechTest: kind,
+        label: kind === "stt" ? "Test microphone" : "Test playback",
+        action: "Test once",
+        method: "POST",
+        url: "openai-" + kind + "/model",
+        status,
+        expiresAt: Date.now() + 600000,
+      }}
+    />
+  )
+}
+
+test("playback requires a trusted gesture, sends no text and retains the private sample across the status update", async () => {
+  const original = globalThis.fetch
+  const requests: RequestInit[] = []
+  const revoke = URL.revokeObjectURL
+  const revoked: string[] = []
+  URL.revokeObjectURL = (url) => {
+    revoked.push(url)
+    revoke.call(URL, url)
+  }
+  globalThis.fetch = (async (_, init) => {
+    requests.push(init!)
+    return new Response("ID3-private", {
+      headers: { "content-type": "audio/mpeg" },
+    })
+  }) as typeof fetch
+  try {
+    const view = await mount(speechTestCard("tts"))
+    expect(view.textContent).toContain("charges")
+    expect(view.querySelector("input")).toBeNull()
+    const form = view.querySelector("form")!
+    await act(async () => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      )
+    })
+    expect(requests).toHaveLength(0)
+    await act(async () => trustedSubmit(form))
+    expect(requests).toHaveLength(1)
+    expect(requests[0].body).toBeUndefined()
+    expect(requests[0].headers).toMatchObject({
+      "X-Open-Bot-Session": "ses_test",
+      "X-Open-Bot-Speech-Test": "tts",
+    })
+    await act(async () =>
+      roots[0].root.render(speechTestCard("tts", "accepted")),
+    )
+    const player = view.querySelector("audio")!
+    expect(player.controls).toBe(true)
+    expect(player.autoplay).toBe(false)
+    const src = player.src
+    await act(async () => roots[0].root.render(null))
+    expect(revoked).toContain(src)
+  } finally {
+    globalThis.fetch = original
+    URL.revokeObjectURL = revoke
+  }
+})
+
+test("microphone approval sends one recording, stops the track and displays the transcript only in the submitting tab", async () => {
+  const devices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices")
+  const recorder = Object.getOwnPropertyDescriptor(globalThis, "MediaRecorder")
+  const original = globalThis.fetch
+  let stopped = 0
+  let starts = 0
+  const uploads: RequestInit[] = []
+  try {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          starts++
+          return { getTracks: () => [{ stop: () => stopped++ }] }
+        },
+      },
+    })
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: class {
+        mimeType = "audio/webm"
+        ondataavailable!: (evt: { data: Blob }) => void
+        onstop!: () => void
+        start() {
+          queueMicrotask(() => {
+            this.ondataavailable({ data: new Blob(["private mic"]) })
+            this.onstop()
+          })
+        }
+      },
+    })
+    globalThis.fetch = (async (_, init) => {
+      uploads.push(init!)
+      return Response.json({ text: "private transcript" })
+    }) as typeof fetch
+    const view = await mount(speechTestCard("stt"))
+    expect(starts).toBe(0)
+    await act(async () => trustedSubmit(view.querySelector("form")!))
+    expect(starts).toBe(1)
+    expect(stopped).toBe(1)
+    expect(uploads).toHaveLength(1)
+    expect(await (uploads[0].body as Blob).text()).toBe("private mic")
+    expect(uploads[0].headers).toMatchObject({
+      "X-Open-Bot-Speech-Test": "stt",
+      "Content-Type": "audio/webm",
+    })
+    expect(view.textContent).toContain("private transcript")
+    const other = await mount(speechTestCard("stt", "accepted"))
+    expect(other.textContent).not.toContain("private transcript")
+  } finally {
+    globalThis.fetch = original
+    if (devices) Object.defineProperty(navigator, "mediaDevices", devices)
+    else Reflect.deleteProperty(navigator, "mediaDevices")
+    if (recorder) Object.defineProperty(globalThis, "MediaRecorder", recorder)
+    else Reflect.deleteProperty(globalThis, "MediaRecorder")
+  }
+})

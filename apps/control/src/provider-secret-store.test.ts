@@ -116,7 +116,7 @@ function fixture() {
     }
     return { path, body, submit: () => call(path + "/submit", body, true) }
   }
-  return { db, id, call, request, notices, sync, state }
+  return { db, id, call, request, notices, sync, state, providers }
 }
 
 test("all voice targets work without exposing the key to the desktop vault", async () => {
@@ -707,4 +707,38 @@ test("transcription is independent of the team playback language and legacy requ
   })
   await change("en")
   expect(db.getVoiceConfig(id)).toEqual(prior)
+})
+
+test("speech tests recheck owner access and refuse non-audio or oversized playback", async () => {
+  const { db, id, providers, state } = fixture()
+  db.setVoiceConfig(id, {
+    ...db.getVoiceConfig(id),
+    ttsProvider: "xai-tts",
+    ttsApiKey: token,
+  })
+  const { revision } = providers.tests.review("tts")!
+  const run = () => providers.tests.run("tts", revision, new AbortController().signal)
+  const original = globalThis.fetch
+  let calls = 0
+  try {
+    globalThis.fetch = Object.assign(async () => {
+      calls++
+      if (calls === 1)
+        return new Response("<html>error</html>", {
+          headers: { "content-type": "audio/mpeg" },
+        })
+      return new Response("ID3", {
+        headers: { "content-length": String(4 * 1024 * 1024 + 1) },
+      })
+    }, { preconnect: original.preconnect })
+    state.authorized = false
+    expect(run()).toBeNull()
+    expect(calls).toBe(0)
+    state.authorized = true
+    await expect(run()!).rejects.toThrow("Invalid audio")
+    await expect(run()!).rejects.toThrow("Speech audio too large")
+    expect(calls).toBe(2)
+  } finally {
+    globalThis.fetch = original
+  }
 })

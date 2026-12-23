@@ -175,6 +175,22 @@ For transcription, `auto` enables language detection. For playback, `auto` uses 
 
 Run `ob-config languages` to see both choices. When they differ, the combined `current` is null. Use `ob-config set-language fr --session SESSION` without a service only when you want to change both to French.
 
+## ob-config — test transcription and playback
+
+Ask the agent to test your current speech settings. Each command opens a separate private card in the conversation. Wait for the first result before asking for another test.
+
+```sh
+ob-config test stt --session SESSION
+ob-config test tts --session SESSION
+```
+
+- For transcription, choose **Record and test** and speak for three seconds. Your browser sends the recording to the selected service through Open-bot. Read the transcript in the same tab.
+- For playback, choose **Generate sample**. The service reads “Hello, this is a voice test.” Press play to listen.
+
+The card identifies the provider and model. Provider charges may apply. You can decline before starting. A test leaves your settings unchanged.
+
+After filing a request, the agent ends its turn and waits for the result. Chat and `ob-secret status REQUEST_ID` report whether transcription returned text or playback generated audio. Only the submitting tab receives the transcript or sample. Listen or check the words yourself to judge quality. If settings changed, request a new test after reviewing them.
+
 ## ob-api-key — provider keys for API calls
 
 ```sh

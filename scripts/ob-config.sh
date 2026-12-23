@@ -10,6 +10,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-config set-model chat PROVIDER/MODEL --session SESSION [--default]
+  ob-config test stt|tts --session SESSION
   ob-config languages [stt|tts]
   ob-config set-language [stt|tts] CODE --session SESSION
   ob-config voices
@@ -27,6 +28,10 @@ Speech: list choices with ob-config models stt or ob-config models tts.
 Use a listed pair (e.g. openai-stt/gpt-4o-transcribe or openai-tts/tts-1).
 The owner approves one account-wide service and enters any missing credentials
 on the private card. End the turn and wait for the receipt.
+
+Tests: the owner approves a 3-second microphone recording (stt) or a fixed
+playback sample (tts). Provider charges may apply. End the turn and wait for
+the result. ob-secret status REQUEST_ID returns status without private media.
 
 Language: use ob-config languages stt or ob-config languages tts. Choose a code
 for transcription (stt) or playback (tts). Omit the side to set both. auto
@@ -46,6 +51,11 @@ EOF
 
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
+  test)
+    [ "$#" -eq 4 ] && [ "$3" = --session ] && [ -n "$4" ] || { usage; exit 2; }
+    case "$2" in stt|tts) ;; *) usage; exit 2 ;; esac
+    exec ob-secret request --session "$4" --operation voice.test --target "$2"
+    ;;
   languages)
     [ "$#" -le 2 ] || { usage; exit 2; }
     if [ "$#" -eq 2 ]; then

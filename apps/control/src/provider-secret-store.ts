@@ -5,6 +5,7 @@ import { keyVault, keyVaultFieldError } from "./key-vault"
 import { cachedModels } from "./model-inventory-service"
 import { selectedService } from "./plugin-providers"
 import { effectiveSpeech } from "./speech-auto"
+import { speechTestsFor } from "./speech-test"
 import { teamMode } from "./team"
 import {
   applyVoicePatch,
@@ -374,6 +375,7 @@ export function providerSecretsFor(
 
   return {
     review,
+    tests: speechTestsFor(db, owner, authorized),
     speechLanguages: () => languageState()?.catalog ?? null,
     reviewLanguage,
     applyLanguage(target: string, expected: string): ProviderSave {
