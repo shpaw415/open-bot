@@ -26,7 +26,7 @@ export type DesktopMoveReceipt = DesktopMove & {
   detached: readonly string[]
   destinationVerified: true
 }
-type NodeSpec = Omit<
+export type NodeSpec = Omit<
   typeof placementNodes.$inferSelect,
   "draining" | "kinds"
 > & {
@@ -314,6 +314,37 @@ export function placementStore(sqlite: Database) {
     return node
   }
 
+  function reservation(
+    input: PlacementRequest,
+    storage: TeamDesktopStorage | null,
+  ) {
+    const { workload, owner, generation, pinnedNode, kind } = input
+    id(workload)
+    id(owner)
+    id(generation)
+    if (pinnedNode !== null) id(pinnedNode)
+    validate(kinds.includes(kind))
+    return {
+      workload,
+      owner,
+      generation,
+      pinnedNode,
+      kind,
+      ...resources(input),
+      volumes: unique(input.volumes),
+      teamStorage: storage === null ? null : teamStorage(storage, input),
+    }
+  }
+
+  // Probe under the scaler's transaction. Reuse all placement checks without
+  // issuing a reservation or recording a generation for work that cannot run.
+  function assess(input: PlacementRequest, ready: readonly string[]) {
+    const request = reservation(input, null)
+    if (find(request.generation) || findMove(request.generation))
+      throw new PlacementError("conflict")
+    return chooseNode(request, ready).id
+  }
+
   // A generation is also the stable operation key. A replay returns the
   // recorded outcome, including a tombstone, never permission to launch again.
   const reserve = sqlite.transaction(
@@ -322,22 +353,7 @@ export function placementStore(sqlite: Database) {
       ready: readonly string[],
       storage: TeamDesktopStorage | null,
     ) => {
-      const { workload, owner, generation, pinnedNode, kind } = input
-      id(workload)
-      id(owner)
-      id(generation)
-      if (pinnedNode !== null) id(pinnedNode)
-      validate(kinds.includes(kind))
-      const request = {
-        workload,
-        owner,
-        generation,
-        pinnedNode,
-        kind,
-        ...resources(input),
-        volumes: unique(input.volumes),
-        teamStorage: storage === null ? null : teamStorage(storage, input),
-      }
+      const request = reservation(input, storage)
       const previous = find(request.generation)
       if (previous) {
         const { desired, observed, node, revision } = previous
@@ -353,7 +369,7 @@ export function placementStore(sqlite: Database) {
           throw new PlacementError("conflict")
         return { created: false, placement: previous }
       }
-      if (findMove(generation)) throw new PlacementError("conflict")
+      if (findMove(request.generation)) throw new PlacementError("conflict")
       const node = chooseNode(request, ready)
       const placement = db
         .insert(placements)
@@ -576,6 +592,7 @@ export function placementStore(sqlite: Database) {
   )
 
   return {
+    assess,
     pendingMoves,
     moveByGeneration(generation: string) {
       id(generation)

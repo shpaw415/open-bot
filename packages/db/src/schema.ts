@@ -1469,3 +1469,24 @@ export const desktopMoves = sqliteTable(
     uniqueIndex("desktop_moves_reserved").on(t.source).where(sql`${t.state} = 'reserved'`),
   ],
 )
+
+// One outstanding provider lifecycle in the initial scaling pilot. Retain
+// completed operations to reject reuse of a provider ID or placement node.
+export const scalingNodes = sqliteTable(
+  "scaling_nodes",
+  {
+    node: text("node").primaryKey(),
+    policy: text("policy").notNull(),
+    machine: text("machine").unique(),
+    phase: text("phase", {
+      enum: ["starting", "ready", "draining", "deleting", "removed"],
+    }).notNull(),
+    slot: integer("slot").notNull().default(1),
+  },
+  (t) => [
+    check("scaling_single_slot", sql`${t.slot} = 1`),
+    uniqueIndex("scaling_in_progress")
+      .on(t.slot)
+      .where(sql`${t.phase} <> 'removed'`),
+  ],
+)
