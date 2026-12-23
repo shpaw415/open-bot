@@ -563,6 +563,24 @@ Fresh containers must retrieve the scoped memory and reproduce the five digests 
 
 This is a single-host test of retained storage with simulated placement observations. It does not start the full desktop stack, exercise the vault or prove physical detachment, recovery from node loss or cross-host access control. Keep the [live destination check](#live-destination-check) and independent operator checks for actual moves. Never use customer profiles for this exercise. Tests and docs only. No startup, image, migration or deployment change. On rollback keep the previous handoff checks in place.
 
+### Interrupted source stop
+
+Stage 2f adds a targeted retry to the [pilot coordinator](../apps/control/src/nodes/coordinator.ts). Use it when the source disconnects during a reserved move or the terminal stop reply is lost. It leaves unrelated desktop intents alone. Keep traffic closed and retain both capacity reservations and the original storage. Loss of SSH alone says nothing about running writers.
+
+1. If sleep was unconfirmed and there is no reservation, reconnect to the original node, check its grant and retry Sleep at the current revision. Require confirmed sleep before reserving a new move.
+2. For a reserved move, check the original host identity, generation, lifecycle lock and operator grant. After a controller restart rebuild the fleet with that same independently reviewed source binding. Compare the complete pending move with the approved plan, including the source revision and volume roles. With exclusive control of the scheduler, retry just that source.
+
+```ts
+await fleet.coordinator.retryMoveStop({ ...plan, state: "reserved" })
+```
+
+3. The call resolves only after a terminal stop acknowledgement and a recheck of the source and reservation. Concurrent calls share a stop. The coordinator checks grant approval before dispatch and again before recording lifecycle replies. A timeout, revocation or mismatched move requires fresh inspection. A stop already sent can still take effect. Cancellation leaves terminal intent in place and an authorized stop acknowledgement can still be recorded for that source.
+4. Check the current move again. For an unchanged reservation with confirmed stop, continue [Verify and commit](#verify-and-commit) with credential withdrawal, removal and independent detachment checks. A successful retry grants no authority to copy, attach, commit or start the replacement. If the group was already removed, preserve existing stop evidence and verify detachment independently. Never reconstruct a deleted grant or lifecycle lock to obtain an acknowledgement. If the original host cannot be verified, keep the move on hold.
+
+The SSH test interrupts the listener before sleep and after reservation, reopens the control database and simulates a lost stop reply. It checks Docker attachments including stopped containers, refusal of a later wake on the retired source and denial of another account's access. It uses a single Docker daemon and service fixtures. Physical host failure and independent cloud storage fencing still require separate validation.
+
+Run the coordinator and supervisor tests and both SSH variants below. Ship the pilot control package with the matching DB package. No new migration, image, production listener or automatic failover. On rollback pause moves, drain pending commands, preserve locks and reservations and use the original manual source stop procedure with fresh approval.
+
 ### Recovery, tests and rollback
 
 After a restart use `db.placement.pendingMoves()` to find reserved moves. If the commit reply was lost, use `db.placement.moveByGeneration(plan.generation)` to check its durable state and mount roles. Check actual mounts, running groups, identity and stop evidence again. If the destination is offline, draining or unverifiable, keep the hold. To abandon a reservation, independently confirm all destination work has ceased and no mount or container can use the volumes there. Then call `db.placement.cancelMove({ ...plan, destinationUnused: true })`. This releases only the destination capacity. It leaves source stop intent and volume ownership in place. A cancelled generation stays consumed. Retry with a new generation after confirming the original stop. A committed move requires a separate recovery operation.

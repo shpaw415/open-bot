@@ -15,6 +15,7 @@ export type Exchange = (request: string) => Promise<string>
 export function desktopSupervisor(
   store: Db["placement"],
   resolve: (node: string, digest: string) => Exchange,
+  approved: (node: string, digest: string) => boolean = () => true,
 ) {
   const pending = new Map<
     string,
@@ -35,10 +36,12 @@ export function desktopSupervisor(
     )
       throw unavailable()
     const request = command(row, action)
+    if (!approved(row.node, request.binding)) throw unavailable()
     const exchange = resolve(row.node, request.binding)
     const state = parseReply(request.line, await exchange(request.line))
     const latest = current(generation)
     if (
+      !approved(row.node, request.binding) ||
       binding(latest) !== request.binding ||
       latest.desired !== row.desired ||
       latest.revision !== revision

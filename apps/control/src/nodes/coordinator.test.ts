@@ -374,3 +374,105 @@ test("readiness cannot survive a full revision change between observations", asy
   await client.ensure(placement)
   expect(client.status(placement)).toEqual({ phase: "running" })
 })
+
+function reservedMove() {
+  const f = setup()
+  const { store, request } = f
+  store.register({
+    id: "destination",
+    region: "east",
+    kinds: ["desktop"],
+    cpuMillis: 4000,
+    memoryMiB: 8192,
+    diskMiB: 2000,
+    volumeSlots: 3,
+  })
+  const { placement } = store.reserve(
+    {
+      ...request,
+      owner: "bob",
+      workload: "bob",
+      pinnedNode: null,
+      generation: "source",
+      volumes: ["profile", "tools"],
+    },
+    ["node"],
+  )
+  store.desktopIntent(placement, "sleeping")
+  store.observe("node", "source", "sleeping", "sleeping", 1)
+  const { move } = store.reserveMove(
+    {
+      owner: "bob",
+      node: "node",
+      source: "source",
+      revision: 1,
+      generation: "replacement",
+      destination: "destination",
+      home: "profile",
+      usrLocal: "tools",
+      personalMemory: null,
+    },
+    ["destination"],
+  )
+  return { ...f, move }
+}
+
+test("a targeted retry joins one terminal stop without waking unrelated desktops or releasing the hold", async () => {
+  const { store, client, move, commands, streams, placement } = reservedMove()
+  await Promise.all([client.retryMoveStop(move), client.retryMoveStop(move)])
+  expect(commands).toEqual(["stop"])
+  expect(streams).toEqual([])
+  expect(store.activeByGeneration(placement.generation)).toEqual(placement)
+  expect(store.activeByGeneration(move.source)?.observed).toBe("stopped")
+  expect(store.pendingMoves()).toEqual([move])
+  expect(store.activeByGeneration(move.generation)).toBeUndefined()
+})
+
+test("wrong move, storage roles or missing approval fail before any lifecycle command", async () => {
+  const { client, move, commands, control } = reservedMove()
+  for (const change of [
+    { owner: "alice" },
+    { revision: 3 },
+    { source: "wake1" },
+    { generation: "other" },
+    { node: "other" },
+    { destination: "other" },
+    { home: move.usrLocal, usrLocal: move.home },
+    { personalMemory: "viking" },
+    { state: "cancelled" as const },
+  ])
+    await expect(client.retryMoveStop({ ...move, ...change })).rejects.toThrow(
+      "unavailable",
+    )
+  control.approved = false
+  await expect(client.retryMoveStop(move)).rejects.toThrow("unavailable")
+  expect(commands).toEqual([])
+})
+
+test("withdrawing the grant in flight discards a stop reply until an approved retry", async () => {
+  const { client, move, store, commands, control } = reservedMove()
+  control.before = async () => {
+    control.approved = false
+  }
+  await expect(client.retryMoveStop(move)).rejects.toThrow("unavailable")
+  expect(store.activeByGeneration(move.source)?.observed).toBe("sleeping")
+  control.approved = true
+  control.before = async () => {}
+  await client.retryMoveStop(move)
+  expect(commands).toEqual(["stop", "stop"])
+})
+
+test("cancellation during an irrevocable stop never reports the move recovered", async () => {
+  const { client, move, store, commands, control } = reservedMove()
+  control.before = async () => {
+    store.cancelMove({ ...move, destinationUnused: true })
+  }
+  await expect(client.retryMoveStop(move)).rejects.toThrow("unavailable")
+  await expect(client.retryMoveStop(move)).rejects.toThrow("unavailable")
+  expect(store.activeByGeneration(move.source)).toMatchObject({
+    desired: "stopped",
+    observed: "stopped",
+  })
+  expect(store.pendingMoves()).toEqual([])
+  expect(commands).toEqual(["stop"])
+})

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
@@ -8,6 +8,8 @@ import { desktopPlacement } from "../desktop-placement"
 import { sha256 } from "../passwords"
 import { account, personalMemory } from "./event-test-support"
 import { desktopFleet } from "./fleet"
+import { binding, command, parseReply } from "./protocol"
+import { sshExchange } from "./ssh"
 import {
   desktopEntry,
   docker,
@@ -15,13 +17,40 @@ import {
   startNode,
 } from "./ssh-test-support"
 
+function checkMounts(
+  host: NodeFixture,
+  storage: { home: string; usrLocal: string; personalMemory: string },
+  running: boolean,
+) {
+  for (const [name, id] of [
+    [storage.home, host.agent],
+    [storage.usrLocal, host.agent],
+    [storage.personalMemory, host.memory],
+  ]) {
+    // Include stopped containers. A second, dormant attachment is also unsafe.
+    expect(
+      docker("ps", "-aq", "--no-trunc", "--filter", `volume=${name}`),
+    ).toBe(id)
+  }
+  expect(
+    docker(
+      "inspect",
+      "-f",
+      "{{.State.Running}}",
+      host.agent,
+      host.memory,
+      host.screen,
+    ),
+  ).toBe([running, running, running].join("\n"))
+}
+
 test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
-  "a stopped SSH desktop hands all retained volumes to a fresh generation without overlapping mounts",
+  "an interrupted SSH handoff survives restart without overlapping mounts or cross-account access",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "ob-move-"))
     const database = join(dir, "pilot.sqlite")
-    const db = openDatabase(database)
-    const store = db.placement
+    let db = openDatabase(database)
+    let store = db.placement
     // A cold service can still be binding its port after Docker confirms
     // startup. Allow one more probe pass only for a fully running group.
     async function prepare(
@@ -75,7 +104,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
           diskMiB: 500,
           volumeSlots: 3,
         })
-      store.quota("desktop", 1, 1)
+      store.quota("desktop", 2, 1)
       const request = desktopPlacement(
         { userId: "alice", cpuCores: null, memoryMb: null },
         { ...storage, region: "east", pinnedNode: null, diskMiB: 500 },
@@ -124,24 +153,84 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
           `/pilot/${role}/${file}`,
           value,
         )
-      await fleet.coordinator.sleep(placement, 0)
-      const { move } = store.reserveMove(
-        {
-          ...storage,
-          source: "first",
-          generation: "second",
-          node: "a",
-          destination: "b",
-          owner: "alice",
-          revision: 1,
-        },
-        ["b"],
+      const plan = {
+        ...storage,
+        source: "first",
+        generation: "second",
+        node: "a",
+        destination: "b",
+        owner: "alice",
+        revision: 1,
+      }
+      // Losing SSH does not stop the writers. Unconfirmed sleep cannot move.
+      await host.disconnect()
+      await expect(fleet.coordinator.sleep(placement, 0)).rejects.toThrow(
+        "unavailable",
       )
+      checkMounts(host, storage, true)
+      expect(() => store.reserveMove(plan, ["b"])).toThrow("stale")
+      await host.connect()
+      await fleet.coordinator.sleep(placement, 1)
+      const { move } = store.reserveMove(plan, ["b"])
+      await host.disconnect()
+      await expect(fleet.coordinator.retryMoveStop(move)).rejects.toThrow(
+        "unavailable",
+      )
+      await fleet.coordinator.shutdown()
+      db.close()
+
+      db = openDatabase(database)
+      store = db.placement
+      fleet = desktopFleet(store, [original], () => "fixture")
+      expect(store.pendingMoves()).toEqual([move])
       expect(fleet.generationFor("alice")).toBeNull()
-      expect(await fleet.coordinator.reconcile()).toMatchObject({
-        stopped: 1,
-        ready: 0,
-      })
+      expect(store.activeByGeneration("second")).toBeUndefined()
+      await expect(fleet.coordinator.ensure(placement)).rejects.toThrow()
+      await expect(
+        fleet.coordinator.ensure({ owner: "alice", generation: "second" }),
+      ).rejects.toThrow()
+      const competing = {
+        ...request,
+        owner: "bob",
+        workload: "bob",
+        generation: "other",
+      }
+      expect(() => store.reserve(competing, ["b"])).toThrow("conflict")
+      expect(() =>
+        store.reserve({ ...competing, volumes: ["x", "y", "z"] }, ["b"]),
+      ).toThrow("capacity")
+      checkMounts(host, storage, false)
+
+      // Simulate loss of the terminal stop reply before control records it.
+      await host.connect()
+      const source = store.activeByGeneration("first")
+      if (!source) throw Error("Missing source placement")
+      const exchange = sshExchange(host.peer)
+      const line = command(source, "stop").line
+      expect(parseReply(line, await exchange(line))).toBe("stopped")
+      const lock = join(host.dir, "lifecycle.lock")
+      const fence = `${binding(source)}${".".repeat(source.revision)}X`
+      expect(readFileSync(lock, "utf8")).toBe(fence)
+      expect(store.activeByGeneration("first")?.observed).toBe("sleeping")
+      expect(() =>
+        store.commitMove(
+          {
+            ...plan,
+            sourceRemoved: true,
+            detached: volumes,
+            destinationVerified: true,
+          },
+          ["b"],
+        ),
+      ).toThrow("stale")
+      await fleet.coordinator.retryMoveStop(move)
+      expect(readFileSync(lock, "utf8")).toBe(fence)
+      expect(store.activeByGeneration("first")?.observed).toBe("stopped")
+      expect(store.pendingMoves()).toEqual([move])
+      await expect(
+        exchange(command({ ...source, revision: 2 }, "wake").line),
+      ).rejects.toThrow("unavailable")
+      checkMounts(host, storage, false)
       await fleet.coordinator.shutdown()
       await host.close()
       host = undefined
@@ -192,6 +281,18 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         () => "fixture",
       )
       await prepare(fleet.coordinator, host, replacement)
+      checkMounts(host, storage, true)
+      expect(fleet.generationFor("bob")).toBeNull()
+      for (const service of ["chat", "memory", "screen"] as const)
+        await expect(
+          fleet.coordinator.open({
+            owner: "bob",
+            generation: "second",
+            service,
+            authorized: () => true,
+            signal: new AbortController().signal,
+          }),
+        ).rejects.toThrow("unavailable")
       expect(fleet.coordinator.status(replacement)).toEqual({
         phase: "running",
       })
