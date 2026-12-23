@@ -29,7 +29,7 @@ function integer(value: unknown, path: string, min = 0, max = 0x7fffffff) {
   return value
 }
 
-function label(value: unknown, path: string) {
+export function label(value: unknown, path: string) {
   check(
     typeof value === "string" &&
       /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(value),
@@ -46,7 +46,7 @@ function decimal(amount: bigint) {
   return `${String(amount / 1000000n)}.${String(amount % 1000000n).padStart(6, "0")}`
 }
 
-function capacity(value: unknown, path: string) {
+export function capacity(value: unknown, path: string) {
   const c = fields(value, path, [
     "kinds",
     "cpuMillis",
@@ -66,22 +66,22 @@ function capacity(value: unknown, path: string) {
   // of the sandbox runtime and its installed dependencies.
   const worker = allowed.includes("worker")
   const sandbox = allowed.includes("sandbox")
-  const slots = allowed.includes("desktop")
-    ? 2
-    : sandbox || allowed.includes("memory")
-      ? 1
-      : 0
+  const desktop = allowed.includes("desktop")
+  const slots = desktop ? 2 : sandbox || allowed.includes("memory") ? 1 : 0
   return {
     kinds: allowed.slice().sort(),
     cpuMillis: integer(
       c.cpuMillis,
       `${path}.cpuMillis`,
-      worker ? workerLimits.cpus * 1000 : sandbox ? 1000 : 1,
+      worker ? workerLimits.cpus * 1000 : sandbox || desktop ? 1000 : 1,
     ),
     memoryMiB: integer(
       c.memoryMiB,
       `${path}.memoryMiB`,
-      Math.max(worker ? workerLimits.memoryMiB : 1, sandbox ? 1024 : 1),
+      Math.max(
+        worker ? workerLimits.memoryMiB : 1,
+        sandbox || desktop ? 1024 : 1,
+      ),
     ),
     diskMiB: integer(c.diskMiB, `${path}.diskMiB`, sandbox ? 1 : 0),
     volumeSlots: integer(c.volumeSlots, `${path}.volumeSlots`, slots),
@@ -109,18 +109,21 @@ function poolPlan(value: unknown) {
   }
 }
 
-export function previewScalingPlan(text: string) {
-  let value: unknown
+export function parsePlanJson(text: string): unknown {
   try {
     // All accepted labels and keys are ASCII tokens without whitespace.
     // Reject duplicate keys, escaped aliases and lossy numeric conversions.
     if (Buffer.byteLength(text) > limit) throw Error()
-    value = JSON.parse(text)
+    const value = JSON.parse(text)
     if (JSON.stringify(value) !== text.replace(/[ \t\r\n]/g, "")) throw Error()
+    return value
   } catch {
     throw new PlanError("Expected a scaling plan in plain JSON up to 64 KiB")
   }
-  const p = fields(value, "plan", [
+}
+
+export function previewScalingPlan(text: string) {
+  const p = fields(parsePlanJson(text), "plan", [
     "version",
     "mode",
     "region",

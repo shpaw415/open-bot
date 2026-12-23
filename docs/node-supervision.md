@@ -1011,6 +1011,60 @@ bun --no-env-file scripts/bench-worker-desktop.ts --assigned-overlap
 
 The [startup check](../scripts/assigned-worker-overlap.ts) starts a separate disposable desktop. It launches the commit and withdrawal tests after Docker reports the agent running and requires both to finish before the initial wake completes. Inspect the offset, total order test duration including setup and teardown, and wake duration in milliseconds. A missing window, skipped case, failed order assertion or unhealthy shared memory fails the check. Keep the existing Worker deadlines. These one-host exercises do not establish physical failure recovery, cloud capacity or a latency guarantee. Test tools only. No migration, rollout or production routing change.
 
+## Manual fleet registration
+
+Stage 5b connects the [setup preview](ovhcloud-scaling-plan.md#preview-capacity-and-cost) to an **empty, offline pilot placement registry**. Use one trusted Linux controller and 1–32 independently administered Linux amd64 machines in the planned region. Follow the [host prerequisites](#run-the-verification), install the reviewed checkout and dependencies on each host and use Bun 1.5.0. Keep provider credentials off nodes. This checks initial readiness and records capacity. It starts no workloads and makes no cloud calls.
+
+1. Copy the plan outside the checkout, replace sample quotes and size each manual node after reserving host overhead. Confirm real attachment limits and storage, region, private connectivity, image provenance, spare capacity and clock synchronization independently. All scenarios must be below budget. The optional pool is excluded from registration.
+2. Use absolute paths in trusted private directories. Plans, inventories, grants, SSH private keys and known-host files must be regular files owned by the invoking account with mode 0600 or 0400, up to 64 KiB each. Use plain JSON as for the setup preview. On control create a private inventory array with exactly one entry per manual node. Use a separate dedicated login key and a separately verified host pin file for each endpoint. Use literal IP addresses and dedicated, unencrypted restricted keys. Do not reuse workload keys. The controller uses `/usr/bin/ssh-keygen` to compare the public keys.
+3. Pin exact local image IDs from the approved builds. Replace every placeholder below with a distinct `sha256:` ID followed by 64 lowercase hexadecimal digits. Include only the roles needed on this node. A desktop needs `agent`, `screen` and `memory`. Standalone memory needs `memory`. Include `worker` for the Open Bot API and `sandbox` for sandboxes. The following example shows one inventory entry for a Worker-only host.
+
+```json
+[
+  {
+    "id": "extra",
+    "peer": {
+      "address": "192.0.2.10",
+      "port": 22,
+      "user": "pilot",
+      "identity": "/srv/pilot/extra/key",
+      "knownHosts": "/srv/pilot/extra/known"
+    },
+    "images": { "worker": "REPLACE_WITH_WORKER_IMAGE_ID" }
+  }
+]
+```
+
+4. On each node independently approve a private grant containing exactly `id`, `region`, `capacity` and `images`. Copy the ID and capacity from its manual entry, the region from the plan and the images from its inventory entry. Configure a dedicated OpenSSH authorized key with a fixed command like the following. Substitute trusted absolute paths and the public key. Disable user environment overrides and shell initialization that could change the command or output.
+
+```text
+restrict,command="/opt/bun/bin/bun --no-env-file /opt/open-bot/scripts/scaling-node.ts /srv/pilot/grant.json" ssh-ed25519 REPLACE_WITH_PUBLIC_KEY
+```
+
+5. Run the read-only check first. After reviewing it, point registration at an existing isolated control database initialized with the current schema. Stop competing controllers, back up the database and keep its path stable. Registration repeats all checks. Neither operation migrates a database.
+
+```sh
+bun --no-env-file scripts/register-scaling-nodes.ts --check /srv/pilot/plan.json /srv/pilot/inventory.json
+bun --no-env-file scripts/register-scaling-nodes.ts --register /srv/pilot/plan.json /srv/pilot/inventory.json /srv/pilot/control.sqlite
+```
+
+The [controller](../scripts/register-scaling-nodes.ts) permits four simultaneous probes and accepts results for 30 seconds. The [forced command](../scripts/scaling-node.ts) compares the exact approved capacity and image digest, checks Docker CPU and memory totals, available disk on the Docker root filesystem and local image IDs and architecture. It repeats the Worker isolation and `ack-v1` image checks. Per-run hashes of the Linux machine ID and Docker daemon ID reject aliases within the fleet. The probe trusts the host administrator. It cannot attest to physical independence, provider ownership, live workload performance or isolation from a compromised host.
+
+Success prints only the checked and registered counts. Failure exits 1. Inspect the reviewed inputs and daemon locally. A failed probe, changed input, duplicate machine or conflicting registry blocks the entire batch. A lost connection after commit can leave all nodes registered. Inspect the registry before retrying. Existing rows are never updated by this command.
+
+Registration leaves nodes **draining**. It stores no credentials, routing grants, images or persistent readiness. Configure quotas, independently verify storage and issue workload-specific grants before lifting drain through the placement store. Supply current healthy IDs at reservation time. Repeat the [desktop preflight](#desktop-fleet-preflight) before dashboard traffic. For rollback, revoke probe keys and leave the fleet drained. Preserve any active assignments and volumes. No migration or image rebuild.
+
+Run the following on a disposable host with local desktop, OpenViking, sandbox and reviewed Worker images. Confirm the [registration suite](../scripts/register-scaling-nodes.test.ts) ran all seven tests. Its two-node success uses simulated responses. Real SSH and Docker verify individual hosts and reject two aliases on one machine. Repeat registration with two physical machines before an automatic scale-out trial.
+
+```sh
+export TEST_WORKER_IMAGE="$(bun run images --worker)"
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 scripts/register-scaling-nodes.test.ts
+bun --no-env-file test scripts/{scaling-plan,setup-config}.test.ts packages/db/src/placement.test.ts apps/doc/src/build/repository-guides.test.ts
+bun --no-env-file test apps/control/src/nodes/{preflight,supervisor,fleet,coordinator,routes}.test.ts
+TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,fleet-ssh,preflight-ssh}.test.ts
+bun run typecheck
+```
+
 ## Rollout and rollback
 
 Ship control and the DB package together. Keep the tables and indexes from migration 0058 and the revision column from migration 0060. No new desktop image, public route or Compose service is needed. On rollback stop new pilot requests, retire grants, drain commands, revoke SSH credentials and preserve the directory and reservations for reconciliation. For routing rollback, shut down the controller router and revoke all service keys before retiring the node grant. For Stage 1d rollback, shut down the coordinator and reconcile outstanding intents with the Stage 1b supervisor. Production still needs application adapters, host failure handling and safe storage handoff.
