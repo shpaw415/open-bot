@@ -5,9 +5,10 @@ if (!GlobalRegistrator.isRegistered)
   GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
+import { microphoneAvailable } from "./dashboard-microphone"
 import { French } from "./plugin-handoff"
 import { type PluginTab, PluginTabView } from "./plugin-tabs"
 
@@ -30,7 +31,7 @@ function mount(customFetch?: typeof fetch) {
     (() =>
       Promise.resolve(
         new Response(
-          JSON.stringify({ frameUrl: "/frame/tok/", isolated: false }),
+          JSON.stringify({ frameUrl: "/api/pages/_frame/tok/", isolated: false }),
           { status: 200 },
         ),
       ))) as unknown as typeof fetch
@@ -108,6 +109,23 @@ function mount(customFetch?: typeof fetch) {
           }),
         )
         await Promise.resolve()
+      })
+    },
+    async requestBound(req: { id: string; audio: boolean; video: boolean }, replies: unknown[] = [], frame = "tok") {
+      const port = { postMessage: (msg: unknown) => replies.push(msg), close() {} }
+      await act(async () => {
+        const event = new MessageEvent("message", {
+          source: container.querySelector("iframe")!.contentWindow,
+          origin: "null",
+          data: { source: "open-bot-frame", type: "media-request", relay: 2, frame, ...req },
+        })
+        Object.defineProperty(event, "ports", { value: [port] })
+        window.dispatchEvent(event)
+      })
+    },
+    async reloadFrame() {
+      await act(async () => {
+        container.querySelector("iframe")!.dispatchEvent(new Event("load"))
       })
     },
     async send(data: Record<string, unknown>) {
@@ -213,7 +231,73 @@ function buildFetch(build: string): typeof fetch {
   }) as unknown as typeof fetch
 }
 
+// happy-dom grants every permission by default. Start with a fresh site.
+let restorePermissions: () => void
+beforeEach(() => {
+  restorePermissions = patchNavigator("permissions", {
+    query: async () => ({ state: "prompt" }),
+  })
+})
+afterEach(() => restorePermissions())
+
 describe("AppTab — media-blocked banner", () => {
+  test("a combined request needs both grants and an explicit app denial still wins", async () => {
+    let camera = "prompt"
+    const queried: string[] = []
+    patchNavigator("permissions", {
+      query: async ({ name }: PermissionDescriptor) => {
+        queried.push(name)
+        return { state: name === "camera" ? camera : "granted" }
+      },
+    })
+    const view = mount()
+    try {
+      await view.open()
+      const sent: unknown[] = []
+      view.stubFrameWindow({ postMessage: (msg) => sent.push(msg) })
+      const both = { audio: true, video: true }
+      await view.requestBound({ id: "first", ...both }, sent)
+      expect(queried.sort()).toEqual(["camera", "microphone"])
+      expect(view.dialog()?.textContent).toContain("camera and microphone")
+      await view.requestBound({ id: "queued", ...both }, sent)
+      camera = "granted"
+      await view.answer("Deny")
+      expect(sent.at(-1)).toMatchObject({ id: "queued", type: "media-denied", error: "user denied" })
+      await view.requestBound({ id: "again", ...both }, sent)
+      expect(view.dialog()).toBeNull()
+      expect(sent.at(-1)).toMatchObject({ id: "again", type: "media-denied", error: "user denied" })
+    } finally {
+      view.close()
+    }
+  })
+
+  test("a late grant cannot open a released request or its replacement", async () => {
+    const pending = Promise.withResolvers<{ state: string }>()
+    let calls = 0
+    patchNavigator("permissions", {
+      query: () => ++calls === 1 ? pending.promise : Promise.reject(new TypeError("unsupported")),
+    })
+    let captures = 0
+    const restore = patchNavigator("mediaDevices", {
+      getUserMedia() { captures++ },
+    })
+    const view = mount()
+    try {
+      await view.open()
+      const camera = { id: "same", video: true, audio: false }
+      await view.requestBound(camera)
+      expect(view.dialog()).toBeNull()
+      await view.send({ type: "media-release", id: camera.id })
+      await view.requestBound(camera)
+      await act(async () => pending.resolve({ state: "granted" }))
+      expect(view.dialog()?.textContent).toContain("your camera")
+      expect(captures).toBe(0)
+    } finally {
+      view.close()
+      restore()
+    }
+  })
+
   test("the French prompt identifies the app, explains scope and protects approval", async () => {
     const view = mount()
     try {
@@ -887,6 +971,88 @@ describe("AppTab — media-blocked banner", () => {
 })
 
 describe("media request ownership", () => {
+  test("only the current Classic document can reuse a browser grant", async () => {
+    const pending = Promise.withResolvers<{ state: string }>()
+    let queries = 0
+    patchNavigator("permissions", {
+      query: () => { queries++; return pending.promise },
+    })
+    let captures = 0
+    const restore = patchNavigator("mediaDevices", {
+      getUserMedia() { captures++ },
+    })
+    const view = mount()
+    try {
+      await view.open()
+      const request = { id: "cam", video: true, audio: false }
+      const replies: unknown[] = []
+      await view.requestBound(request, replies, "wrong")
+      expect(queries).toBe(0)
+      expect(replies).toEqual([])
+      await view.requestBound(request, replies)
+      expect(queries).toBe(1)
+      await view.reloadFrame()
+      await act(async () => pending.resolve({ state: "granted" }))
+      expect(replies).toMatchObject([
+        { id: "cam", type: "media-pending" },
+        { id: "cam", type: "media-denied", error: "cancelled" },
+      ])
+      expect(view.dialog()).toBeNull()
+      await view.requestMedia(request)
+      expect(view.dialog()?.textContent).toContain("Allow access to your camera")
+      expect(queries).toBe(1)
+      expect(captures).toBe(0)
+    } finally {
+      view.close()
+      restore()
+    }
+  })
+
+  for (const interruption of ["navigation", "covering dialog"]) {
+    test(`automatic capture stops a late source after ${interruption}`, async () => {
+      patchNavigator("permissions", { query: async () => ({ state: "granted" }) })
+      const pending = Promise.withResolvers<unknown>()
+      let opened = 0
+      let stopped = 0
+      const restore = patchNavigator("mediaDevices", {
+        getUserMedia() { opened++; return pending.promise },
+      })
+      const dialog = document.createElement("div")
+      dialog.setAttribute("aria-modal", "true")
+      dialog.setAttribute("role", "dialog")
+      const view = mount()
+      try {
+        await view.open()
+        const replies: unknown[] = []
+        const request = { id: "mic", video: false, audio: true }
+        await view.requestBound(request, replies)
+        expect(opened).toBe(1)
+        expect(microphoneAvailable(true)).toBe(false)
+        if (interruption === "navigation") {
+          await view.reloadFrame()
+          // Dictation must be available before the browser returns the stream.
+          expect(microphoneAvailable(true)).toBe(true)
+        } else document.body.append(dialog)
+        await act(async () => {
+          pending.resolve({ getTracks: () => [{ stop: () => stopped++ }] })
+        })
+        expect(stopped).toBe(1)
+        expect(replies).toMatchObject([
+          { id: "mic", type: "media-pending" },
+          { id: "mic", type: "media-denied" },
+        ])
+        if (interruption === "covering dialog") {
+          await view.requestBound({ ...request, id: "second" })
+          expect(opened).toBe(1)
+        }
+      } finally {
+        dialog.remove()
+        view.close()
+        restore()
+      }
+    })
+  }
+
   test("expiry removes both visible and queued requests without remembering consent", async () => {
     const view = mount()
     try {

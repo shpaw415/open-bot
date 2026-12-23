@@ -1,3 +1,21 @@
+// The dashboard owns the source devices. Query its live permissions without
+// opening hardware or treating a browser grant as a saved app decision.
+export async function browserAllowsCapture(request: MediaStreamConstraints) {
+  const names: PermissionName[] = []
+  if (request.audio) names.push("microphone")
+  if (request.video) names.push("camera")
+  if (!names.length) return false
+  try {
+    const permissions = await Promise.all(
+      names.map((name) => navigator.permissions.query({ name })),
+    )
+    return permissions.every((permission) => permission.state === "granted")
+  } catch {
+    // Some browsers expose Permissions but reject camera or microphone queries.
+    return false
+  }
+}
+
 // Non-trickle ICE: hold the SDP until candidates are in (bounded — a fake or
 // broken PC must not hang the bridge; 3 s because a truncated candidate set
 // is how the loopback goes one-way and the app hears silence).
