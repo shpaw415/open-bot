@@ -24,19 +24,26 @@ function harness(count: number) {
   }))
   const requests: SyncRequest[] = []
   const replies: SyncReply[] = []
+  const work = { statements: 0, digestRows: 0, queuedIdsSentToWorker: 0 }
   let fetchHook: (() => Promise<void>) | undefined
   let fail = false
   let serverOutcome: ScreenOutcomeSync | null | undefined = undefined
   const outcomeCalls: { method: string; url: string; body?: unknown }[] = []
   const makeStore = (sync?: (request: SyncRequest) => Promise<SyncReply>) => new ConversationStore("user-a", {
     worker: () => {
-      const db = new MessageDatabase({ async query(query, args = []) { return sql.query(query).values(...args) } })
+      const db = new MessageDatabase({ async query(query, args = []) {
+        const rows = sql.query(query).values(...args)
+        work.statements++
+        if (query.startsWith("SELECT id,version FROM messages")) work.digestRows += rows.length
+        return rows
+      } })
       let chain = Promise.resolve()
       const worker = {
         onmessage: null as ((event: { data: unknown }) => void) | null,
         terminate() {},
         postMessage(input: { id: number; method: string; args: unknown[] }) {
           const data = structuredClone(input)
+          if (data.method === "apply") work.queuedIdsSentToWorker += (data.args[1] as SyncReply).remaining?.length ?? 0
           chain = chain.then(async () => {
             try {
               const value = data.method === "open" ? await db.init() : await (db as any)[data.method](...data.args)
@@ -73,7 +80,7 @@ function harness(count: number) {
       return Response.json(reply)
     }) as typeof fetch,
   })
-  return { sql, makeStore, requests, replies, outcomeCalls,
+  return { sql, makeStore, requests, replies, outcomeCalls, work,
     get messages() { return messages }, set messages(value) { messages = value },
     get serverOutcome() { return serverOutcome }, set serverOutcome(value) { serverOutcome = value },
     set hook(value: (() => Promise<void>) | undefined) { fetchHook = value }, set fail(value: boolean) { fail = value } }
@@ -295,6 +302,10 @@ test("10,000 cold messages take one upstream read plus fresh verification", asyn
     expect(run.reads).toBe(2)
     expect(h.requests.filter(req => req.backfill)).toHaveLength(10)
     expect(h.replies.at(-1)?.unchanged).toBe(true)
+    // Include all writes, transactions and reads needed to paint each batch.
+    expect(h.work.statements).toBeLessThan(400)
+    expect(h.work.digestRows).toBe(10_000)
+    expect(h.work.queuedIdsSentToWorker).toBe(0)
     expect((await store.read("s", 10_000))?.messages).toEqual(h.messages)
   } finally { run.close() }
 }, 20_000)

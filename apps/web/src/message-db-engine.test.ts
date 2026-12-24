@@ -77,6 +77,34 @@ describe("persistent conversation SQL + sync protocol", () => {
     } finally { sql.close() }
   })
 
+  test("a pending edit batch invalidates the digest and late updates cannot resurrect or cross sessions", async () => {
+    const { sql, db } = engine()
+    try {
+      await db.init()
+      const original = transcript(140)
+      await synchronize(db, original)
+      await synchronize(db, original, "other")
+      const edited = structuredClone(original)
+      for (const row of edited) row.parts![0].text += " edited"
+      const first = await syncMessages(edited, await db.manifest("s", true))
+      expect(first.pending).toBe(true)
+      expect(first.order).toBeUndefined()
+      await db.apply("s", first)
+      // All rows already had versions. On interruption a new sync still needs
+      // to compare the 40 older versions with the server.
+      const partial = await db.manifest("s", true)
+      expect(partial.digest).toBe("")
+      expect(partial.known).toHaveLength(140)
+      const last = await syncMessages(edited, partial)
+      expect(last.updates).toHaveLength(40)
+      await db.events("s", [{ type: "message.removed", properties: { messageID: "m0" } }])
+      await db.apply("s", last)
+      expect((await db.page("s", 140))?.messages).toEqual(edited.slice(1))
+      expect((await db.manifest("s", false)).digest).not.toBe(last.digest)
+      expect((await db.page("other", 140))?.messages).toEqual(original)
+    } finally { sql.close() }
+  })
+
   test("absolute streamed info/parts persist and replay safely over a stale HTTP snapshot", async () => {
     const { sql, db } = engine()
     try {
@@ -109,8 +137,15 @@ describe("persistent conversation SQL + sync protocol", () => {
       await db.init()
       await synchronize(db, transcript(2))
       const before = await db.manifest("s", true)
-      await expect(db.apply("s", { digest: "bad", order: [["duplicate", false], ["duplicate", true]] })).rejects.toThrow()
+      const messages = transcript(129)
+      const first = await syncMessages(messages, before)
+      // The duplicate arrives after the first 128 rows have been staged.
+      const order = first.order!.slice(0, 128)
+      order.push(order[0])
+      await expect(db.apply("s", { ...first, order })).rejects.toThrow()
       expect(await db.manifest("s", true)).toEqual(before)
+      await db.apply("s", first)
+      expect((await db.page("s"))?.messages).toEqual(messages.slice(-100))
     } finally { sql.close() }
   })
 

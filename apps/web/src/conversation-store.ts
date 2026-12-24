@@ -419,11 +419,14 @@ export class ConversationStore {
       const outcomeFresh =
         reply.screenOutcome !== undefined &&
         (this.outcomeRevisions.get(session) ?? 0) === outcomeRev
-      await this.call(
-        "apply",
-        session,
-        outcomeFresh ? reply : { ...reply, screenOutcome: undefined },
-      )
+      // The server sees only the current request's IDs. Keep the full queue
+      // here and tell the worker when it can compute the final local digest.
+      await this.call("apply", session, {
+        ...reply,
+        remaining: undefined,
+        pending: remaining.length > 0,
+        screenOutcome: outcomeFresh ? reply.screenOutcome : undefined,
+      })
       // Notify outcome subscribers before painting messages so a cold browser
       // or new device never flashes a dismissed VNC card on first paint.
       if (
