@@ -7,6 +7,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { lockSidecar } from "../workers/lease"
+import { hostStamps } from "./host-separation"
 import { parseCommand, type State, unavailable } from "./protocol"
 
 // A private grant directory belongs to one generation for its entire life.
@@ -19,6 +20,7 @@ type Grant = {
   screen: string
 }
 export type Engine = {
+  identity?: () => { machine: string; boot: string; daemon: string }
   running: (id: string) => boolean
   change: (id: string, action: "start" | "stop") => void
 }
@@ -42,6 +44,13 @@ function docker(...args: string[]) {
 }
 
 const local: Engine = {
+  identity() {
+    return {
+      machine: readFileSync("/etc/machine-id", "utf8").trim(),
+      boot: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+      daemon: docker("info", "--format", "{{.ID}}"),
+    }
+  },
   running(id) {
     // Match the entire container ID. Reject restart policies that could
     // revive a stopped desktop behind the controller's back.
@@ -111,6 +120,12 @@ export function supervise(directory: string, request: string, engine = local) {
       readFileSync(lease.fd, "utf8") === op.binding + ".".repeat(revision)
     if (op.action === "inspect" && armed && op.revision !== revision)
       throw unavailable()
+    if (op.hostNonce) {
+      if (!armed || !engine.identity || observe(ids, engine) !== "running")
+        throw unavailable()
+      const stamps = hostStamps(op.hostNonce, engine.identity())
+      return `${request} running ${stamps.join(" ")}\n`
+    }
     if (op.action !== "inspect") {
       if (op.action === "stop") {
         if (armed && writeSync(lease.fd, "X") !== 1) throw unavailable()

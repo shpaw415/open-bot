@@ -305,6 +305,8 @@ bun run typecheck
 
 ## Desktop fleet preflight
 
+For a multi-node trial, include the [desktop host separation check](#desktop-host-separation) when running this command.
+
 Stage 1q adds a [read-only operator command](../scripts/verify-desktop-fleet.ts) for existing, running pilot desktops. Use it before testing dashboard traffic or after rotating keys. Run it on the trusted Linux controller with Bun 1.5.0 and OpenSSH from a reviewed checkout. Use the live pilot database with its current schema, never a restored copy with stale approvals. The command opens SQLite read-only, without migrations or updates to placement observations. It starts no listener or scheduler.
 
 Use absolute paths to the database and a private UTF-8 JSON file. Keep both files and their directories under operator control. Supply the [fixed inventory](#fixed-desktop-inventory) as an array of nodes with one or more grants each. Use a regular file owned by the invoking account with mode 0600 or 0400. Use at most 64 KiB and 32 grants in total. Do not use symlinks or duplicate JSON keys. Example values below are placeholders. Replace the digest with the independently reviewed binding. Keep private keys and passwords out of the JSON.
@@ -357,6 +359,22 @@ TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,fleet-ssh,preflight-ssh}.test.ts
 bun run typecheck
 ```
+
+## Desktop host separation
+
+Stage 7m adds an optional check for the first multi-node trial. Follow the [desktop fleet preflight](#desktop-fleet-preflight) setup with at least two distinct nodes and a running personal desktop on each. Use the exact inventory intended for the dashboard. Confirm each endpoint and its host key against independent provider records. On each trusted Linux node update the [supervisor](../apps/control/src/nodes/supervisor.ts) forced command and its dependencies first. Deploy matching control and operator sources.
+
+```sh
+bun --no-env-file scripts/verify-desktop-fleet.ts --separate-hosts /srv/pilot/control.sqlite /srv/pilot/inventory.json
+```
+
+The controller sends one fresh random challenge per run alongside each distinct inspection request. Under the matching armed lifecycle lock, the supervisor checks that every group member is running and returns three challenge-scoped digests over SSH. The inputs are the Linux machine ID, kernel boot ID and local Docker daemon ID. Each must agree across all grants for one named node and differ across nodes. The command keeps the digests in memory and prints only the ordinary results plus `separateHosts`. Require exit 0 and `"separateHosts":true` before proceeding. The ordinary command omits this field.
+
+- Exit 1 includes failed regular checks. A `host-conflict` result indicates conflicting observations for an otherwise ready grant. Check for aliases, cloned IDs, a shared kernel or daemon, a reboot during inspection or incorrect endpoint routing. An `inspect` failure can also indicate an older supervisor, unavailable host identifiers or a stale lock. Reconcile the nodes and repeat the entire check.
+- Exit 2 includes a single-node inventory. Two SSH ports on one host cannot establish separation. Never substitute a plain readiness result.
+- This checks trusted lifecycle endpoints at one point in time. It cannot prove physical isolation, detect a dishonest host or guarantee where subsequent connections go. Independently verify the pinned service routes and VM assignments, then exercise both logins and the replacement workflow. Repeat after changes.
+
+Run the preceding suites plus `bun --no-env-file test apps/control/src/nodes/host-separation.test.ts`. The local pinned SSH test expects two ready desktops on one host to fail the separation check. It then simulates a distinct second identity to check success and rejection after a service failure. Both exercises use one machine. To roll back, suspend multi-node trials, stop using the flag and restore the previous sources. Keep grants and lifecycle locks intact. No migration, image rebuild or normal startup change.
 
 ## Desktop read gateway
 
