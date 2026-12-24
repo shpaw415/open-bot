@@ -118,18 +118,35 @@ export function parseQueueSubmission(
   return { text, files }
 }
 
-/** Same double-Enter guard the client queue had: identical tail text, no files either side. */
-export function isTailDuplicate(
-  items: readonly { text: string; files: readonly unknown[] }[],
-  next: { text: string; files: readonly unknown[] },
-): boolean {
-  const last = items[items.length - 1]
-  return Boolean(
-    last &&
-      last.text.trim() === next.text.trim() &&
-      last.files.length === 0 &&
-      next.files.length === 0,
-  )
+// Check both before and after asynchronous middleware. Only the last
+// user message can be a double Enter, and neither side may have files.
+function admissionResponse(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  next: QueueSubmission,
+): Response | null {
+  const { size, tail } = db.threadQueueAdmission(userId, sessionId)
+  if (
+    tail?.emptyFiles &&
+    !next.files.length &&
+    tail.text.trim() === next.text.trim()
+  ) {
+    const { id, text, createdAt } = tail
+    return json({
+      item: { id, text, sessionId, files: [], createdAt },
+      duplicate: true,
+    })
+  }
+  return size >= MAX_QUEUED_MESSAGES
+    ? json(
+        {
+          error: `the queue is full (${MAX_QUEUED_MESSAGES} messages)`,
+          code: "queue_full",
+        },
+        409,
+      )
+    : null
 }
 
 export function queueFilesOf(row: ThreadQueueItem): QueuedFile[] {
@@ -195,50 +212,73 @@ export function queueFlushAllowed(input: {
 }
 
 const flushing = new Map<string, Promise<boolean>>()
-const pendingReflush = new Map<string, { force?: boolean; sendNowId?: string }>()
+const pendingReflush = new Set<string>()
 const pendingForceIds = new Map<string, string>()
-const uncertainSends = new Map<
-  string,
-  { sentAt: number; text: string; filesCount: number }
->()
+type UncertainSend = { sentAt: number; digest: string; previousId?: string }
+const uncertainSends = new Map<string, UncertainSend>()
 
-function extractMessageText(message: unknown): string {
-  if (!message || typeof message !== "object") return ""
-  const parts = (message as { parts?: unknown }).parts
-  if (!Array.isArray(parts)) return ""
-  return parts
-    .filter(
-      (p): p is { type: string; text: string; synthetic?: boolean; ignored?: boolean } =>
-        Boolean(p && typeof p === "object") &&
-        (p as { type?: unknown }).type === "text" &&
-        typeof (p as { text?: unknown }).text === "string" &&
-        !(p as { synthetic?: unknown }).synthetic &&
-        !(p as { ignored?: unknown }).ignored,
-    )
-    .map((p) => p.text)
-    .join("\n")
-    .trim()
+// Never retain prompt text or upload names in the retry cache.
+function messageDigest(text: string) {
+  return Bun.CryptoHasher.hash("sha256", text.trim(), "hex")
 }
 
+// An edit keeps the database id, but neither an ambiguous response nor
+// an interrupt for the old contents is authority to retire the edit.
+function forgetDispatch(key: string, itemId: string) {
+  uncertainSends.delete(itemId)
+  if (pendingForceIds.get(key) === itemId) pendingForceIds.delete(key)
+}
+
+function sameSubmission(row: ThreadQueueItem, other: ThreadQueueItem | null) {
+  return (
+    other?.sessionId === row.sessionId &&
+    other.id === row.id &&
+    other.text === row.text &&
+    other.files === row.files
+  )
+}
+
+function historyId(value: unknown) {
+  return typeof value === "string" && value.length <= 256 && /^\S+$/.test(value)
+    ? value
+    : undefined
+}
+
+function previousUserId(tail: unknown) {
+  if (!Array.isArray(tail)) return
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const info = tail[i]?.info
+    if (info?.role === "user") return historyId(info.id)
+  }
+}
+
+// null means that the recent history cannot rule out delivery. Wait
+// for a readable tail instead of retrying a potentially accepted turn.
 function tailContainsDelivered(
   tail: unknown,
-  entry: { sentAt: number; text: string; filesCount: number },
-): boolean {
-  if (!Array.isArray(tail)) return false
-  const want = entry.text.trim()
+  entry: UncertainSend,
+): boolean | null {
+  if (!Array.isArray(tail)) return null
   for (let i = tail.length - 1; i >= 0; i--) {
-    const item = tail[i] as {
-      info?: { role?: unknown; time?: { created?: unknown } }
-    } | null
-    if (item?.info?.role !== "user") continue
-    const created = item.info?.time?.created
-    if (typeof created === "number" && created < entry.sentAt - 5_000) break
-    const got = extractMessageText(item)
-    if (entry.filesCount === 0) {
-      if (got === want) return true
-    } else if (!want ? got.includes("Joined file:") : got.startsWith(want)) {
-      return true
+    const item = tail[i]
+    const role = item?.info?.role
+    if (role === "assistant") continue
+    if (role !== "user") return null
+    // A repeated caption from a previous turn can fall inside clock skew.
+    const id = historyId(item.info.id)
+    if (entry.previousId && id === entry.previousId) break
+    const created = item.info.time?.created
+    if (typeof created !== "number" || !Number.isFinite(created)) return null
+    if (created < entry.sentAt - 5_000) break
+    if (!id || !Array.isArray(item.parts) || !item.parts.length) return null
+    const lines: string[] = []
+    for (const part of item.parts) {
+      if (typeof part?.type !== "string") return null
+      if (part.type !== "text" || part.synthetic || part.ignored) continue
+      if (typeof part.text !== "string") return null
+      lines.push(part.text)
     }
+    if (messageDigest(lines.join("\n")) === entry.digest) return true
   }
   return false
 }
@@ -344,47 +384,60 @@ export async function flushThreadQueue(
   opts: { force?: boolean; sendNowId?: string } = {},
 ): Promise<boolean> {
   const key = `${userId}:${sessionId}`
+  // A selection belongs to the text and attachments the user chose.
+  const selected = opts.sendNowId
+    ? db.threadQueueItem(userId, opts.sendNowId)
+    : null
+  if (opts.sendNowId && selected?.sessionId !== sessionId) return false
   const active = flushing.get(key)
   if (active) {
-    if (opts.sendNowId) {
+    if (selected) {
       await active.catch(() => false)
+      if (!sameSubmission(selected, db.threadQueueItem(userId, selected.id)))
+        return false
       return flushThreadQueue(db, hub, userId, sessionId, opts)
     }
-    if (opts.force) {
-      const prev = pendingReflush.get(key)
-      pendingReflush.set(key, {
-        force: true,
-        sendNowId: prev?.sendNowId,
-      })
-    }
+    if (opts.force) pendingReflush.add(key)
     return false
   }
-  const initialHead = db.threadQueue(userId, sessionId)[0]
-  if (!initialHead || (opts.sendNowId && initialHead.id !== opts.sendNowId))
+  const initialHead = db.threadQueueHeadId(userId, sessionId)
+  if (!initialHead || (opts.sendNowId && initialHead !== opts.sendNowId))
     return false
   // A thread waiting on its user's answer takes no other prompt, not even
   // a send-now: the answer is its next turn, and the queue goes behind it.
   const held = () =>
+    db.userById(userId)?.disabled !== false ||
     db.sandboxBySession?.(sessionId) ||
     waitingForAnswer(db.threadQuestion(userId, sessionId)?.state)
   if (held()) return false
-  const user = db.userById(userId)
-  if (!user || user.disabled) return false
-  let abortTarget: { base: string; headers: Record<string, string> } | null = null
+  const pending: { abort?: () => Promise<void> } = {}
+  let retry = false
   let run!: Promise<boolean>
   run = (async (): Promise<boolean> => {
     try {
       return await withSessionSendLock(userId, sessionId, async () => {
         // Reserve the session across startup: the ready hook drains this same
         // queue. A turn first observed after waking isn't ours to interrupt.
+        if (held()) return false
         let ctx = await opencodeContext(db, userId)
         const alreadyRunning = Boolean(ctx)
-        if (!ctx && opts.sendNowId && !held()) {
+        if (
+          !ctx &&
+          opts.sendNowId &&
+          !held() &&
+          db.threadQueueHeadId(userId, sessionId) === opts.sendNowId
+        ) {
           if (!(await wakeDesktop(db, userId).catch(() => false))) return false
           ctx = await opencodeContext(db, userId)
         }
         if (!ctx) return false
+        const desktopCurrent = () =>
+          db.desktop(userId)?.opencodePassword === ctx.password
+        if (!desktopCurrent() || held()) return false
         const busy = await sessionBusy(ctx, sessionId)
+        const interrupt = busy === true && opts.sendNowId && alreadyRunning
+        if (busy !== false && !interrupt) return false
+        if (busy === false && (!desktopCurrent() || held())) return false
         // Only the newest assistant message says how the last turn ended, so
         // only a tail is read: the whole transcript was 74 MB for one real
         // thread, on every drain tick while the gate held (#341).
@@ -397,65 +450,73 @@ export async function flushThreadQueue(
               )
             : null
         const end = busy === false ? lastTurnEnd(tail) : null
-        const interrupt = busy === true && opts.sendNowId && alreadyRunning
-        const maxSteps = Math.max(1, db.threadQueue(userId, sessionId).length)
-        for (let step = 0; step < maxSteps; step++) {
-          const current = db.threadQueue(userId, sessionId)[0]
-          if (!current || held()) return false
-          if (opts.sendNowId && current.id !== opts.sendNowId) return false
-          const forcedByInterrupt = pendingForceIds.get(key) === current.id
-          const effectiveForce = Boolean(opts.force || forcedByInterrupt)
-          if (
-            !interrupt &&
-            !queueFlushAllowed({ busy, end, force: effectiveForce })
-          )
+        // Only a synchronous deletion advances this loop. Never load file
+        // payloads for a sleeping desktop, a busy turn or an errored hold.
+        while (true) {
+          const head = db.threadQueueHeadId(userId, sessionId)
+          if (!head || (opts.sendNowId && head !== opts.sendNowId)) return false
+          const force = opts.force || pendingForceIds.get(key) === head
+          if (!interrupt && !queueFlushAllowed({ busy, end, force }))
             return false
+          if (!desktopCurrent() || held()) return false
+          const current = db.threadQueueItem(userId, head)
+          if (!current || current.sessionId !== sessionId) return false
+          if (selected && !sameSubmission(current, selected)) return false
           const reconciled = reconcileQueuedMeta(db, userId, current)
           if (reconciled === "drop") {
             db.deleteThreadQueueItem(userId, current.id)
-            uncertainSends.delete(current.id)
-            if (pendingForceIds.get(key) === current.id)
-              pendingForceIds.delete(key)
-            hub.emit(userId, { type: "queue.changed", properties: { sessionId } })
+            forgetDispatch(key, current.id)
+            emitQueueChanged(hub, userId, sessionId)
             if (opts.sendNowId) return false
             continue
           }
           const uncertain = uncertainSends.get(current.id)
-          if (
-            uncertain &&
-            busy === false &&
-            tailContainsDelivered(tail, uncertain)
-          ) {
-            uncertainSends.delete(current.id)
-            if (pendingForceIds.get(key) === current.id)
-              pendingForceIds.delete(key)
+          const delivered =
+            uncertain && busy === false
+              ? tailContainsDelivered(tail, uncertain)
+              : false
+          if (delivered === null) return false
+          if (delivered) {
+            forgetDispatch(key, current.id)
             db.deleteThreadQueueItem(userId, current.id)
-            hub.emit(userId, { type: "queue.changed", properties: { sessionId } })
+            emitQueueChanged(hub, userId, sessionId)
             return true
           }
+          const sameMessage = () =>
+            sameSubmission(current, db.threadQueueItem(userId, current.id))
+          const permit = () =>
+            desktopCurrent() &&
+            !held() &&
+            db.threadQueueHeadId(userId, sessionId) === current.id &&
+            sameMessage()
           if (interrupt) {
-            pendingForceIds.set(key, current.id)
-            abortTarget = { base: ctx.base, headers: ctx.headers }
+            const { base, headers } = ctx
+            pending.abort = async () => {
+              if (!permit()) return
+              pendingForceIds.set(key, current.id)
+              await fetch(
+                `${base}/session/${encodeURIComponent(sessionId)}/abort`,
+                {
+                  method: "POST",
+                  headers,
+                  signal: AbortSignal.timeout(10_000),
+                },
+              ).catch(() => null)
+            }
             return false
           }
-          const ordinary =
-            current.meta == null &&
-            middlewareEnabled(db, userId) &&
-            (await ordinaryMessageThread(db, userId, sessionId, ctx))
-          // An edit, removal, promotion or question can land during any read.
-          const fresh = db.threadQueue(userId, sessionId)[0]
-          if (
-            !fresh ||
-            fresh.id !== current.id ||
-            fresh.text !== current.text ||
-            fresh.files !== current.files ||
-            held()
-          )
-            return false
-          const text = reconciled === "keep" ? fresh.text : reconciled
-          const files = queueFilesOf(fresh)
+          let ordinary = false
+          if (current.meta == null && middlewareEnabled(db, userId)) {
+            ordinary = await ordinaryMessageThread(db, userId, sessionId, ctx)
+            if (!permit()) return false
+          }
+          const user = db.userById(userId)
+          if (!user || user.disabled) return false
+          const text = reconciled === "keep" ? current.text : reconciled
+          const files = queueFilesOf(current)
           const sentAt = Date.now()
-          let httpStatus: number | null | undefined = undefined
+          let httpStatus: number | null | undefined
+          let sentText = text
           let sent = false
           try {
             sent = await sendDashboardPrompt(
@@ -465,25 +526,24 @@ export async function flushThreadQueue(
               ctx.base,
               sessionId,
               { parts: queuedPromptParts(text, files) },
-              () => {
-                const latest = db.threadQueue(userId, sessionId)[0]
-                return Boolean(
-                  latest &&
-                    latest.id === fresh.id &&
-                    latest.text === fresh.text &&
-                    latest.files === fresh.files &&
-                    !held(),
-                )
-              },
+              permit,
               {
                 privateReport: false,
-                onStatus: (status) => {
+                onStatus: (status, preparedText) => {
                   httpStatus = status
+                  sentText = preparedText ?? text
                 },
               },
             )
           } finally {
-            if (ordinary && fresh.meta == null && text.trim())
+            // A revoked attempt must not forward the old prompt to plugins.
+            if (
+              ordinary &&
+              text.trim() &&
+              desktopCurrent() &&
+              db.userById(userId)?.disabled === false &&
+              (httpStatus !== undefined || permit())
+            )
               void observeMessage(
                 db,
                 userId,
@@ -492,66 +552,42 @@ export async function flushThreadQueue(
                 text.trim(),
               )
           }
-          if (!sent) {
-            if (httpStatus === 404) {
-              db.deleteThreadQueueItem(userId, fresh.id)
-              uncertainSends.delete(fresh.id)
-              if (pendingForceIds.get(key) === fresh.id)
-                pendingForceIds.delete(key)
-              hub.emit(userId, {
-                type: "queue.changed",
-                properties: { sessionId },
-              })
-              return false
-            }
-            if (httpStatus === null) {
-              if (uncertainSends.size >= 512) {
-                const oldest = uncertainSends.keys().next().value
-                if (oldest) uncertainSends.delete(oldest)
-              }
-              uncertainSends.set(fresh.id, {
-                sentAt,
-                text,
-                filesCount: files.length,
-              })
-            }
-            return false
+          if (sent || httpStatus === 404) {
+            forgetDispatch(key, current.id)
+            db.acknowledgeThreadQueueItem(current)
+            emitQueueChanged(hub, userId, sessionId)
+            return sent
           }
-          uncertainSends.delete(fresh.id)
-          if (pendingForceIds.get(key) === fresh.id) pendingForceIds.delete(key)
-          db.deleteThreadQueueItem(userId, fresh.id)
-          hub.emit(userId, {
-            type: "queue.changed",
-            properties: { sessionId },
-          })
-          return true
+          if (httpStatus === null && sameMessage()) {
+            if (uncertainSends.size >= 512) {
+              const oldest = uncertainSends.keys().next().value
+              if (oldest) uncertainSends.delete(oldest)
+            }
+            uncertainSends.set(current.id, {
+              sentAt,
+              digest: messageDigest(sentText),
+              previousId: previousUserId(tail),
+            })
+          }
+          return false
         }
-        return false
       })
     } finally {
-      if (flushing.get(key) === run) flushing.delete(key)
+      if (flushing.get(key) === run) {
+        flushing.delete(key)
+        retry = pendingReflush.delete(key)
+      }
     }
   })()
   flushing.set(key, run)
   const result = await run
   // Fire /abort strictly after releasing flushing + session send lock so an
   // idle event arriving before the abort response completes can flush at once.
-  if (abortTarget) {
-    const { base, headers } = abortTarget
-    await fetch(`${base}/session/${encodeURIComponent(sessionId)}/abort`, {
-      method: "POST",
-      headers,
-      signal: AbortSignal.timeout(10_000),
-    }).catch(() => null)
-    return false
-  }
-  const queued = pendingReflush.get(key)
-  if (queued) {
-    pendingReflush.delete(key)
-    if (!result) {
-      void flushThreadQueue(db, hub, userId, sessionId, queued).catch(() => {})
-    }
-  }
+  if (pending.abort) await pending.abort()
+  else if (retry && !result)
+    void flushThreadQueue(db, hub, userId, sessionId, { force: true }).catch(
+      () => {},
+    )
   return result
 }
 
@@ -656,12 +692,8 @@ export function drainThreadQueues(
   hub: EventHub,
   flush: typeof flushThreadQueue = flushThreadQueue,
 ): void {
-  const users = new Set<string>()
-  for (const pair of db.threadQueuePairs()) users.add(pair.userId)
-  for (const userId of users) {
-    for (const sessionId of db.threadQueueSessions(userId)) {
-      void flush(db, hub, userId, sessionId).catch(() => {})
-    }
+  for (const { userId, sessionId } of db.threadQueuePairs()) {
+    void flush(db, hub, userId, sessionId).catch(() => {})
   }
 }
 
@@ -675,7 +707,6 @@ export function dispatchThreadQueueFlush(
   if (event.type !== "session.idle") return
   const sessionId = eventSessionId(event)
   if (!sessionId) return
-  if (db.threadQueue(userId, sessionId).length === 0) return
   void flushThreadQueue(db, hub, userId, sessionId).catch(() => {})
 }
 
@@ -722,46 +753,12 @@ export async function handleThreadQueue(
     const sessionId = decodeURIComponent(sessionMatch[1] ?? "")
     const parsed = parseQueueSubmission(await req.json().catch(() => null))
     if ("error" in parsed) return json({ error: parsed.error }, 400)
-    const before = db.threadQueue(user.id, sessionId).filter((row) => row.meta == null)
-    const beforeTail = before[before.length - 1]
-    if (
-      beforeTail &&
-      isTailDuplicate(
-        before.map((row) => ({ text: row.text, files: queueFilesOf(row) })),
-        parsed,
-      )
-    ) {
-      return json({ item: queueView(beforeTail), duplicate: true })
-    }
-    if (before.length >= MAX_QUEUED_MESSAGES)
-      return json(
-        {
-          error: `the queue is full (${MAX_QUEUED_MESSAGES} messages)`,
-          code: "queue_full",
-        },
-        409,
-      )
+    const before = admissionResponse(db, user.id, sessionId, parsed)
+    if (before) return before
     const submission = await reviewSubmission(req, db, user.id, sessionId, parsed)
     if (submission instanceof Response) return submission
-    const existing = db.threadQueue(user.id, sessionId).filter((row) => row.meta == null)
-    const tail = existing[existing.length - 1]
-    if (
-      tail &&
-      isTailDuplicate(
-        existing.map((row) => ({ text: row.text, files: queueFilesOf(row) })),
-        submission,
-      )
-    ) {
-      return json({ item: queueView(tail), duplicate: true })
-    }
-    if (existing.length >= MAX_QUEUED_MESSAGES)
-      return json(
-        {
-          error: `the queue is full (${MAX_QUEUED_MESSAGES} messages)`,
-          code: "queue_full",
-        },
-        409,
-      )
+    const after = admissionResponse(db, user.id, sessionId, submission)
+    if (after) return after
     const row = db.enqueueThreadMessage({
       id: crypto.randomUUID(),
       userId: user.id,
@@ -781,7 +778,7 @@ export async function handleThreadQueue(
   if (itemMatch && req.method === "PATCH") {
     const sessionId = decodeURIComponent(itemMatch[1] ?? "")
     const itemId = decodeURIComponent(itemMatch[2] ?? "")
-    const item = db.threadQueueItem(user.id, itemId)
+    const item = db.threadQueueItemInfo(user.id, itemId)
     if (!item || item.sessionId !== sessionId) return queueItemGone()
     if (item.meta != null)
       return json(
@@ -795,12 +792,15 @@ export async function handleThreadQueue(
     if ("error" in parsed) return json({ error: parsed.error }, 400)
     const submission = await reviewSubmission(req, db, user.id, sessionId, parsed)
     if (submission instanceof Response) return submission
-    if (db.threadQueueItem(user.id, itemId)?.sessionId !== sessionId) return queueItemGone()
+    const previous = db.threadQueueItem(user.id, itemId)
+    if (previous?.sessionId !== sessionId) return queueItemGone()
     const updated = db.updateThreadQueueItem(user.id, itemId, {
       text: submission.text,
       files: JSON.stringify(submission.files),
     })
     if (!updated) return queueItemGone()
+    if (previous.text !== updated.text || previous.files !== updated.files)
+      forgetDispatch(`${user.id}:${sessionId}`, itemId)
     emitQueueChanged(hub, user.id, sessionId)
     return json({ item: queueView(updated) })
   }
@@ -808,7 +808,7 @@ export async function handleThreadQueue(
   if (itemMatch && req.method === "DELETE") {
     const sessionId = decodeURIComponent(itemMatch[1] ?? "")
     const itemId = decodeURIComponent(itemMatch[2] ?? "")
-    const item = db.threadQueueItem(user.id, itemId)
+    const item = db.threadQueueItemInfo(user.id, itemId)
     // Idempotent remove: an item that already left the queue (flushed
     // while the client was away, or removed elsewhere) is already in
     // the state the caller asked for — not an error. The emit lets
@@ -819,9 +819,7 @@ export async function handleThreadQueue(
     }
     if (item.sessionId !== sessionId) return queueItemGone()
     db.deleteThreadQueueItem(user.id, itemId)
-    uncertainSends.delete(itemId)
-    const key = `${user.id}:${sessionId}`
-    if (pendingForceIds.get(key) === itemId) pendingForceIds.delete(key)
+    forgetDispatch(`${user.id}:${sessionId}`, itemId)
     emitQueueChanged(hub, user.id, sessionId)
     return json({ ok: true })
   }
@@ -829,7 +827,7 @@ export async function handleThreadQueue(
   if (sendNowMatch && req.method === "POST") {
     const sessionId = decodeURIComponent(sendNowMatch[1] ?? "")
     const itemId = decodeURIComponent(sendNowMatch[2] ?? "")
-    const item = db.threadQueueItem(user.id, itemId)
+    const item = db.threadQueueItemInfo(user.id, itemId)
     if (!item || item.sessionId !== sessionId) return queueItemGone()
     db.promoteThreadQueueItem(user.id, itemId)
     emitQueueChanged(hub, user.id, sessionId)
@@ -838,7 +836,7 @@ export async function handleThreadQueue(
       sendNowId: itemId,
     })
     const deferred =
-      !sent && db.threadQueueItem(user.id, itemId)?.sessionId === sessionId
+      !sent && db.threadQueueItemInfo(user.id, itemId)?.sessionId === sessionId
     return json({ ok: true, sent, deferred })
   }
 

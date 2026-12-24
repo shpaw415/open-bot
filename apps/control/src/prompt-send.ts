@@ -172,7 +172,7 @@ export async function sendDashboardPrompt(
   permit?: () => boolean,
   opts?: {
     privateReport?: boolean
-    onStatus?: (status: number | null) => void
+    onStatus?: (status: number | null, sentText?: string) => void
   },
 ): Promise<boolean> {
   const privateReport = opts?.privateReport ?? Boolean(permit)
@@ -201,6 +201,11 @@ export async function sendDashboardPrompt(
       signal: AbortSignal.timeout(30_000),
     },
   ).catch(() => null)
-  opts?.onStatus?.(res ? res.status : null)
+  // After a lost response the queue needs the exact joined upload paths
+  // to distinguish this attempt from another message with the same caption.
+  opts?.onStatus?.(
+    res?.status ?? null,
+    !res && !privateReport ? promptText(prepared) : undefined,
+  )
   return Boolean(res?.ok)
 }

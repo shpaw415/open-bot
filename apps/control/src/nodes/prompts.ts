@@ -134,7 +134,7 @@ export function plainPromptEligible(
     !db.threadVikingProject(owner, thread) &&
     (!folder || db.threadDirById(folder.dirId, owner)?.projectId === null) &&
     !middlewareEnabled(db, owner) &&
-    !db.threadQueue(owner, thread).length &&
+    db.threadQueueHeadId(owner, thread) === null &&
     !desktop?.thinkingEffort &&
     !choice?.effort &&
     (!choice?.agent || choice.agent === DEFAULT_STEPS_AGENT) &&

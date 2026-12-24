@@ -3408,7 +3408,54 @@ function databaseClient(
         .where(eq(threadDeletions.userId, userId))
         .run()
     },
-    threadQueue(userId: string, sessionId: string) {
+    // Busy checks and sleeping desktops need no attachment data.
+    threadQueueHeadId(userId: string, sessionId: string) {
+      return (
+        orm
+          .select({ id: threadQueue.id })
+          .from(threadQueue)
+          .where(
+            and(
+              eq(threadQueue.userId, userId),
+              eq(threadQueue.sessionId, sessionId),
+            ),
+          )
+          .orderBy(asc(threadQueue.seq))
+          .limit(1)
+          .get()?.id ?? null
+      )
+    },
+    threadQueueAdmission(userId: string, sessionId: string) {
+      const messages = and(
+        eq(threadQueue.userId, userId),
+        eq(threadQueue.sessionId, sessionId),
+        isNull(threadQueue.meta),
+      )
+      const size =
+        orm.select({ n: count() }).from(threadQueue).where(messages).get()?.n ??
+        0
+      const tail = size
+        ? orm
+            .select({
+              id: threadQueue.id,
+              text: threadQueue.text,
+              createdAt: threadQueue.createdAt,
+              // Queue writes always serialize the empty file list as [].
+              emptyFiles: sql<number>`${threadQueue.files} = '[]'`,
+            })
+            .from(threadQueue)
+            .where(messages)
+            .orderBy(desc(threadQueue.seq))
+            .limit(1)
+            .get()
+        : undefined
+      return { size, tail }
+    },
+    threadQueue(
+      userId: string,
+      sessionId: string,
+      opts?: { internalOnly: true },
+    ) {
       return orm
         .select()
         .from(threadQueue)
@@ -3416,10 +3463,24 @@ function databaseClient(
           and(
             eq(threadQueue.userId, userId),
             eq(threadQueue.sessionId, sessionId),
+            opts?.internalOnly ? isNotNull(threadQueue.meta) : undefined,
           ),
         )
         .orderBy(asc(threadQueue.seq))
         .all()
+    },
+    threadQueueItemInfo(userId: string, id: string) {
+      return (
+        orm
+          .select({
+            sessionId: threadQueue.sessionId,
+            seq: threadQueue.seq,
+            meta: threadQueue.meta,
+          })
+          .from(threadQueue)
+          .where(and(eq(threadQueue.userId, userId), eq(threadQueue.id, id)))
+          .get() ?? null
+      )
     },
     threadQueueItem(userId: string, id: string) {
       return (
@@ -3442,6 +3503,22 @@ function databaseClient(
         .run()
       return this.threadQueueItem(userId, id)
     },
+    // An HTTP response acknowledges the submitted contents, even if
+    // another item was promoted while the request was in flight.
+    acknowledgeThreadQueueItem(row: ThreadQueueItem) {
+      orm
+        .delete(threadQueue)
+        .where(
+          and(
+            eq(threadQueue.userId, row.userId),
+            eq(threadQueue.sessionId, row.sessionId),
+            eq(threadQueue.id, row.id),
+            eq(threadQueue.text, row.text),
+            eq(threadQueue.files, row.files),
+          ),
+        )
+        .run()
+    },
     deleteThreadQueueItem(userId: string, id: string) {
       orm
         .delete(threadQueue)
@@ -3449,7 +3526,7 @@ function databaseClient(
         .run()
     },
     promoteThreadQueueItem(userId: string, id: string) {
-      const item = this.threadQueueItem(userId, id)
+      const item = this.threadQueueItemInfo(userId, id)
       if (!item) return
       const head = orm
         .select({ seq: threadQueue.seq })

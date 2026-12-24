@@ -534,7 +534,7 @@ export async function recoverCouncilCompletions(
       awaitingReview(db, userId, id) ||
       waitingQuestion(db, userId, id) !== null ||
       db.postJobsForTarget(userId, id).length ||
-      db.threadQueue(userId, id).length > 0
+      db.threadQueueHeadId(userId, id) !== null
     if (rows.some((r) => blocked(r.subjectSessionId))) continue
     let complete = true
     for (const row of rows) {

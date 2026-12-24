@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { type Db, openDatabase, type User } from "@open-bot/db"
+import * as docker from "./docker"
 import * as personas from "./personas"
 import { prepareDashboardPrompt, sendDashboardPrompt } from "./prompt-send"
 import * as references from "./references"
@@ -137,6 +138,46 @@ test("plugin-creator threads prioritize building plugins, suppress help-mode, an
     expect(system).toContain("inline ![screen](open-bot://screen)")
   } finally {
     scope.mockRestore()
+  }
+})
+
+test("a lost response reports the exact joined text to the queue", async () => {
+  setup()
+  const upload = spyOn(docker, "writeAgentUpload").mockResolvedValue(undefined)
+  const send = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("connection lost"),
+  )
+  const result: unknown[] = []
+  try {
+    const sent = await sendDashboardPrompt(
+      db,
+      user,
+      "pw",
+      "http://fixture",
+      "branch",
+      {
+        parts: [
+          {
+            type: "file",
+            mime: "text/plain",
+            filename: "abc.txt",
+            url: "data:text/plain;base64,YWJj",
+          },
+          { type: "text", text: "caption" },
+        ],
+      },
+      () => true,
+      { privateReport: false, onStatus: (...args) => result.push(...args) },
+    )
+    expect(sent).toBe(false)
+    expect(upload).toHaveBeenCalledTimes(1)
+    expect(result).toEqual([
+      null,
+      `caption\n\nJoined file: ${upload.mock.calls[0]?.[1]}`,
+    ])
+  } finally {
+    send.mockRestore()
+    upload.mockRestore()
   }
 })
 
