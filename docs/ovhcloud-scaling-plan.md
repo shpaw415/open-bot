@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7v · Multi-host startup check.** The [personal gateway](node-supervision.md#check-host-separation-at-gateway-startup) can verify host separation and service readiness for its approved logins before it starts. Local coverage uses a simulated second identity. Independent OVHcloud hosts and live workload acceptance are still required.
+
 **Stage 7u · Workspace live review.** [One dashboard](node-supervision.md#workspace-live-review) now supports live operator review of chat drafts alongside another account’s interactive Linux desktop. Each account retains its own permissions. General chat, Team chat and screens, automatic screen management, app bridges and server calls, multi-host acceptance and production Worker release remain open.
 
 **Stage 7t · First-message review.** Users can [draft the first message](node-supervision.md#first-message-review) in the personal dashboard before the operator knows the text. Each send still requires exact review on a private terminal or in the approval file. General chat, Team chat and screens, automatic screen management, app bridges and server calls, multi-host acceptance and production Worker release remain open.

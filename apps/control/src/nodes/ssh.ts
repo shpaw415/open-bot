@@ -47,7 +47,7 @@ export function sshOptions(peer: Peer) {
   ]
 }
 
-export function sshExchange(peer: Peer) {
+export function sshExchange(peer: Peer, signal?: AbortSignal) {
   const options = sshOptions(peer)
   return async (request: string) => {
     const limit = parseCommand(request).hostNonce ? 448 : 256
@@ -55,6 +55,7 @@ export function sshExchange(peer: Peer) {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
+      signal,
       timeout: 90000,
       killSignal: "SIGKILL",
     })

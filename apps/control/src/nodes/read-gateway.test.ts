@@ -647,6 +647,120 @@ function workspaceFixture() {
   }
 }
 
+test("the CLI refuses a single approved host without publishing a port or reserving a screen", () => {
+  const { args, dir, save, cleanup, viewer, desktop, screen } =
+    workspaceFixture()
+  try {
+    save(2, [desktop])
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-env-file",
+        join(import.meta.dir, "../../../../scripts/serve-desktop-fleet.ts"),
+        "--separate-hosts",
+        "--desktop",
+        viewer,
+        ...args,
+      ],
+      { timeout: 5000 },
+    )
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout.toString()).toBe("")
+    expect(result.stderr.toString()).toBe("Desktop read gateway unavailable\n")
+    expect(existsSync(join(dir, `.fleet-screen-${screen.id}`))).toBeFalse()
+  } finally {
+    cleanup()
+  }
+})
+
+test.skipIf(!Bun.which("/usr/bin/ssh") || process.platform === "win32")(
+  "review terminal EOF cancels stalled SSH inspections before the connection timeout",
+  async () => {
+    const { args, dir, save, cleanup, viewer, desktop, chat } =
+      workspaceFixture()
+    let output = ""
+    const terminal = new Bun.Terminal({
+      data(_, bytes) {
+        output += Buffer.from(bytes).toString()
+      },
+    })
+    // Wait for both SSH client banners before sending EOF. Neither server
+    // replies, so normal negotiation would time out after five seconds.
+    const listeners = [0, 1].map(() => {
+      const banner = Promise.withResolvers<void>()
+      const listener = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data() {
+            banner.resolve()
+          },
+        },
+      })
+      return { listener, banner: banner.promise }
+    })
+    try {
+      const nodes = await Bun.file(args[1]).json()
+      for (const [i, { listener }] of listeners.entries())
+        nodes[i].port = listener.port
+      save(1, nodes)
+      save(2, [desktop, { ...chat, liveReview: true }])
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          join(import.meta.dir, "../../../../scripts/serve-desktop-fleet.ts"),
+          "--separate-hosts",
+          "--workspace",
+          viewer,
+          "--review",
+          ...args,
+        ],
+        { terminal, timeout: 8000 },
+      )
+      try {
+        const connected = await Promise.race([
+          Promise.all(listeners.map(({ banner }) => banner)).then(() => true),
+          child.exited.then(() => false),
+        ])
+        expect(connected).toBeTrue()
+        terminal.write("\x04")
+        const start = performance.now()
+        expect(await child.exited).toBe(1)
+        expect(performance.now() - start).toBeLessThan(4000)
+        expect(output).not.toContain('"port"')
+        expect(
+          readdirSync(dir).filter((name) => name.startsWith(".fleet-")),
+        ).toBeEmpty()
+      } finally {
+        if (child.exitCode === null) child.kill("SIGKILL")
+        await child.exited
+      }
+    } finally {
+      terminal.close()
+      for (const { listener } of listeners) listener.stop(true)
+      cleanup()
+    }
+  },
+  12000,
+)
+
+test("separate host startup checks approved logins before reserving a chat ID", async () => {
+  const { args, dir, save, cleanup, chat } = workspaceFixture()
+  try {
+    save(2, [chat])
+    await expect(
+      serveDesktopFleet(args, assets, { chat: true, separateHosts: true }),
+    ).rejects.toThrow()
+    expect(existsSync(join(dir, `.fleet-turn-${chat.turn.id}`))).toBeFalse()
+    const gateway = await serveDesktopFleet(args, assets, { chat: true })
+    await gateway.close()
+    expect(existsSync(join(dir, `.fleet-turn-${chat.turn.id}`))).toBeTrue()
+  } finally {
+    cleanup()
+  }
+})
+
 test("workspace keeps grants exclusive and spends both kinds of receipt only after validation", async () => {
   const {
     db,

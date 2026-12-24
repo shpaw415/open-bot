@@ -377,11 +377,25 @@ The controller sends one fresh random challenge per run alongside each distinct 
 
 Run the preceding suites plus `bun --no-env-file test apps/control/src/nodes/host-separation.test.ts`. The local pinned SSH test expects two ready desktops on one host to fail the separation check. It then simulates a distinct second identity to check success and rejection after a service failure. Both exercises use one machine. To roll back, suspend multi-node trials, stop using the flag and restore the previous sources. Keep grants and lifecycle locks intact. No migration, image rebuild or normal startup change.
 
+## Check host separation at gateway startup
+
+Stage 7v adds `--separate-hosts` to the [personal desktop gateway](#desktop-read-gateway). Put it first, before any dashboard or workspace options. Use it on the controller for the multi-node trial after the independent [desktop host separation](#desktop-host-separation) check. Use the reviewed supervisor with its restricted inspection command and existing lifecycle lock. Keep keys, host pins, assignments and login approvals fixed throughout startup.
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --separate-hosts --dashboard /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/approvals.json
+```
+
+The gateway requires approved logins on at least two named nodes. It checks only the approved grants from its validated inventory. An unused entry cannot count as a second host. A fresh challenge compares the machine, boot and Docker identities and the standard probes check chat, screen and any assigned personal memory service. The gateway rechecks the complete login set before proceeding. In live review mode, closing the private terminal during inspection cancels startup. Any conflict, missing response, failed probe or observed withdrawal during the check stops startup before the listener opens or any screen or turn ID is reserved. Later failures can still spend IDs. Preserve all reservation files.
+
+Success prints the usual loopback port. On failure use the standalone preflight to diagnose the inventory, then recheck approvals and retry with fresh IDs. The comparison applies only at startup. It cannot establish physical separation or detect later rerouting. Verify the VMs and service routes independently and stop the gateway before making changes. The flag never authorizes a login, repairs a group or starts a container.
+
+Ship control and operator sources together after the Stage 7m supervisor. No migration, image or production startup change. For rollback stop the listener, withdraw approvals and suspend multi-host trials before restoring the earlier gateway. Run the Stage 7m and read gateway suites, including the pinned preflight and [workspace live review SSH case](#fleet-workspace) with `TEST_FLEET_BROWSER=1`, both reviewed images, Chrome and Playwright, and `bun run typecheck`. The local tests reject aliases on one Docker host and simulate a second identity for the successful launch. Repeat on independent hosts before acceptance.
+
 ## Desktop read gateway
 
 Stage 1r provides a [standalone command](../scripts/serve-desktop-fleet.ts) for an operator to try the same dashboard read APIs against multiple assigned desktops. Use disposable personal accounts on a trusted Linux controller. Keep the process on loopback, with no forwarding, proxy or public ingress. The default mode serves API responses only. Normal startup, authentication and desktop lifecycle stay with control.
 
-1. Use the [fixed inventory](#fixed-desktop-inventory) and run the [preflight](#desktop-fleet-preflight) first. Resolve failed checks before continuing. Only existing running groups are eligible. The gateway never repairs a group. The gateway and preflight each validate the inventory independently.
+1. Use the [fixed inventory](#fixed-desktop-inventory) and run the [preflight](#desktop-fleet-preflight) first. Resolve failed checks before continuing. Only existing running groups are eligible. The gateway never repairs a group. The gateway and preflight each validate the inventory independently. For a multi-host trial [repeat host separation at startup](#check-host-separation-at-gateway-startup) against the actual login approvals.
 2. In the isolated pilot, sign in to control with each test account. Independently review the current assignment digest, revision and login. Use the SHA-256 hash of the exact login cookie value from the corresponding session record. Never put the cookie itself in the approval file, command line, shell history or logs.
 3. Create a separate private approvals file using the same operator ownership, regular-file, absolute path, size and mode rules as the inventory. Use a JSON array with one entry per approved owner, up to 32. The example below uses placeholders. Set `expiresAt` to a future Unix timestamp in milliseconds within 15 minutes of startup. Approval ends earlier if the session expires. The inventory alone grants no dashboard access.
 
@@ -409,7 +423,7 @@ origin="http://127.0.0.1:$PORT"
 curl --noproxy '*' --fail --cookie /srv/pilot/alice.cookies --header "Origin: $origin" "$origin/api/opencode/session"
 ```
 
-The [history methods](#dashboard-history-pilot), `GET /api/viking/health` and [personal recall](#personal-memory-pilot) are available. The sync and recall POSTs perform reads. The gateway uses the assigned chat and memory keys only. It exposes no login, event socket, prompt, lifecycle, plugin, Worker or local Docker routes. Do not use its history results to drive a production composer.
+The [history methods](#dashboard-history-pilot), `GET /api/viking/health` and [personal recall](#personal-memory-pilot) are available. The sync and recall POSTs perform reads. After startup, the API-only gateway uses the assigned chat and memory keys. With `--separate-hosts`, startup also uses the lifecycle key for read-only inspection and the screen key for readiness. It exposes no login, event socket, prompt, lifecycle, plugin, Worker or local Docker routes. Do not use its history results to drive a production composer.
 
 The gateway opens the existing SQLite file read-only, without migrations. It checks the login, personal account, assignment revision, credentials and approvals throughout requests and every half second while idle. A failed check withdraws that login for the rest of the process. Other eligible accounts can keep reading. Replacing or editing either operator file, replacing the database or losing the final approval ends the listener. To change the approved set, stop the process, review current state and start again with fresh approvals. Stop with SIGINT or SIGTERM before restoring data, rotating keys or changing hosts.
 
