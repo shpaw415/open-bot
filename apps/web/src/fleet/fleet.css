@@ -61,6 +61,7 @@ h2 {
   flex-shrink: 0;
 }
 button,
+textarea,
 input {
   font: inherit;
   font-size: 0.925rem;
@@ -70,6 +71,23 @@ input {
   padding: 0.6rem 0.8rem;
   border-radius: 0.65rem;
 }
+.composer {
+  margin-top: auto;
+  padding-top: 0.5rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  flex-shrink: 0;
+  max-height: 55%;
+}
+.composer button {
+  background: #3565d4;
+  flex-shrink: 0;
+}
+textarea {
+  resize: vertical;
+}
+textarea,
 input {
   width: 100%;
   min-width: 0;

@@ -23,6 +23,7 @@ export function fleetBrowser(
   req: Request,
   url: URL,
   origin: string,
+  turn?: { thread: string; providerID: string; modelID: string } | null,
 ): Response | { request: Request; target: URL } | null {
   const headers = req.headers
   const site = headers.get("sec-fetch-site")
@@ -38,7 +39,8 @@ export function fleetBrowser(
       return page(
         `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="ob-fleet" content="${key}"><title>Open Bot</title>
+<meta name="ob-fleet" content="${key}">
+${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn))}">` : ""}<title>Open Bot</title>
 <link rel="stylesheet" href="/fleet.css"><script defer src="/fleet.js"></script>
 </head><body><div id="root"></div></body></html>`,
         "text/html",
@@ -65,6 +67,16 @@ export function fleetBrowser(
     return { request: req, target: new URL("/api/companion/context", origin) }
 
   const target = new URL("/api/opencode/session", origin)
+  if (url.pathname === "/fleet/send") {
+    if (turn === undefined) return null
+    if (!turn || headers.get("x-ob-thread") !== turn.thread)
+      return new Response(null, {
+        status: 409,
+        headers: { "cache-control": "no-store" },
+      })
+    target.pathname += `/${turn.thread}/prompt_async`
+    return { request: req, target }
+  }
   if (url.pathname === "/fleet/messages") {
     const thread = headers.get("x-ob-thread") ?? ""
     if (!/^ses_[\w-]{1,128}$/.test(thread)) return null

@@ -1,4 +1,11 @@
-import { useEffect, useState } from "react"
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react"
 import { createRoot } from "react-dom/client"
 import "./fleet.css"
 
@@ -11,6 +18,7 @@ const key =
 const host = document.getElementById("root") ?? document.body
 const root = createRoot(host)
 const lifetime = new AbortController()
+let unconfirmed = false
 
 // Never let a tab silently follow a login change on the loopback host.
 function retire() {
@@ -19,22 +27,38 @@ function retire() {
   clearTimeout(timer)
   root.unmount()
   document.body.hidden = false
-  host.textContent = t(
-    "Access ended. Reopen the dashboard with an approved login.",
-    "Accès terminé. Rouvrez le tableau de bord avec une session autorisée.",
-  )
+  host.textContent = unconfirmed
+    ? t(
+        "Access ended. Submission unconfirmed. Check history with the operator before any new send.",
+        "Accès terminé. Envoi non confirmé. Vérifiez l’historique avec l’opérateur avant tout nouvel envoi.",
+      )
+    : t(
+        "Access ended. Reopen the dashboard with an approved login.",
+        "Accès terminé. Rouvrez le tableau de bord avec une session autorisée.",
+      )
 }
 
 type Read =
   | { path: "conversations" }
   | { path: "messages"; id: string; before?: string }
   | { path: "memory"; query: string }
-async function request(read: Read | { path: "session" }, signal: AbortSignal) {
+function turnBody(text: string) {
+  return JSON.stringify({ parts: [{ type: "text", text }] })
+}
+type Send = { path: "send"; id: string; text: string }
+async function request(
+  read: Read | Send | { path: "session" },
+  signal: AbortSignal,
+) {
   const headers = new Headers({ "x-ob-fleet": key })
   let body: string | undefined
   if (read.path === "messages") {
     headers.set("x-ob-thread", read.id)
     if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
+  } else if (read.path === "send") {
+    headers.set("x-ob-thread", read.id)
+    headers.set("content-type", "application/json")
+    body = turnBody(read.text)
   } else if (read.path === "memory") {
     headers.set("content-type", "application/json")
     body = JSON.stringify({
@@ -51,7 +75,7 @@ async function request(read: Read | { path: "session" }, signal: AbortSignal) {
     signal: AbortSignal.any([lifetime.signal, signal]),
   })
   if (response.status === 401 || response.status === 403) retire()
-  if (!response.ok) throw new Error()
+  if (!response.ok && read.path !== "send") throw new Error()
   return response
 }
 
@@ -75,6 +99,7 @@ async function checkLogin(visible: number) {
     if (lifetime.signal.aborted || visible !== period) return
     if (response.status !== 204) return retire()
     document.body.hidden = false
+    if (deferredScroll) scrollToLatest(deferredScroll)
     timer = window.setTimeout(() => checkLogin(visible), 2000)
   } catch {
     if (visible === period) retire()
@@ -141,7 +166,134 @@ type Page = { messages: Message[]; nextBefore: string | null }
 const title = (thread: Thread) =>
   thread.title?.trim() || t("Untitled", "Sans titre")
 
+const encoded = document.querySelector<HTMLMetaElement>(
+  'meta[name="ob-turn"]',
+)?.content
+const turn: { thread: string; providerID: string; modelID: string } | null =
+  encoded ? JSON.parse(decodeURIComponent(encoded)) : null
+
+// Keep one submission state across navigation and history refreshes.
+// Never pass a write to Result, which can retry on remount.
+function useTurn() {
+  const [state, setState] = useState<
+    "ready" | "invalid" | "pending" | "submitted" | "unknown"
+  >("ready")
+  const locked = useRef(false)
+  async function send(text: string) {
+    if (!turn || locked.current || !text.trim()) return
+    unconfirmed = true
+    locked.current = true
+    setState("pending")
+    try {
+      const response = await request(
+        { path: "send", id: turn.thread, text },
+        AbortSignal.timeout(35000),
+      )
+      if (response.status === 400 || response.status === 413) {
+        unconfirmed = false
+        locked.current = false
+        setState("invalid")
+      } else {
+        unconfirmed = response.status !== 204
+        setState(response.status === 204 ? "submitted" : "unknown")
+      }
+    } catch {
+      setState("unknown")
+    }
+  }
+  return { state, send }
+}
+
+const Turn = createContext<ReturnType<typeof useTurn> | null>(null)
+
+function Composer({ reload }: { reload: () => void }) {
+  const draft = useId()
+  const action = useContext(Turn)
+  const [text, setText] = useState("")
+  if (!turn || !action) return null
+  if (action.state === "pending")
+    return <output>{t("Sending…", "Envoi…")}</output>
+  if (action.state === "submitted" || action.state === "unknown")
+    return (
+      <div className="composer">
+        {action.state === "submitted" ? (
+          <output>
+            {t(
+              "Submitted. Refresh to check for a reply.",
+              "Message envoyé. Actualisez pour voir la réponse.",
+            )}
+          </output>
+        ) : (
+          <p role="alert">
+            {t(
+              "Submission unconfirmed. Check history with the operator before any new send.",
+              "Envoi non confirmé. Vérifiez l’historique avec l’opérateur avant tout nouvel envoi.",
+            )}
+          </p>
+        )}
+        <button type="button" onClick={reload}>
+          {t("Refresh messages", "Actualiser les messages")}
+        </button>
+      </div>
+    )
+  const oversized = new TextEncoder().encode(turnBody(text)).length > 32768
+  const label = t("Exact approved message", "Message exact approuvé")
+  return (
+    <div className="composer">
+      <label htmlFor={draft}>
+        {label} · {turn.providerID}/{turn.modelID}
+      </label>
+      {oversized ? (
+        <p role="alert">
+          {t(
+            "Message exceeds the 32 KiB request limit.",
+            "La demande dépasse la limite de 32 Kio.",
+          )}
+        </p>
+      ) : (
+        action.state === "invalid" && (
+          <p role="alert">
+            {t(
+              "Check the approved text and size.",
+              "Vérifiez le texte approuvé et sa taille.",
+            )}
+          </p>
+        )
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!oversized) void action.send(text)
+        }}
+      >
+        <textarea
+          id={draft}
+          rows={2}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          maxLength={32768}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button type="submit" disabled={oversized || !text.trim()}>
+          {t("Send once", "Envoyer une fois")}
+        </button>
+      </form>
+    </div>
+  )
+}
+
+// A refreshed list has no layout until the current login is verified.
+// React calls the ref with null on unmount, including access withdrawal.
+let deferredScroll: HTMLDivElement | null = null
+function scrollToLatest(log: HTMLDivElement | null) {
+  deferredScroll = document.body.hidden ? log : null
+  if (log && !document.body.hidden) log.scrollTop = log.scrollHeight
+}
+
 function Conversation({ thread }: { thread: Thread }) {
+  const action = useContext(Turn)
+  const [revision, refresh] = useState(0)
   const [pages, setPages] = useState<string[]>([])
   const before = pages.at(-1)
   return (
@@ -160,7 +312,7 @@ function Conversation({ thread }: { thread: Thread }) {
         </nav>
       )}
       <Result<Page>
-        key={pages.length}
+        key={`${pages.length}-${revision}-${action?.state === "submitted"}`}
         read={{ path: "messages", id: thread.id, before }}
       >
         {({ messages, nextBefore }) => (
@@ -175,7 +327,16 @@ function Conversation({ thread }: { thread: Thread }) {
                 </button>
               )}
             </nav>
-            <div className="log">
+            <div
+              className="log"
+              ref={
+                !before &&
+                turn?.thread === thread.id &&
+                (revision > 0 || action?.state === "submitted")
+                  ? scrollToLatest
+                  : undefined
+              }
+            >
               {!messages.length && (
                 <p>{t("No messages yet.", "Aucun message.")}</p>
               )}
@@ -202,6 +363,9 @@ function Conversation({ thread }: { thread: Thread }) {
           </>
         )}
       </Result>
+      {!before && turn?.thread === thread.id && (
+        <Composer reload={() => refresh(revision + 1)} />
+      )}
     </section>
   )
 }
@@ -305,13 +469,19 @@ function Memory() {
 }
 
 function Dashboard() {
+  const action = useTurn()
   const [revision, refresh] = useState(0)
   const [memory, showMemory] = useState(false)
   return (
-    <>
+    <Turn.Provider value={action}>
       <header>
         <h1>
-          Open Bot <small>{t("Read only", "Lecture seule")}</small>
+          Open Bot{" "}
+          <small>
+            {turn
+              ? t("Approved chat", "Discussion approuvée")
+              : t("Read only", "Lecture seule")}
+          </small>
         </h1>
         <nav>
           <button
@@ -340,7 +510,7 @@ function Dashboard() {
           {(threads) => <History threads={threads} />}
         </Result>
       )}
-    </>
+    </Turn.Provider>
   )
 }
 

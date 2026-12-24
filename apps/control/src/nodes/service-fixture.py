@@ -64,6 +64,10 @@ class Service(http.server.BaseHTTPRequestHandler):
                      "parts": [{"type": "tool", "state": {"output": "x" * 100000}}]},
                 ]
                 if dashboard:
+                    # A duplicate POST must fail the readback check even if
+                    # it was refused and left the transcript unchanged.
+                    if getattr(self.server, "attempts", 0) > 1:
+                        return self.send_error(409)
                     data[0]["parts"][0]["text"] = "hello " + owner
                     data[:0] = [
                         {"info": {"id": f"old-{i}", "role": "user", "sessionID": "ses_demo"},
@@ -159,11 +163,16 @@ class Service(http.server.BaseHTTPRequestHandler):
         if self.server.server_port == 4096 and self.path == "/session/ses_demo/prompt_async":
             if self.headers.get("Authorization") != authorization or self.headers.get("Cookie"):
                 return self.send_error(401)
+            if dashboard:
+                self.server.attempts = getattr(self.server, "attempts", 0) + 1
             if self.server.prompt or self.headers.get("Content-Type") != "application/json":
                 return self.send_error(409)
             turn = json.loads(payload)
             text = turn["parts"][0]["text"]
-            if label == "scheduled":
+            if dashboard:
+                if text != f"Bonjour {owner} 🌍":
+                    return self.send_error(400)
+            elif label == "scheduled":
                 if text != "Scheduled greeting":
                     return self.send_error(400)
             else:
@@ -176,6 +185,10 @@ class Service(http.server.BaseHTTPRequestHandler):
                         "agent": "build", "parts": [{"type": "text", "text": text}]}:
                 return self.send_error(400)
             self.server.prompt = turn
+            if dashboard and owner == "bob":
+                # Accept the turn but lose the acknowledgement.
+                self.close_connection = True
+                return
             self.send_response(204)
             self.send_header("Set-Cookie", "forbidden=1")
             self.end_headers()

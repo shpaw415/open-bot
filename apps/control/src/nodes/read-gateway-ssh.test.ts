@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { sha256 } from "../passwords"
 import { account, personalMemory } from "./event-test-support"
 import { fleetFixture } from "./fixture.test-support"
 import { binding } from "./protocol"
@@ -12,15 +13,18 @@ import {
   startNode,
 } from "./ssh-test-support"
 
-for (const browser of [false, true])
+for (const mode of ["api", "dashboard", "chat"])
   test.skipIf(
     process.env.TEST_NODE_DOCKER !== "1" ||
-      (browser && process.env.TEST_FLEET_BROWSER !== "1"),
+      (mode !== "api" && process.env.TEST_FLEET_BROWSER !== "1"),
   )(
-    browser
-      ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
-      : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
+    mode === "chat"
+      ? "one approved turn per login reaches only the assigned desktop"
+      : mode === "dashboard"
+        ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
+        : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
     async () => {
+      const browser = mode !== "api"
       const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
       const database = join(dir, "control.sqlite")
       const path = join(dir, "nodes.json")
@@ -45,6 +49,17 @@ for (const browser of [false, true])
             revision: row.revision,
             tokenHash: login.sessionTokenHash,
             expiresAt: login.sessionExpiresAt,
+            ...(mode === "chat"
+              ? {
+                  turn: {
+                    id: crypto.randomUUID().replaceAll("-", ""),
+                    thread: "ses_demo",
+                    providerID: "fixture",
+                    modelID: "chat",
+                    textHash: sha256(JSON.stringify(`Bonjour ${owner} 🌍`)),
+                  },
+                }
+              : {}),
           })
           store.started(row.node, row.generation)
           docker("start", host.memory, host.agent, host.screen)
@@ -62,7 +77,7 @@ for (const browser of [false, true])
             process.execPath,
             "--no-env-file",
             cli,
-            ...(browser ? ["--dashboard"] : []),
+            ...(browser ? [`--${mode}`] : []),
             database,
             path,
             access,
@@ -70,7 +85,7 @@ for (const browser of [false, true])
           {
             stdout: "pipe",
             stderr: "pipe",
-            timeout: 35000,
+            timeout: 50000,
           },
         )
         try {
@@ -87,11 +102,12 @@ for (const browser of [false, true])
                   "../../../../scripts/verify-fleet-browser.cjs",
                 ),
                 origin,
+                mode,
               ],
               {
                 stdout: "inherit",
                 stderr: "inherit",
-                timeout: 30000,
+                timeout: 40000,
               },
             )
             expect(await check.exited).toBe(0)

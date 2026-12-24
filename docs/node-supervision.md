@@ -406,7 +406,7 @@ bun run typecheck
 
 ## Assigned desktop dashboard
 
-Stage 7a adds a private browser view to the [read gateway](#desktop-read-gateway). Follow its preflight, sign-in and approval steps first. Use a trusted, isolated controller with the matching operator, web, control and DB sources and installed workspace dependencies. Sign in to the disposable control instance on 127.0.0.1 with a separate Chrome profile per account. Cookies are shared across ports on that host. Keep unrelated services off the host and use clean profiles without extensions or service workers. Never transfer production cookies, weaken cookie settings or expose this listener through a proxy. Both gateway modes refuse a controller with a `.standby-hold` beside the database.
+Stage 7a adds a private browser view to the [read gateway](#desktop-read-gateway). Follow its preflight, sign-in and approval steps first. Use a trusted, isolated controller with the matching operator, web, control and DB sources and installed workspace dependencies. Sign in to the disposable control instance on 127.0.0.1 with a separate Chrome profile per account. Cookies are shared across ports on that host. Keep unrelated services off the host and use clean profiles without extensions or service workers. Never transfer production cookies, weaken cookie settings or expose this listener through a proxy. All modes require the canonical absolute database path with no hard links. They refuse a controller with a `.standby-hold` beside the database.
 
 ```sh
 bun --no-env-file scripts/serve-desktop-fleet.ts --dashboard /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/approvals.json
@@ -421,6 +421,32 @@ Run the read gateway suites above, then exercise both command modes with Chrome 
 ```sh
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
 ```
+
+## Assigned desktop chat
+
+Stage 7b adds a separate `--chat` mode to the [assigned desktop dashboard](#assigned-desktop-dashboard). The default API and `--dashboard` stay read-only and reject turn grants. Use the same trusted loopback host, private profiles, preflight, inventory and operator file requirements. Follow the [prompt pilot](#dashboard-prompt-pilot) restrictions, including a disposable personal account, trusted native model, ordinary idle root conversation and no competing writers. An approved turn may use paid model capacity and tools. Review the exact text and its effects before authorizing it.
+
+1. Prepare a fresh [login approvals file](#desktop-read-gateway). Give each sending login a single additional `turn` object as below. At least one is required. Leave other entries unchanged for read access. Set the sending entry’s `expiresAt` within five minutes of launch. The gateway withdraws the entire login at expiry.
+2. Generate a unique ID with `openssl rand -hex 16`. Use the exact thread ID, native provider and model. Compute `textHash` as lowercase SHA-256 of the UTF-8 JSON string of the reviewed text, including JSON quotes. For example, in trusted Bun code use `new Bun.CryptoHasher("sha256").update(JSON.stringify(text)).digest("hex")`. Use LF line endings with no implicit final newline. The full JSON request must fit in 32 KiB of UTF-8. Do not put message text or raw cookies in the file, commands or logs.
+3. Start on the original controller with its private, writable database directory on persistent local storage. The database stays read-only. Before listening, the command exclusively creates and syncs one empty `.fleet-turn-ID` file beside the database per approval. Keep these files. Even a partial startup failure can consume IDs. Never copy approvals to another controller or reuse them after restore. Stop all gateways and reconcile outstanding turns before migration, recovery or replacement.
+
+```json
+{
+  "id": "REPLACE_WITH_32_RANDOM_HEX_DIGITS",
+  "thread": "ses_demo",
+  "providerID": "REPLACE_WITH_PROVIDER",
+  "modelID": "REPLACE_WITH_MODEL",
+  "textHash": "REPLACE_WITH_REVIEWED_TEXT_HASH"
+}
+```
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --chat /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/chat-approvals.json
+```
+
+Open the printed loopback port in each approved profile. Select the approved conversation and enter the reviewed text on its latest page. Confirm the model and click **Send once**. Only the operator can authorize a message. No attachments, wake, automatic retry or local queue are available. Acknowledgement means submission only. Use **Refresh messages** to read the result. If submission is unconfirmed, check the assigned history with the operator before considering another approval. Revocation cannot undo delivery.
+
+For rollback, stop the command, withdraw approvals, keep reservations and reconcile possible sends. Resume read access with a fresh read-only file. Ship matching operator, control, web and DB sources together. No migration, image or normal startup change. Run the Stage 7a checks plus `bun --no-env-file test apps/control/src/nodes/prompts.test.ts`. The Chrome check now runs both browser modes and the API. It exercises two SSH service doubles on one Docker host, including a rejected edit, successful submission, lost acknowledgement and replay refusal. It does not contact a live model.
 
 ## Cold desktop handoff
 
