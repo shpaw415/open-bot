@@ -48,6 +48,7 @@ function makeFakeDb(users: User[]) {
         settings.set(k, v)
       },
       userById: (id: string) => byId.get(id) ?? null,
+      assertLocalBackup() {},
       desktopUserIds: () => users.map((u) => u.id),
     } as unknown as Db,
   }

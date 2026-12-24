@@ -384,7 +384,10 @@ describe("applyPendingRestore", () => {
     const dir = mkdtempSync(join(tmpdir(), "ob-restore-"))
     try {
       // Seed real SQLite DBs + stale .pre-restore-wal from an earlier restore
-      writeFileSync(join(dir, "open-bot.sqlite"), "old")
+      const live = new Database(join(dir, "open-bot.sqlite"))
+      live.exec("CREATE TABLE original(value TEXT)")
+      live.close()
+      const original = readFileSync(join(dir, "open-bot.sqlite"))
       writeFileSync(join(dir, "open-bot.sqlite-wal"), "wal")
       writeFileSync(join(dir, "open-bot.sqlite.pre-restore-shm"), "stale-shm")
       const staged = new Database(join(dir, "open-bot.sqlite.restore"))
@@ -404,16 +407,16 @@ describe("applyPendingRestore", () => {
 
       expect(applyPendingRestore(dir)).toBe(true)
       expect(readFileSync(join(dir, "open-bot.sqlite"))).toEqual(expected)
-      expect(
-        readFileSync(join(dir, "open-bot.sqlite.pre-restore"), "utf8"),
-      ).toBe("old")
+      expect(readFileSync(join(dir, "open-bot.sqlite.pre-restore"))).toEqual(
+        original,
+      )
       expect(
         readFileSync(join(dir, "open-bot.sqlite.pre-restore-wal"), "utf8"),
       ).toBe("wal")
-      // Stale .pre-restore-shm from an earlier restore was cleared
-      expect(existsSync(join(dir, "open-bot.sqlite.pre-restore-shm"))).toBe(
-        false,
-      )
+      // Reading the current WAL may create a fresh shared-memory index.
+      const shm = join(dir, "open-bot.sqlite.pre-restore-shm")
+      if (existsSync(shm))
+        expect(readFileSync(shm)).not.toEqual(Buffer.from("stale-shm"))
       // Shared plugin DB swapped and .pre-restore preserved
       expect(
         readFileSync(join(dir, "plugin-db", "shared", "new.txt"), "utf8"),
@@ -630,6 +633,7 @@ exit 0
         bucket,
       }))
       const db = {
+        assertLocalBackup() {},
         getSetting: (k) => settings.get(k) ?? null,
         setSetting: (k, v) => settings.set(k, v),
         userById: (id) => ({ id, email: id + "@example.com" }),

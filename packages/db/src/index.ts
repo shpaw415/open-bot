@@ -21,13 +21,18 @@ import {
   sum,
 } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
+import { assertLocalBackup } from "./fleet-inventory"
+import { hostingStore } from "./hosting"
 import { applyMigrations } from "./migrate"
+import { placementStore } from "./placement"
+import { scalingJournal } from "./scaling"
 import {
   agentQuestions,
   appSettings,
   builtinPersonaScopes,
   catalogDirItems,
   catalogDirs,
+  chatRendererFiles,
   councilMembers,
   councils,
   cronJobs,
@@ -36,7 +41,6 @@ import {
   delegationWatches,
   desktops,
   improvements,
-  chatRendererFiles,
   installedPlugins,
   invites,
   mediaAlbums,
@@ -75,28 +79,30 @@ import {
   watchdogFindings,
   workspaceMedia,
 } from "./schema"
-
-import { hostingStore } from "./hosting"
-import { placementStore } from "./placement"
-import { scalingJournal } from "./scaling"
 import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
-export type { TeamDesktopStorage } from "./schema"
 export { openDesktopInspection } from "./desktop-inspection"
-export { PlacementError, type PlacementRequest, type DesktopMove, type DesktopMoveReceipt } from "./placement"
+export { assertLocalBackupFile } from "./fleet-inventory"
 export type { DomainClaim, DomainStatus } from "./hosting"
+export {
+  type DesktopMove,
+  type DesktopMoveReceipt,
+  PlacementError,
+  type PlacementRequest,
+} from "./placement"
+export type { TeamDesktopStorage } from "./schema"
 export { SiteEventConflict, type SiteRoomScope } from "./site-live"
 export type { SiteBuild, SiteRecord } from "./sites"
 export { siteDigest, siteLimits } from "./sites"
+export { WorkerStorageCapacity } from "./worker-capacity"
 export type {
   ObjectDelivery,
   ObjectReceipt,
   ObjectScope,
   ObjectSnapshot,
 } from "./worker-objects"
-export { WorkerStorageCapacity } from "./worker-capacity"
 export { RoomEventConflict, RoomLogCapacity } from "./worker-objects"
 export { pauseWorkerSnapshot } from "./workers"
 
@@ -1393,6 +1399,7 @@ function databaseClient(sqlite: Database, path: string) {
   return {
     workers,
     placement: placementStore(sqlite),
+    assertLocalBackup: () => assertLocalBackup(sqlite),
     get scaling() {
       return scalingJournal(sqlite)
     },
