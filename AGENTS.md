@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Offline fleet capture
+
+See [Stage 6b](docs/ovhcloud-scaling-plan.md#offline-fleet-capture). Require exclusive offline sources and independent vault recovery. Keep plaintext snapshots on private encrypted scratch space. Drain nodes and pause Workers and sites only in the copy. Verify the encrypted stream before exclusive publication. Run the Stage 6a checks including the capture round trips. Ship control and operator scripts together. No migration, image refresh or production activation.
+
 ## Fleet backup inventory
 
 See [Stage 6a](docs/ovhcloud-scaling-plan.md#fleet-backup-inventory). Keep the fleet offline and verify every export and Worker ledger independently. Single-host backup and restore must refuse a fleet registry. Preserve prior recovery sets, reservations and tombstones. Run the documented backup, DB, storage transfer and pinned Worker checks. Ship DB, control and operator scripts together. No migration, image refresh or production activation.

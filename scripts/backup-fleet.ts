@@ -24,8 +24,8 @@ import {
   check,
   identity,
   inspectVolume,
-  mounts,
   privateDirectory,
+  storageMounts,
 } from "./offline-storage"
 
 type Desktop = {
@@ -37,7 +37,7 @@ type Desktop = {
   usrLocal: string
   personalMemory: string | null
 }
-type Approval = {
+export type Approval = {
   root: string
   nodes: { id: string; machine: string | null; policy: string | null }[]
   desktops: Desktop[]
@@ -204,7 +204,13 @@ function requiredVolumes(rows: FleetRows, approval: Approval) {
   return { hosts, count: volumes.size, mode }
 }
 
-export function checkFleetSources(args: string[]) {
+export function checkFleetSources(
+  args: string[],
+  capture?: {
+    exclude: string[]
+    observe: (path: string, file: ReturnType<typeof canonical>) => void
+  },
+) {
   const [action, database, path] = args
   check(
     process.platform === "linux" && args.length === 3 && action === "--check",
@@ -234,6 +240,7 @@ export function checkFleetSources(args: string[]) {
   return inspectFleetBackup(database, (rows) => {
     const { hosts, count, mode } = requiredVolumes(rows, approval)
     const excluded = new Set([
+      ...(capture?.exclude ?? []),
       identity(file),
       identity(db),
       identity(canonical(control)),
@@ -253,12 +260,16 @@ export function checkFleetSources(args: string[]) {
       plugins,
       join(control, "media-vault"),
       join(control, "workspace-media"),
+      join(control, "protected-v1"),
+      join(control, "private-keys"),
     ])
       excludeTree(dir)
     check(!excluded.has(base))
-    const mounted = mounts()
+    const paths = [root, control, path]
+    const mounted = storageMounts(paths)
     const roots = new Map<string, string>()
     function directory(dir: string, children: string[]) {
+      capture?.observe(dir, canonical(dir))
       const key = privateDirectory(dir)
       check(!excluded.has(key))
       excluded.add(key)
@@ -271,9 +282,9 @@ export function checkFleetSources(args: string[]) {
       directory(dir, ids)
       for (const id of ids) {
         const volume = join(dir, id)
-        check(!mounted.some((p) => p.startsWith(`${volume}/`)))
+        check(!mounted.some(({ path }) => path.startsWith(`${volume}/`)))
         roots.set(volume, identity(canonical(volume)))
-        inspectVolume(volume, excluded)
+        inspectVolume(volume, excluded, capture?.observe)
       }
     }
     const ledgers = checkFleetLedgers(rows.ledgers, plugins)
@@ -281,7 +292,7 @@ export function checkFleetSources(args: string[]) {
       input.current() &&
         canonical(database).nlink === 1n &&
         identity(canonical(database)) === identity(db) &&
-        isDeepStrictEqual(mounts(), mounted),
+        isDeepStrictEqual(storageMounts(paths), mounted),
     )
     for (const [dir, key] of roots) check(identity(canonical(dir)) === key)
     return {

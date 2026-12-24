@@ -37,7 +37,7 @@ export type PluginSnapshot = {
 
 // An underscore keeps Worker ledgers outside every valid desktop plugin ID.
 // Only private user inventories may carry these host-derived names.
-function storageId(id: string, privateDb: boolean) {
+export function storageId(id: string, privateDb: boolean) {
   return (
     PLUGIN_ID_PATTERN.test(id) ||
     (privateDb && /^worker_[a-f0-9]{64}$/.test(id))
