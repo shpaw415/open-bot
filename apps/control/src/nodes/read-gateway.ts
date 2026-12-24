@@ -2,6 +2,7 @@ import type { Db } from "@open-bot/db"
 import { sha256 } from "../passwords"
 import { desktopCoordinator } from "./coordinator"
 import { type DesktopNode, desktopInventory } from "./fleet"
+import { type FleetAssets, fleetBrowser } from "./fleet-browser"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
 import { binding, unavailable } from "./protocol"
@@ -33,6 +34,7 @@ export function desktopReadGateway(
   nodes: DesktopNode[],
   approvals: unknown,
   current: () => boolean,
+  assets?: FleetAssets,
 ) {
   const { grants, lookup } = desktopInventory(db.placement, nodes)
   if (
@@ -50,6 +52,7 @@ export function desktopReadGateway(
       login: string
       expiresAt: number
       credentials: string
+      browserKey: string
     }
   >()
   let retired = false
@@ -82,6 +85,7 @@ export function desktopReadGateway(
       login: session.id,
       expiresAt: Math.min(expiresAt, session.expiresAt),
       credentials: credentials(grant.owner),
+      browserKey: crypto.randomUUID(),
     })
   }
 
@@ -167,12 +171,13 @@ export function desktopReadGateway(
         retired ||
         req.headers.get("host") !== host ||
         url.origin !== origin ||
-        req.headers.get("origin") !== origin ||
+        (!assets && req.headers.get("origin") !== origin) ||
         req.headers.has("authorization") ||
         req.headers.has("upgrade")
       )
         return denied()
       if (
+        !assets &&
         !url.pathname.startsWith("/api/opencode/") &&
         url.pathname !== "/api/viking/health" &&
         url.pathname !== "/api/companion/context"
@@ -181,12 +186,21 @@ export function desktopReadGateway(
       const hash = sessionHash(req)
       const login = hash && db.sessionByHash(hash)
       if (!login || !hash) return denied(401)
-      if (
-        access.get(login.userId)?.tokenHash !== hash ||
-        !generationFor(login.userId)
-      )
+      const entry = access.get(login.userId)
+      if (entry?.tokenHash !== hash || !generationFor(login.userId))
         return denied()
-      const response = await history.serve(req, url, hash, origin, () => {})
+      const route = assets
+        ? fleetBrowser(assets, entry.browserKey, req, url, origin)
+        : { request: req, target: url }
+      if (!route) return denied()
+      if (route instanceof Response) return route
+      const response = await history.serve(
+        route.request,
+        route.target,
+        hash,
+        origin,
+        () => {},
+      )
       return generationFor(login.userId) ? response : denied()
     },
   })

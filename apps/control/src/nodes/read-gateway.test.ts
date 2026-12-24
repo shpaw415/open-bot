@@ -199,3 +199,102 @@ test("the executable redacts even malformed approval files", () => {
     cleanup()
   }
 })
+
+test("only the approved browser tab can use the dashboard, with no API fallback", async () => {
+  const { args, db, cleanup } = setup()
+  const gateway = serveDesktopFleet(args, { script: "script", style: "style" })
+  try {
+    const origin = `http://127.0.0.1:${gateway.port}`
+    const cookie = "ob_session=alice"
+    const navigation = {
+      cookie,
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      "sec-fetch-site": "none",
+    }
+    const page = await fetch(origin, { headers: navigation })
+    expect(page.status).toBe(200)
+    expect(page.headers.get("cache-control")).toBe("no-store")
+    expect(page.headers.get("content-security-policy")).toContain(
+      "frame-ancestors 'none'",
+    )
+    const key = (await page.text()).match(
+      /name="ob-fleet" content="([^"]+)"/,
+    )?.[1]
+    if (!key) throw new Error("Missing tab key")
+    const rejectedNavigation: Record<string, string>[] = [
+      { "sec-fetch-site": "cross-site" },
+      { "sec-fetch-dest": "iframe" },
+      { origin: "http://localhost" },
+      { cookie: "ob_session=other" },
+      { authorization: "Basic aaa" },
+    ]
+    for (const change of rejectedNavigation) {
+      expect(
+        (await fetch(origin, { headers: { ...navigation, ...change } })).status,
+      ).toBe(403)
+    }
+    const headers = {
+      origin,
+      cookie,
+      "x-ob-fleet": key,
+      "sec-fetch-site": "same-origin",
+    }
+    const post = (path: string, change: Record<string, string> = {}) =>
+      fetch(origin + path, {
+        method: "POST",
+        headers: { ...headers, ...change },
+      })
+    expect((await post("/fleet/session")).status).toBe(204)
+    for (const path of [
+      "/api/opencode/session",
+      "/fleet/session?owner=bob",
+      "/fleet/messages",
+      "/fleet/prompt",
+      "/fleet.js",
+    ]) {
+      expect((await post(path)).status).toBe(403)
+    }
+    const rejectedSessions: Record<string, string>[] = [
+      { origin: "" },
+      { origin: "https://example.org" },
+      { "x-ob-fleet": "other" },
+      { "sec-fetch-site": "same-site" },
+      { cookie: "ob_session=other" },
+    ]
+    for (const change of rejectedSessions)
+      expect((await post("/fleet/session", change)).status).toBe(403)
+    expect(
+      (await post("/fleet/messages", { "x-ob-thread": "ses_1/prompt_async" }))
+        .status,
+    ).toBe(403)
+    expect(
+      (
+        await post("/fleet/messages", {
+          "x-ob-thread": "ses_1",
+          "x-ob-before": "%ff",
+        })
+      ).status,
+    ).toBe(403)
+    db.deleteSession("alice")
+    expect((await post("/fleet/session")).status).toBe(401)
+    await gateway.closed
+  } finally {
+    await gateway.close()
+    cleanup()
+  }
+})
+
+test("a standby hold stops both gateway modes and blocks reopening", async () => {
+  const { args, start, cleanup } = setup()
+  const gateway = start()
+  try {
+    writeFileSync(join(args[0], "..", ".standby-hold"), "held")
+    await gateway.closed
+    expect(start).toThrow()
+    expect(() => serveDesktopFleet(args, { script: "", style: "" })).toThrow()
+  } finally {
+    await gateway.close()
+    cleanup()
+  }
+})

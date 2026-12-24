@@ -1,0 +1,167 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #0e1014;
+  color: #f3f4f6;
+  color-scheme: dark;
+  font:
+    1rem / 1.55 system-ui,
+    sans-serif;
+}
+#root,
+main,
+aside,
+section {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+#root,
+aside,
+section {
+  flex-direction: column;
+}
+#root {
+  height: 100dvh;
+}
+#root > output {
+  margin: 2rem;
+}
+header,
+nav,
+form {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+header {
+  background: #111318;
+  padding: 0.85rem 1.25rem;
+  flex-wrap: wrap;
+  border-bottom: 1px solid #2b303b;
+}
+h1 {
+  margin: 0 auto 0 0;
+  font-size: 1.2rem;
+}
+small {
+  color: #7fd39a;
+  font-size: 0.8rem;
+  font-weight: 500;
+  margin-left: 0.5rem;
+}
+h2 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+button,
+input {
+  font: inherit;
+  font-size: 0.925rem;
+  border: 1px solid #414957;
+  color: inherit;
+  background: #181b22;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.65rem;
+}
+input {
+  width: 100%;
+  min-width: 0;
+}
+input::placeholder {
+  color: #b6bdc9;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button:hover:enabled {
+  background: #252b36;
+}
+button[aria-pressed="true"] {
+  background: #1d3056;
+  border-color: #5d8cff;
+}
+:focus-visible {
+  outline: 2px solid #92b5ff;
+  outline-offset: -2px;
+}
+main {
+  flex: 1;
+}
+aside {
+  background: #111318;
+  width: clamp(16rem, 26vw, 24rem);
+  border-right: 1px solid #2b303b;
+  padding: 1rem;
+  gap: 1rem;
+}
+.threads,
+.log {
+  overflow-y: auto;
+}
+.threads button {
+  display: block;
+  width: 100%;
+  margin-bottom: 0.25rem;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.threads button:not([aria-pressed="true"]) {
+  border-color: transparent;
+}
+section {
+  flex: 1;
+  padding: clamp(1rem, 3vw, 3rem);
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+}
+article {
+  border-bottom: 1px solid #2b303b;
+  padding: 1.2rem 1rem 1.2rem 0;
+  overflow-wrap: anywhere;
+}
+article strong {
+  color: #92b5ff;
+  font-size: 0.9rem;
+}
+article p {
+  margin: 0.4rem 0 0;
+  white-space: pre-wrap;
+}
+@media (max-width: 44rem) {
+  header {
+    padding: 0.6rem;
+  }
+  header nav {
+    order: 1;
+    width: 100%;
+  }
+  header nav button {
+    flex: 1;
+  }
+  main {
+    flex-direction: column;
+  }
+  aside {
+    width: 100%;
+    max-height: 34%;
+    padding: 0.6rem;
+    gap: 0.4rem;
+  }
+  aside input {
+    flex-shrink: 0;
+  }
+}

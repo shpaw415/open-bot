@@ -360,7 +360,7 @@ bun run typecheck
 
 ## Desktop read gateway
 
-Stage 1r provides a [standalone command](../scripts/serve-desktop-fleet.ts) for an operator to try the same dashboard read APIs against multiple assigned desktops. Use disposable personal accounts on a trusted Linux controller. Keep the process on loopback, with no forwarding, proxy or public ingress. It serves API responses only. Normal startup, authentication and desktop lifecycle stay with control.
+Stage 1r provides a [standalone command](../scripts/serve-desktop-fleet.ts) for an operator to try the same dashboard read APIs against multiple assigned desktops. Use disposable personal accounts on a trusted Linux controller. Keep the process on loopback, with no forwarding, proxy or public ingress. The default mode serves API responses only. Normal startup, authentication and desktop lifecycle stay with control.
 
 1. Use the [fixed inventory](#fixed-desktop-inventory) and run the [preflight](#desktop-fleet-preflight) first. Resolve failed checks before continuing. Only existing running groups are eligible. The gateway never repairs a group. The gateway and preflight each validate the inventory independently.
 2. In the isolated pilot, sign in to control with each test account. Independently review the current assignment digest, revision and login. Use the SHA-256 hash of the exact login cookie value from the corresponding session record. Never put the cookie itself in the approval file, command line, shell history or logs.
@@ -402,6 +402,24 @@ bun --no-env-file test packages/db/src
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes
 TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{ssh,fleet-ssh,preflight-ssh,read-gateway-ssh}.test.ts
 bun run typecheck
+```
+
+## Assigned desktop dashboard
+
+Stage 7a adds a private browser view to the [read gateway](#desktop-read-gateway). Follow its preflight, sign-in and approval steps first. Use a trusted, isolated controller with the matching operator, web, control and DB sources and installed workspace dependencies. Sign in to the disposable control instance on 127.0.0.1 with a separate Chrome profile per account. Cookies are shared across ports on that host. Keep unrelated services off the host and use clean profiles without extensions or service workers. Never transfer production cookies, weaken cookie settings or expose this listener through a proxy. Both gateway modes refuse a controller with a `.standby-hold` beside the database.
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --dashboard /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/approvals.json
+```
+
+The command builds the browser files in memory. Enter `http://127.0.0.1:PORT/` directly in each approved profile using the printed port. Filter conversations, select a thread and page through its text in groups of 50. Refresh clears selections and reloads the list. In OpenViking, submit a personal query of up to 400 characters. Search may incur embedding charges. No chat sends, desktop wake, Team access or app routes are available.
+
+The page and assets require an approved login and browser fetch metadata. Data requests require the exact origin and a random key bound to that approval. This mode closes the direct API paths. The page uses no persistent application storage. While active it checks access every two seconds and clears the view on a failed check or when leaving the page. When a tab becomes hidden the page conceals its contents and checks the login again before showing them. Close profiles when finished. For rollback stop the process, withdraw approvals and return to the default command. No migration, image or production deployment is required.
+
+Run the read gateway suites above, then exercise both command modes with Chrome and `playwright-core` available to Node (via `NODE_PATH` if needed). The [browser check](../scripts/verify-fleet-browser.cjs) uses disposable logins and two SSH endpoints with service doubles on one Docker host. It verifies per-account history and personal recall, a cookie switch and continued access for the other profile. Repeat on separate hosts with real services before claiming multi-host acceptance.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
 ```
 
 ## Cold desktop handoff
