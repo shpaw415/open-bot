@@ -751,21 +751,17 @@ exit 0
   })
 })
 
-function verify(password: string, stored: string) {
-  return password === stored
-}
-
 describe("reset approvals", () => {
   test("pending request requires the right password", () => {
     const store = new ResetApprovals()
     const rec = store.create("u1", { kind: "reset" })
     expect(store.hasPending("u1")).toBe(true)
     expect(store.listPending("u1").map((r) => r.id)).toEqual([rec.id])
-    expect(store.approve(rec.id, "u1", "wrong", verify, "secret").error).toBe(
+    expect(store.approve(rec.id, "u1", false).error).toBe(
       "wrong password",
     )
     expect(store.get(rec.id, "u1")?.attempts).toBe(1)
-    const ok = store.approve(rec.id, "u1", "secret", verify, "secret")
+    const ok = store.approve(rec.id, "u1", true)
     expect(ok.error).toBeUndefined()
     expect(ok.record?.status).toBe("approved")
     expect(store.hasPending("u1")).toBe(false)
@@ -776,7 +772,7 @@ describe("reset approvals", () => {
     const rec = store.create("u1", { kind: "reset" })
     expect(store.get(rec.id, "u2")).toBeNull()
     expect(store.listPending("u2")).toEqual([])
-    expect(store.approve(rec.id, "u2", "secret", verify, "secret").error).toBe(
+    expect(store.approve(rec.id, "u2", true).error).toBe(
       "request not found",
     )
     expect(store.deny(rec.id, "u2").error).toBe("request not found")
@@ -786,11 +782,11 @@ describe("reset approvals", () => {
     const store = new ResetApprovals()
     const rec = store.create("u1", { kind: "restore", backupId: "b1" })
     for (let i = 0; i < 4; i++) {
-      expect(store.approve(rec.id, "u1", "bad", verify, "good").error).toBe(
+      expect(store.approve(rec.id, "u1", false).error).toBe(
         "wrong password",
       )
     }
-    expect(store.approve(rec.id, "u1", "bad", verify, "good").error).toMatch(
+    expect(store.approve(rec.id, "u1", false).error).toMatch(
       /expired/,
     )
     expect(store.get(rec.id, "u1")?.status).toBe("expired")

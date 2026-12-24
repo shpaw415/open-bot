@@ -153,6 +153,32 @@ test("page and sync requests keep cursor, cookies and browser headers off the no
   expect(control.closed).toBe(3)
 })
 
+test("a local backfill handle never substitutes for an authorized assigned read", async () => {
+  const { call, calls, control } = setup()
+  control.data = [
+    message,
+    { ...message, info: { ...message.info, id: "m2" } },
+  ]
+  const first = await (await call(`${path}/sync`, { known: [], limit: 1 })).json()
+  expect(first.remaining).toEqual(["m1"])
+  expect(first.backfill).toBeUndefined()
+  // A browser may have started the download on a different desktop.
+  const want = {
+    want: first.remaining,
+    orderDigest: first.orderDigest,
+    backfill: crypto.randomUUID(),
+  }
+  control.status = 404
+  const missing = await call(`${path}/sync`, want)
+  expect(missing.status).toBe(502)
+  expect(await missing.text()).not.toContain("private transcript")
+  expect(calls).toHaveLength(2)
+  expect(calls[1]).not.toContain(want.backfill)
+  control.approved = false
+  expect((await call(`${path}/sync`, want)).ok).toBe(false)
+  expect(calls).toHaveLength(2)
+})
+
 test("late assignment or session changes prevent delivery of a buffered transcript", async () => {
   const { call, control, db } = setup()
   for (const withdraw of [

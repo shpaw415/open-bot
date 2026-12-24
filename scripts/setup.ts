@@ -13,7 +13,6 @@ import { createServer } from "node:net"
 import { networkInterfaces } from "node:os"
 import { join } from "node:path"
 import {
-  bootstrapPasswordFromLog,
   type ConnectTutorialOptions,
   connectTutorialLines,
   type DeployAnswers,
@@ -48,8 +47,7 @@ const envPath = join(root, "deploy/.env")
 // the remainder waits for the next read instead of being dropped. Declared
 // here because top-level `await main()` suspends before later lets run.
 let pending = ""
-// Wait for the control plane to pass /api/health and emit its first-boot
-// bootstrap password before printing the connect tutorial.
+// Wait only for readiness. First-login credentials never pass through setup.
 const STARTUP_WAIT_MS = 60_000
 const STARTUP_POLL_MS = 1_500
 
@@ -285,16 +283,15 @@ async function main() {
       )
     }
     for (const command of manualCommands()) console.log(`  ${command}`)
-    printConnectTutorial(answers, null, {
+    printConnectTutorial(answers, {
       ...tutorialBase,
       started: false,
       healthy: false,
-      existingAccount: existing,
+      existingConfig: existing,
     })
     return
   }
 
-  const bootStartedIso = new Date().toISOString()
   const commands: { label: string; command: string; args: string[] }[] = [
     {
       label: "Installing workspace dependencies",
@@ -355,8 +352,8 @@ async function main() {
   console.log(
     "\n  Containers started — waiting for the dashboard to respond...",
   )
-  const startup = await waitForStartup(answers, bootStartedIso, existing)
-  if (startup.healthy) {
+  const healthy = await waitForStartup(answers)
+  if (healthy) {
     console.log(`  dashboard is responding at ${dashboardUrl(answers)}`)
   } else {
     console.log(
@@ -364,11 +361,11 @@ async function main() {
     )
     console.log("  or inspect logs with `docker logs open-bot`.")
   }
-  printConnectTutorial(answers, startup.password, {
+  printConnectTutorial(answers, {
     ...tutorialBase,
     started: true,
-    healthy: startup.healthy,
-    existingAccount: startup.existingAccount,
+    healthy,
+    existingConfig: existing,
   })
 }
 
@@ -497,58 +494,21 @@ async function pickFreeLocalPort(
   return { port: preferred, busy: true }
 }
 
-async function waitForStartup(
-  answers: DeployAnswers,
-  bootStartedIso: string,
-  existing: boolean,
-): Promise<{
-  healthy: boolean
-  password: string | null
-  existingAccount: boolean
-}> {
+async function waitForStartup(answers: DeployAnswers) {
   const healthHost =
     answers.publishHost === "0.0.0.0" ? "127.0.0.1" : answers.publishHost
   const healthUrl = `http://${healthHost}:${answers.publishPort}/api/health`
-  const startedAt = Date.now()
-  const deadline = startedAt + STARTUP_WAIT_MS
-  let healthy = false
-  let password: string | null = null
-
+  const deadline = Date.now() + STARTUP_WAIT_MS
   while (Date.now() < deadline) {
-    if (!healthy) {
-      try {
-        const res = await fetch(healthUrl, {
-          signal: AbortSignal.timeout(2_500),
-        })
-        if (res.ok) healthy = true
-      } catch {
-        // Still booting
-      }
-    }
-    if (!password) {
-      const freshLogs = await runCapture("docker", [
-        "logs",
-        "--since",
-        bootStartedIso,
-        "open-bot",
-      ])
-      if (freshLogs) password = bootstrapPasswordFromLog(freshLogs)
-      if (!password && !existing) {
-        const allLogs = await runCapture("docker", ["logs", "open-bot"])
-        if (allLogs) password = bootstrapPasswordFromLog(allLogs)
-      }
-    }
-    if (healthy && password) {
-      return { healthy: true, password, existingAccount: false }
-    }
-    // Once healthy, give the log buffer a short window to flush any bootstrap
-    // line; if none arrives, the database already had an admin account.
-    if (healthy && Date.now() - startedAt > 5_000) {
-      return { healthy: true, password: null, existingAccount: true }
+    try {
+      const res = await fetch(healthUrl, { signal: AbortSignal.timeout(2_500) })
+      if (res.ok) return true
+    } catch {
+      // Still booting
     }
     await new Promise((resolve) => setTimeout(resolve, STARTUP_POLL_MS))
   }
-  return { healthy, password, existingAccount: false }
+  return false
 }
 
 function printReview(answers: DeployAnswers) {
@@ -598,10 +558,9 @@ function printReview(answers: DeployAnswers) {
 
 function printConnectTutorial(
   answers: DeployAnswers,
-  bootstrapPassword?: string | null,
   options?: ConnectTutorialOptions,
 ) {
-  for (const line of connectTutorialLines(answers, bootstrapPassword, options))
+  for (const line of connectTutorialLines(answers, options))
     console.log(line)
 }
 

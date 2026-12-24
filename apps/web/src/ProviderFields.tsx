@@ -1,8 +1,6 @@
-import Select from "@shpaw415/mui-lite/Select"
 import { useLayoutEffect, useState } from "react"
 import type { useInventory } from "./InventoryPicker"
 import {
-  CUSTOM_MODEL,
   modelFor,
   type ProviderFieldKey,
   type PublicCatalogSpec,
@@ -181,98 +179,6 @@ export function CatalogFields({
           </span>
         )
       })}
-    </>
-  )
-}
-
-export type CatalogModelSelectProps = {
-  name: string
-  label?: string
-  spec: PublicCatalogSpec
-  model: string
-  custom: boolean
-  disabled?: boolean
-  width?: number
-  // Text-field placeholder when the provider has no model list.
-  freePlaceholder?: string
-  onPick: (model: string, custom: boolean) => void
-}
-
-// The model picker for a catalog provider: a select of its models, plus a
-// "Custom model…" escape hatch (free text) where the catalog allows it.
-// Providers with no model list render the free text field alone. A saved
-// model the catalog no longer lists shows as unsupported instead of
-// vanishing.
-export function CatalogModelSelect({
-  name,
-  label = "Model",
-  spec,
-  model,
-  custom,
-  disabled = false,
-  width,
-  freePlaceholder,
-  onPick,
-}: CatalogModelSelectProps) {
-  const sx = width ? { width } : undefined
-  if (spec.models.length === 0) {
-    return (
-      <TextField
-        label={label}
-        value={model}
-        placeholder={freePlaceholder ?? spec.defaultModel}
-        disabled={disabled}
-        sx={sx}
-        onChange={(event) => onPick(event.currentTarget.value, true)}
-      />
-    )
-  }
-  const known = model === "" || Boolean(modelFor(spec, model))
-  return (
-    <>
-      <Select
-        name={name}
-        label={label}
-        value={custom ? CUSTOM_MODEL : model}
-        disabled={disabled}
-        sx={sx}
-        onSelect={(id) => {
-          if (id === CUSTOM_MODEL) onPick(model, true)
-          else onPick(id, false)
-        }}
-      >
-        {[
-          ...(known || custom
-            ? []
-            : [
-                <option key={model} value={model}>
-                  {`${model} (unsupported — pick a listed model)`}
-                </option>,
-              ]),
-          ...spec.models.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {entry.label}
-            </option>
-          )),
-          ...(spec.allowCustomModel
-            ? [
-                <option key={CUSTOM_MODEL} value={CUSTOM_MODEL}>
-                  Custom model…
-                </option>,
-              ]
-            : []),
-        ]}
-      </Select>
-      {spec.allowCustomModel && custom ? (
-        <TextField
-          label="Custom model"
-          value={model}
-          placeholder={spec.defaultModel}
-          disabled={disabled}
-          sx={sx}
-          onChange={(event) => onPick(event.currentTarget.value, true)}
-        />
-      ) : null}
     </>
   )
 }

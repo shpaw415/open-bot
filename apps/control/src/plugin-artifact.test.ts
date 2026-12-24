@@ -5,7 +5,6 @@ import { join } from "node:path"
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import { HttpError, httpErrorResponse } from "./http-error"
 import {
-  extractPluginFiles,
   extractPluginFilesAsync,
   fixUiScriptOrder,
   PLUGIN_UI_FILE_NAME,
@@ -42,10 +41,10 @@ const FRONTEND = {
 }
 
 describe("plugin artifact ui build", () => {
-  test("builds one self-contained html from the declared frontend", () => {
+  test("builds one self-contained html from the declared frontend", async () => {
     const tarball = packTree(FRONTEND)
     try {
-      const files = extractPluginFiles(
+      const { files } = await extractPluginFilesAsync(
         tarball,
         [
           { name: "server.ts", source: "server/server.ts", exec: true },
@@ -76,10 +75,10 @@ describe("plugin artifact ui build", () => {
     }
   })
 
-  test("no ui source keeps the plain extraction", () => {
+  test("no ui source keeps the plain extraction", async () => {
     const tarball = packTree(FRONTEND)
     try {
-      const files = extractPluginFiles(tarball, [
+      const { files } = await extractPluginFilesAsync(tarball, [
         { name: "server.ts", source: "server/server.ts", exec: true },
       ])
       expect(files.map((file) => file.name)).toEqual(["server.ts"])
@@ -88,12 +87,12 @@ describe("plugin artifact ui build", () => {
     }
   })
 
-  test("a missing ui entry is a 404 like any other artifact file", () => {
+  test("a missing ui entry is a 404 like any other artifact file", async () => {
     const tarball = packTree(FRONTEND)
     try {
       let code = ""
       try {
-        extractPluginFiles(tarball, [], "server/missing.html")
+        await extractPluginFilesAsync(tarball, [], "server/missing.html")
       } catch (error) {
         code = error instanceof HttpError ? error.code : ""
       }
@@ -103,7 +102,7 @@ describe("plugin artifact ui build", () => {
     }
   })
 
-  test("a broken frontend fails the install with the build error", () => {
+  test("a broken frontend fails the install with the build error", async () => {
     const tarball = packTree({
       "server/index.html":
         `<html><head><script type="module" src="./app.ts"></script>` +
@@ -114,7 +113,7 @@ describe("plugin artifact ui build", () => {
       let code = ""
       let message = ""
       try {
-        extractPluginFiles(tarball, [], "server/index.html")
+        await extractPluginFilesAsync(tarball, [], "server/index.html")
       } catch (error) {
         if (error instanceof HttpError) {
           code = error.code
@@ -128,7 +127,7 @@ describe("plugin artifact ui build", () => {
     }
   })
 
-  test("bundled src vendors execute before inline classic page code", () => {
+  test("bundled src vendors execute before inline classic page code", async () => {
     // Regression for the frozen-install report: Bun turns <script src> code
     // into a deferred module after the inline classic, so page code referencing
     // vendor globals died with a ReferenceError on the frozen install.
@@ -142,7 +141,7 @@ describe("plugin artifact ui build", () => {
       "server/static/vendor.js": "window.vendor = function () { return 'v' }\n",
     })
     try {
-      const files = extractPluginFiles(tarball, [], "server/index.html")
+      const { files } = await extractPluginFilesAsync(tarball, [], "server/index.html")
       const ui = files.at(-1)
       expect(ui?.name).toBe(PLUGIN_UI_FILE_NAME)
       const vendorAt = ui?.content.indexOf("window.vendor") ?? -1
@@ -238,7 +237,7 @@ describe("fixUiScriptOrder", () => {
 })
 
 describe("#384 frozen multi-file page server bundling", () => {
-  test("bundles relative TS and JSON imports into one runnable entry and keeps *.html external", () => {
+  test("bundles relative TS and JSON imports into one runnable entry and keeps *.html external", async () => {
     const tarball = packTree({
       "server/server.ts": [
         `import { label } from "./graph"`,
@@ -253,7 +252,7 @@ describe("#384 frozen multi-file page server bundling", () => {
     })
     const runDir = mkdtempSync(join(tmpdir(), "ob-frozen-run-"))
     try {
-      const files = extractPluginFiles(
+      const { files } = await extractPluginFilesAsync(
         tarball,
         [
           { name: "server.ts", source: "server/server.ts", exec: true },
@@ -282,7 +281,7 @@ describe("#384 frozen multi-file page server bundling", () => {
     }
   })
 
-  test("rejects importing an undeclared sibling file omitted from manifest files[]", () => {
+  test("rejects importing an undeclared sibling file omitted from manifest files[]", async () => {
     const tarball = packTree({
       "server/server.ts": `import { leaked } from "./unreviewed"\nconsole.log(leaked)\n`,
       "server/unreviewed.ts": `export const leaked = true\n`,
@@ -290,7 +289,7 @@ describe("#384 frozen multi-file page server bundling", () => {
     try {
       let caught: unknown = null
       try {
-        extractPluginFiles(
+        await extractPluginFilesAsync(
           tarball,
           [{ name: "server.ts", source: "server/server.ts", exec: true }],
           null,
@@ -408,15 +407,15 @@ describe("#384 frozen multi-file page server bundling", () => {
     }
   })
 
-  test("rejects tsconfig.json, .bunfig.toml, package.json, and @open-bot/plugin-server/* subpaths; tracks usesPluginServer", () => {
+  test("rejects tsconfig.json, .bunfig.toml, package.json, and @open-bot/plugin-server/* subpaths; tracks usesPluginServer", async () => {
     for (const badFile of ["tsconfig.json", ".bunfig.toml", "bunfig.toml", "package.json"]) {
       const tarball = packTree({
         "server/server.ts": "console.log('hi')\n",
         [badFile]: "{}\n",
       })
       try {
-        expect(() =>
-          extractPluginFiles(
+        await expect(
+          extractPluginFilesAsync(
             tarball,
             [
               { name: "server.ts", source: "server/server.ts", exec: true },
@@ -425,7 +424,7 @@ describe("#384 frozen multi-file page server bundling", () => {
             null,
             "server.ts",
           ),
-        ).toThrow(/forbidden runtime\/bundler configuration/)
+        ).rejects.toThrow(/forbidden runtime\/bundler configuration/)
       } finally {
         rmSync(join(tarball, ".."), { recursive: true, force: true })
       }
@@ -435,14 +434,14 @@ describe("#384 frozen multi-file page server bundling", () => {
       "server/server.ts": `import { x } from "@open-bot/plugin-server/spoof"\nconsole.log(x)\n`,
     })
     try {
-      expect(() =>
-        extractPluginFiles(
+      await expect(
+        extractPluginFilesAsync(
           subpathTar,
           [{ name: "server.ts", source: "server/server.ts", exec: true }],
           null,
           "server.ts",
         ),
-      ).toThrow(/subpath import.*forbidden/)
+      ).rejects.toThrow(/subpath import.*forbidden/)
     } finally {
       rmSync(join(subpathTar, ".."), { recursive: true, force: true })
     }
@@ -451,7 +450,7 @@ describe("#384 frozen multi-file page server bundling", () => {
       "server/server.ts": `import { definePluginServer, servePlugin } from "@open-bot/plugin-server"\nexport const app = definePluginServer({ routes: { "GET /api/ok": () => Response.json({ ok: 1 }) } })\nif (import.meta.main) await servePlugin(app)\n`,
     })
     try {
-      const files = extractPluginFiles(
+      const { files } = await extractPluginFilesAsync(
         frameworkTar,
         [{ name: "server.ts", source: "server/server.ts", exec: true }],
         null,
@@ -464,7 +463,7 @@ describe("#384 frozen multi-file page server bundling", () => {
     }
   })
 
-  test("rejects tarball symlinks and intermediate directory symlinks in files[] and dashboard UI", () => {
+  test("rejects tarball symlinks and intermediate directory symlinks in files[] and dashboard UI", async () => {
     // 1. Intermediate directory symlink escaping the archive in files[]
     const base1 = mkdtempSync(join(tmpdir(), "ob-art-sym-"))
     const tar1 = join(base1, "pkg.tgz")
@@ -474,14 +473,14 @@ describe("#384 frozen multi-file page server bundling", () => {
       Bun.spawnSync(["ln", "-s", "/etc", join(root, "server")])
       const pack = Bun.spawnSync(["tar", "-czf", tar1, "-C", base1, "repo-v1"])
       expect(pack.exitCode).toBe(0)
-      expect(() =>
-        extractPluginFiles(
+      await expect(
+        extractPluginFilesAsync(
           tar1,
           [{ name: "passwd", source: "server/passwd", exec: false }],
           null,
           null,
         ),
-      ).toThrow(/not in the plugin artifact/)
+      ).rejects.toThrow(/not in the plugin artifact/)
     } finally {
       rmSync(base1, { recursive: true, force: true })
     }
@@ -501,20 +500,20 @@ describe("#384 frozen multi-file page server bundling", () => {
       Bun.spawnSync(["ln", "-s", outsideSecret, join(root, "ui/leak.js")])
       const pack = Bun.spawnSync(["tar", "-czf", tar2, "-C", base2, "repo-v1"])
       expect(pack.exitCode).toBe(0)
-      expect(() =>
-        extractPluginFiles(
+      await expect(
+        extractPluginFilesAsync(
           tar2,
           [{ name: "index.html", source: "ui/index.html", exec: false }],
           "ui/index.html",
           null,
         ),
-      ).toThrow(/symlink|outside plugin archive/)
+      ).rejects.toThrow(/symlink|outside plugin archive/)
     } finally {
       rmSync(base2, { recursive: true, force: true })
     }
   })
 
-  test("accepts dashboard UI bundles over 8 MiB under the elevated 32 MiB cap", () => {
+  test("accepts dashboard UI bundles over 8 MiB under the elevated 32 MiB cap", async () => {
     const tarball = packTree({
       "ui/index.html":
         '<!doctype html><html><body><img id="a" /><script type="module" src="./app.ts"></script></body></html>',
@@ -523,7 +522,7 @@ describe("#384 frozen multi-file page server bundling", () => {
       "ui/media.png": Buffer.alloc(7_000_000, 9).toString("latin1"),
     })
     try {
-      const files = extractPluginFiles(
+      const { files } = await extractPluginFilesAsync(
         tarball,
         [
           { name: "index.html", source: "ui/index.html", exec: false },
@@ -564,7 +563,7 @@ describe("#384 frozen multi-file page server bundling", () => {
     }
   })
 
-  test("extractPluginFiles enforces manifest binding for direct GitHub release archives", () => {
+  test("extractPluginFilesAsync enforces manifest binding for direct GitHub release archives", async () => {
     const expectedManifest = {
       id: "video-studio",
       name: "Video Studio",
@@ -591,7 +590,7 @@ describe("#384 frozen multi-file page server bundling", () => {
       "src/tool.ts": "console.log('ok')\n",
     })
     try {
-      const files = extractPluginFiles(
+      const { files } = await extractPluginFilesAsync(
         matchingTar,
         expectedManifest.files,
         null,
@@ -600,25 +599,25 @@ describe("#384 frozen multi-file page server bundling", () => {
       )
       expect(files).toHaveLength(1)
 
-      expect(() =>
-        extractPluginFiles(
+      await expect(
+        extractPluginFilesAsync(
           missingManifestTar,
           expectedManifest.files,
           null,
           null,
           { expectedManifest, requireManifestMatch: true },
         ),
-      ).toThrow(/missing open-bot\.plugin\.json/)
+      ).rejects.toThrow(/missing open-bot\.plugin\.json/)
 
-      expect(() =>
-        extractPluginFiles(
+      await expect(
+        extractPluginFilesAsync(
           tamperedTar,
           expectedManifest.files,
           null,
           null,
           { expectedManifest, requireManifestMatch: true },
         ),
-      ).toThrow(/does not match the reviewed marketplace manifest/)
+      ).rejects.toThrow(/does not match the reviewed marketplace manifest/)
     } finally {
       rmSync(join(matchingTar, ".."), { recursive: true, force: true })
       rmSync(join(missingManifestTar, ".."), { recursive: true, force: true })
@@ -626,7 +625,7 @@ describe("#384 frozen multi-file page server bundling", () => {
     }
   })
 
-  test("the author the marketplace resolves installs; every other difference and a field this plane does not know are named (#405, #414, #415)", () => {
+  test("the author the marketplace resolves installs; every other difference and a field this plane does not know are named (#405, #414, #415)", async () => {
     const tagManifest = {
       id: "video-studio",
       name: "Video Studio",
@@ -661,13 +660,13 @@ describe("#384 frozen multi-file page server bundling", () => {
       ...source,
     })
     const extract = (tar: string, expected: object) =>
-      extractPluginFiles(tar, reviewed.files, null, null, {
+      extractPluginFilesAsync(tar, reviewed.files, null, null, {
         expectedManifest: expected as PluginManifest,
         requireManifestMatch: true,
       })
-    const refusal = (tar: string, expected: object): HttpError => {
+    const refusal = async (tar: string, expected: object): Promise<HttpError> => {
       try {
-        extract(tar, expected)
+        await extract(tar, expected)
       } catch (error) {
         return error as HttpError
       }
@@ -676,9 +675,9 @@ describe("#384 frozen multi-file page server bundling", () => {
     try {
       // The placeholder on the tag, the resolved author in the marketplace
       // copy: the tag is the reviewed manifest, and it installs.
-      expect(extract(placeholderTar, reviewed)).toHaveLength(1)
+      expect((await extract(placeholderTar, reviewed)).files).toHaveLength(1)
 
-      const tampered = refusal(tamperedTar, reviewed)
+      const tampered = await refusal(tamperedTar, reviewed)
       expect(tampered.status).toBe(409)
       expect(tampered.code).toBe("artifact_manifest_mismatch")
       expect(tampered.message).toContain(
@@ -696,7 +695,7 @@ describe("#384 frozen multi-file page server bundling", () => {
       expect(tampered.extra?.next).toEqual(expect.any(Array))
 
       // A tag this validator refuses names the field and the instance's update.
-      const unknown = refusal(unknownFieldTar, reviewed)
+      const unknown = await refusal(unknownFieldTar, reviewed)
       expect(unknown.code).toBe("artifact_manifest_mismatch")
       expect(unknown.message).toContain(
         "Plugin archive manifest is not valid on this control plane (license:",
@@ -706,7 +705,7 @@ describe("#384 frozen multi-file page server bundling", () => {
 
       // A marketplace copy this validator refuses: this plane is the older side.
       const newerThanThisPlane = { ...reviewed, futureField: true }
-      const olderPlane = refusal(placeholderTar, newerThanThisPlane)
+      const olderPlane = await refusal(placeholderTar, newerThanThisPlane)
       expect(olderPlane.message).toContain(
         "Reviewed marketplace manifest is not valid on this control plane (futureField:",
       )

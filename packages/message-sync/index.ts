@@ -5,6 +5,8 @@ export type SyncRequest = {
   orderDigest?: string
   known?: [string, string][]
   want?: string[]
+  /** Ephemeral snapshot handle, valid only for want batches. */
+  backfill?: string
   limit?: number
 }
 
@@ -22,6 +24,7 @@ export type SyncReply = {
   order?: [string, boolean][]
   orderDigest?: string
   remaining?: string[]
+  backfill?: string
   updates?: { id: string; version: string; message: unknown }[]
   pending?: boolean
   screenOutcome?: ScreenOutcomeSync | null

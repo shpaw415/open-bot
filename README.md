@@ -77,8 +77,8 @@ bun run setup
 - **Local quick start (default):** press Enter once to accept
   `http://127.0.0.1:8787` (or the next free local port if `8787` is taken) and
   start immediately — no extra prompts. The wizard builds the images (~3–8
-  minutes on first run), waits for the dashboard to respond, and prints your
-  generated `admin@localhost` password.
+  minutes on first run), waits for the dashboard to respond, and prints the
+  local command for first sign-in.
 - **Custom / HTTPS server:** choose option `2` (or re-run
   `bun run setup -- --custom` anytime) to set a reverse-proxy **Public URL**
   (e.g. `https://bot.example.com`, which enables Secure-only cookies
@@ -184,21 +184,17 @@ server {
 
 ### First sign-in and setup
 
-1. **Sign in as `admin@localhost`.** On an empty database, the server generates
-   a random password. When the setup wizard brings the stack up, it reads this
-   password from the startup logs and prints it — sign in with what it shows
-   and change the password at first login. If you started the stack manually,
-   find the generated password with:
+1. **Sign in as `admin@localhost`.** On the Docker host, run the following
+   command in a private interactive terminal (including PowerShell).
 
    ```sh
-   # Linux / macOS
-   docker logs open-bot 2>&1 | grep "bootstrap admin"
+   docker exec -it open-bot bun scripts/admin-bootstrap.ts
    ```
 
-   ```powershell
-   # Windows (PowerShell)
-   docker logs open-bot 2>&1 | Select-String "bootstrap admin"
-   ```
+   The password works once and expires in 15 minutes. After signing in, you
+   have 15 minutes to set a new password. If either step expires or you
+   lose access, run the command again. It cancels the previous password and setup session.
+   Once you set your own password, the command can no longer issue one.
 
 2. **Set up memory** in `/config/memory`. Choose an embedding model for search
    and a vision-language model for OpenViking. See the

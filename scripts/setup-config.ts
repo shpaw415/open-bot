@@ -467,48 +467,27 @@ export function dashboardUrl(answers: {
   return `http://${host}:${answers.publishPort}`
 }
 
-// The control plane prints this line once, on the first boot of an empty
-// database (apps/control/src/index.ts). Setup reads it back from
-// `docker logs open-bot` so it can show the real credentials instead of
-// pointing at the logs.
-export function bootstrapPasswordFromLog(text: string): string | null {
-  const match = text.match(/open-bot bootstrap admin \S+ password: (\S+)/)
-  return match?.[1] ?? null
-}
-
 export type ConnectTutorialOptions = {
   started?: boolean
   healthy?: boolean
-  existingAccount?: boolean
+  existingConfig?: boolean
   platform?: NodeJS.Platform
   isSsh?: boolean
   installDir?: string
   bunInstalledNow?: boolean
 }
 
-// The post-install tutorial: how to reach the dashboard and which
-// credentials to use. Pure so tests pin every load-bearing line. The
-// bootstrap password is random — the control plane prints
-// "open-bot bootstrap admin <email> password: <token>" to its first
-// startup logs — so without a fetched password the tutorial points at
-// that log line and never invents a fixed one. With one (setup read it
-// back after bring-up), it is shown directly.
 export function connectTutorialLines(
   answers: {
     publishHost: string
     publishPort: number
     publicUrl: string
   },
-  bootstrapPassword?: string | null,
   options: ConnectTutorialOptions = {},
 ): string[] {
   const started = options.started ?? true
   const healthy = options.healthy ?? true
-  const existingAccount = options.existingAccount ?? false
   const isWin = options.platform === "win32"
-  const logLookupCmd = isWin
-    ? 'docker logs open-bot 2>&1 | Select-String "bootstrap admin"'
-    : 'docker logs open-bot 2>&1 | grep "bootstrap admin"'
   const url = dashboardUrl(answers)
   const localBindHost =
     answers.publishHost === "0.0.0.0" ? "127.0.0.1" : answers.publishHost
@@ -519,39 +498,6 @@ export function connectTutorialLines(
       ? "open-bot is still starting"
       : "open-bot is ready!"
 
-  let step2Lines: string[]
-  if (bootstrapPassword) {
-    step2Lines = [
-      "  2. Sign in with these credentials:",
-      "",
-      "      email:    admin@localhost",
-      `      password: ${bootstrapPassword}`,
-      "",
-      "    (Generated on first start and read from the server's logs. If you",
-      "     already chose a password on an earlier install, use yours instead.)",
-      `    (Lost it? ${logLookupCmd})`,
-    ]
-  } else if (existingAccount) {
-    step2Lines = [
-      "  2. Sign in with your existing account (database already initialized).",
-    ]
-  } else {
-    step2Lines = [
-      "  2. Sign in with these credentials:",
-      "",
-      "      email:    admin@localhost",
-      "      password: generated on first start — read it from the logs:",
-      "",
-      `        ${logLookupCmd}`,
-      "",
-      "    The line looks like:",
-      "      open-bot bootstrap admin admin@localhost password: <random>",
-      "    (If the log is empty, the stack is still starting — try again",
-      "     after the first boot finishes. If you already chose a password",
-      "     on an earlier install, use yours instead.)",
-    ]
-  }
-
   const lines = [
     "",
     "==========================================================",
@@ -560,28 +506,25 @@ export function connectTutorialLines(
     "",
     `  1. Open ${url} in a browser.`,
     "",
-    ...step2Lines,
-  ]
-
-  let stepNum = 3
-  if (!existingAccount) {
-    lines.push(
-      "",
-      `  ${stepNum}. The first sign-in asks you to choose a new password — do it.`,
-    )
-    stepNum += 1
-  }
-
-  lines.push(
+    options.existingConfig
+      ? "  2. Sign in with your existing account. For an unfinished first sign-in,"
+      : "  2. For your first sign-in as admin@localhost,",
+    "     run this command in a private terminal on the Docker host.",
     "",
-    `  ${stepNum}. Finish configuring in the dashboard:`,
+    "       docker exec -it open-bot bun scripts/admin-bootstrap.ts",
+    "",
+    "     The password for admin@localhost works once and expires in 15 minutes.",
+    "     Run the command again if needed. This cancels any prior first sign-in.",
+    "     The first sign-in asks you to choose a new password within 15 minutes.",
+    "",
+    "  3. Finish configuring in the dashboard:",
     "       • Config → Memory: pick the embedding and vision models",
     "         for OpenViking.",
     "       • Config → Providers: connect a chat provider, then pick",
     "         a model in a thread.",
     '       • Try the desktop: "Open the Bun website in your browser',
     '         and send me a screenshot."',
-  )
+  ]
 
   if (url.startsWith("https://")) {
     lines.push(

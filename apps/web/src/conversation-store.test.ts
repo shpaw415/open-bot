@@ -5,7 +5,7 @@ import type {
   SyncReply,
   SyncRequest,
 } from "../../../packages/message-sync"
-import { syncMessages } from "../../control/src/messages-sync"
+import { serveMessageSync, syncMessages } from "../../control/src/messages-sync"
 import type { ChatMessage } from "./chat-view"
 import { ConversationStore } from "./conversation-store"
 import { MessageDatabase } from "./message-db-engine"
@@ -28,7 +28,7 @@ function harness(count: number) {
   let fail = false
   let serverOutcome: ScreenOutcomeSync | null | undefined = undefined
   const outcomeCalls: { method: string; url: string; body?: unknown }[] = []
-  const makeStore = () => new ConversationStore("user-a", {
+  const makeStore = (sync?: (request: SyncRequest) => Promise<SyncReply>) => new ConversationStore("user-a", {
     worker: () => {
       const db = new MessageDatabase({ async query(query, args = []) { return sql.query(query).values(...args) } })
       let chain = Promise.resolve()
@@ -67,7 +67,7 @@ function harness(count: number) {
       if (fail) return Response.json({ error: "network offline" }, { status: 502 })
       const request = JSON.parse(String(init?.body)) as SyncRequest
       requests.push(request)
-      const reply = await syncMessages(structuredClone(messages), request, serverOutcome)
+      const reply = sync ? await sync(request) : await syncMessages(structuredClone(messages), request, serverOutcome)
       await fetchHook?.()
       replies.push(reply)
       return Response.json(reply)
@@ -263,4 +263,69 @@ test("screen outcomes sync via SQLite + server, deliver before first message pai
     expect(seen).toEqual([null])
     expect(store.peekOutcome("s")).toBeNull()
   } finally { store.dispose(); h.sql.close() }
+})
+
+function cachedHarness(count: number) {
+  const h = harness(count)
+  let reads = 0
+  const daemon = Bun.serve({ port: 0, fetch() {
+    reads++
+    return Response.json(h.messages)
+  } })
+  const store = h.makeStore(async request => {
+    const response = await serveMessageSync(
+      new Request("http://control/sync", { method: "POST", body: JSON.stringify(request) }),
+      daemon.url.href, { authorization: "Basic test" }, "s", null, undefined,
+      { userId: "user-a", kind: "desktop" },
+    )
+    return response.json()
+  })
+  return {
+    h, store,
+    get reads() { return reads },
+    close() { store.dispose(); h.sql.close(); daemon.stop(true) },
+  }
+}
+
+test("10,000 cold messages take one upstream read plus fresh verification", async () => {
+  const run = cachedHarness(10_000)
+  const { h, store } = run
+  try {
+    await store.refresh("s", 100, () => {})
+    expect(run.reads).toBe(2)
+    expect(h.requests.filter(req => req.backfill)).toHaveLength(10)
+    expect(h.replies.at(-1)?.unchanged).toBe(true)
+    expect((await store.read("s", 10_000))?.messages).toEqual(h.messages)
+  } finally { run.close() }
+}, 20_000)
+
+test("fresh verification catches edits and deletions during a cached download", async () => {
+  const { h, store, close } = cachedHarness(2110)
+  try {
+    h.hook = async () => {
+      if (!h.requests.at(-1)?.backfill) return
+      h.messages[0].parts![0].text = "changed during cached backfill"
+      h.messages.splice(2, 1)
+      h.hook = undefined
+    }
+    await store.refresh("s", 100, () => {})
+    expect((await store.read("s", 2110))?.messages).toEqual(h.messages)
+  } finally { close() }
+})
+
+test("a live change during a cached batch forces remaining reads back to the daemon", async () => {
+  const { h, store, close } = cachedHarness(2110)
+  try {
+    h.hook = async () => {
+      if (!h.requests.at(-1)?.backfill) return
+      h.hook = undefined
+      const part = h.messages.at(-1)!.parts![0]
+      part.text = "latest streamed text"
+      store.event({ type: "message.part.updated", properties: { part: { ...part, sessionID: "s" } } })
+    }
+    await store.refresh("s", 100, () => {})
+    expect(h.requests.filter(req => req.backfill)).toHaveLength(1)
+    expect(h.requests.some(req => req.want && !req.backfill)).toBe(true)
+    expect((await store.read("s", 2110))?.messages).toEqual(h.messages)
+  } finally { close() }
 })

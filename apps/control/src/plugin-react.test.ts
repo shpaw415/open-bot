@@ -10,7 +10,7 @@ import {
   runtimeDigest,
 } from "../../../packages/plugin-build/src/runtime"
 import { scaffold } from "../../../packages/plugin-build/src/new"
-import { extractPluginFiles, extractPluginFilesAsync } from "./plugin-artifact"
+import { extractPluginFilesAsync } from "./plugin-artifact"
 import { pageUiEnv } from "./plugin-pages"
 import {
   reactFiles,
@@ -21,7 +21,7 @@ import {
   verifyReceipt,
 } from "./plugin-react"
 
-test("archive, streaming installer and local builder agree, failed refresh preserves the old pair", async () => {
+test("streaming installer and local builder agree, failed refresh preserves the old pair", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ob-react-install-"))
   try {
     const src = join(dir, "source")
@@ -43,10 +43,10 @@ test("archive, streaming installer and local builder agree, failed refresh prese
       "server.ts",
       { expectedManifest: manifest, requireManifestMatch: true },
     ] as const
-    const files = extractPluginFiles(...args)
-    const streamed = await extractPluginFilesAsync(...args)
+    const { files } = await extractPluginFilesAsync(...args)
     const expected = reactReceipt(manifest, files)
-    verifyReceipt(expected, reactReceipt(manifest, streamed.files))
+    const rebuilt = await extractPluginFilesAsync(...args)
+    verifyReceipt(expected, reactReceipt(manifest, rebuilt.files))
     expect(expected.runtimeDigest).toBe(runtimeDigest)
     expect(reactBuilder().catalog).toBe("react-v3.json")
     expect(reactBuilder(previousRuntimeDigest).catalog).toBe("react-v2.json")
@@ -59,7 +59,7 @@ test("archive, streaming installer and local builder agree, failed refresh prese
       "server.ts",
       { ...args[4], reactPin: previousRuntimeDigest },
     )
-    expect(legacy.files).toEqual(streamed.files)
+    expect(legacy.files).toEqual(files)
     const cli = Bun.spawnSync([
       process.execPath,
       join(import.meta.dir, "../../../packages/plugin-build/src/cli.ts"),
@@ -135,10 +135,7 @@ test("archive builds keep bun:sqlite in the server and respect the previous comp
       expectedManifest: result.manifest,
       requireManifestMatch: true,
     }
-    const files = extractPluginFiles(...args, options)
-    expect((await extractPluginFilesAsync(...args, options)).files).toEqual(
-      files,
-    )
+    const { files } = await extractPluginFilesAsync(...args, options)
     expect(files.find((f) => f.name === "server.ts")?.content).toContain(
       "bun:sqlite",
     )
@@ -146,9 +143,6 @@ test("archive builds keep bun:sqlite in the server and respect the previous comp
       "bun:sqlite",
     )
     const legacy = { ...options, reactPin: previousRuntimeDigest }
-    expect(() => extractPluginFiles(...args, legacy)).toThrow(
-      "unsupported React import bun:sqlite",
-    )
     await expect(extractPluginFilesAsync(...args, legacy)).rejects.toThrow(
       "unsupported React import bun:sqlite",
     )

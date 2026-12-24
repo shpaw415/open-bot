@@ -1424,6 +1424,13 @@ function databaseClient(sqlite: Database, path: string) {
         .where(eq(users.id, userId))
         .run()
     },
+    setPendingPasswordHash(userId: string, passwordHash: string) {
+      orm
+        .update(users)
+        .set({ passwordHash })
+        .where(and(eq(users.id, userId), eq(users.mustChangePassword, true)))
+        .run()
+    },
     setCredentials(userId: string, email: string, passwordHash: string) {
       orm
         .update(users)
@@ -1593,6 +1600,10 @@ function databaseClient(sqlite: Database, path: string) {
     },
     createInvite(code: string, email: string | null) {
       orm.insert(invites).values({ code, email, createdAt: Date.now() }).run()
+    },
+    inviteAvailable(code: string) {
+      return !!orm.select({ code: invites.code }).from(invites)
+        .where(and(eq(invites.code, code), isNull(invites.usedAt))).get()
     },
     takeInvite(code: string) {
       const row =
@@ -4267,6 +4278,13 @@ function databaseClient(sqlite: Database, path: string) {
         )
         .all()
     },
+    // The completion backstop must also consider watches on sleeping desktops.
+    delegationRecoveryUsers() {
+      return orm.selectDistinct({ userId: delegationWatches.userId })
+        .from(delegationWatches)
+        .where(and(isNull(delegationWatches.wokenAt), eq(delegationWatches.pending, false)))
+        .all()
+    },
     delegationWatchesAll(userId: string) {
       return orm
         .select()
@@ -5463,6 +5481,12 @@ function databaseClient(sqlite: Database, path: string) {
       return orm.select({ content: chatRendererFiles.content }).from(chatRendererFiles)
         .where(and(eq(chatRendererFiles.installId, installId), eq(chatRendererFiles.source, source)))
         .get()?.content
+    },
+    enabledPluginUsers() {
+      return orm.selectDistinct({ userId: installedPlugins.userId })
+        .from(installedPlugins)
+        .where(eq(installedPlugins.enabled, true))
+        .all()
     },
     installedPlugins(userId: string) {
       return orm

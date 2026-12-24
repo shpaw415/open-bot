@@ -196,7 +196,8 @@ import {
 import { effectiveProto, insecureRedirect } from "./origin-guard"
 import { activePackCronMap, teamPackReferenceView } from "./pack-references"
 import { ensureEssentialPacks } from "./pack-sync"
-import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
+import { bootstrapLoginHash, consumeBootstrap } from "./admin-bootstrap"
+import { hashPasswordAsync, randomToken, sha256, verifyPassword } from "./passwords"
 import { handlePersonas, personaScope, resolvePersona } from "./personas"
 import {
   handlePackDb,
@@ -883,8 +884,10 @@ function recentLoginHits(key: string) {
   return recent
 }
 
+const loginChecks = new Map<string, number>()
 function loginLimited(req: Request, email: string) {
-  return recentLoginHits(loginKey(req, email)).length >= LOGIN_WINDOW_MAX
+  const key = loginKey(req, email)
+  return recentLoginHits(key).length + (loginChecks.get(key) ?? 0) >= LOGIN_WINDOW_MAX
 }
 
 function noteLoginFailure(req: Request, email: string) {
@@ -1741,6 +1744,16 @@ export function createServer(
     maxRequestBodySize: LARGE_ROUTE_BODY_MAX,
     async fetch(rawReq, server) {
       const url = new URL(rawReq.url)
+      // The setup token prefix is covered by the stored session hash. Check
+      // before dispatch, including upgrades and proxies that bypass api().
+      if (rawReq.headers.get("cookie")?.includes("ob_session=setup-") &&
+          readCookie(rawReq).startsWith("setup-") &&
+          (rawReq.headers.has("upgrade") || url.pathname.startsWith("/desktop/") ||
+            (url.pathname.startsWith("/api/") &&
+              !["/api/auth/login", "/api/auth/config", "/api/auth/credentials",
+                "/api/auth/logout", "/api/me", "/api/build", "/api/health"].includes(url.pathname)))) {
+        return json({ error: "password change required" }, 403)
+      }
       const sites = options.sites
       const authority = rawReq.headers.get("host")?.toLowerCase().split(":")[0].replace(/\.$/, "")
       if (authority && sites?.siteAuthority(authority)) return siteMissing()
@@ -2547,14 +2560,30 @@ async function api(
     if (loginLimited(req, email)) {
       return json({ error: "too many login attempts" }, 429)
     }
-    const user = db.userByEmail(email)
-    if (!user || !verifyPassword(password, user.passwordHash)) {
-      noteLoginFailure(req, email)
-      return json({ error: "invalid login" }, 401)
+    const key = loginKey(req, email)
+    const before = db.userByEmail(email)
+    loginChecks.set(key, (loginChecks.get(key) ?? 0) + 1)
+    let user: User | null
+    try {
+      const valid = before && await verifyPassword(password, bootstrapLoginHash(before.passwordHash))
+      user = valid ? db.userByEmail(email) : null
+      if (!user || user.id !== before?.id || user.passwordHash !== before.passwordHash) {
+        noteLoginFailure(req, email)
+        return json({ error: "invalid login" }, 401)
+      }
+    } finally {
+      const remaining = (loginChecks.get(key) ?? 1) - 1
+      if (remaining) loginChecks.set(key, remaining)
+      else loginChecks.delete(key)
     }
     if (user.disabled) return json({ error: "account disabled" }, 403)
     const blocked = insecureOriginBlock(req, url, db)
     if (blocked) return blocked
+    if (user.passwordHash.startsWith("bootstrap:")) {
+      if (twoFactorEnabled(db, user.id)) return json({ error: "invalid login" }, 401)
+      return consumeBootstrap(db, user, () => sessionResponse(req, url, db, user))
+        ?? json({ error: "invalid login" }, 401)
+    }
     // Second factor: no session yet — only a short-lived pending-login
     // challenge the client trades for a TOTP/recovery code or a passkey.
     const pending = startPendingLogin(db, user.id)
@@ -2585,19 +2614,24 @@ async function api(
     const code = String(body.code ?? "")
     if (!email || password.length < 8)
       return json({ error: "email and 8+ character password required" }, 400)
-    if (!db.takeInvite(code)) return json({ error: "invalid invite" }, 400)
+    if (!db.inviteAvailable(code)) return json({ error: "invalid invite" }, 400)
     if (db.userByEmail(email))
       return json({ error: "email already registered" }, 409)
     const user = {
       id: crypto.randomUUID(),
       email,
-      passwordHash: hashPassword(password),
+      passwordHash: await hashPasswordAsync(password),
       role: "user" as const,
       createdAt: Date.now(),
       mustChangePassword: false,
       disabled: false,
     }
-    db.createUser(user)
+    const conflict = db.atomic(() => {
+      if (db.userByEmail(email)) return json({ error: "email already registered" }, 409)
+      if (!db.takeInvite(code)) return json({ error: "invalid invite" }, 400)
+      db.createUser(user)
+    })
+    if (conflict) return conflict
     initializeSetup(db, user.id)
     db.ensureDesktop(freshDesktop(user.id))
     return sessionResponse(req, url, db, user)
@@ -3608,6 +3642,7 @@ async function api(
       {
         actor: user,
         scope: user.role === "admin" ? "admin" : "user",
+        sessionCurrent: () => userFrom(req, db)?.id === user.id,
         origin: rpInfoFor(req, url, db).origin,
       },
       approvals,
@@ -3652,11 +3687,27 @@ async function api(
     if (password === "changeme") {
       return json({ error: "choose a password other than changeme" }, 400)
     }
-    const existing = db.userByEmail(email)
-    if (existing && existing.id !== user.id) {
-      return json({ error: "email already registered" }, 409)
+    const initial = user.passwordHash.startsWith("bootstrap:")
+    if (initial) {
+      const blocked = insecureOriginBlock(req, url, db)
+      if (blocked) return blocked
     }
-    db.setCredentials(user.id, email, hashPassword(password))
+    const passwordHash = await hashPasswordAsync(password)
+    const response = db.atomic(() => {
+      const current = userFrom(req, db)
+      if (!current || current.disabled || current.id !== user.id ||
+          !current.mustChangePassword || current.passwordHash !== user.passwordHash)
+        return json({ error: "credentials no longer current" }, 409)
+      const existing = db.userByEmail(email)
+      if (existing && existing.id !== user.id)
+        return json({ error: "email already registered" }, 409)
+      db.setCredentials(user.id, email, passwordHash)
+      if (initial) {
+        db.deleteUserSessions(user.id)
+        return sessionResponse(req, url, db, db.userById(user.id)!)
+      }
+    })
+    if (response) return response
     revokeUiControlUser(user.id)
     const next = db.userById(user.id)
     if (!next) return json({ error: "user missing" }, 500)
@@ -6381,6 +6432,8 @@ async function api(
             sbxAuth,
             sbxId,
             saved ? { stamp: saved.stamp, kind: saved.kind } : null,
+            undefined,
+            { userId: user.id, kind: "sandbox" },
           )
         }
         if (
@@ -6465,6 +6518,7 @@ async function api(
         syncId,
         saved ? { stamp: saved.stamp, kind: saved.kind } : null,
         hub.harnessSteps(user.id),
+        { userId: user.id, kind: "desktop" },
       )
     }
     if (url.pathname === "/api/opencode/session" && req.method === "POST")
@@ -7781,6 +7835,7 @@ function rpInfoFor(req: Request, url: URL, db: Db): RpInfo {
 
 function makeTwoFactorDeps(db: Db): TwoFactorDeps {
   return {
+    sessionCurrent: (req, id) => userFrom(req, db)?.id === id,
     finishLogin: (req, url, user) => sessionResponse(req, url, db, user),
     limited: loginLimited,
     noteFailure: noteLoginFailure,
@@ -7792,16 +7847,18 @@ function sessionResponse(req: Request, url: URL, db: Db, user: User) {
   const blocked = insecureOriginBlock(req, url, db)
   if (blocked) return blocked
   db.ensureDesktop(freshDesktop(user.id))
-  const token = randomToken()
+  const setup = user.passwordHash.startsWith("bootstrap:")
+  const ttl = setup ? 15 * 60 : 30 * 24 * 60 * 60
+  const token = (setup ? "setup-" : "") + randomToken()
   db.createSession({
     id: crypto.randomUUID(),
     userId: user.id,
     tokenHash: sha256(token),
-    expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    expiresAt: Date.now() + ttl * 1000,
   })
-  void dispatchPluginLifecycle(db, user.id, "user.login")
+  if (!setup) void dispatchPluginLifecycle(db, user.id, "user.login")
   return json(publicUser(user, db), 200, {
-    "set-cookie": cookie(token, 30 * 24 * 60 * 60),
+    "set-cookie": cookie(token, ttl),
   })
 }
 

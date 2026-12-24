@@ -568,6 +568,14 @@ describe("community trust ratings", () => {
       MARKETPLACE_TOKEN: "inst-secret",
       RELEASES: fakeR2,
     } as unknown as Env
+    const lookups: string[] = []
+    env.DB = {
+      ...db,
+      prepare(sql: string) {
+        if (/FROM plugin_versions/i.test(sql)) lookups.push(sql)
+        return db.prepare(sql)
+      },
+    } as D1Database
     const concernRes = await artifactGet({
       request: new Request(
         "https://market.open-bot.app/api/plugins/video-studio/artifact?version=3.0.0",
@@ -587,6 +595,10 @@ describe("community trust ratings", () => {
       params: { id: "video-studio" },
     } as unknown as EventContext<Env, "id", never>)
     expect(unrevRes.status).toBe(200)
+    expect(unrevRes.headers.get("x-artifact-version")).toBe("2.0.0")
+    expect(lookups).toHaveLength(2)
+    for (const sql of lookups)
+      expect(sql).toMatch(/WHERE plugin_id = \?1 AND version = \?2/)
 
     sqlite.run(`UPDATE plugins SET status = 'rejected' WHERE id = 'video-studio'`)
     const rejRes = await artifactGet({

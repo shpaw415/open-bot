@@ -5,7 +5,7 @@ import {
   apiKeyAuth,
   touchApiKey,
 } from "../../../../lib/auth"
-import { blockedRelease, getPluginRow, getVersions } from "../../../../lib/db"
+import { blockedRelease, getPluginRow, getVersionRow } from "../../../../lib/db"
 import { hasLicense } from "../../../../lib/purchases"
 import { entitlement } from "../../../../lib/organizations"
 import {
@@ -126,8 +126,7 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
       )
     }
   }
-  const versions = await getVersions(DB, id)
-  const match = versions.find((item) => item.version === version)
+  const match = await getVersionRow(DB, id, version)
   if (!match) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }

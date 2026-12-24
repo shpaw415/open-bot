@@ -11,6 +11,7 @@ apps/marketplace/functions
 apps/doc/.frame-master/build
 **/.git
 data
+**/*.log
 **/*.sqlite
 **/*.sqlite-journal
 **/*.sqlite-wal
