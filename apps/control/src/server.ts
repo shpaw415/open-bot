@@ -1,5 +1,5 @@
 import { syncInference } from "./plugin-providers"
-import { createReadStream, readFileSync } from "node:fs"
+import { createReadStream } from "node:fs"
 import { stat } from "node:fs/promises"
 import { join, normalize, sep } from "node:path"
 import type { AiConfig } from "@open-bot/ai"
@@ -550,6 +550,11 @@ import {
   workspaceModel3dPath,
   workspaceModel3dResponse,
 } from "./workspace-model3d"
+import {
+  fetchWorkspaceContent,
+  liveWorkspaceKind,
+  missingWorkspaceFile,
+} from "./workspace-read"
 import {
   ADOPT_MAX,
   adoptSessionMedia,
@@ -3068,7 +3073,8 @@ async function api(
   }
   const user = userFrom(req, db)
   const inventory = url.pathname === "/api/model-inventory"
-  const authHeaders = inventory ? { "cache-control": "no-store" } : undefined
+  const workspaceKind = req.method === "GET" ? liveWorkspaceKind(url.pathname) : null
+  const authHeaders = inventory || workspaceKind ? { "cache-control": "no-store" } : undefined
   if (!user)
     return json(
       { error: "unauthorized", reason: sessionAuthError(req, db) },
@@ -3101,7 +3107,7 @@ async function api(
     ) ||
     url.pathname === "/api/preview/frame" ||
     url.pathname === "/api/personas/skill-catalog" ||
-    /^\/api\/workspace\/(image|video|model3d|file)$/.test(url.pathname)
+    workspaceKind
   )
     holdOpen?.()
   // Two-factor management is session-only (never the desktop LLM token)
@@ -6194,83 +6200,52 @@ async function api(
     }
     return json(await connectedModels(user, db, passive))
   }
-  if (url.pathname === "/api/workspace/image" && req.method === "GET") {
-    const path = workspaceImagePath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
-    const desktop = await ensure(user, db)
-    const base = await opencodeBase(user.id)
-    const upstream = await fetch(
-      `${base}/file/content?path=${encodeURIComponent(path)}`,
-      { headers: basic(desktop.opencodePassword) },
-    )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const image = workspaceImageResponse(
-      await upstream.json().catch(() => null),
-    )
-    if (!image) return json({ error: "not found" }, 404)
-    return image
-  }
-  if (url.pathname === "/api/workspace/video" && req.method === "GET") {
-    const path = workspaceVideoPath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
-    const desktop = await ensure(user, db)
-    const base = await opencodeBase(user.id)
-    const upstream = await fetch(
-      `${base}/file/content?path=${encodeURIComponent(path)}`,
-      { headers: basic(desktop.opencodePassword) },
-    )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const video = workspaceVideoResponse(
-      await upstream.json().catch(() => null),
-    )
-    if (!video) return json({ error: "not found" }, 404)
-    return video
-  }
-  if (url.pathname === "/api/workspace/model3d" && req.method === "GET") {
-    const path = workspaceModel3dPath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
-    const desktop = await ensure(user, db)
-    const base = await opencodeBase(user.id)
-    const upstream = await fetch(
-      `${base}/file/content?path=${encodeURIComponent(path)}`,
-      { headers: basic(desktop.opencodePassword) },
-    )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const model = workspaceModel3dResponse(
-      await upstream.json().catch(() => null),
-    )
-    if (!model) return json({ error: "not found" }, 404)
-    return model
-  }
-  if (url.pathname === "/api/workspace/file" && req.method === "GET") {
-    const check = desktopRequestCheck(
+  if (workspaceKind) {
+    const checkWindow = desktopRequestCheck(
       req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
     )
-    const path = agentFilePath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
+    const raw = url.searchParams.get("path") ?? ""
+    const path = {
+      image: workspaceImagePath,
+      video: workspaceVideoPath,
+      model3d: workspaceModel3dPath,
+      file: agentFilePath,
+    }[workspaceKind](raw)
+    if (!path) return missingWorkspaceFile()
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
-    check?.()
-    // opencode sandboxes /file/content to its instance directory; the
-    // ?directory= re-root (same trick as projects/media vault) lets a file
-    // anywhere under /home/agent resolve, not just ~/workspace.
-    const upstream = await fetch(
-      opencodeFileUrl(
-        base,
-        "content",
-        path.slice(0, path.lastIndexOf("/")) || "/",
-        path,
-      ),
-      { headers: basic(desktop.opencodePassword) },
+    // The cookie or the desktop credentials may have been revoked during
+    // startup or a slow file transfer. A window lease is an additional check.
+    const current = () => {
+      checkWindow?.()
+      const actor = userFrom(req, db)
+      if (req.signal.aborted || actor?.id !== user.id || actor.disabled || actor.mustChangePassword)
+        return false
+      const live = db.desktop(user.id)
+      return live?.opencodePassword === desktop.opencodePassword &&
+        live.llmToken === desktop.llmToken
+    }
+    if (!current()) return missingWorkspaceFile()
+    // Only generic files can be outside ~/workspace. OpenCode needs the
+    // containing directory to resolve those files.
+    const source = workspaceKind === "file"
+      ? opencodeFileUrl(base, "content", path.slice(0, path.lastIndexOf("/")) || "/", path)
+      : `${base}/file/content?path=${encodeURIComponent(path)}`
+    const upstream = await fetchWorkspaceContent(
+      source,
+      basic(desktop.opencodePassword),
+      workspaceKind,
+      req.signal,
     )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const file = workspaceFileResponse(
-      path,
-      await upstream.json().catch(() => null),
-    )
-    check?.()
-    if (!file) return json({ error: "not found" }, 404)
-    return file
+    if (!upstream || !current()) return missingWorkspaceFile()
+    const result = workspaceKind === "file"
+      ? workspaceFileResponse(raw, upstream.payload)
+      : {
+          image: workspaceImageResponse,
+          video: workspaceVideoResponse,
+          model3d: workspaceModel3dResponse,
+        }[workspaceKind](upstream.payload)
+    return result ?? missingWorkspaceFile()
   }
   if (url.pathname === "/api/workspace/files/exists" && req.method === "POST") {
     const check = desktopRequestCheck(
@@ -6315,7 +6290,9 @@ async function api(
   if (url.pathname === "/api/workspace/snapshots" && req.method === "GET") {
     const sessionId = url.searchParams.get("sessionId") ?? ""
     if (!sessionId) return json({ error: "sessionId required" }, 400)
-    return json({ media: mediaManifest(db, user.id, sessionId) })
+    return json({ media: mediaManifest(db, user.id, sessionId) }, 200, {
+      "cache-control": "private, no-store",
+    })
   }
   if (url.pathname === "/api/workspace/snapshots" && req.method === "POST") {
     // The dashboard lists the media its loaded window shows; the ones
@@ -6351,17 +6328,14 @@ async function api(
   if (snapshotRef && req.method === "GET") {
     const id = decodeURIComponent(snapshotRef[1] ?? "")
     const row = id ? db.workspaceMedia(id, user.id) : null
-    if (!row) return json({ error: "not found" }, 404)
+    if (!row) return missingWorkspaceFile()
     const thumbnail = url.pathname.endsWith(`/snapshot/${id}/${THUMB_NAME}`)
-    let bytes: Buffer
-    try {
-      bytes = readFileSync(
-        thumbnail ? `${join(MEDIA_DIR, id)}.thumb` : join(MEDIA_DIR, id),
-      )
-    } catch {
-      return json({ error: "not found" }, 404)
-    }
-    return new Response(bytes as unknown as BodyInit, {
+    const file = Bun.file(
+      thumbnail ? `${join(MEDIA_DIR, row.id)}.thumb` : join(MEDIA_DIR, row.id),
+    )
+    if (!file.size || (!thumbnail && file.size !== row.bytes))
+      return missingWorkspaceFile()
+    return new Response(file, {
       headers: {
         "content-type": thumbnail ? "image/webp" : row.mime,
         "cache-control": "private, max-age=31536000, immutable",

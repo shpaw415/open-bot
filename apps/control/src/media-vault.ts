@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Db, MediaAlbum, MediaItem, MediaKind, User } from "@open-bot/db"
 import { wakeDesktop } from "./desktop-wake"
@@ -7,28 +7,21 @@ import { desktopPhase, endpoint, opencodeExec } from "./docker"
 import { dataDir } from "./env"
 import { opencodeFileUrl } from "./projects"
 import { isStockTitle } from "./thread-title"
+import {
+  WORKSPACE_LIMITS,
+  workspaceBytes,
+  workspaceText,
+} from "./workspace-bytes"
 import { decodeWorkspaceImage } from "./workspace-image"
 import { decodeWorkspaceModel3d } from "./workspace-model3d"
+import { desktopPath } from "./workspace-path"
+import { fetchWorkspaceContent } from "./workspace-read"
 import { decodeWorkspaceVideo } from "./workspace-video"
 
 export const VAULT_DIR = join(dataDir, "media-vault")
 export const VAULT_CAP_KEY = "media_vault_cap_mb"
 export const DEFAULT_VAULT_CAP_MB = 3072
 export const MAX_VAULT_CAP_MB = 102400
-const MAX_OTHER_BYTES = 25 * 1024 * 1024
-const HOME = "/home/agent"
-
-const OTHER_EXT = new Set([
-  "pdf",
-  "mp3",
-  "wav",
-  "ogg",
-  "stl",
-  "zip",
-  "txt",
-  "md",
-  "csv",
-])
 
 const OTHER_MIME: Record<string, string> = {
   pdf: "application/pdf",
@@ -41,17 +34,6 @@ const OTHER_MIME: Record<string, string> = {
   md: "text/markdown; charset=utf-8",
   csv: "text/csv; charset=utf-8",
 }
-
-const MEDIA_EXT = new Set([
-  "png",
-  "jpg",
-  "jpeg",
-  "gif",
-  "webp",
-  "mp4",
-  "webm",
-  "glb",
-])
 
 type Hub = { emit(userId: string, event: { type: string }): void }
 
@@ -94,26 +76,11 @@ export function albumBaseName(stored: string, sessionTitle: string) {
 }
 
 export function vaultSourcePath(raw: string): string | null {
-  let path = raw.trim()
-  if (!path || path.includes("\0") || path.includes("\\")) return null
-  if (path.includes("?") || path.includes("#")) return null
   try {
-    path = decodeURIComponent(path)
+    return desktopPath(decodeURIComponent(raw.trim()))
   } catch {
     return null
   }
-  if (!path.startsWith(`${HOME}/`)) return null
-  const rest = path.slice(HOME.length + 1)
-  if (!rest) return null
-  const segments = rest.split("/")
-  if (segments.some((seg) => seg === "" || seg === "." || seg === ".."))
-    return null
-  if (segments.includes(".ssh") || segments.includes(".open-bot")) return null
-  if (segments.includes(".openviking")) return null
-  if (segments[0] === ".config" && segments[1] === "open-bot") return null
-  const base = segments[segments.length - 1] ?? ""
-  if (!base || base === "auth.json" || base.endsWith("-auth.json")) return null
-  return path
 }
 
 export function vaultItemUrl(row: Pick<MediaItem, "id" | "name">) {
@@ -144,32 +111,6 @@ function extension(name: string) {
   return name.slice(dot + 1).toLowerCase()
 }
 
-function binaryPayload(payload: unknown, maxBytes: number): Uint8Array | null {
-  if (!payload || typeof payload !== "object") return null
-  const body = payload as {
-    type?: unknown
-    content?: unknown
-    encoding?: unknown
-  }
-  if (body.type !== "binary" || body.encoding !== "base64") return null
-  if (typeof body.content !== "string" || !body.content) return null
-  const content = body.content.replace(/\s/g, "")
-  if (content.length > Math.ceil((maxBytes * 4) / 3) + 8) return null
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(content)) return null
-  const bytes = new Uint8Array(Buffer.from(content, "base64"))
-  if (bytes.length === 0 || bytes.length > maxBytes) return null
-  return bytes
-}
-
-function textPayload(payload: unknown): Uint8Array | null {
-  if (!payload || typeof payload !== "object") return null
-  const body = payload as { type?: unknown; content?: unknown }
-  if (body.type !== "text" || typeof body.content !== "string") return null
-  const bytes = new TextEncoder().encode(body.content)
-  if (bytes.length === 0 || bytes.length > MAX_OTHER_BYTES) return null
-  return bytes
-}
-
 export function classifyVaultPayload(
   path: string,
   payload: unknown,
@@ -178,21 +119,21 @@ export function classifyVaultPayload(
   if (!safe) return null
   const name = safe.slice(safe.lastIndexOf("/") + 1)
   const ext = extension(name)
-  const image = decodeWorkspaceImage(payload)
+  const binary = workspaceBytes(payload)
+  const image = decodeWorkspaceImage(binary)
   if (image) return { ...image, kind: "image", name }
-  const video = decodeWorkspaceVideo(payload)
+  const video = decodeWorkspaceVideo(binary)
   if (video) return { ...video, kind: "video", name }
-  const model = decodeWorkspaceModel3d(payload)
+  const model = decodeWorkspaceModel3d(binary)
   if (model) return { ...model, kind: "model3d", name }
-  if (MEDIA_EXT.has(ext)) return null
-  if (!OTHER_EXT.has(ext)) return null
-  const bytes =
-    ext === "txt" || ext === "md" || ext === "csv"
-      ? (textPayload(payload) ?? binaryPayload(payload, MAX_OTHER_BYTES))
-      : binaryPayload(payload, MAX_OTHER_BYTES)
-  if (!bytes) return null
+  if (!Object.hasOwn(OTHER_MIME, ext)) return null
   const mime = OTHER_MIME[ext]
-  if (!mime) return null
+  const bytes =
+    binary ??
+    (ext === "txt" || ext === "md" || ext === "csv"
+      ? workspaceText(payload)
+      : null)
+  if (!bytes || bytes.byteLength > WORKSPACE_LIMITS.file) return null
   return { bytes, mime, kind: "file", name }
 }
 
@@ -200,33 +141,17 @@ function vaultFilePath(id: string) {
   return join(VAULT_DIR, id)
 }
 
-function deletableSourcePath(path: string): string | null {
-  if (path.includes("\0") || path.includes("\\")) return null
-  if (!path.startsWith(`${HOME}/`)) return null
-  const rest = path.slice(HOME.length + 1)
-  if (!rest) return null
-  const segments = rest.split("/")
-  if (segments.some((seg) => seg === "" || seg === "." || seg === ".."))
-    return null
-  if (segments.includes(".ssh") || segments.includes(".open-bot")) return null
-  if (segments.includes(".openviking")) return null
-  if (segments[0] === ".config" && segments[1] === "open-bot") return null
-  const base = segments[segments.length - 1] ?? ""
-  if (!base || base === "auth.json" || base.endsWith("-auth.json")) return null
-  return path
-}
-
 export async function deleteDesktopSource(
   userId: string,
   sourcePath: string,
 ): Promise<string | null> {
-  const safe = deletableSourcePath(sourcePath)
+  const safe = desktopPath(sourcePath)
   if (!safe) return "the desktop path is protected"
   try {
     const resolved = await opencodeExec(userId, ["realpath", "-e", "--", safe])
     if (resolved.code !== 0) return null
-    const target = resolved.stdout.trim()
-    if (!deletableSourcePath(target)) return "the desktop path is protected"
+    const target = resolved.stdout.replace(/\n$/, "")
+    if (!desktopPath(target)) return "the desktop path is protected"
     const removed = await opencodeExec(userId, ["rm", "-f", "--", target])
     if (removed.code !== 0)
       return removed.stderr.trim() || "could not delete the desktop file"
@@ -273,7 +198,7 @@ async function deleteSourcesIfRequested(
 ): Promise<{ deleted: number; warnings: string[] }> {
   if (url.searchParams.get("source") !== "1")
     return { deleted: 0, warnings: [] }
-  if (!rows.some((row) => row.sourcePath && deletableSourcePath(row.sourcePath)))
+  if (!rows.some((row) => row.sourcePath && desktopPath(row.sourcePath)))
     return deleteDesktopSources(userId, rows)
   // The vault copy is already gone. A failed wake is a source warning only.
   if (!(await sourceDesktopReady(db, userId).catch(() => false)))
@@ -365,13 +290,24 @@ export function storeVaultBytes(
     bytes: Uint8Array
   },
 ): { item: MediaItem; skipped: boolean } | { error: string } {
-  if (vaultCapMb(db) === 0) return { error: "media vault is off" }
+  const cap = vaultCapMb(db)
+  if (cap === 0) return { error: "media vault is off" }
+  if (!input.bytes.byteLength) return { error: "empty file" }
+  if (input.bytes.byteLength > cap * 1024 * 1024)
+    return { error: "file exceeds the media vault capacity" }
+  // A desktop read may finish after the album has been deleted.
+  if (!db.mediaAlbum(input.albumId, input.userId))
+    return { error: "album not found" }
   const digest = sha256(input.bytes)
   const same = db.mediaItemBySha(input.albumId, digest)
   if (same) return { item: same, skipped: true }
   if (input.messageId) {
     const prior = db.mediaItemByMessagePath(input.messageId, input.sourcePath)
-    if (prior) return { item: prior, skipped: true }
+    if (prior) {
+      if (prior.userId !== input.userId || prior.albumId !== input.albumId)
+        return { error: "could not store media" }
+      return { item: prior, skipped: true }
+    }
   }
   const id = crypto.randomUUID()
   const row: MediaItem = {
@@ -390,15 +326,21 @@ export function storeVaultBytes(
     createdAt: Date.now(),
   }
   mkdirSync(VAULT_DIR, { recursive: true })
-  writeFileSync(vaultFilePath(id), input.bytes)
-  if (!db.createMediaItem(row)) {
-    removeVaultFile(id)
+  let created = false
+  try {
+    writeFileSync(vaultFilePath(id), input.bytes)
+    created = db.createMediaItem(row)
+  } finally {
+    if (!created) removeVaultFile(id)
+  }
+  if (!created) {
     const again = db.mediaItemBySha(input.albumId, digest)
     if (again) return { item: again, skipped: true }
     return { error: "could not store media" }
   }
   pruneMediaVault(db)
-  return { item: db.mediaItem(id, input.userId) ?? row, skipped: false }
+  const item = db.mediaItem(id, input.userId)
+  return item ? { item, skipped: false } : { error: "could not store media" }
 }
 
 export function fileCapturedBytes(
@@ -414,7 +356,11 @@ export function fileCapturedBytes(
     albumTitle: string
   },
 ) {
-  if (vaultCapMb(db) === 0) return false
+  if (
+    !input.bytes.byteLength ||
+    input.bytes.byteLength > vaultCapMb(db) * 1024 * 1024
+  )
+    return false
   const name = input.path.slice(input.path.lastIndexOf("/") + 1) || "media"
   const album = ensureThreadAlbum(
     db,
@@ -460,8 +406,11 @@ export function deleteUserVault(db: Db, userId: string) {
     db.deleteMediaAlbum(album.id, userId)
 }
 
-function publicAlbum(db: Db, album: MediaAlbum) {
-  const items = db.mediaItemsForAlbum(album.userId, album.id)
+function publicAlbum(
+  db: Db,
+  album: MediaAlbum,
+  items = db.mediaItemsForAlbum(album.userId, album.id),
+) {
   const latest = items[0] ?? null
   return {
     id: album.id,
@@ -502,7 +451,10 @@ function disposition(row: MediaItem) {
 }
 
 function json(body: unknown, status = 200) {
-  return Response.json(body, { status })
+  return Response.json(body, {
+    status,
+    headers: { "cache-control": "private, no-store" },
+  })
 }
 
 async function readJson(req: Request) {
@@ -533,7 +485,7 @@ export function pluginThreadImages(db: Db, userId: string, params: URLSearchPara
   const row = db.mediaItem(item, userId)
   if (!album || row?.kind !== "image" || row.albumId !== album.id) return json({error:"not found"},404)
   const file = Bun.file(vaultFilePath(row.id))
-  if (!file.size) return json({error:"not found"},404)
+  if (!file.size || file.size !== row.bytes) return json({error:"not found"},404)
   return new Response(file, {headers:{...headers,"content-type":row.mime}})
 }
 
@@ -580,24 +532,27 @@ export async function handleMedia(
     const id = decodeURIComponent(itemsMatch[1] ?? "")
     const album = db.mediaAlbum(id, user.id)
     if (!album) return json({ error: "not found" }, 404)
+    const items = db.mediaItemsForAlbum(user.id, album.id)
     return json({
-      album: publicAlbum(db, album),
-      items: db.mediaItemsForAlbum(user.id, album.id).map(publicItem),
+      album: publicAlbum(db, album, items),
+      items: items.map(publicItem),
     })
   }
   if (url.pathname === "/api/media/items" && req.method === "POST") {
     const body = await readJson(req)
     const album = albumFrom(db, user.id, String(body.album ?? "").trim())
     if (!album) return json({ error: "album not found" }, 404)
-    const path = vaultSourcePath(String(body.path ?? ""))
+    const raw = String(body.path ?? "")
+    const path = vaultSourcePath(raw)
     if (!path) return json({ error: "the file must be under /home/agent" }, 400)
+    if (!vaultCapMb(db)) return json({ error: "media vault is off" }, 400)
     const desktop = db.desktop(user.id)
     if (!desktop || !(await sourceDesktopReady(db, user.id)))
       return json({ error: "desktop is not running" }, 409)
     let payload: unknown
     try {
       const base = await endpoint(user.id, "opencode", 4096)
-      const upstream = await fetch(
+      const upstream = await fetchWorkspaceContent(
         opencodeFileUrl(
           base,
           "content",
@@ -605,18 +560,17 @@ export async function handleMedia(
           path,
         ),
         {
-          headers: {
-            authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
-          },
-          signal: AbortSignal.timeout(30_000),
+          authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
         },
+        "file",
+        req.signal,
       )
-      if (!upstream.ok) return json({ error: "file not found" }, 404)
-      payload = await upstream.json().catch(() => null)
+      if (!upstream) return json({ error: "file not found" }, 404)
+      payload = upstream.payload
     } catch {
       return json({ error: "could not read the file" }, 502)
     }
-    const decoded = classifyVaultPayload(path, payload)
+    const decoded = classifyVaultPayload(raw, payload)
     if (!decoded) return json({ error: "unsupported file" }, 400)
     const title = sanitizeAlbumName(String(body.title ?? "")) || decoded.name
     const stored = storeVaultBytes(db, {
@@ -654,13 +608,10 @@ export async function handleMedia(
     const id = decodeURIComponent(fileMatch[1] ?? "")
     const row = db.mediaItem(id, user.id)
     if (!row) return json({ error: "not found" }, 404)
-    let bytes: Buffer
-    try {
-      bytes = readFileSync(vaultFilePath(id))
-    } catch {
+    const file = Bun.file(vaultFilePath(row.id))
+    if (!file.size || file.size !== row.bytes)
       return json({ error: "not found" }, 404)
-    }
-    return new Response(bytes as unknown as BodyInit, {
+    return new Response(file, {
       headers: {
         "content-type": row.mime,
         "cache-control": "private, max-age=31536000, immutable",
