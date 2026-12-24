@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { scalingJournal } from "../packages/db/src/scaling"
+import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
 import { type FleetAdapter, type ScaleSample, scaleFleet } from "./scale-fleet"
 import { label, previewScalingPlan } from "./scaling-plan"
 
@@ -144,6 +145,8 @@ function nova(
   current: () => boolean,
   send: Transport,
   journal: ReturnType<typeof scalingJournal>,
+  boot: ReturnType<typeof prepareBootstrap> | null,
+  signal: AbortSignal,
 ): FleetAdapter {
   const base = `https://compute.${pool.region.toLowerCase()}.cloud.ovh.net/v2.1/${pool.project}/servers`
   function pending(target: Target, machine: string | null) {
@@ -158,7 +161,14 @@ function nova(
     )
     return row
   }
-  const signal = AbortSignal.timeout(15000)
+  let filesCurrent = () => true
+  function validFiles() {
+    try {
+      return filesCurrent()
+    } catch {
+      return false
+    }
+  }
   async function request(
     method: "GET" | "POST" | "DELETE",
     path: string,
@@ -174,7 +184,7 @@ function nova(
     if (auth) headers["X-Subject-Token"] = token
     else headers["X-OpenStack-Nova-API-Version"] = "2.1"
     if (body) headers["Content-Type"] = "application/json"
-    requireValid(current() === true && !signal.aborted)
+    requireValid(current() === true && !signal.aborted && validFiles())
     const response = await send(
       auth
         ? "https://auth.cloud.ovh.net/v3/auth/tokens?nocatalog"
@@ -200,7 +210,7 @@ function nova(
             (method === "POST" ? 202 : method === "DELETE" ? 204 : 200),
       )
       const data = method === "DELETE" ? {} : await readJson(response)
-      requireValid(!signal.aborted && current() === true)
+      requireValid(!signal.aborted && current() === true && validFiles())
       return data
     } finally {
       void response.body?.cancel().catch(() => {})
@@ -288,20 +298,54 @@ function nova(
         object(ports[0]).port_id === pool.port &&
         object(ports[0]).port_state === "ACTIVE",
     )
+    if (boot) {
+      const ips = object(ports[0]).fixed_ips
+      requireValid(
+        Array.isArray(ips) &&
+          ips.length === 1 &&
+          object(ips[0]).ip_address === boot.address,
+      )
+    }
     return { ...owned, state: proof.state }
   }
   return {
+    beforeCommit: validFiles,
     async observe(target) {
       try {
+        // Old configuration may finish an existing lifecycle only.
+        if (!boot && !target) return { state: "unknown" }
         await authenticate()
-        return await inventory(target)
+        const report = await inventory(target)
+        if (boot && !target && report.state === "empty")
+          filesCurrent = boot.keyLease()
+        const row = journal.latest()
+        if (
+          boot &&
+          target &&
+          report.state === "verified" &&
+          row?.phase === "starting"
+        ) {
+          requireValid(
+            row.node === target.node &&
+              (row.machine === null || row.machine === report.machine),
+          )
+          filesCurrent = await boot.verify(
+            target.node,
+            report.machine,
+            signal,
+            current,
+          )
+          // Check volume, port and ownership again after the SSH round trip.
+          requireValid(isDeepStrictEqual(report, await inventory(target)))
+        }
+        return report
       } catch {
         return { state: "unknown" }
       }
     },
     async create(target) {
       try {
-        requireValid((await inventory(null)).state === "empty")
+        requireValid(boot && (await inventory(null)).state === "empty")
         const intent = pending(target, null)
         const created = await request("POST", "", {
           server: {
@@ -310,6 +354,8 @@ function nova(
             imageRef: pool.image,
             flavorRef: pool.flavorId,
             key_name: pool.key,
+            config_drive: true,
+            user_data: boot.userData(target.node),
             networks: [{ port: pool.port }],
             min_count: 1,
             max_count: 1,
@@ -343,24 +389,38 @@ export function ovhFleet(
   db: Database,
   text: string,
   config: NovaPool,
+  bootstrap: NovaBootstrap | null = null,
   send: Transport = fetch,
+  exchange?: Parameters<typeof prepareBootstrap>[2],
 ) {
   const pool = approved(config, text)
+  const boot =
+    bootstrap === null ? null : prepareBootstrap(text, bootstrap, exchange)
+  const policy = boot
+    ? [pool, boot.address, boot.userData("pool-template")]
+    : pool
   const deployment =
     "ovh-" +
-    createHash("sha256").update(JSON.stringify(pool)).digest("base64url")
+    createHash("sha256").update(JSON.stringify(policy)).digest("base64url")
   const journal = scalingJournal(db)
   function reconcile(sample: ScaleSample, token: string, proof?: NovaProof) {
     const { current } = sample
+    const signal = AbortSignal.timeout(15000)
+    const authorized = () => current() === true && !signal.aborted
     const provider = nova(
       pool,
       token,
       structuredClone(proof),
-      () => !db.inTransaction && current() === true,
+      () => !db.inTransaction && authorized(),
       send,
       journal,
+      boot,
+      signal,
     )
-    return scaleFleet(db, text, deployment, provider).reconcile(sample)
+    return scaleFleet(db, text, deployment, provider).reconcile({
+      ...sample,
+      current: authorized,
+    })
   }
   return { reconcile, status: journal.latest }
 }

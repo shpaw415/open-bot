@@ -1,11 +1,14 @@
 import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { desktopPlacement } from "../apps/control/src/desktop-placement"
+import { run } from "../apps/control/src/nodes/ssh-test-support"
 import { openDatabase } from "../packages/db/src"
 import { placementStore } from "../packages/db/src/placement"
+import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
+import { instanceStamp } from "./ovh-node-probe"
 import { type NovaPool, ovhFleet } from "./ovh-nova"
 import { previewScalingPlan } from "./scaling-plan"
 
@@ -55,6 +58,24 @@ function setup() {
     m.capacity.volumeSlots = 3
   }
   const text = JSON.stringify(raw)
+  function key(name: string) {
+    const file = join(root, name)
+    run("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", file)
+    return readFileSync(`${file}.pub`, "utf8").split(" ").slice(0, 2).join(" ")
+  }
+  const bootstrap: NovaBootstrap = {
+    probeKey: key("probe"),
+    address: "10.10.0.20",
+    identity: join(root, "probe"),
+    knownHosts: join(root, "pin"),
+    images: {
+      agent: `sha256:${"1".repeat(64)}`,
+      screen: `sha256:${"2".repeat(64)}`,
+      memory: `sha256:${"3".repeat(64)}`,
+    },
+  }
+  const pin = `${bootstrap.address} ${key("host")}\n`
+  writeFileSync(bootstrap.knownHosts, pin, { mode: 0o600 })
   const store = placementStore(db)
   const healthyManual = ["local", "second"]
   for (const m of previewScalingPlan(text).manual) store.register(m)
@@ -90,6 +111,8 @@ function setup() {
   }
   const cloud = {
     current: true,
+    probe: (req: string) =>
+      `${[req, "a".repeat(64), "b".repeat(64), instanceStamp(req.split(" ")[2], machine)].join(" ")}\n`,
     loseCreateReply: false,
     servers: [] as unknown[],
     token: {
@@ -97,7 +120,13 @@ function setup() {
       user: { id: pool.user },
       expires_at: "2099-01-01T00:00:00Z",
     },
-    ports: [{ port_id: pool.port, port_state: "ACTIVE" }],
+    ports: [
+      {
+        port_id: pool.port,
+        port_state: "ACTIVE",
+        fixed_ips: [{ ip_address: bootstrap.address }],
+      },
+    ],
     intercept: (
       _url: string,
       _init: BunFetchRequestInit,
@@ -124,7 +153,14 @@ function setup() {
     }
     throw Error("Unexpected request")
   }
-  const open = (config = pool) => ovhFleet(db, text, config, send)
+  const open = (config = pool, boot: NovaBootstrap | null = bootstrap) =>
+    ovhFleet(db, text, config, boot, send, async (options, request, signal) => {
+      expect(db.inTransaction).toBeFalse()
+      expect(signal?.aborted).toBeFalse()
+      expect(options).toContain("ob-probe")
+      expect(options).toContain(bootstrap.address)
+      return cloud.probe(request)
+    })
   const fleet = open()
   const queued = {
     healthyManual,
@@ -148,6 +184,9 @@ function setup() {
   const writes = () => calls.filter((c) => c.init.method !== "GET")
   return {
     open,
+    bootstrap,
+    text,
+    pin,
     fleet,
     queued,
     idle,
@@ -164,6 +203,8 @@ function setup() {
 test("one private server, independent readiness, drain and terminal proof across restarts", async () => {
   const {
     fleet,
+    bootstrap,
+    text,
     open,
     cloud,
     queued,
@@ -190,6 +231,8 @@ test("one private server, independent readiness, drain and terminal proof across
       imageRef: pool.image,
       flavorRef: pool.flavorId,
       key_name: pool.key,
+      config_drive: true,
+      user_data: prepareBootstrap(text, bootstrap).userData(node),
       networks: [{ port: pool.port }],
       min_count: 1,
       max_count: 1,
@@ -438,4 +481,182 @@ test("recover an accepted POST after a lost reply and admit only an empty, indep
     "ready",
   )
   expect(writes()).toHaveLength(1)
+})
+
+test("bootstrap is bound to the operation and carries only a restricted key and approved grant", async () => {
+  const { fleet, queued, bootstrap, writes, open, calls } = setup()
+  expect(await open(pool, null).reconcile(queued, secret)).toBe("unknown")
+  expect(calls).toHaveLength(0)
+  const invalid: Array<Partial<NovaBootstrap> & { extra?: boolean }> = [
+    { address: "1.2.3.4" },
+    { address: "10.0.0.5/24" },
+    { address: "10.10.0.20\n" },
+    { probeKey: `${bootstrap.probeKey} comment` },
+    { probeKey: `${bootstrap.probeKey}\nsecond key` },
+    { images: { ...bootstrap.images, worker: "latest" } },
+    { images: { agent: "latest" } },
+    { identity: "/tmp/../key" },
+    { knownHosts: bootstrap.identity },
+    { extra: true },
+  ]
+  for (const patch of invalid)
+    expect(() => open(pool, { ...bootstrap, ...patch })).toThrow()
+  expect(await fleet.reconcile(queued, secret)).toBe("create")
+  const payload = Buffer.from(
+    JSON.parse(String(writes()[0].init.body)).server.user_data,
+    "base64",
+  ).toString()
+  expect(payload.startsWith("#cloud-config\n")).toBeTrue()
+  const config = JSON.parse(payload.slice("#cloud-config\n".length))
+  expect(config).toMatchObject({
+    users: [],
+    disable_root: true,
+    ssh_pwauth: false,
+    allow_public_ssh_keys: false,
+    ssh_deletekeys: true,
+    ssh_genkeytypes: ["ed25519"],
+  })
+  expect(config.write_files).toHaveLength(2)
+  const [grant, key] = config.write_files
+  expect(grant).toMatchObject({
+    path: "/etc/open-bot/capacity.json",
+    owner: "ob-probe:ob-probe",
+    permissions: "0400",
+    defer: true,
+  })
+  expect(JSON.parse(grant.content)).toMatchObject({
+    id: fleet.status()?.node,
+    images: bootstrap.images,
+    region: pool.region,
+    capacity: { kinds: ["desktop"] },
+  })
+  expect(key).toEqual({
+    path: "/etc/ssh/authorized_keys/ob-probe",
+    owner: "root:root",
+    permissions: "0644",
+    defer: true,
+    content: `restrict,command="cd /opt/open-bot && exec /usr/local/bin/bun --no-env-file /opt/open-bot/scripts/ovh-node-probe.ts" ${bootstrap.probeKey}\n`,
+  })
+  for (const value of [
+    bootstrap.identity,
+    bootstrap.knownHosts,
+    secret,
+    pool.project,
+    pool.user,
+    "PRIVATE KEY",
+  ])
+    expect(payload).not.toContain(value)
+  for (const patch of [
+    { address: "10.10.0.21" },
+    { images: { ...bootstrap.images, agent: `sha256:${"4".repeat(64)}` } },
+  ])
+    await expect(
+      open(pool, { ...bootstrap, ...patch }).reconcile(queued, secret),
+    ).rejects.toThrow("stale")
+  expect(writes()).toHaveLength(1)
+})
+
+test("hold startup on wrong network, mismatched host identity, stale SSH reply and key replacement", async () => {
+  const { fleet, queued, bootstrap, cloud, proof, pin, server } = setup()
+  await fleet.reconcile(queued, secret)
+  const attempt = () => fleet.reconcile(queued, secret, proof("verified"))
+  const reply = cloud.probe
+  let stale = ""
+  cloud.probe = (request) => {
+    stale = reply(request)
+    return stale.replace(
+      instanceStamp(request.split(" ")[2], String(server.id)),
+      "0".repeat(64),
+    )
+  }
+  cloud.ports[0].fixed_ips[0].ip_address = "10.10.0.21"
+  expect(await attempt()).toBe("unknown")
+  expect(stale).toBe("")
+  cloud.ports[0].fixed_ips[0].ip_address = bootstrap.address
+  for (const line of [
+    pin + pin,
+    `* ${pin.slice(bootstrap.address.length + 1)}`,
+    `${bootstrap.address} ${bootstrap.probeKey}`,
+  ]) {
+    writeFileSync(bootstrap.knownHosts, line)
+    expect(await attempt()).toBe("unknown")
+    expect(stale).toBe("")
+  }
+  writeFileSync(bootstrap.knownHosts, pin)
+  expect(await attempt()).toBe("unknown")
+  expect(stale).not.toBe("")
+  cloud.probe = () => stale
+  expect(await attempt()).toBe("unknown")
+  cloud.probe = (request) => {
+    writeFileSync(bootstrap.knownHosts, pin)
+    return reply(request)
+  }
+  expect(await attempt()).toBe("unknown")
+  cloud.probe = (request) => {
+    server["os-extended-volumes:volumes_attached"] = [
+      { id: crypto.randomUUID() },
+    ]
+    return reply(request)
+  }
+  expect(await attempt()).toBe("unknown")
+  expect(fleet.status()?.phase).toBe("starting")
+  server["os-extended-volumes:volumes_attached"] = []
+  cloud.probe = reply
+  expect(await attempt()).toBe("ready")
+})
+
+test("withdrawal after SSH and before the final Nova response fences admission", async () => {
+  const { fleet, queued, bootstrap, cloud, proof, pin } = setup()
+  await fleet.reconcile(queued, secret)
+  let reads = 0
+  cloud.intercept = (url) => {
+    if (url === list && ++reads === 2) writeFileSync(bootstrap.knownHosts, pin)
+    return undefined
+  }
+  await expect(
+    fleet.reconcile(queued, secret, proof("verified")),
+  ).rejects.toThrow("stale")
+  expect(fleet.status()?.phase).toBe("starting")
+})
+
+test("a matching private key is required before intent and must survive the final create check", async () => {
+  const { bootstrap, open, queued, fleet, cloud, writes, pin } = setup()
+  const other = pin.trim().slice(bootstrap.address.length + 1)
+  for (const patch of [
+    { identity: `${bootstrap.identity}-missing` },
+    { probeKey: other },
+  ]) {
+    expect(
+      await open(pool, { ...bootstrap, ...patch }).reconcile(queued, secret),
+    ).toBe("unknown")
+    expect(fleet.status()).toBeNull()
+  }
+  let reads = 0
+  cloud.intercept = (url) => {
+    if (url === list && ++reads === 2)
+      writeFileSync(bootstrap.identity, readFileSync(bootstrap.identity))
+    return undefined
+  }
+  await expect(fleet.reconcile(queued, secret)).rejects.toThrow(
+    "creation unresolved",
+  )
+  expect(writes()).toHaveLength(0)
+  expect(fleet.status()?.phase).toBe("starting")
+})
+
+test("host pins may arrive after provisioning and key loss cannot prevent deletion", async () => {
+  const { bootstrap, queued, fleet, idle, proof, pin } = setup()
+  rmSync(bootstrap.knownHosts)
+  expect(await fleet.reconcile(queued, secret)).toBe("create")
+  expect(await fleet.reconcile(queued, secret, proof("verified"))).toBe(
+    "unknown",
+  )
+  writeFileSync(bootstrap.knownHosts, pin, { mode: 0o600 })
+  expect(await fleet.reconcile(queued, secret, proof("verified"))).toBe("ready")
+  rmSync(bootstrap.identity)
+  expect(await fleet.reconcile(idle, secret, proof("verified"))).toBe(
+    "draining",
+  )
+  expect(await fleet.reconcile(idle, secret, proof("detached"))).toBe("delete")
+  expect(await fleet.reconcile(idle, secret, proof("deleted"))).toBe("removed")
 })

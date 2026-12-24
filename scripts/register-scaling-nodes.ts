@@ -16,7 +16,7 @@ function claim(seen: Set<string>, value: string) {
 }
 
 // Compare the public key independently of filenames and private key comments.
-function publicKey(identity: string) {
+export function publicKey(identity: string) {
   const result = Bun.spawnSync(
     ["/usr/bin/ssh-keygen", "-y", "-P", "", "-f", identity],
     {
@@ -32,18 +32,23 @@ function publicKey(identity: string) {
   return key
 }
 
-async function probe(options: string[], request: string) {
+export async function probe(
+  options: string[],
+  request: string,
+  signal?: AbortSignal,
+) {
   const child = Bun.spawn(["/usr/bin/ssh", "-n", ...options, request], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "ignore",
     timeout: 25000,
+    signal,
     killSignal: "SIGKILL",
   })
   let line = ""
   try {
     for await (const bytes of child.stdout) {
-      if (line.length + bytes.length > 320) throw unavailable()
+      if (line.length + bytes.length > 384) throw unavailable()
       line += Buffer.from(bytes).toString("latin1")
     }
     if ((await child.exited) !== 0) throw unavailable()
