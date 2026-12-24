@@ -18,6 +18,7 @@ id=$(docker create --pull never --network none --cpus 2 --memory 4g \
   -e OPENCODE_SERVER_PASSWORD=bench -e OPENVIKING_URL=http://127.0.0.1:1933 \
   -e OPENVIKING_API_KEY=bench --entrypoint /bin/sh "$digest" "$entry")
 trap 'docker rm -fv "$id" >/dev/null' EXIT
+printf 'create=%dms\n' "$(($(now)-start))"
 for phase in fresh restart; do
   docker start "$id" >/dev/null
   docker exec "$id" timeout 300 sh -ec '

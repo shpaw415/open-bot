@@ -416,6 +416,10 @@ Stage 13 adds [hosting operations and release checks](docs/standalone-sites.md#h
 
 See [Plugin Creator reviews](docs/cli-harness-parity.md#plugin-creator-reviews). Interactive councils can use isolated Codex or Claude Code sessions. Keep all reads under OpenCode permissions and verify the recorded model and revision. Never retry a review through normal CLI chat. Keep the daily guard and marketplace separate. Run the bridge and council suites separately and `bun scripts/verify-plugin-cli-reviews.ts` on a local desktop image. Ship control and the rebuilt desktop together. No migration.
 
+## Linux desktop cold starts
+
+Keep the image-owned Claude Code and Codex packages outside the persistent tools volume. Check them as `agent` in a temporary home before publishing the launcher links. Preserve checksum repair and user-installed tools. See [desktop cold starts](docs/desktop-cold-start.md) for the offline and control-plane benchmarks, CLI checks and image rollback. Rebuild the desktop image and verify the CLI inventory before recycling desktops. No migration.
+
 ## CLI harness parity (2026-12-21)
 
 [Dashboard activity, scope rules and rollout](docs/cli-harness-parity.md) supersedes the earlier bridge limitations below. Codex, Claude Code, Muse and Antigravity report display-only steps through the bridge. Preserve per-user event routing, bounded history projection and a single work row across live updates and reloads. Keep CLI activity out of the model view with the seeded tool guard. Resume only matching live threads and test provider switches with `bun scripts/verify-harness-transfer.ts`. Recheck persona instructions, allowed catalogs, MCP settings and effort on continuation. Explicit blocks include the runtime OpenViking server. Scope controls curate the tools and skills shown to a desktop agent. They leave shell access unchanged. Run the listed suites separately and ship dashboard, control and desktop image with `bun run update`. No migration.

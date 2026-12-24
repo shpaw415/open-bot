@@ -154,15 +154,27 @@ async function verifyBindings(
 }
 
 async function main(dir: string) {
+  const desktopOnly = process.argv[2] === "--desktop"
   const gateway = process.argv[2] === "--gateway-overlap"
   const assigned = gateway || process.argv[2] === "--assigned-overlap"
   const overlap = process.argv[2] === "--overlap"
   const e2e = process.argv[2] === "--e2e"
   const verify = e2e || process.argv[2] === "--verify"
-  if (process.argv.length !== (verify || overlap || assigned ? 3 : 2))
+  if (
+    process.argv.length !==
+    (desktopOnly || verify || overlap || assigned ? 3 : 2)
+  )
     throw Error(
-      "Expected no arguments, --verify, --overlap, --assigned-overlap, --gateway-overlap or --e2e",
+      "Expected no arguments, --desktop, --verify, --overlap, --assigned-overlap, --gateway-overlap or --e2e",
     )
+  const desktopImage = desktopOnly
+    ? process.env.TEST_DESKTOP_IMAGE
+    : "open-bot-opencode:local"
+  if (
+    !desktopImage ||
+    (desktopOnly && !/^sha256:[0-9a-f]{64}$/.test(desktopImage))
+  )
+    throw Error("Set TEST_DESKTOP_IMAGE to the built image ID")
   if (
     (verify || overlap || assigned) &&
     !/^sha256:[0-9a-f]{64}$/.test(process.env.TEST_WORKER_IMAGE ?? "")
@@ -171,7 +183,7 @@ async function main(dir: string) {
   const image = (name: string) =>
     docker("image", "inspect", "-f", "{{.Id}}", name)
   const images = {
-    OPENCODE_IMAGE: image("open-bot-opencode:local"),
+    OPENCODE_IMAGE: image(desktopImage),
     COMPUTER_IMAGE: image("open-bot-computer:local"),
     VIKING_IMAGE: image("ghcr.io/volcengine/openviking:latest"),
   }
@@ -377,6 +389,54 @@ async function main(dir: string) {
     )
     if (resolveDesktopSharedVikingMode(db)?.mode !== "external")
       throw Error("Unexpected shared mode")
+    // Isolate the desktop path from the Worker and webhook measurements.
+    // Control replaces a stopped container and reuses both persistent volumes.
+    if (desktopOnly) {
+      const { basicOpencodeAuth } = await import("../apps/control/src/effort")
+      const { createSession } = await import("../apps/control/src/cron")
+      const headers = {
+        ...basicOpencodeAuth(desktop.opencodePassword),
+        "content-type": "application/json",
+      }
+      const samples = []
+      let previous: string | undefined
+      for (const phase of ["fresh", "recreate"]) {
+        if (phase === "recreate") await dk.stopDesktop(userId)
+        if (interrupted || !(await healthy()))
+          throw Error("Interrupted or unhealthy shared memory")
+        const start = performance.now()
+        if (!(await wakeDesktop(db, userId))) throw Error("Missing desktop")
+        const wakeMs = performance.now() - start
+        const base = await dk.endpoint(userId, "opencode", 4096)
+        const session = await createSession(base, headers, phase)
+        if (!session.startsWith("ses_"))
+          throw Error("OpenCode session unavailable")
+        samples.push({ phase, wakeMs, sessionMs: performance.now() - start })
+        const [current, runningImage, ...volumes] = docker(
+          "inspect",
+          "-f",
+          "{{.Id}} {{.Image}} {{range .Mounts}}{{.Name}} {{end}}",
+          n.opencode,
+        ).split(" ")
+        if (
+          runningImage !== images.OPENCODE_IMAGE ||
+          !volumes.includes(n.home) ||
+          !volumes.includes(n.usrLocal)
+        )
+          throw Error("Unexpected desktop image or volumes")
+        if (current === previous) throw Error("Desktop was not recreated")
+        previous = current
+        const status = await dk.probeCliProvidersCached(userId)
+        for (const id of ["claude-code", "codex"]) {
+          const cli = status?.find((row) => row.id === id)
+          if (!cli?.installed || cli.loggedIn)
+            throw Error(`Expected signed-out ${id}`)
+        }
+      }
+      if (interrupted || !(await healthy()))
+        throw Error("Interrupted or unhealthy shared memory")
+      return { images, samples }
+    }
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
