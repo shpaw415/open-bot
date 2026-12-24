@@ -1,7 +1,10 @@
-import type { Db } from "@open-bot/db"
+import type { Db, PluginAppliedLog } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import { pagesOrigin } from "../env"
 import { sanitizeTabContextId } from "../plugin-pages"
+import { verifyReceipt } from "../plugin-react"
+import { snapshotRoot } from "../plugin-revision"
+import { unavailable } from "./protocol"
 import {
   type FrameApproval,
   type FrameController,
@@ -13,12 +16,24 @@ export type PageInstallation = {
   tabId: string
   installId: string
   frameRevision: string
+  reactUi?: PluginAppliedLog["reactUi"]
+}
+
+function councilSnapshot(review: PluginAppliedLog["review"], revision: string) {
+  return (
+    !!review &&
+    (review.ownerSelected === undefined || review.ownerSelected === false) &&
+    review.revision === revision &&
+    typeof review.snapshot === "string" &&
+    review.snapshot.startsWith(`${snapshotRoot}/`) &&
+    /^tmp[\w-]+$/.test(review.snapshot.slice(snapshotRoot.length + 1))
+  )
 }
 
 export function pageInstallationActive(
   db: Db,
   owner: string,
-  { pluginId, installId, frameRevision, tabId }: PageInstallation,
+  { pluginId, installId, frameRevision, tabId, reactUi }: PageInstallation,
 ) {
   if (
     pagesOrigin() ||
@@ -38,6 +53,27 @@ export function pageInstallationActive(
     return false
   const manifest = row.manifest as PluginManifest
   const { pages, tabs } = manifest.dashboard ?? {}
+  if (reactUi) {
+    const review = row.applied.review
+    if (
+      pages?.uiRuntime !== "react-v1" ||
+      typeof pages.ui !== "string" ||
+      !pages.ui.trim() ||
+      ((row.source === "local" || row.localPath || review) &&
+        !councilSnapshot(review, reactUi.revision))
+    )
+      return false
+    try {
+      verifyReceipt(row.applied.reactUi, reactUi)
+    } catch {
+      return false
+    }
+  } else if (
+    pages?.uiRuntime !== undefined ||
+    pages?.ui !== undefined ||
+    row.applied.reactUi !== undefined
+  )
+    return false
   return (
     manifest.id === pluginId &&
     manifest.worker === undefined &&
@@ -45,8 +81,6 @@ export function pageInstallationActive(
     !!pages.entry.trim() &&
     (pages.public === undefined || pages.public === false) &&
     pages.publicRoutes === undefined &&
-    pages.uiRuntime === undefined &&
-    pages.ui === undefined &&
     Array.isArray(tabs) &&
     tabs.some(
       (tab) =>
@@ -57,12 +91,13 @@ export function pageInstallationActive(
   )
 }
 
-// Classic only. Never register this capability in the local page proxy or
+// Never register this capability in the local page proxy or
 // grant a desktop lease, a plugin bridge, an embed ticket or a Worker route.
 export function pagePilot(
   db: Db,
   coordinator: FrameController,
   select: (owner: string) => string | null,
+  allowReact = false,
 ) {
   const frame = staticFramePilot<PageInstallation>(db, coordinator, select, {
     service: "page",
@@ -115,12 +150,15 @@ export function pagePilot(
   return {
     ...frame,
     approve(approval: FrameApproval & PageInstallation) {
-      const { pluginId, installId, frameRevision, tabId } = approval
+      const { pluginId, installId, frameRevision, tabId, reactUi } = approval
+      if (reactUi && (!allowReact || reactUi.html !== approval.sha256))
+        throw unavailable()
       return frame.approve(approval, {
         pluginId,
         installId,
         frameRevision,
         tabId,
+        reactUi: reactUi && { ...reactUi },
       })
     },
   }

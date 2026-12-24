@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Installed React apps on assigned desktops
+
+See [Stage 7s](docs/node-supervision.md#installed-react-apps). Require an explicit React approval matching the installed runtime, HTML, server and revision. Keep the existing builder catalog, interactive launch, frame isolation and read-only page route. Run Stage 7r checks, the plugin builder and React suites and the two-profile React exercise. Ship matching control and operator sources. No migration, image, compiler or production startup change.
+
 ## Interactive installed apps on assigned desktops
 
 See [Stage 7r](docs/node-supervision.md#interactive-fleet-apps). Keep `--dashboard --interactive-apps` separate from static reports, chat and screen modes. Require a trusted self-contained private root page, exact document and script hashes, and an explicit user launch. Preserve the opaque sandbox, omit all bridges and discard the frame on hide. Run Stage 7e checks and the two-profile interactive app exercise plus workspace types. Ship control, web and operator sources together. No migration, image or production startup change.

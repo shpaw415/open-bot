@@ -8,7 +8,8 @@ async function verify(origin) {
   const browser = await chromium.launch({ channel: "chrome" })
   try {
     const errors = []
-    const interactiveApp = process.argv[3] === "interactive"
+    const reactApp = process.argv[3] === "react"
+    const interactiveApp = reactApp || process.argv[3] === "interactive"
     const workspace = process.argv[3] === "workspace"
     const cookie = (value) => ({
       url: origin,
@@ -303,8 +304,7 @@ async function verify(origin) {
         assert.equal(response.status(), 200)
         const script = await frame
           .contentFrame()
-          .locator("script")
-          .nth(1)
+          .locator(reactApp ? 'script[type="module"]' : "output + script")
           .textContent()
         const digest = createHash("sha256").update(script).digest("base64")
         assert.equal(
