@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Interactive installed apps on assigned desktops
+
+See [Stage 7r](docs/node-supervision.md#interactive-fleet-apps). Keep `--dashboard --interactive-apps` separate from static reports, chat and screen modes. Require a trusted self-contained private root page, exact document and script hashes, and an explicit user launch. Preserve the opaque sandbox, omit all bridges and discard the frame on hide. Run Stage 7e checks and the two-profile interactive app exercise plus workspace types. Ship control, web and operator sources together. No migration, image or production startup change.
+
 ## Live review of fleet chat drafts
 
 See [Stage 7q](docs/node-supervision.md#live-chat-review). Keep live review exclusive to explicitly approved personal chat logins on a trusted private terminal. Require the prior receipt and send key, a fresh operator decision for the exact text, a durable reservation and a separate user send. Retain the login deadline and never rearm uncertain submissions. Run the Stage 7j checks plus the fleet review suite and terminal exercise with both Chrome profiles. Ship matching control, web and operator sources. No migration, image or production startup change.

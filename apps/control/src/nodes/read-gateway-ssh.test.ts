@@ -47,6 +47,8 @@ function attachments(owner: string) {
 }
 
 const cases = {
+  interactive:
+    "interactive apps execute only their own pinned script and lose state on hide",
   review:
     "live operator review binds follow-ups to exact text on a confirmed login",
   api: "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
@@ -66,7 +68,7 @@ for (const [mode, description] of Object.entries(cases)) {
   const viewerMode = mode === "desktop" || mode === "workspace"
   test.skipIf(
     process.env.TEST_NODE_DOCKER !== "1" ||
-      (viewerMode &&
+      ((viewerMode || mode === "interactive") &&
         (!process.env.TEST_NODE_SCREEN_IMAGE ||
           !process.env.TEST_NODE_AGENT_IMAGE)) ||
       (mode !== "api" && process.env.TEST_FLEET_BROWSER !== "1"),
@@ -74,7 +76,8 @@ for (const [mode, description] of Object.entries(cases)) {
     description,
     async () => {
       const browser = mode !== "api"
-      const apps = mode === "apps" || viewerMode
+      const interactive = mode === "interactive"
+      const apps = mode === "apps" || interactive || viewerMode
       const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
       const database = join(dir, "control.sqlite")
       const path = join(dir, "nodes.json")
@@ -127,7 +130,7 @@ for (const [mode, description] of Object.entries(cases)) {
           }
           const host = await startNode(
             row,
-            mode === "followups" || mode === "review"
+            mode === "followups" || mode === "review" || interactive
               ? `${mode}:${owner}`
               : browser
                 ? `dashboard:${owner}`
@@ -145,7 +148,10 @@ for (const [mode, description] of Object.entries(cases)) {
             Object.assign(entry.grants[0].services, {
               uploads: join(host.dir, "uploads"),
             })
-          const withApp = mode === "apps" || (viewerMode && owner === "alice")
+          const withApp =
+            mode === "apps" || interactive || (viewerMode && owner === "alice")
+          const script = `document.querySelector("button").onclick=()=>document.querySelector("output").textContent="${owner} clicked"`
+          const report = `<!doctype html><p>Report for ${owner}</p><script>document.body.textContent='unsafe'</script>`
           if (withApp)
             Object.assign(entry.grants[0].services, {
               page: join(host.dir, "page"),
@@ -161,8 +167,11 @@ for (const [mode, description] of Object.entries(cases)) {
                   app: {
                     ...installPage(db, undefined, "report", owner),
                     sha256: sha256(
-                      `<!doctype html><p>Report for ${owner}</p><script>document.body.textContent='unsafe'</script>`,
+                      interactive
+                        ? `${report}<button>Count</button><output>Ready</output><script>${script}</script>`
+                        : report,
                     ),
+                    ...(interactive ? { scriptSha256: sha256(script) } : {}),
                   },
                 }
               : {}),
@@ -310,10 +319,14 @@ for (const [mode, description] of Object.entries(cases)) {
               : mode === "followups"
                 ? ["--chat", "--followups"]
                 : browser
-                  ? [mode === "apps" ? "--dashboard" : `--${mode}`]
+                  ? [
+                      mode === "apps" || interactive
+                        ? "--dashboard"
+                        : `--${mode}`,
+                    ]
                   : []),
             ...(viewerMode ? [viewer, "--monitor-holds"] : []),
-            ...(apps ? ["--apps"] : []),
+            ...(apps ? [interactive ? "--interactive-apps" : "--apps"] : []),
             database,
             path,
             access,
@@ -448,7 +461,7 @@ for (const [mode, description] of Object.entries(cases)) {
               if (check.exitCode === null) check.kill()
               await check.exited
             }
-            if (mode === "apps") {
+            if (mode === "apps" || interactive) {
               const cookie = "ob_session=alice"
               const html = await (
                 await fetch(origin, {
@@ -485,6 +498,9 @@ for (const [mode, description] of Object.entries(cases)) {
               expect(
                 (await post("/fleet/app", { cookie: "ob_session=bob" })).status,
               ).toBe(403)
+              expect(body).not.toContain("scriptSha256")
+              expect((await post("/fleet/send")).status).toBe(403)
+              expect((await post("/fleet/screen")).status).toBe(403)
               const { frameUrl } = await (await post("/fleet/app")).json()
               expect(frameUrl).toMatch(/^\/api\/pages\/_frame\//)
               const load = (cookie: string) =>

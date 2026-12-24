@@ -82,7 +82,7 @@ export async function serveDesktopFleet(
     followups?: boolean
     workspace?: boolean
     viewer?: string
-    apps?: boolean
+    apps?: boolean | "interactive"
   } = {},
 ) {
   if (args.length !== 3) throw new Error("Invalid desktop gateway input")
@@ -161,7 +161,10 @@ if (import.meta.main) {
       args.shift()
       terminal = terminalReview(() => stopReview.abort())
     }
-    const apps = dashboard && args[0] === "--apps"
+    const apps =
+      dashboard && !chat && !desktop && args[0] === "--interactive-apps"
+        ? "interactive"
+        : dashboard && args[0] === "--apps"
     if (apps) args.shift()
     const gateway = await serveDesktopFleet(
       args,

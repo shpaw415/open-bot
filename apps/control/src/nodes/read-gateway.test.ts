@@ -990,7 +990,11 @@ test("app grants require an explicit browser option, dedicated page key and exac
       checks++
       return false
     }
-    const start = (entries: unknown[], enabled = true, browser = true) =>
+    const start = (
+      entries: unknown[],
+      enabled: boolean | "interactive" = true,
+      browser = true,
+    ) =>
       desktopReadGateway(
         db,
         inventory,
@@ -1014,7 +1018,38 @@ test("app grants require an explicit browser option, dedicated page key and exac
     ]) {
       await expect(start([{ ...approval, app, ...change }])).rejects.toThrow()
     }
+    const interactive = [
+      { ...approval, app: { ...app, scriptSha256: "a".repeat(64) } },
+    ]
+    await expect(start(interactive)).rejects.toThrow()
+    await expect(start(interactive, "interactive", false)).rejects.toThrow()
+    await expect(start(valid, "interactive")).rejects.toThrow()
+    for (const scriptSha256 of [
+      null,
+      "bad",
+      "a".repeat(63),
+      "A".repeat(64),
+      true,
+    ]) {
+      await expect(
+        start([{ ...approval, app: { ...app, scriptSha256 } }], "interactive"),
+      ).rejects.toThrow()
+    }
+    for (const option of [
+      { claimTurns: () => {} },
+      { viewer: { files: new Map(), claim: () => {} } },
+    ]) {
+      await expect(
+        desktopReadGateway(db, inventory, interactive, current, assets, {
+          apps: "interactive",
+          ...option,
+        }),
+      ).rejects.toThrow()
+    }
     expect(checks).toBe(0)
+    await expect(start(interactive, "interactive")).rejects.toThrow()
+    expect(checks).toBe(1)
+    checks = 0
     await expect(start(valid)).rejects.toThrow()
     expect(checks).toBe(1)
   } finally {

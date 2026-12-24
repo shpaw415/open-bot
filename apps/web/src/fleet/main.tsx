@@ -25,6 +25,9 @@ document.documentElement.lang = french ? "fr" : "en"
 const key =
   document.querySelector<HTMLMetaElement>('meta[name="ob-fleet"]')?.content ??
   ""
+const interactiveApp = !!document.querySelector(
+  'meta[name="ob-interactive-app"]',
+)
 const report = document.querySelector<HTMLMetaElement>(
   'meta[name="ob-app"]',
 )?.content
@@ -1031,6 +1034,35 @@ function Desktop({ thread }: { thread: string }) {
 function AppReport({ binding }: { binding: string }) {
   const { pluginId, staticFrame } = JSON.parse(decodeURIComponent(binding))
   const title = `${pluginId} / ${staticFrame.tabId}`
+  const [running, setRunning] = useState(!interactiveApp)
+  useLayoutEffect(() => {
+    if (!interactiveApp) return
+    const hide = () => {
+      if (document.hidden) setRunning(false)
+    }
+    document.addEventListener("visibilitychange", hide)
+    return () => document.removeEventListener("visibilitychange", hide)
+  }, [])
+  if (!running)
+    return (
+      <section>
+        <h2>{title}</h2>
+        <p>
+          {t(
+            "This app runs a reviewed script. Keep secrets out. Hiding this tab or refreshing clears the app’s state.",
+            "Cette application exécute un script vérifié. Ne saisissez aucun secret. Masquer cet onglet ou actualiser efface les données de la vue.",
+          )}
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            if (!document.hidden && !lifetime.signal.aborted) setRunning(true)
+          }}
+        >
+          {t("Run app", "Lancer l’application")}
+        </button>
+      </section>
+    )
   return (
     <section className="report">
       <h2>{title}</h2>
@@ -1043,7 +1075,7 @@ function AppReport({ binding }: { binding: string }) {
             <iframe
               title={title}
               src={frame.frameUrl}
-              sandbox=""
+              sandbox={interactiveApp ? "allow-scripts" : ""}
               referrerPolicy="no-referrer"
               allow="camera 'none'; microphone 'none'; display-capture 'none'; midi 'none'; geolocation 'none'"
             />
@@ -1072,7 +1104,9 @@ function Dashboard() {
               ? t("Interactive desktop", "Bureau interactif")
               : turn
                 ? t("Approved chat", "Discussion approuvée")
-                : t("Read only", "Lecture seule")}
+                : interactiveApp
+                  ? t("Interactive app", "Application interactive")
+                  : t("Read only", "Lecture seule")}
           </small>
         </h1>
         <nav>

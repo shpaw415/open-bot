@@ -1,5 +1,6 @@
 // The SSH fixture creates disposable sessions using these public test names.
 const assert = require("node:assert/strict")
+const { createHash } = require("node:crypto")
 const { chromium } = require("playwright-core")
 
 async function verify(origin) {
@@ -7,6 +8,7 @@ async function verify(origin) {
   const browser = await chromium.launch({ channel: "chrome" })
   try {
     const errors = []
+    const interactiveApp = process.argv[3] === "interactive"
     const workspace = process.argv[3] === "workspace"
     const cookie = (value) => ({
       url: origin,
@@ -236,9 +238,9 @@ async function verify(origin) {
       })
       page.setDefaultTimeout(8000)
       page.on("pageerror", (error) => errors.push(error))
-      const interactive =
+      const interactiveDesktop =
         process.argv[3] === "desktop" || (workspace && owner === "alice")
-      if (interactive) {
+      if (interactiveDesktop) {
         await page.addInitScript(() => {
           window.blocked = []
           document.addEventListener("securitypolicyviolation", (event) =>
@@ -266,17 +268,17 @@ async function verify(origin) {
               body: JSON.stringify(body),
             })
           ).status
-        }, interactive)
+        }, interactiveDesktop)
         assert.equal(denied, 403)
         assert.equal(
           await page.locator('meta[name="ob-turn"]').count(),
-          interactive ? 0 : 1,
+          interactiveDesktop ? 0 : 1,
         )
         assert.equal(
           await page.locator('meta[name="ob-screen"]').count(),
-          interactive ? 1 : 0,
+          interactiveDesktop ? 1 : 0,
         )
-        if (interactive) await searchMemory(page, owner)
+        if (interactiveDesktop) await searchMemory(page, owner)
         else {
           assert.equal(
             await page.evaluate(
@@ -287,7 +289,78 @@ async function verify(origin) {
         }
       }
       const app = page.getByRole("button", { name: "App", exact: true })
-      if (process.argv[3] === "apps" || (interactive && owner === "alice")) {
+      if (interactiveApp) {
+        const run = page.getByRole("button", { name: "Run app" })
+        const frame = page.locator('iframe[title="report / report"]')
+        await app.click()
+        await run.waitFor()
+        assert.equal(await page.locator("iframe").count(), 0)
+        const loaded = page.waitForResponse((r) =>
+          new URL(r.url()).pathname.startsWith("/api/pages/_frame/"),
+        )
+        await run.click()
+        const response = await loaded
+        assert.equal(response.status(), 200)
+        const script = await frame
+          .contentFrame()
+          .locator("script")
+          .nth(1)
+          .textContent()
+        const digest = createHash("sha256").update(script).digest("base64")
+        assert.equal(
+          response.headers()["content-security-policy"],
+          `sandbox allow-scripts; default-src 'none'; script-src 'sha256-${digest}'; script-src-attr 'none'; worker-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
+        )
+        assert.deepEqual(await response.headerValues("set-cookie"), [])
+        assert.equal(await frame.getAttribute("sandbox"), "allow-scripts")
+        assert.equal(await frame.evaluate((el) => el.contentDocument), null)
+        const inside = frame.contentFrame()
+        await inside.getByText(`Report for ${owner}`, { exact: true }).waitFor()
+        const count = inside.getByRole("button", { name: "Count" })
+        await count.click()
+        await inside.getByText(`${owner} clicked`, { exact: true }).waitFor()
+        assert.deepEqual(
+          await count.evaluate(async () => {
+            const blocked = []
+            try {
+              void parent.document
+            } catch {
+              blocked.push("parent")
+            }
+            try {
+              void document.cookie
+            } catch {
+              blocked.push("cookies")
+            }
+            try {
+              void localStorage.length
+            } catch {
+              blocked.push("storage")
+            }
+            try {
+              await fetch("/fleet.js", { mode: "no-cors" })
+            } catch {
+              blocked.push("fetch")
+            }
+            return blocked
+          }),
+          ["parent", "cookies", "storage", "fetch"],
+        )
+        await visibility(page, true)
+        await frame.waitFor({ state: "detached" })
+        await visibility(page, false)
+        await run.click()
+        await inside.getByText("Ready", { exact: true }).waitFor()
+        await page.getByRole("button", { name: "Refresh", exact: true }).click()
+        await frame.waitFor({ state: "detached" })
+        await run.click()
+        await inside.getByText("Ready", { exact: true }).waitFor()
+        return page
+      }
+      if (
+        process.argv[3] === "apps" ||
+        (interactiveDesktop && owner === "alice")
+      ) {
         assert.equal(await page.locator("iframe").count(), 0)
         const result = page.waitForResponse((r) =>
           new URL(r.url()).pathname.startsWith("/api/pages/_frame/"),
@@ -296,7 +369,7 @@ async function verify(origin) {
         const response = await result
         assert.equal(response.status(), 200)
         assert.match(response.headers()["content-security-policy"], /^sandbox;/)
-        assert.equal(response.headers()["set-cookie"], undefined)
+        assert.deepEqual(await response.headerValues("set-cookie"), [])
         const frame = page.locator('iframe[title="report / report"]')
         assert.equal(await frame.getAttribute("sandbox"), "")
         assert.equal(await frame.getAttribute("referrerpolicy"), "no-referrer")
@@ -313,7 +386,7 @@ async function verify(origin) {
           .waitFor()
         assert.equal(await app.count(), 0)
       }
-      if (interactive) {
+      if (interactiveDesktop) {
         await page.getByRole("button", { name: "Desktop", exact: true }).click()
         assert.equal(await page.locator("iframe").count(), 0)
         assert.equal(await page.locator("canvas").count(), 0)
@@ -575,6 +648,14 @@ async function verify(origin) {
       await bob.locator(".viewer canvas").click()
       await bob.keyboard.press("a")
       await pixel(bob, [0, 255, 0])
+    } else if (interactiveApp) {
+      // The login pulse must also remove a running frame with no tab change.
+      await alice.context().addCookies([cookie("bob")])
+      await alice.getByText(/Access ended/).waitFor()
+      await alice.locator("iframe").waitFor({ state: "detached" })
+      const inside = bob.locator("iframe").contentFrame()
+      await inside.getByRole("button", { name: "Count" }).click()
+      await inside.getByText("bob clicked", { exact: true }).waitFor()
     } else {
       assert.equal(await visibility(alice, true), true)
       if (workspace) assert.equal(await alice.locator("canvas").count(), 0)
