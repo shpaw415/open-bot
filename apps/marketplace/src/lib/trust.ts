@@ -254,9 +254,8 @@ export async function getTrustSummary(
   }
 }
 
-// Batched lookup for catalog listings, scoped to each plugin's current
-// `latest_version`. Deduplicates IDs and chunks into batches of 50 to stay
-// well below Cloudflare D1's 100-bind-parameter SQL ceiling.
+// Match only the displayed releases via the (plugin_id, version) index
+// prefix. Each pair uses two of D1's 100 bind parameters.
 export async function getCatalogTrustMap(
   db: D1Database,
   items: { id: string; version: string }[],
@@ -267,27 +266,26 @@ export async function getCatalogTrustMap(
   for (const item of items) {
     if (!versionById.has(item.id)) versionById.set(item.id, item.version)
   }
-  const uniqueIds = [...versionById.keys()]
+  const releases = [...versionById]
   try {
-    for (let i = 0; i < uniqueIds.length; i += CATALOG_TRUST_CHUNK_SIZE) {
-      const batch = uniqueIds.slice(i, i + CATALOG_TRUST_CHUNK_SIZE)
-      const placeholders = batch.map((_, idx) => `?${idx + 1}`).join(", ")
+    for (let i = 0; i < releases.length; i += CATALOG_TRUST_CHUNK_SIZE) {
+      const batch = releases.slice(i, i + CATALOG_TRUST_CHUNK_SIZE)
+      const placeholders = batch.map(() => "(?, ?)").join(", ")
       const rows = await db
         .prepare(
-          `SELECT plugin_id, version, verdict, COUNT(*) AS count
-           FROM plugin_trust_ratings
-           WHERE plugin_id IN (${placeholders})
-           GROUP BY plugin_id, version, verdict`,
+          `WITH requested(plugin_id, version) AS (VALUES ${placeholders})
+           SELECT r.plugin_id, r.verdict, COUNT(*) AS count
+           FROM requested q JOIN plugin_trust_ratings r
+             ON r.plugin_id = q.plugin_id AND r.version = q.version
+           GROUP BY r.plugin_id, r.verdict`,
         )
-        .bind(...batch)
+        .bind(...batch.flat())
         .all<{
           plugin_id: string
-          version: string
           verdict: string
           count: number
         }>()
       for (const row of rows.results ?? []) {
-        if (versionById.get(row.plugin_id) !== row.version) continue
         const entry = out.get(row.plugin_id) ?? {
           trustworthy: 0,
           untrustworthy: 0,

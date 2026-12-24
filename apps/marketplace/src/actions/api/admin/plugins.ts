@@ -4,8 +4,8 @@ import { adminAuthorized } from "../../../lib/auth"
 import {
   blockedListing,
   getPluginRow,
+  listAdminPlugins,
   pluginFromRow,
-  searchPlugins,
 } from "../../../lib/db"
 import { revalidatePluginPage } from "../../../lib/page-cache"
 
@@ -13,7 +13,7 @@ export async function onRequestGet(context: EventContext<Env, never, never>) {
   if (!(await adminAuthorized(context.request, context.env.ADMIN_TOKEN))) {
     return Response.json({ error: "unauthorized" }, { status: 401 })
   }
-  const plugins = await searchPlugins(context.env.DB, { includeAll: true })
+  const plugins = await listAdminPlugins(context.env.DB)
   return Response.json({ plugins })
 }
 

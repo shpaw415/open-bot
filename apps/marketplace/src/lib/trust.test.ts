@@ -7,7 +7,9 @@ import {
   onRequestGet,
   onRequestPost,
 } from "../actions/api/plugins/[id]/trust"
+import { onRequestGet as adminPlugins } from "../actions/api/admin/plugins"
 import { sha256Hex } from "./auth"
+import { searchCatalog } from "./db"
 import {
   deleteTrustRating,
   getCatalogTrustMap,
@@ -16,10 +18,8 @@ import {
   upsertTrustRating,
 } from "./trust"
 
-function makeD1(applyTrustMigration = true): {
-  db: D1Database
-  sqlite: Database
-} {
+function makeD1(applyTrustMigration = true) {
+  const reads: { sql: string; bound: unknown[]; rows: unknown[] }[] = []
   const sqlite = new Database(":memory:")
   const migrationsDir = join(import.meta.dir, "../../migrations")
   const files = [
@@ -50,10 +50,13 @@ function makeD1(applyTrustMigration = true): {
           return stmt
         },
         async first<T = Record<string, unknown>>() {
-          return (sqlite.query(sql).get(...(bound as never[])) as T | null) ?? null
+          const row = sqlite.query(sql).get(...(bound as never[])) as T | null
+          reads.push({ sql, bound, rows: row ? [row] : [] })
+          return row ?? null
         },
         async all<T = Record<string, unknown>>() {
           const results = sqlite.query(sql).all(...(bound as never[])) as T[]
+          reads.push({ sql, bound, rows: results })
           return { results, success: true, meta: {} }
         },
         async run() {
@@ -67,7 +70,7 @@ function makeD1(applyTrustMigration = true): {
       return stmt
     },
   } as unknown as D1Database
-  return { db, sqlite }
+  return { db, sqlite, reads }
 }
 
 async function seedPluginAndUsers(sqlite: Database) {
@@ -152,6 +155,119 @@ async function seedPluginAndUsers(sqlite: Database) {
       )
   }
 }
+
+describe("catalog reads", () => {
+  test("page and facets give the matching total even beyond the last page", async () => {
+    const { db, sqlite, reads } = makeD1()
+    await seedPluginAndUsers(sqlite)
+    sqlite.exec(`
+      UPDATE plugins SET price_cents = 100, readme = printf('%65536s', 'x');
+      INSERT INTO plugins (id, name, description, author, repo, category,
+                           latest_version, status, downloads, price_cents, created_at, updated_at)
+      VALUES ('audio', 'Audio', 'editor', 'A', 'a/b', 'Media', '1', 'approved', 20, 150, 1, 1),
+             ('other', 'Other', 'editor', 'A', 'a/c', 'Édition', '1', 'approved', 1, 50, 1, 1),
+             ('free', 'Free', 'editor', 'A', 'a/d', 'Media', '1', 'approved', 1, NULL, 1, 1),
+             ('pending', 'Pending', 'editor', 'A', 'a/e', 'Media', '1', 'pending', 99, 50, 1, 1),
+             ('player', 'Player', 'player', 'A', 'a/f', 'Media', '1', 'approved', 1, 50, 1, 1);
+      INSERT INTO plugin_versions (plugin_id, version, manifest, created_at)
+        SELECT id, latest_version, '{}', 1 FROM plugins WHERE id != 'video-studio';
+    `)
+    const query = { q: "editor", price: "paid", category: " MEDIA " } as const
+    const page = await searchCatalog(db, { ...query, limit: 1, offset: 1 })
+    expect(page.total).toBe(2)
+    expect(page.plugins).toEqual([
+      {
+        id: "video-studio",
+        name: "Video Studio",
+        version: "2.0.0",
+        description: "Large video editor plugin",
+        author: "Alice Author",
+        repo: "alice/video-studio",
+        category: "media",
+        tags: [],
+        status: "approved",
+        securityStatus: "unreviewed",
+        downloads: 12,
+        priceCents: 100,
+        createdAt: expect.any(Number),
+        updatedAt: expect.any(Number),
+      },
+    ])
+    expect(page.facets).toEqual([
+      { category: "Media", count: 1 },
+      { category: "media", count: 1 },
+      { category: "Édition", count: 1 },
+    ])
+    // Two catalog reads plus the separate trust lookup.
+    expect(reads).toHaveLength(3)
+    const row = reads.find((read) => read.sql.includes("LIMIT"))?.rows[0]
+    expect(row).toMatchObject({ id: "video-studio" })
+    expect(row).not.toHaveProperty("readme")
+    expect(row).not.toHaveProperty("owner_user_id")
+    expect(await searchCatalog(db, { ...query, offset: 100 })).toEqual({
+      ...page,
+      plugins: [],
+    })
+    expect((await searchCatalog(db, { ...query, category: "" })).total).toBe(3)
+    // SQLite LOWER folds ASCII only, unlike JavaScript's toLowerCase().
+    expect(
+      (await searchCatalog(db, { ...query, category: "édition" })).total,
+    ).toBe(0)
+
+    reads.length = 0
+    const response = await adminPlugins({
+      env: { DB: db, ADMIN_TOKEN: "test-admin" },
+      request: new Request("https://market.test/api/admin/plugins", {
+        headers: { authorization: "Bearer test-admin" },
+      }),
+    } as never)
+    const { plugins } = (await response.json()) as { plugins: { id: string }[] }
+    expect(plugins).toHaveLength(6)
+    expect(plugins[0]?.id).toBe("pending")
+    expect(plugins[2]).toEqual(page.plugins[0])
+    expect(reads).toHaveLength(1)
+    expect(reads[0]?.rows[2]).toMatchObject({ id: "video-studio" })
+    expect(reads[0]?.rows[2]).not.toHaveProperty("readme")
+  })
+
+  test("trust reads only the 50 requested releases out of 5,050 version groups", async () => {
+    const { db, sqlite, reads } = makeD1()
+    sqlite.exec(`
+      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < 100)
+      INSERT INTO plugin_trust_ratings (plugin_id, version, user_id, verdict, created_at, updated_at)
+      SELECT 'plug-' || p.i, v.i || '.0.0', 'user',
+             CASE WHEN v.i = p.i THEN 'trustworthy' ELSE 'untrustworthy' END, 1, 1
+        FROM n p CROSS JOIN n v WHERE p.i < 50;
+    `)
+    const items = Array.from({ length: 50 }, (_, i) => ({
+      id: `plug-${i}`,
+      version: `${i}.0.0`,
+    }))
+    const counts = await getCatalogTrustMap(db, [
+      ...items,
+      { id: "plug-1", version: "2.0.0" },
+    ])
+    expect(counts.size).toBe(50)
+    for (const item of items)
+      expect(counts.get(item.id)).toEqual({ trustworthy: 1, untrustworthy: 0 })
+    expect(reads).toHaveLength(1)
+    const read = reads[0]
+    if (!read) throw new Error("missing trust query")
+    const { sql, bound, rows } = read
+    expect(bound.length).toBeLessThanOrEqual(100)
+    expect(rows).toHaveLength(50)
+    const plan = sqlite
+      .query(`EXPLAIN QUERY PLAN ${sql}`)
+      .all(...(bound as never[]))
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringMatching(
+          /plugin_id\s*=\s*\? AND version\s*=\s*\?/,
+        ),
+      }),
+    )
+  })
+})
 
 describe("community trust ratings", () => {
   test("normalizeTrustReason requires a clear explanation for untrustworthy votes", () => {
