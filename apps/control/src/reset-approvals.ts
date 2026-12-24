@@ -98,9 +98,7 @@ export class ResetApprovals {
   approve(
     id: string,
     userId: string,
-    password: string,
-    verify: (password: string, stored: string) => boolean,
-    storedHash: string | null,
+    passwordVerified: boolean,
   ): { error?: string; record?: ResetApproval } {
     const record = this.get(id, userId)
     if (!record) return { error: "request not found" }
@@ -110,7 +108,7 @@ export class ResetApprovals {
       record.status = "expired"
       return { error: "request expired" }
     }
-    if (!storedHash || !verify(password, storedHash)) {
+    if (passwordVerified !== true) {
       record.attempts += 1
       if (record.attempts >= attemptsLimit) {
         record.status = "expired"

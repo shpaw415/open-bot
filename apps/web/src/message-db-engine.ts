@@ -158,24 +158,27 @@ export class MessageDatabase {
     // Unopened threads have no snapshot yet. Their first sync fills it.
     if (!(await this.sql.query("SELECT session FROM conversations WHERE session=?", [session])).length) return
     await this.transaction(async () => {
+      // Retain insertion order for new messages. A removal discards any
+      // pending edits so recreation later in this batch starts at the tail.
+      const changed = new Map<string, ChatMessage>()
       for (const event of events) {
         const props = event.properties as { info?: ChatMessage["info"]; part?: { messageID?: string }; messageID?: string; partID?: string } | undefined
         const id = props?.info?.id ?? props?.part?.messageID ?? props?.messageID
         if (!id) continue
         if (event.type === "message.removed") {
+          changed.delete(id)
           await this.sql.query("DELETE FROM messages WHERE session=? AND id=?", [session, id])
           continue
         }
-        const rows = await this.sql.query("SELECT payload FROM messages WHERE session=? AND id=?", [session, id])
-        const messages: ChatMessage[] = rows[0]?.[0] ? [JSON.parse(String(rows[0][0]))] : []
-        let next: ChatMessage[] | null
-        if (event.type === "message.part.removed") {
-          next = messages.map((message) => ({ ...message, parts: message.parts?.filter((part) => part.id !== props?.partID) }))
-        } else {
-          next = applyMessageDelta(messages, event)
+        let current = changed.get(id)
+        if (!current) {
+          const rows = await this.sql.query("SELECT payload FROM messages WHERE session=? AND id=?", [session, id])
+          if (rows[0]?.[0]) current = JSON.parse(String(rows[0][0]))
         }
-        if (!next?.[0]) continue
-        const message = next[0]
+        const next = applyMessageDelta(current ? [current] : [], event)?.[0]
+        if (next && next !== current) changed.set(id, next)
+      }
+      for (const [id, message] of changed) {
         const version = await contentVersion(message)
         await this.sql.query(`INSERT INTO messages(session,id,position,is_user,version,payload)
           VALUES(?,?,(SELECT COALESCE(MAX(position),-1)+1 FROM messages WHERE session=?),?,?,?)

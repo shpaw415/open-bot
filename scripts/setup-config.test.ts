@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
-  bootstrapPasswordFromLog,
   connectTutorialLines,
   dashboardUrl,
   defaultGithubRepo,
@@ -291,25 +290,25 @@ describe("setup config", () => {
   test("connect tutorial adapts to unstarted, unhealthy, Windows, SSH, HTTPS, and returning users", () => {
     const base = { publishHost: "127.0.0.1", publishPort: 8787, publicUrl: "" }
 
-    const unstarted = connectTutorialLines(base, null, {
+    const unstarted = connectTutorialLines(base, {
       started: false,
       healthy: false,
     }).join("\n")
     expect(unstarted).toContain("Next steps once open-bot is running")
     expect(unstarted).not.toContain("open-bot is ready!")
 
-    const booting = connectTutorialLines(base, null, {
+    const booting = connectTutorialLines(base, {
       started: true,
       healthy: false,
     }).join("\n")
     expect(booting).toContain("open-bot is still starting")
     expect(booting).not.toContain("open-bot is ready!")
 
-    const returning = connectTutorialLines(base, null, {
-      existingAccount: true,
+    const returning = connectTutorialLines(base, {
+      existingConfig: true,
     }).join("\n")
     expect(returning).toContain(
-      "2. Sign in with your existing account (database already initialized).",
+      "2. Sign in with your existing account.",
     )
     expect(returning).not.toContain("Sign in with these credentials:")
     expect(returning).not.toContain("bootstrap admin")
@@ -322,16 +321,16 @@ describe("setup config", () => {
     expect(allInterfaces).toContain("Open http://127.0.0.1:8787 in a browser")
     expect(allInterfaces).toContain("plain HTTP on a non-local address")
 
-    const win = connectTutorialLines(base, null, {
+    const win = connectTutorialLines(base, {
       platform: "win32",
       installDir: "C:\\Users\\me\\open-bot",
       bunInstalledNow: true,
     }).join("\n")
-    expect(win).toContain('Select-String "bootstrap admin"')
+    expect(win).toContain("docker exec -it open-bot bun scripts/admin-bootstrap.ts")
     expect(win).toContain('Set-Location "C:\\Users\\me\\open-bot"')
     expect(win).toContain("open a new PowerShell window")
 
-    const ssh = connectTutorialLines(base, "pw", {
+    const ssh = connectTutorialLines(base, {
       isSsh: true,
       installDir: "/home/me/open-bot",
       bunInstalledNow: true,
@@ -375,22 +374,17 @@ describe("setup config", () => {
     expect(manualCommands()[2]).toBe(`docker pull ${vikingImage}`)
   })
 
-  test("the connect tutorial names real credentials, never a fixed password", () => {
-    // The bootstrap password is random and lives in the control plane's
-    // first startup logs. Without a fetched password the tutorial says so
-    // with the exact log command — the old ending printed
-    // "login: admin@localhost / changeme", a password the server refuses
-    // (server.ts rejects "changeme" outright).
+  test("the connect tutorial only gives local, time-limited issuance instructions", () => {
     const local = connectTutorialLines({
       publishHost: "127.0.0.1",
       publishPort: 8787,
       publicUrl: "",
     }).join("\n")
     expect(local).toContain("admin@localhost")
-    expect(local).toContain(
-      'docker logs open-bot 2>&1 | grep "bootstrap admin"',
-    )
-    expect(local).toContain("password: <random>")
+    expect(local).toContain("docker exec -it open-bot bun scripts/admin-bootstrap.ts")
+    expect(local).toContain("expires in 15 minutes")
+    expect(local).not.toContain("docker logs")
+    expect(local).not.toContain("password:")
     expect(local).toContain("first sign-in asks you to choose a new password")
     expect(local.toLowerCase()).not.toContain("changeme")
     expect(
@@ -400,17 +394,6 @@ describe("setup config", () => {
         publicUrl: "",
       }),
     ).toBe("http://127.0.0.1:8787")
-
-    // When setup read the generated password back from the logs, it is
-    // shown directly instead of pointing at the grep command.
-    const shown = connectTutorialLines(
-      { publishHost: "127.0.0.1", publishPort: 8787, publicUrl: "" },
-      "s3cret-pw-42",
-    ).join("\n")
-    expect(shown).toContain("password: s3cret-pw-42")
-    expect(shown).toContain("first sign-in asks you to choose a new password")
-    expect(shown).not.toContain("password: <random>")
-    expect(shown).not.toContain("read it from the logs:")
 
     // A public https origin replaces the local host:port everywhere.
     const https = connectTutorialLines({
@@ -434,23 +417,6 @@ describe("setup config", () => {
       publicUrl: "",
     }).join("\n")
     expect(loopback).not.toContain("plain HTTP on a non-local address")
-  })
-
-  test("the bootstrap password parses from the real log line", () => {
-    // Exact shape printed by apps/control/src/index.ts on an empty
-    // database, alongside unrelated log noise from the same boot.
-    const log = [
-      "listening on 0.0.0.0:8787",
-      "open-bot bootstrap admin admin@localhost password: 9f2c1ab77e044d1e",
-      "desktop 0 ready",
-    ].join("\n")
-    expect(bootstrapPasswordFromLog(log)).toBe("9f2c1ab77e044d1e")
-    expect(bootstrapPasswordFromLog("no bootstrap here\n")).toBeNull()
-    expect(bootstrapPasswordFromLog("")).toBeNull()
-    // A re-run finds the old line among later boots' noise; the first
-    // match is the first-ever bootstrap.
-    const twice = `${log}\nopen-bot bootstrap admin admin@localhost password: second\n`
-    expect(bootstrapPasswordFromLog(twice)).toBe("9f2c1ab77e044d1e")
   })
 
   test("setup writes every Compose setting or preserves its operator registry", () => {
@@ -480,6 +446,8 @@ describe("setup config", () => {
       registries.push(`${name}=0`)
     }
     registries.push(
+      "OPEN_BOT_MODEL_REFRESH=0",
+      "OPEN_BOT_MODEL_AUTO=0",
       `OPEN_BOT_WORKER_IMAGE=sha256:${"a".repeat(64)}`,
       `OPEN_BOT_SERVICE_WORKERS=accounting@3.0.0/quote.ts=${"b".repeat(64)},accounting@3.0.0/tax.ts=${"c".repeat(64)}`,
     )

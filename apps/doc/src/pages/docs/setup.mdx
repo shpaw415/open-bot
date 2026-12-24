@@ -42,7 +42,7 @@ The wizard:
 1. Checks prerequisites (`bun`, `docker`, Compose v2, running daemon, Linux containers on Windows).
 2. Offers **Local quick start** (`http://127.0.0.1:8787`, picking the next free port if `8787` is in use, starting immediately) or **Custom / server** mode for HTTPS, marketplace, GitHub, and advanced options. On re-runs, you can keep your saved settings in one step or edit them.
 3. Writes `deploy/.env` (mode 0600) and `config/ai.ts`, installs dependencies, builds images, pulls OpenViking, and starts Compose.
-4. Waits for `/api/health` and prints a connect tutorial with the dashboard URL and generated admin password.
+4. Waits for `/api/health` and prints a connect tutorial with the dashboard URL and the local command for first sign-in.
 
 It does **not** ask for an AI provider — chat models are connected later, per user, in the dashboard.
 
@@ -78,19 +78,17 @@ Before enabling hosting in advanced setup, configure a separate registrable doma
 
 ## First login
 
-Open the printed URL and sign in as `admin@localhost`. On an empty database, the server generates a random password once at startup. When the wizard starts Compose, it reads and prints that password automatically. If you started Compose manually, retrieve it from the logs:
+Open the printed URL. On the Docker host, run the following command in a private interactive terminal (including PowerShell).
 
 ```sh
-# Linux / macOS
-docker logs open-bot 2>&1 | grep "bootstrap admin"
+docker exec -it open-bot bun scripts/admin-bootstrap.ts
 ```
 
-```powershell
-# Windows (PowerShell)
-docker logs open-bot 2>&1 | Select-String "bootstrap admin"
-```
+For a local source checkout running without Docker, run `bun scripts/admin-bootstrap.ts` from the checkout with the same `DATA_DIR` as the control plane.
 
-The first login requires choosing a new password, stored hashed in sqlite.
+Sign in as `admin@localhost` with the one-time password within 15 minutes. You then have 15 minutes to set your own password in the dashboard. If either step expires or you lose access before finishing, run the command again. It revokes the previous password and setup session. After you set your own password, the command stops working.
+
+The command requires an interactive terminal. Keep terminal output private. The server stores only a hash and never prints the password to startup logs. Existing accounts keep their credentials on upgrade.
 
 ## Connect a chat model
 

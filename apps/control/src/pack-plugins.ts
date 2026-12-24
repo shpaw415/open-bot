@@ -441,7 +441,7 @@ async function buildCheckoutPayload(
         ? [{ name: item.name, source: decl.source, content: item.content, exec: item.exec }]
         : []
     })
-    const bundled = buildPluginPageServer(staged, pageEntry)
+    const bundled = await buildPluginPageServer(staged, pageEntry)
     for (const item of files) {
       if (item.name === pageEntry) {
         item.content = bundled.content

@@ -14,6 +14,82 @@ const MAX_BODY = 12_000_000
 const BATCH_SIZE = 100
 const BATCH_BYTES = 2_000_000
 
+type Row = { id: string; user: boolean; version: string; message: unknown }
+type Scope = { userId: string; kind: "desktop" | "sandbox" }
+type Snapshot = {
+  scope: string
+  digest: string
+  orderDigest: string
+  rows: Map<string, { position: number; payload: string; version: string }>
+  size: number
+  expires: number
+  timer: ReturnType<typeof setTimeout>
+}
+
+// Hold only undelivered, trimmed bodies. Bound serialized storage, row
+// overhead, count and lifetime even when clients abandon their backfills.
+const MAX_CACHE = 64 * 1024 * 1024
+const CACHE_TTL = 30_000
+const snapshots = new Map<string, Snapshot>()
+let cacheSize = 0
+
+function discard(token: string) {
+  const snapshot = snapshots.get(token)
+  if (!snapshot) return
+  clearTimeout(snapshot.timer)
+  cacheSize -= snapshot.size
+  snapshots.delete(token)
+}
+
+function remember(scope: string, digest: string, orderDigest: string, pending: Row[]) {
+  if (pending.length > MAX_KNOWN) return
+  const rows: Snapshot["rows"] = new Map()
+  let size = 0
+  for (const row of pending) {
+    const payload = JSON.stringify(row.message)
+    size += 2 * (payload.length + row.id.length) + 256
+    if (size > MAX_CACHE / 2) return
+    rows.set(row.id, { position: rows.size, payload, version: row.version })
+  }
+  while (snapshots.size >= 16 || cacheSize + size > MAX_CACHE)
+    discard(snapshots.keys().next().value!)
+  const token = crypto.randomUUID()
+  const timer = setTimeout(() => discard(token), CACHE_TTL)
+  timer.unref()
+  snapshots.set(token, { scope, digest, orderDigest, rows, size, expires: Date.now() + CACHE_TTL, timer })
+  cacheSize += size
+  return token
+}
+
+function backfill(scope: string, request: SyncRequest, screenOutcome?: ScreenOutcomeSync | null): SyncReply | undefined {
+  const token = request.backfill
+  if (!token || !request.want?.length) return
+  const snapshot = snapshots.get(token)
+  if (!snapshot || snapshot.scope !== scope || snapshot.orderDigest !== request.orderDigest ||
+    snapshot.expires <= Date.now()) return
+  const ids = [...new Set(request.want)]
+  if (ids.some(id => !snapshot.rows.has(id))) return
+  ids.sort((a, b) => snapshot.rows.get(b)!.position - snapshot.rows.get(a)!.position)
+  const updates: NonNullable<SyncReply["updates"]> = []
+  let bytes = 0
+  for (const id of ids) {
+    const row = snapshot.rows.get(id)!
+    if (updates.length && (updates.length >= (request.limit ?? BATCH_SIZE) ||
+      bytes + row.payload.length > BATCH_BYTES)) break
+    updates.push({ id, version: row.version, message: JSON.parse(row.payload) })
+    bytes += row.payload.length
+    snapshot.rows.delete(id)
+  }
+  if (!snapshot.rows.size) discard(token)
+  const remaining = ids.slice(updates.length)
+  return {
+    digest: snapshot.digest, orderDigest: snapshot.orderDigest, backfill: token,
+    updates, pending: remaining.length > 0,
+    ...(remaining.length ? { remaining } : {}),
+    ...(screenOutcome !== undefined ? { screenOutcome } : {}),
+  }
+}
+
 export function parseSyncRequest(body: unknown): SyncRequest {
   if (!body || typeof body !== "object" || Array.isArray(body))
     throw new Error("invalid sync request")
@@ -43,6 +119,10 @@ export function parseSyncRequest(body: unknown): SyncRequest {
     (!Array.isArray(row.want) || row.want.length > 1000 ||
       row.want.some((id) => typeof id !== "string" || !id || id.length > 256))
   ) throw new Error("invalid missing message list")
+  if (row.backfill !== undefined && (
+    typeof row.backfill !== "string" || !/^[a-f0-9-]{36}$/.test(row.backfill) ||
+    !row.want?.length || row.known !== undefined || row.digest !== undefined
+  )) throw new Error("invalid backfill handle")
   return row
 }
 
@@ -51,9 +131,10 @@ export async function syncMessages(
   request: SyncRequest,
   screenOutcome?: ScreenOutcomeSync | null,
   live?: HarnessSteps,
+  cacheScope?: string,
 ): Promise<SyncReply> {
   trimDashboardMessages(messages, undefined, live)
-  const rows: { id: string; user: boolean; version: string; message: unknown }[] = []
+  const rows: Row[] = []
   // Sequential hashing avoids allocating a second full transcript worth of
   // canonical JSON at once on large conversations.
   for (const message of messages) {
@@ -93,7 +174,9 @@ export async function syncMessages(
     bytes += size
   }
   const orderDigest = await contentVersion(order)
-  const delivered = new Set(updates.map((row) => row.id))
+  const pending = changed.slice(0, changed.length - updates.length)
+  const token = cacheScope && !wanted && pending.length
+    ? remember(cacheScope, digest, orderDigest, pending) : undefined
   return {
     digest,
     orderDigest,
@@ -101,10 +184,8 @@ export async function syncMessages(
     // added concurrently is outside `wanted`, so emitting a newer order here
     // would insert NULL-payload rows at the top of SQLite and stall page().
     ...(!wanted && request.orderDigest !== orderDigest ? { order } : {}),
-    ...(updates.length < changed.length ? {
-      remaining: changed.filter((row) => !delivered.has(row.id))
-        .reverse().map((row) => row.id),
-    } : {}),
+    ...(pending.length ? { remaining: pending.reverse().map((row) => row.id) } : {}),
+    ...(token ? { backfill: token } : {}),
     updates,
     pending: updates.length < changed.length,
     ...outcomeField,
@@ -119,12 +200,23 @@ export async function serveMessageSync(
   sessionId: string,
   screenOutcome?: ScreenOutcomeSync | null,
   live?: HarnessSteps,
+  scope?: Scope,
 ): Promise<Response> {
   const request = await readSyncRequest(req)
   if (request instanceof Response) return request
   const json = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { "cache-control": "no-store" } })
   try {
+    // The route reauthorizes every request. Bind a continuation to that
+    // account, daemon incarnation and thread without retaining credentials.
+    const auth = new Headers(headers).get("authorization")
+    const key = scope && auth && (request.known || request.backfill)
+      ? await contentVersion([scope.userId, scope.kind, base, auth, sessionId])
+      : undefined
+    if (key && request.backfill) {
+      const cached = backfill(key, request, screenOutcome)
+      if (cached) return json(cached)
+    }
     const upstream = await fetch(
       new URL(`/session/${encodeURIComponent(sessionId)}/message`, base),
       {
@@ -139,7 +231,7 @@ export async function serveMessageSync(
     const messages: unknown = await upstream.json()
     if (!Array.isArray(messages))
       return json({ error: "invalid message list" }, 502)
-    return json(await syncMessages(messages, request, screenOutcome, live))
+    return json(await syncMessages(messages, request, screenOutcome, live, key))
   } catch {
     return json({ error: "message sync failed" }, 502)
   }

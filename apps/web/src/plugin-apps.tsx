@@ -951,7 +951,6 @@ export function usePluginAppBridge(
         active: isActive,
         passive: isPassive,
         visible: isVisible,
-        themeMode: liveTheme,
       } = latest.current
 
       if (isPassive || !liveIdentity || !liveTab.installId || !liveTab.pluginId) {

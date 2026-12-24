@@ -375,6 +375,7 @@ export class ConversationStore {
     let full = false
     let remaining: string[] = []
     let orderDigest = ""
+    let backfill: string | undefined
     for (;;) {
       if (epoch !== this.epoch || this.deleted.has(session)) return
       state.replay = []
@@ -382,7 +383,7 @@ export class ConversationStore {
       const outcomeRev = this.outcomeRevisions.get(session) ?? 0
       const wanted = remaining.splice(0, 1000)
       let request: SyncRequest = wanted.length
-        ? { want: wanted, orderDigest, limit: 1000 }
+        ? { want: wanted, orderDigest, limit: 1000, backfill }
         : await this.call<SyncRequest>("manifest", session, full)
       if (!wanted.length && !full && !request.digest) {
         full = true
@@ -437,7 +438,16 @@ export class ConversationStore {
       // started before a live event must never roll the streamed text back.
       if (state.replay.length) await this.call("events", session, state.replay)
       await Promise.all([...state.listeners].map((listener) => listener()))
+      // A live event supersedes the snapshot. Once the cached backfill
+      // ends, always compare committed bytes with a fresh daemon read so
+      // edits and removals during the download cannot go unnoticed.
+      backfill = state.replay.length ? undefined : reply.backfill
       if (remaining.length) continue
+      if (request.backfill && reply.backfill) {
+        backfill = undefined
+        full = false
+        continue
+      }
       if (reply.unchanged) return
       const local = await this.call<SyncRequest>("manifest", session, false)
       if (local.digest === reply.digest || state.replay.length) return

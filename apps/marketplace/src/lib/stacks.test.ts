@@ -21,7 +21,7 @@ import {
   stacksSchemaSelfCheck,
 } from "./stacks"
 
-function makeDb() {
+function makeDb(onQuery?: (sql: string) => void) {
   const raw = new Database(":memory:")
   raw.exec("PRAGMA foreign_keys=ON")
   const dir = join(import.meta.dir, "../../migrations")
@@ -30,6 +30,7 @@ function makeDb() {
   }
   const db = {
     prepare(sql: string) {
+      onQuery?.(sql)
       return {
         bind(...params: never[]) {
           const stmt = raw.prepare(sql)
@@ -142,6 +143,68 @@ const sampleStack: PluginStackManifest = {
 }
 
 describe("Marketplace plugin stacks", () => {
+  test("20 members take two catalog reads per pass and keep manifest order", async () => {
+    const queries: string[] = []
+    const { db, raw } = makeDb((sql) => {
+      if (/\b(?:FROM|JOIN) (?:plugins|plugin_versions)\b/i.test(sql))
+        queries.push(sql)
+    })
+    const plugins = Array.from({ length: 20 }, (_, i) => {
+      const pluginId = `sample-${20 - i}`
+      raw.run(
+        `INSERT INTO plugins (id, name, description, author, repo, category, latest_version, status, created_at, updated_at)
+         VALUES (?, ?, 'Example', 'alice', 'alice/example', 'tools', '2.0.0', 'approved', 1, 1)`,
+        pluginId, pluginId,
+      )
+      for (const version of ["1.0.0", "2.0.0"]) {
+        raw.run(
+          `INSERT INTO plugin_versions (plugin_id, version, manifest, security_status, created_at)
+           VALUES (?, ?, ?, 'pass', 1)`,
+          pluginId, version, JSON.stringify({ id: pluginId, version }),
+        )
+      }
+      return i % 2 ? { pluginId } : { pluginId, version: "1.0.0" }
+    })
+    const result = await publishStack(
+      db, { ...sampleStack, plugins, tours: undefined }, "u-alice",
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(queries).toHaveLength(4) // validation + fresh detail after commit
+    expect(result.detail.members.map((m) => [m.pluginId, m.resolvedVersion]))
+      .toEqual(plugins.map((p) => [p.pluginId, p.version ?? "2.0.0"]))
+
+    queries.length = 0
+    raw.run("DELETE FROM plugins WHERE id = 'sample-20'")
+    raw.run("DELETE FROM plugin_versions WHERE plugin_id = 'sample-18' AND version = '1.0.0'")
+    const detail = await getStackDetail(db, sampleStack.id)
+    expect(queries).toHaveLength(2)
+    expect(detail?.members[0]).toMatchObject({ available: false, name: null })
+    expect(detail?.members[2]).toMatchObject({ available: false, resolvedVersion: null })
+  })
+
+  test("development latest falls back to the first stable release with live price and review", async () => {
+    const { db, raw } = makeDb()
+    raw.exec(`
+      UPDATE plugins SET latest_version='beta' WHERE id='research-notes';
+      INSERT INTO plugin_versions (plugin_id, version, manifest, security_status, created_at)
+      VALUES ('research-notes', 'beta', '{}', 'pass', 9),
+             ('research-notes', '1.0.0-rc', '{}', 'pass', 2),
+             ('research-notes', '3.0.0', '{}', 'pass', 3);
+      UPDATE plugin_versions SET price_cents=99, security_status='unreviewed'
+      WHERE plugin_id='research-notes' AND version='2.0.0';
+    `)
+    const result = await publishStack(db, sampleStack, "u-alice")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.detail.members[1]).toMatchObject({
+      resolvedVersion: "2.0.0", securityStatus: "unreviewed", priceCents: 99, available: true,
+    })
+    raw.run("UPDATE plugin_versions SET manifest='invalid' WHERE plugin_id='research-notes' AND version='2.0.0'")
+    const detail = await getStackDetail(db, sampleStack.id)
+    expect(detail?.members[1]).toMatchObject({ available: false, resolvedVersion: null })
+  })
+
   test("a stale passing Worker cannot be resolved by latest or pinned stacks", async () => {
     const { db, raw } = makeDb()
     expect((await publishStack(db, sampleStack, "u-alice")).ok).toBe(true)

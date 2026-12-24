@@ -193,7 +193,7 @@ export function securityFromRow(row: VersionRow): SecuritySummary {
 
 // Old, imported or in-flight Worker rows can still carry a positive verdict.
 // Keep those out of desktop release selection, including pinned versions.
-export function blockedRelease(version: VersionRow) {
+export function blockedRelease(version: Pick<VersionRow, "manifest">) {
   try {
     const value: unknown = JSON.parse(version.manifest)
     return (

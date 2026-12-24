@@ -169,8 +169,8 @@ export function SetCredentials({
               Définir la connexion
             </Typography>
             <Typography variant="body2" color="textSecondary">
-              Le mot de passe par défaut est encore actif. Choisissez le
-              courriel et le mot de passe à conserver.
+              Choisissez l’adresse courriel et le mot de passe à conserver
+              pour votre compte.
             </Typography>
           </Stack>
           {error ? <Alert severity="error">{error}</Alert> : null}
@@ -531,9 +531,9 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
               Première installation (administrateur)
             </summary>
             <Typography variant="caption" color="textSecondary" component="div">
-              Le compte administrateur initial est admin@localhost; son mot de
-              passe figure dans le journal du plan de contrôle et doit être
-              changé à la première connexion.
+              Sur l’hôte Docker, exécutez <code>docker exec -it open-bot bun scripts/admin-bootstrap.ts</code>{" "}
+              dans un terminal privé. Connectez-vous avec admin@localhost et le
+              mot de passe à usage unique sous 15 minutes, puis changez-le.
             </Typography>
           </details>
         </Stack>

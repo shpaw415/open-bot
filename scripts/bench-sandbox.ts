@@ -16,6 +16,8 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { issueBootstrap } from "../apps/control/src/admin-bootstrap"
+import { openDatabase } from "../packages/db/src"
 
 const ROOT = join(import.meta.dir, "..")
 const PORT = 18787
@@ -166,14 +168,15 @@ try {
     return Boolean(res?.ok)
   }, 60_000)
   if (!up) throw new Error(`control did not start:\n${controlLog.slice(-3000)}`)
-  const boot = /password: (\S+)/.exec(controlLog)
-  if (!boot)
-    throw new Error(`no bootstrap password in log:\n${controlLog.slice(-2000)}`)
+  const bootstrapDb = openDatabase(join(tmp, "data", "open-bot.sqlite"))
+  const password = issueBootstrap(bootstrapDb)
+  bootstrapDb.close()
+  if (!password) throw new Error("No pending benchmark admin")
   const login = await api("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email: "admin@localhost", password: boot[1] }),
+    body: JSON.stringify({ email: "admin@localhost", password }),
   })
-  cookie = (login.raw.headers.getSetCookie?.() ?? []).join("; ")
+  cookie = login.raw.headers.getSetCookie()[0]?.split(";")[0] ?? ""
   if (!cookie) throw new Error("login set no cookie")
   const creds = await api("/api/auth/credentials", {
     method: "POST",
@@ -184,6 +187,8 @@ try {
   })
   if (creds.status !== 200)
     throw new Error(`credentials failed: ${creds.status}`)
+  cookie = creds.raw.headers.getSetCookie()[0]?.split(";")[0] ?? ""
+  if (!cookie) throw new Error("credentials did not rotate the setup session")
 
   // --- code profile: bash inside the jail -------------------------------
   const code = await launchSandbox("code")

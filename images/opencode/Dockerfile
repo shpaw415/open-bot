@@ -1,6 +1,7 @@
 # Recovery only. This immutable compiler reproduces previously approved React bundles.
 FROM oven/bun@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS react-v1
-FROM oven/bun:1.5.0 AS plugin-dev-build
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun-runtime
+FROM bun-runtime AS plugin-dev-build
 WORKDIR /build
 COPY --from=react-v1 /usr/local/bin/bun /opt/open-bot/react-v1/bun
 COPY packages/plugin-build/ packages/plugin-build/
@@ -74,26 +75,7 @@ RUN arch=$(dpkg --print-architecture) \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
-# OpenCode is pinned to 1.19.6 (the version the desktop stack is verified
-# against). On 2026-12-17 the installer's default channel flipped to the 2.x
-# line, whose `--version` output is "opencode vX.Y.Z" and whose matching SDK
-# package (@opencode/plugin) replaced @opencode-ai/plugin, and its --version
-# flag can no longer fetch 1.x (the scoped packages never carried 1.x).
-# The pinned npm platform tarball is the same artifact the installer used;
-# bumping is separate, verified work.
-RUN arch=$(dpkg --print-architecture) \
-    && case "$arch" in \
-         amd64) oc_pkg=opencode-linux-x64; oc_sha=378f7ba827c63e61390e35b9b26336c56b202bfe71a531cd10b488da771321ff ;; \
-         arm64) oc_pkg=opencode-linux-arm64; oc_sha=a5931cbf47a2ddd72b966e2e46b7752902026f54d088736337a524ee198232e3 ;; \
-         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
-       esac \
-    && curl -fsSL -o /tmp/opencode.tgz "https://registry.npmjs.org/${oc_pkg}/-/${oc_pkg}-1.19.6.tgz" \
-    && echo "${oc_sha}  /tmp/opencode.tgz" | sha256sum -c - \
-    && mkdir -p /opt/opencode \
-    && tar -xzf /tmp/opencode.tgz -C /opt/opencode --strip-components=1 \
-    && rm /tmp/opencode.tgz \
-    && chmod -R a+rX /opt/opencode \
-    && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode \
+RUN --mount=type=bind,source=images/install-opencode.sh,target=/tmp/install-opencode.sh sh /tmp/install-opencode.sh \
     && useradd --create-home --shell /bin/bash agent \
     && mkdir -p /home/agent/.bun/install/cache \
     && chown -R agent:agent /home/agent/.bun
@@ -113,10 +95,8 @@ RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund 
 # the check further down verifies actual MCP registration before shipping.
 RUN npm install --ignore-scripts --no-audit --no-fund --prefix /opt/open-bot/viking-v1 @openviking/opencode-plugin@2026.12.2
 
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0" \
-    && cp /root/.bun/bin/bun /usr/local/bin/bun \
-    && chmod 755 /usr/local/bin/bun \
-    && test "$(bun --version)" = "1.5.0" \
+COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun
+RUN test "$(bun --version)" = "1.5.0" \
     && mkdir -p /opt/cf-ai \
     && cd /opt/cf-ai \
     && bun add cloudflare-ai-worker-cli \

@@ -27,6 +27,7 @@ describe(".dockerignore", () => {
       "**/.wrangler",
       "apps/marketplace/.frame-master",
       "**/.git",
+      "**/*.log",
       "**/*.sqlite",
       "**/*.sqlite-journal",
       "**/.env*",

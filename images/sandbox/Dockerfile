@@ -3,6 +3,7 @@
 # Deliberately absent vs the desktop image: sudo, ob-* CLIs, Chromium/Xvfb,
 # the CLI bridge, OpenViking, apt persistence, ttyd. If a prompt needs a
 # binary that is not here, that is the boundary working.
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun-runtime
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -20,28 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm /tmp/node.tar.gz \
     && node --version
 
-# Match the desktop daemon pin. Control uses the 1.x session API.
-RUN arch=$(dpkg --print-architecture) \
-    && case "$arch" in \
-         amd64) oc_pkg=opencode-linux-x64; oc_sha=378f7ba827c63e61390e35b9b26336c56b202bfe71a531cd10b488da771321ff ;; \
-         arm64) oc_pkg=opencode-linux-arm64; oc_sha=a5931cbf47a2ddd72b966e2e46b7752902026f54d088736337a524ee198232e3 ;; \
-         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
-       esac \
-    && curl -fsSL -o /tmp/opencode.tgz "https://registry.npmjs.org/${oc_pkg}/-/${oc_pkg}-1.19.6.tgz" \
-    && echo "${oc_sha}  /tmp/opencode.tgz" | sha256sum -c - \
-    && mkdir -p /opt/opencode \
-    && tar -xzf /tmp/opencode.tgz -C /opt/opencode --strip-components=1 \
-    && rm /tmp/opencode.tgz \
-    && chmod -R a+rX /opt/opencode \
-    && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode \
-    && test "$(opencode --version)" = "1.19.6" \
+RUN --mount=type=bind,source=images/install-opencode.sh,target=/tmp/install-opencode.sh sh /tmp/install-opencode.sh \
     && useradd --uid 1000 --create-home --home-dir /home/sandbox --shell /bin/bash sandbox \
     && mkdir -p /workspace && chown sandbox:sandbox /workspace
 
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0" \
-    && cp /root/.bun/bin/bun /usr/local/bin/bun \
-    && chmod 755 /usr/local/bin/bun \
-    && test "$(bun --version)" = "1.5.0"
+COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun
+RUN test "$(bun --version)" = "1.5.0"
 
 # Seed skills are copied per-launch (only the profile's allowlist). No
 # opencode plugin ships here: a local plugin makes opencode npm-install

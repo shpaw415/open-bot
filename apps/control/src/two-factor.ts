@@ -40,6 +40,7 @@ const PASSKEY_NAME_MAX = 60
 export type RpInfo = { rpId: string; origin: string }
 
 export type TwoFactorDeps = {
+  sessionCurrent?: (req: Request, userId: string) => boolean
   /** Mints the real session (server.ts sessionResponse). */
   finishLogin: (req: Request, url: URL, user: User) => Response
   /** Shared login rate limiter (server.ts). */
@@ -316,12 +317,16 @@ export async function handleTwoFactor(
   const passkeyDelete = path.match(/^\/api\/auth\/2fa\/passkeys\/(.+)$/)
   const body =
     req.method === "POST" || req.method === "DELETE" ? await readBody(req) : {}
-  const passwordOk = () =>
-    verifyPassword(String(body.password ?? ""), user.passwordHash)
+  const passwordOk = async () => {
+    if (!(await verifyPassword(String(body.password ?? ""), user.passwordHash))) return false
+    const current = db.userById(user.id)
+    return current && !current.disabled && current.passwordHash === user.passwordHash &&
+      deps.sessionCurrent?.(req, user.id) !== false
+  }
   const passwordDenied = () => json({ error: "invalid password" }, 401)
 
   if (path === "/api/auth/2fa/totp/setup" && req.method === "POST") {
-    if (!passwordOk()) return passwordDenied()
+    if (!(await passwordOk())) return passwordDenied()
     const existing = db.getTotp(user.id)
     if (existing?.confirmedAt != null) {
       return json({ error: "two-factor already enabled" }, 409)
@@ -343,7 +348,7 @@ export async function handleTwoFactor(
   }
 
   if (path === "/api/auth/2fa/totp/disable" && req.method === "POST") {
-    if (!passwordOk()) return passwordDenied()
+    if (!(await passwordOk())) return passwordDenied()
     const totp = db.getTotp(user.id)
     if (totp?.confirmedAt == null) {
       // Cancelling a pending (unconfirmed) setup needs no code.
@@ -359,7 +364,7 @@ export async function handleTwoFactor(
   }
 
   if (path === "/api/auth/2fa/recovery/regenerate" && req.method === "POST") {
-    if (!passwordOk()) return passwordDenied()
+    if (!(await passwordOk())) return passwordDenied()
     if (!twoFactorEnabled(db, user.id)) {
       return json({ error: "two-factor is not enabled" }, 400)
     }
@@ -370,7 +375,7 @@ export async function handleTwoFactor(
     path === "/api/auth/2fa/passkey/register/options" &&
     req.method === "POST"
   ) {
-    if (!passwordOk()) return passwordDenied()
+    if (!(await passwordOk())) return passwordDenied()
     sweepPending()
     const challenge = newChallenge()
     registrationCeremonies.set(user.id, {
@@ -454,7 +459,7 @@ export async function handleTwoFactor(
   }
 
   if (passkeyDelete && req.method === "DELETE") {
-    if (!passwordOk()) return passwordDenied()
+    if (!(await passwordOk())) return passwordDenied()
     const id = decodeURIComponent(passkeyDelete[1] ?? "")
     if (!db.deletePasskey(user.id, id)) {
       return json({ error: "passkey not found" }, 404)

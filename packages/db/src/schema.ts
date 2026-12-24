@@ -298,7 +298,10 @@ export const threadTitles = sqliteTable(
     author: text("author", { enum: ["ob", "user"] }).notNull(),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.sessionId] })],
+  (table) => [
+    primaryKey({ columns: [table.userId, table.sessionId] }),
+    index("titles_recent").on(table.userId, table.createdAt),
+  ],
 )
 
 // Per-thread model + reasoning-effort choice made at thread creation
@@ -589,6 +592,7 @@ export const delegationWatches = sqliteTable(
     pending: integer("pending", { mode: "boolean" }).notNull().default(false),
   },
   (table) => [
+    index("delegation_watches_recovery").on(table.wokenAt, table.pending, table.userId),
     index("delegation_watches_user_subject").on(
       table.userId,
       table.subjectSessionId,
@@ -837,6 +841,7 @@ export const agentQuestions = sqliteTable(
   },
   (t) => [
     index("questions_inbox").on(t.userId, t.state),
+    index("questions_delivery").on(t.source, t.state, t.expiresAt),
     uniqueIndex("questions_turn").on(t.source, t.runId, t.messageId),
   ],
 )
@@ -878,6 +883,7 @@ export const installedPlugins = sqliteTable(
   },
   (table) => [
     index("installed_plugins_user").on(table.userId),
+    index("installed_plugins_enabled_user").on(table.enabled, table.userId),
     uniqueIndex("installed_plugins_user_plugin").on(
       table.userId,
       table.pluginId,

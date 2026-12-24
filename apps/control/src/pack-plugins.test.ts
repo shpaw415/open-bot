@@ -139,6 +139,42 @@ afterEach(() => {
   mock.restore()
 })
 
+test("a checkout snapshot waits for the page bundle and rejects a failed build", async () => {
+  const result = validatePluginManifest({
+    ...published,
+    dashboard: { pages: { entry: "server.ts" } },
+    files: [{ name: "server.ts", source: "server.ts", exec: false }],
+  })
+  if (!result.ok) throw Error(JSON.stringify(result.issues))
+  const path = "/home/agent/plugins-create/weather-pro"
+  spyOn(revision, "pluginRevision").mockResolvedValue({
+    manifest: result.manifest,
+    path,
+    readme: null,
+    files: new Map(),
+    revision: "rev",
+    snapshot: "/tmp/frozen",
+  })
+  spyOn(local, "readLocalPluginConfigGuide").mockResolvedValue(null)
+  const file = {
+    name: "server.ts",
+    content: 'export { servePlugin } from "@open-bot/plugin-server"',
+    exec: false,
+  }
+  const read = spyOn(local, "readLocalPluginFiles").mockResolvedValue([file])
+  const frozen = await snapshotPlugin(db, "admin", path)
+  const raw = db.getSetting(`pack_snapshot:${frozen.snapshot}`)!
+  expect(JSON.parse(raw).files[0]).toMatchObject({
+    content: expect.stringContaining("@open-bot/plugin-server"),
+    usesPluginServer: true,
+  })
+  read.mockResolvedValue([{ ...file, content: 'import "./undeclared"' }])
+  await expect(snapshotPlugin(db, "admin", path)).rejects.toMatchObject({
+    code: "page_build_failed",
+  })
+  expect(db.getSetting(`pack_snapshot:${frozen.snapshot}`)).toBe(raw)
+})
+
 test("admin snapshot survives source removal and boot; overlap, retry, lifecycle locks and last-grant disable", async () => {
   const source = {
     ...manifest,

@@ -77,13 +77,13 @@ import {
 } from "./back-nav"
 import {
   type CouncilData,
-  CouncilGroupSwitcher,
   CouncilOverlay,
   CouncilPane,
   councilRunning,
   councilRunningIds,
   councilSwitchPatch,
 } from "./CouncilView"
+import { type ComposerModel as Model, useComposerCatalogs } from "./composer-catalogs"
 import type { CronJobInfo } from "./CronView"
 import {
   chatActivityLabel,
@@ -167,7 +167,6 @@ import {
   useElementWidth,
   useEventStream,
   useMobile,
-  useSettledTask,
   useUnreadThreads,
   useViewportBelow,
 } from "./hooks"
@@ -372,12 +371,6 @@ const BUILTIN_PERSONA_NAMES: Record<string, string> = {
   "plugin-creator": "Open-bot Plugin Creator",
 }
 
-type Model = {
-  providerID: string
-  modelID: string
-  name?: string
-  variants?: string[]
-}
 // GET /api/thread-model: effective values for the picker plus the explicit
 // per-thread pick (null halves follow the desktop default).
 type ThreadModelPayload = {
@@ -4092,7 +4085,6 @@ export function Workspace({
   const [newSandboxProfile, setNewSandboxProfile] = useState(
     () => initialDraft?.sandboxProfile ?? "",
   )
-  const [sandboxNotice, setSandboxNotice] = useState("")
   const [renameTarget, setRenameTarget] = useState<SessionInfo | null>(null)
   const [relayTarget, setRelayTarget] = useState<SessionInfo | null>(null)
   const [renameTitle, setRenameTitle] = useState("")
@@ -4102,9 +4094,6 @@ export function Workspace({
   const [selectedThreads, setSelectedThreads] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
-  const [models, setModels] = useState<Model[]>([])
-  const [modelsLoading, setModelsLoading] = useState(false)
-  const [modelsError, setModelsError] = useState("")
   const [setupOpen, setSetupOpen] = useState(false)
   const setupLabel =
     me.language === "fr" ? "Connecter un compte IA" : "Connect an AI account"
@@ -4360,7 +4349,6 @@ export function Workspace({
   // let a slow fetch for the previous council paint over the new one.
   const councilLoadGuard = useRef(createLatestGuard())
   const [controlBusy, setControlBusy] = useState(false)
-  const [cronJobs, setCronJobs] = useState<CronJobInfo[]>([])
   const viewportMobile = useMobile()
   // Small-screen layout is space-driven: in the global split screen this
   // workspace may sit in a phone-narrow pane while the window stays wide,
@@ -4796,6 +4784,8 @@ export function Workspace({
 
   const running = phase === "running"
   const { live, reconnects, subscribe } = useEventStream(running)
+  const { models, modelsError, loadModels, cronJobs, loadCron } =
+    useComposerCatalogs(running ? me.id : null, messagesLoading, { subscribe, reconnects })
   const [overrides, setOverrides] = useState(new Map<string, {text:string | null; sources:string[]}>())
   useEffect(() => {
     setOverrides(new Map())
@@ -5846,64 +5836,6 @@ export function Workspace({
       clearInterval(timer)
     }
   }, [phase])
-
-  const loadModels = useCallback(async () => {
-    if (!running) return
-    setModelsLoading(true)
-    try {
-      const body = await api<{
-        models?: Model[]
-        connected?: string[]
-      }>("/api/models?passive=1")
-      const next = (body.models ?? []).filter(
-        (item) => item.providerID && item.modelID,
-      )
-      setModels(next)
-      // Keyless subscription adapters can be listed even before sign-in.
-      setModelsError(next.length ? "" : "no-accounts")
-    } catch (caught) {
-      if (caught instanceof ApiHttpError && caught.body.error === "desktop_asleep") return
-      setModels([])
-      setModelsError(
-        caught instanceof Error ? caught.message : "failed to load models",
-      )
-    } finally {
-      setModelsLoading(false)
-    }
-  }, [running])
-
-  // The catalog probes every provider and takes seconds: the composer
-  // shows the current model meanwhile, so the list is asked for once the
-  // open thread has painted instead of sharing its first load.
-  const [modelsWanted, setModelsWanted] = useState(false)
-  const modelsSettled = running && !messagesLoading
-  useSettledTask(() => {
-    setModelsWanted(true)
-    void loadModels()
-  }, modelsSettled)
-  useEffect(() => {
-    if (running) return
-    setModels([])
-    setModelsError("")
-    setModelsWanted(false)
-  }, [running])
-
-  // retry while the list is empty: opencode restarts after a provider login,
-  // so the first fetch can land mid-restart
-  useEffect(() => {
-    if (!running || !modelsWanted) return
-    if (models.length > 0 || modelsLoading) return
-    const timer = setInterval(() => void loadModels(), 5000)
-    return () => clearInterval(timer)
-  }, [running, modelsWanted, models.length, modelsLoading, loadModels])
-
-  // the control plane restarts OpenCode when its model catalog goes stale
-  // (new model releases); refetch so they appear without a dashboard reload
-  useEffect(() => {
-    return subscribe((event) => {
-      if (event.type === "models.changed") void loadModels()
-    })
-  }, [subscribe, loadModels])
 
   // event-driven refresh: the socket announces changes, we refetch lazily.
   // Keep the cached window for live deltas and receipt baselines, but don't
@@ -8366,40 +8298,13 @@ export function Workspace({
     }
   }
 
-  const loadCron = useCallback(async () => {
-    try {
-      const body = await api<CronJobInfo[]>("/api/cron")
-      setCronJobs(Array.isArray(body) ? body : [])
-    } catch {
-      // transient — the next poll retries
-    }
-  }, [])
-
-  const scheduleCron = useDebounced(() => void loadCron(), 300)
-
-  // The cron list feeds the composer's @automatisation references; it is not on the
-  // first screen, so it is asked for once the open thread has painted.
-  const cronSettled = running && !messagesLoading
-  useSettledTask(() => void loadCron(), cronSettled)
-  useEffect(() => {
-    if (reconnects) void loadCron()
-  }, [loadCron, reconnects])
-
-  // @automatisation composer references stay fresh without the cron view
-  useEffect(() => {
-    return subscribe((event) => {
-      if (event.type === "cron.changed" || event.type === "team.changed")
-        scheduleCron()
-    })
-  }, [subscribe, scheduleCron])
-
   // slow safety net while the event stream is down
   useEffect(() => {
     if (!running || live) return
     const timer = setInterval(() => {
       void tick()
       void loadThreads()
-      void loadCron()
+      loadCron()
       void loadQueue(sessionId)
     }, 30_000)
     return () => clearInterval(timer)
@@ -10216,7 +10121,7 @@ export function Workspace({
                       ) : null
                     }
                     onManageProviders={() => setSetupOpen(true)}
-                    onReloadModels={() => void loadModels()}
+                    onReloadModels={() => loadModels()}
                     deadThreadsRef={deadThreadsRef}
                   />
                 </Paper>
@@ -10869,7 +10774,7 @@ export function Workspace({
                   onPick={(key) => {
                     selectModel(key)
                     setSetupOpen(false)
-                    void loadModels()
+                    loadModels()
                   }}
                 />
               </DialogContent>
