@@ -35,6 +35,7 @@ export function desktopReadGateway(
   approvals: unknown,
   current: () => boolean,
   assets?: FleetAssets,
+  claimTurns?: (ids: string[]) => void,
 ) {
   const { grants, lookup } = desktopInventory(db.placement, nodes)
   if (
@@ -44,6 +45,17 @@ export function desktopReadGateway(
     approvals.length > grants.size
   )
     throw unavailable()
+  if (claimTurns && !assets) throw unavailable()
+  const turns = new Map<
+    string,
+    {
+      id: string
+      thread: string
+      providerID: string
+      modelID: string
+      textHash: string
+    }
+  >()
   const access = new Map<
     string,
     {
@@ -63,7 +75,14 @@ export function desktopReadGateway(
     return sha256(JSON.stringify([desktop.opencodePassword, desktop.vikingKey]))
   }
   for (const approval of approvals) {
-    fields(approval, ["digest", "revision", "tokenHash", "expiresAt"])
+    const withTurn = claimTurns && approval && Object.hasOwn(approval, "turn")
+    fields(approval, [
+      "digest",
+      "revision",
+      "tokenHash",
+      "expiresAt",
+      ...(withTurn ? ["turn"] : []),
+    ])
     const { digest, revision, tokenHash, expiresAt } = approval
     const grant = grants.get(digest)
     if (
@@ -79,6 +98,17 @@ export function desktopReadGateway(
       throw unavailable()
     const session = db.sessionByHash(tokenHash)
     if (!session || session.userId !== grant.owner) throw unavailable()
+    if (withTurn) {
+      const turn = approval.turn
+      fields(turn, ["id", "thread", "providerID", "modelID", "textHash"])
+      if (
+        typeof turn.id !== "string" ||
+        !/^[a-f0-9]{32}$/.test(turn.id) ||
+        expiresAt > now + 300_000
+      )
+        throw unavailable()
+      turns.set(grant.owner, turn)
+    }
     access.set(grant.owner, {
       digest,
       tokenHash,
@@ -155,7 +185,27 @@ export function desktopReadGateway(
   })
   const history = desktopHistory(db, coordinator, generationFor, {
     memory: true,
+    prompts: claimTurns ? true : undefined,
   })
+  if (claimTurns) {
+    const ids = new Set<string>()
+    for (const [owner, turn] of turns) {
+      const generation = generationFor(owner)
+      const login = access.get(owner)
+      if (!generation || !login || !history.approveTextHash || ids.has(turn.id))
+        throw unavailable()
+      ids.add(turn.id)
+      history.approveTextHash({
+        ...turn,
+        owner,
+        generation,
+        tokenHash: login.tokenHash,
+      })
+    }
+    if (!ids.size) throw unavailable()
+    // Reserve before listening. A crash or a lost reply cannot rearm a turn.
+    claimTurns([...ids])
+  }
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -190,7 +240,14 @@ export function desktopReadGateway(
       if (entry?.tokenHash !== hash || !generationFor(login.userId))
         return denied()
       const route = assets
-        ? fleetBrowser(assets, entry.browserKey, req, url, origin)
+        ? fleetBrowser(
+            assets,
+            entry.browserKey,
+            req,
+            url,
+            origin,
+            history.pendingPrompt?.(login.userId),
+          )
         : { request: req, target: url }
       if (!route) return denied()
       if (route instanceof Response) return route

@@ -1,4 +1,10 @@
-import { lstatSync } from "node:fs"
+import {
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  realpathSync,
+} from "node:fs"
 import { dirname, join } from "node:path"
 import type { FleetAssets } from "../apps/control/src/nodes/fleet-browser"
 import {
@@ -22,9 +28,38 @@ async function dashboardAssets(): Promise<FleetAssets> {
   return { script: await script.text(), style: await style.text() }
 }
 
-export function serveDesktopFleet(args: string[], assets?: FleetAssets) {
+// Empty, exclusive receipts in the trusted controller directory survive a
+// restart and contain neither the reviewed text nor any login credentials.
+function claimTurns(directory: string, ids: string[]) {
+  const dir = openSync(directory, "r")
+  try {
+    for (const id of ids) {
+      const fd = openSync(join(directory, `.fleet-turn-${id}`), "wx", 0o600)
+      try {
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
+    }
+    fsyncSync(dir)
+  } finally {
+    closeSync(dir)
+  }
+}
+
+export function serveDesktopFleet(
+  args: string[],
+  assets?: FleetAssets,
+  chat = false,
+) {
   if (args.length !== 3) throw new Error("Invalid desktop gateway input")
   const [database, path, approvals] = args
+  // Both the recovery hold and the one-use receipts share the database
+  // directory. Refuse aliases that would select another authority directory.
+  const originalPath = () =>
+    realpathSync.native(database) === database &&
+    lstatSync(database).nlink === 1
+  if (!originalPath()) throw new Error("Invalid controller database path")
   const fleet = fleetFiles(database, path)
   const access = operatorFile(approvals)
   const db = openDatabaseReader(database)
@@ -34,12 +69,14 @@ export function serveDesktopFleet(args: string[], assets?: FleetAssets) {
       fleet.nodes,
       access.value,
       () =>
+        originalPath() &&
         fleet.current() &&
         access.current() &&
         !lstatSync(join(dirname(database), ".standby-hold"), {
           throwIfNoEntry: false,
         }),
       assets,
+      chat ? (ids) => claimTurns(dirname(database), ids) : undefined,
     )
     const closed = gateway.closed.finally(() => db.close())
     return { port: gateway.port, close: gateway.close, closed }
@@ -52,11 +89,13 @@ export function serveDesktopFleet(args: string[], assets?: FleetAssets) {
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2)
-    const dashboard = args[0] === "--dashboard"
+    const chat = args[0] === "--chat"
+    const dashboard = chat || args[0] === "--dashboard"
     if (dashboard) args.shift()
     const gateway = serveDesktopFleet(
       args,
       dashboard ? await dashboardAssets() : undefined,
+      chat,
     )
     const stop = () => void gateway.close()
     process.once("SIGINT", stop)

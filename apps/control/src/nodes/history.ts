@@ -255,5 +255,7 @@ export function desktopHistory(
     wake,
     handlesMemory,
     approvePrompt: prompts?.approve,
+    approveTextHash: prompts?.approveTextHash,
+    pendingPrompt: prompts?.pending,
   }
 }

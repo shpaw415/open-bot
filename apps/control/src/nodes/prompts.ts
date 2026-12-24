@@ -152,18 +152,34 @@ export function promptPilot(
 ) {
   const grants = new Map<string, Approval>()
   function approve({
-    owner,
-    generation,
-    thread,
-    tokenHash,
-    providerID,
-    modelID,
     text,
-    attachments = [],
+    attachments,
+    ...target
   }: Target & Model & { text: string; attachments?: readonly Attachment[] }) {
+    return register(
+      { ...target, textHash: sha256(JSON.stringify(text)) },
+      attachments,
+    )
+  }
+
+  function register(
+    {
+      owner,
+      generation,
+      thread,
+      tokenHash,
+      providerID,
+      modelID,
+      textHash,
+    }: Target & Model & { textHash: string },
+    attachments: readonly Attachment[] = [],
+  ) {
     const placement = db.placement.activeByGeneration(generation)
     const login = db.sessionByHash(tokenHash)
     if (
+      typeof textHash !== "string" ||
+      !/^[a-f0-9]{64}$/.test(textHash) ||
+      typeof thread !== "string" ||
       !placement ||
       placement.owner !== owner ||
       placement.desired !== "running" ||
@@ -184,7 +200,7 @@ export function promptPilot(
       providerID,
       modelID,
       attachments: attachmentApproval(attachments),
-      digest: sha256(JSON.stringify(text)),
+      digest: textHash,
       expires: Math.min(login.expiresAt, Date.now() + 300000),
       used: false,
     }
@@ -312,5 +328,19 @@ export function promptPilot(
       }
     })
   }
-  return { approve, serve }
+  // Only the operator can register a precomputed text digest. Never expose
+  // the digest, login identity or assignment credentials to the page.
+  function pending(owner: string) {
+    const grant = grants.get(owner)
+    if (!grant || grant.used || grant.expires <= Date.now()) return null
+    const { thread, providerID, modelID } = grant
+    return { thread, providerID, modelID }
+  }
+  return {
+    approve,
+    serve,
+    pending,
+    approveTextHash: (input: Target & Model & { textHash: string }) =>
+      register(input),
+  }
 }

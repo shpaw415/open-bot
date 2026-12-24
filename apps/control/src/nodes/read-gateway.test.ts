@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabaseReader } from "@open-bot/db"
@@ -293,6 +301,128 @@ test("a standby hold stops both gateway modes and blocks reopening", async () =>
     await gateway.closed
     expect(start).toThrow()
     expect(() => serveDesktopFleet(args, { script: "", style: "" })).toThrow()
+  } finally {
+    await gateway.close()
+    cleanup()
+  }
+})
+
+const reviewed = {
+  id: "7".repeat(32),
+  thread: "ses_demo",
+  providerID: "fixture",
+  modelID: "chat",
+  textHash: "f".repeat(64),
+}
+const assets = { script: "", style: "" }
+
+test("chat needs a distinct reviewed text grant and never broadens a read gateway", () => {
+  const { args, approval, save, cleanup } = setup()
+  const chat = () => serveDesktopFleet(args, assets, true)
+  try {
+    expect(chat).toThrow()
+    for (const turn of [
+      null,
+      { ...reviewed, id: "../bad" },
+      { ...reviewed, text: "plaintext" },
+      { ...reviewed, textHash: "unknown" },
+      { ...reviewed, thread: "ses_demo/message" },
+      { ...reviewed, modelID: "" },
+      { ...reviewed, providerID: "" },
+      { ...reviewed, attachments: [] },
+    ]) {
+      save([{ ...approval, turn }])
+      expect(chat).toThrow()
+    }
+    save([{ ...approval, turn: reviewed, expiresAt: Date.now() + 400000 }])
+    expect(chat).toThrow()
+    save([{ ...approval, turn: reviewed }])
+    expect(() => serveDesktopFleet(args)).toThrow()
+    expect(() => serveDesktopFleet(args, assets)).toThrow()
+    expect(() => serveDesktopFleet(args, undefined, true)).toThrow()
+    expect(existsSync(join(args[0], "..", `.fleet-turn-${reviewed.id}`))).toBe(
+      false,
+    )
+  } finally {
+    cleanup()
+  }
+})
+
+test("a turn is reserved before listening and stays spent across restart and approval replacement", async () => {
+  const { args, approval, save, cleanup } = setup()
+  save([{ ...approval, turn: reviewed }])
+  const start = () => serveDesktopFleet(args, assets, true)
+  const gateway = start()
+  try {
+    expect(start).toThrow()
+    const origin = `http://127.0.0.1:${gateway.port}`
+    const cookie = "ob_session=alice"
+    const shell = await (
+      await fetch(origin, {
+        headers: {
+          cookie,
+          "sec-fetch-site": "none",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      })
+    ).text()
+    expect(shell).toContain('name="ob-turn"')
+    expect(shell).not.toContain(reviewed.textHash)
+    expect(shell).not.toContain(reviewed.id)
+    expect(shell).not.toContain(approval.tokenHash)
+    const key = shell.match(/name="ob-fleet" content="([^"]+)"/)?.[1]
+    if (!key) throw new Error("Missing login key")
+    const send = (extra: Record<string, string> = {}) =>
+      fetch(`${origin}/fleet/send`, {
+        method: "POST",
+        headers: {
+          origin,
+          cookie,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+          "x-ob-thread": reviewed.thread,
+          "x-ob-fleet": key,
+          ...extra,
+        },
+        body: JSON.stringify({ parts: [{ type: "text", text: "wrong" }] }),
+      })
+    expect((await send({ origin: "https://example.org" })).status).toBe(403)
+    expect((await send({ cookie: "ob_session=other" })).status).toBe(403)
+    expect((await send({ "x-ob-fleet": "other" })).status).toBe(403)
+    expect((await send({ "x-ob-thread": "ses_other" })).status).toBe(409)
+    expect((await send()).status).toBe(400)
+    save([{ ...approval, turn: reviewed }])
+    await gateway.closed
+    expect(start).toThrow()
+  } finally {
+    await gateway.close()
+    cleanup()
+  }
+})
+
+test("database aliases cannot reopen a reserved turn or bypass a hold", async () => {
+  const { args, database, start, approval, save, cleanup } = setup()
+  save([{ ...approval, turn: reviewed }])
+  const gateway = serveDesktopFleet(args, assets, true)
+  try {
+    const dir = join(database, "..")
+    const other = join(dir, "other")
+    mkdirSync(other)
+    const alias = join(dir, "alias")
+    symlinkSync(dir, alias)
+    const reopen = (path: string) =>
+      serveDesktopFleet([path, ...args.slice(1)], assets, true)
+    expect(() => reopen(join(alias, "control.sqlite"))).toThrow(
+      "Invalid controller database path",
+    )
+    const copy = join(other, "control.sqlite")
+    linkSync(database, copy)
+    await gateway.closed
+    expect(() => reopen(copy)).toThrow("Invalid controller database path")
+    expect(() => reopen(database)).toThrow("Invalid controller database path")
+    save([approval])
+    expect(start).toThrow("Invalid controller database path")
   } finally {
     await gateway.close()
     cleanup()
