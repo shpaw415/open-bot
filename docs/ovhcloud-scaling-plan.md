@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5g · Rolling manual node updates.** The [fleet updater](#rolling-manual-node-updates) stages approved local images, switches one idle node per step and preserves a verified rollback set. It updates capacity grants in the isolated pilot. Physical upgrades, live traffic, automated pressure sampling and spend controls remain open.
+
 **Stage 5f · Replacement node bootstrap.** The [first-boot configuration](#replacement-node-bootstrap) installs the restricted probe and image grant on a prepared VM. Admission checks SSH, instance identity and inventory before scheduling. Image preparation, live fleet verification, automatic sampling, service activation and billing remain open.
 
 **Stage 5e · Retained resources.** The [Terraform pilot](#retained-ovhcloud-infrastructure) defines the control host, storage, backup destination and private ports across two projects. Tests use mocked plans. Existing private networks and reviewed images are prerequisites. Node bootstrap, live deployment, service activation, backup transfers and billing integration remain open.
@@ -287,6 +289,46 @@ Run the following after the Stage 5d checks on the disposable Linux Docker host 
 
 ```sh
 TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-bootstrap.test.ts scripts/register-scaling-nodes.test.ts
+bun run typecheck
+```
+
+## Rolling manual node updates
+
+The [fleet updater](../scripts/update-fleet.ts) uses a [dedicated restricted SSH command](../scripts/roll-scaling-node.ts) for 2–32 registered manual hosts in the isolated pilot. Each successful step switches one idle node's active capacity grant to the approved image IDs. It preserves running workloads and existing grants. It does not pull images, recreate containers, change Compose services or authorize execution. New workload grants still require separate review against the active IDs. The normal single-host updater is unchanged.
+
+### Preparation
+
+1. Use a dedicated Linux controller with one trusted operator and the migrated pilot database. Back up control, the grant files and each previous image. Finish all automatic VM operations, fence other operators, stop automatic provisioning and keep the release files and registry administration exclusive throughout. Existing drains, incomplete operations and any active automatic VM block the rollout. Preserve the adjacent database `.rollout.lock` file and each node's `rollout.lock`. Never remove a lock to clear contention.
+2. Follow [manual registration](node-supervision.md#manual-fleet-registration). Confirm application, protocol, database and mixed-version compatibility independently, including rollback. Preload approved Linux amd64 images using the trusted image distribution process. Keep the same host identity, region, capacity and roles. Pin exact local image IDs. Keep a single role per image across both releases and all nodes. Reserve the Docker repository `open-bot-rollout` for these tags. Exclude competing tag writers and image cleanup. The pilot checks the image IDs, architecture, available capacity and Worker adapter contract. It cannot infer application compatibility from Docker metadata.
+3. On each node prepare a trusted private directory containing independent regular files `previous.json`, `candidate.json` and `active.json`. Each uses the [node grant](../scripts/scaling-node.ts) format with `id`, `region`, `capacity` and `images`. Start with a copy of the previous file as the active grant. Keep the previous and candidate files immutable through the entire rollout. Point the ordinary registration probe at the active file. Protect all files with the manual registration ownership and mode rules.
+4. Use another dedicated key per node for the rollout. Give it only the following forced command, substituting the approved absolute paths. Protect this key as authority to switch the approved pair. Keep it separate from registration and workload keys. Never allow an app or a user to request a switch.
+
+```text
+restrict,command="/usr/local/bin/bun --no-env-file /opt/open-bot/scripts/roll-scaling-node.ts /srv/open-bot/rollout" ssh-ed25519 REPLACE_WITH_ROLLOUT_PUBLIC_KEY
+```
+
+On control copy the [manual inventory](node-supervision.md#manual-fleet-registration) outside the checkout. Use the rollout identities and independently verified host pins. Each entry keeps `id`, `peer` and the previous `images` map and adds a `candidate` map of the same roles with the target IDs. Order entries for deployment. For an unchanged host use identical maps. Use private files and absolute paths. Test with a disposable database and synthetic data first.
+
+### Stage and switch
+
+```sh
+bun run update -- --fleet stage /secure/plan.json /secure/rollout.json /secure/pilot.sqlite
+bun run update -- --fleet next /secure/plan.json /secure/rollout.json /secure/pilot.sqlite
+bun run update -- --fleet rollback /secure/plan.json /secure/rollout.json /secure/pilot.sqlite
+```
+
+- `stage` checks the complete fleet with a shared fresh challenge and retains both sets under `open-bot-rollout:sha256-<hex>` tags. Duplicate machines or Docker daemons fail the check. No active selection changes. A partial stage may leave extra retention tags.
+- `next` stages again and selects the first outstanding node. Any placement, including a sleeping owner or pending transfer, blocks the switch. The controller commits the drain before sending the request. The node compares the grant pair, host and daemon, atomically replaces the active file and checks it again. A fresh matching receipt and unchanged registry and approvals are required to reopen the node. Inspect the result and independently check service readiness before repeating until `remaining` is zero.
+- `rollback` selects one updated node in reverse inventory order. It checks the previous images on the entire fleet, allowing recovery even when a candidate image has disappeared. A budget freeze blocks forward rollout and permits verified rollback on existing capacity. Keep the approved pair of grant files available. Repeat after each readiness check.
+
+Stop on any failure. Keep an uncertain node drained and never blindly retry a switch. Fence outstanding commands, verify the active file, both image sets and the host identity locally. Reconcile the placement registry and every pending transfer. Restore the approved grant offline if required. Only the operator may clear a prior drain after independent readiness checks. A restored database needs fresh verification. Revoke rollout keys after the exercise. Preserve rollback tags until the release and recovery window closes.
+
+Ship the controller and node scripts together. No schema, production route or image build change. Run the following with Bun 1.5.0 on a disposable Linux amd64 Docker host with SSH, the manual registration prerequisites and the pinned Worker image. The test uses two simulated hosts for scheduling and real SSH with two disposable image fixtures on one machine. Live multi-host upgrades remain unverified.
+
+```sh
+TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 scripts/update-fleet.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/register-scaling-nodes.test.ts
+bun --no-env-file test scripts/update.test.ts scripts/scale-fleet.test.ts scripts/ovh-nova.test.ts
 bun run typecheck
 ```
 

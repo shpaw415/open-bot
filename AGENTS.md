@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Rolling manual node updates
+
+See [Stage 5g](docs/ovhcloud-scaling-plan.md#rolling-manual-node-updates). Use separate rollout keys and preserve both image sets. Switch one idle manual node per step only after committing its drain. Never clear an inherited drain. Run the fleet updater, real SSH and Docker, registration, Nova and type checks. Ship controller and node scripts together. No migration or production change.
+
 ## Replacement node bootstrap
 
 See [Stage 5f](docs/ovhcloud-scaling-plan.md#replacement-node-bootstrap). Keep provider secrets and private keys off the node. Require independent host pins, grant verification and fresh inventory after SSH. Use the legacy adapter only for recovery. Run Nova, real SSH and Docker bootstrap, registration, scaling and type checks. Ship the controller scripts and reviewed node image together. No migration or production change.

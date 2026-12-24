@@ -43,7 +43,7 @@ export function nodeGrant(value: unknown) {
   return { ...grant, digest: hash(`ob-capacity-v1\n${JSON.stringify(grant)}`) }
 }
 
-function docker(...args: string[]) {
+export function nodeDocker(...args: string[]) {
   const p = Bun.spawnSync([...dockerCLI, ...args], {
     env: dockerEnv,
     stdin: "ignore",
@@ -71,7 +71,7 @@ export async function inspectNode(path: string, request: string) {
   )
     throw unavailable()
   const info = JSON.parse(
-    docker(
+    nodeDocker(
       "info",
       "--format",
       '{"ID":{{json .ID}},"OSType":{{json .OSType}},"Architecture":{{json .Architecture}},"NCPU":{{json .NCPU}},"MemTotal":{{json .MemTotal}},"DockerRootDir":{{json .DockerRootDir}}}',
@@ -97,7 +97,7 @@ export async function inspectNode(path: string, request: string) {
     throw unavailable()
   for (const image of Object.values(images)) {
     if (
-      docker(
+      nodeDocker(
         "image",
         "inspect",
         "--format",

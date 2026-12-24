@@ -319,10 +319,23 @@ async function main() {
     process.exit(1)
   }
 
-  const flags = parseUpdateArgs(process.argv.slice(2))
+  const args = process.argv.slice(2)
+  if (args[0] === "--fleet") {
+    try {
+      const { updateFleet } = await import("./update-fleet.ts")
+      console.log(JSON.stringify(await updateFleet(args.slice(1))))
+    } catch {
+      console.error(
+        "Fleet update stopped. Check readiness and reconcile any drained node before retrying.",
+      )
+      process.exitCode = 1
+    }
+    return
+  }
+  const flags = parseUpdateArgs(args)
   if (flags.help) {
     console.log(
-      "usage: bun run update [-- --pull-viking] [-- --force] [-- --dev]",
+      "usage: bun run update [-- --pull-viking] [-- --force] [-- --dev]\n       bun run update -- --fleet stage|next|rollback PLAN INVENTORY PILOT_DB",
     )
     return
   }
