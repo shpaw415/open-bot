@@ -217,3 +217,18 @@ article p {
     flex-wrap: wrap;
   }
 }
+
+.team-notes {
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  display: block;
+}
+.team-notes > * {
+  display: block;
+  margin-bottom: 1rem;
+}
+.team-notes input,
+.team-notes textarea {
+  display: block;
+  margin-top: 0.4rem;
+}

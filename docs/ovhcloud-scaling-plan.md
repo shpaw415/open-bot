@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7l · Team project dashboard.** [Supervised Team logins](node-supervision.md#team-project-dashboard) share an isolated OpenViking notes dashboard. Editors can create notes and viewers can read them on currently mounted projects. Team chat, screen and app access, general personal chat, interactive plugins, automatic screen management, production Worker release and testing on separate physical hosts remain open.
+
 **Stage 7k · Fleet chat attachments.** The [private dashboard](node-supervision.md#fleet-chat-attachments) accepts reviewed files for initial messages and follow-ups on assigned personal desktops with a separate uploads key. Each turn needs a fresh approval. General chat, interactive plugins, automatic screen management, Team access through the dashboard, production Worker release and testing on separate physical hosts remain open.
 
 **Stage 7j · Reviewed chat follow-ups.** [Operator-approved follow-ups](node-supervision.md#approved-chat-follow-ups) let a personal chat login continue on its assigned desktop without restarting the fleet dashboard. Each message still needs separate review. Unrestricted chat and multi-host deployment validation remain open.

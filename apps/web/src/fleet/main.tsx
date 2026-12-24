@@ -14,7 +14,10 @@ import {
   promptParts,
   readJoinedFile,
 } from "../join-file"
+import { type NoteRequest, type Project, TeamProjects } from "./team"
 import "./fleet.css"
+
+const team = !!document.querySelector('meta[name="ob-team"]')
 
 const french = navigator.language.startsWith("fr")
 const t = (en: string, fr: string) => (french ? fr : en)
@@ -41,18 +44,25 @@ function retire() {
   clearTimeout(timer)
   root.unmount()
   document.body.hidden = false
-  host.textContent = unconfirmed
-    ? t(
-        "Access ended. Submission unconfirmed. Check history and any uploads with the operator before any new send.",
-        "Accès terminé. Envoi non confirmé. Vérifiez l’historique et les fichiers avec l’opérateur avant tout nouvel envoi.",
-      )
-    : t(
-        "Access ended. Reopen the dashboard with an approved login.",
-        "Accès terminé. Rouvrez le tableau de bord avec une session autorisée.",
-      )
+  host.textContent =
+    team && unconfirmed
+      ? t(
+          "Access ended. Note creation unconfirmed. Check with the operator.",
+          "Accès terminé. Création non confirmée. Vérifiez avec l’opérateur.",
+        )
+      : unconfirmed
+        ? t(
+            "Access ended. Submission unconfirmed. Check history and any uploads with the operator before any new send.",
+            "Accès terminé. Envoi non confirmé. Vérifiez l’historique et les fichiers avec l’opérateur avant tout nouvel envoi.",
+          )
+        : t(
+            "Access ended. Reopen the dashboard with an approved login.",
+            "Accès terminé. Rouvrez le tableau de bord avec une session autorisée.",
+          )
 }
 
 type Read =
+  | { path: "projects" }
   | { path: "conversations" }
   | { path: "app"; binding: string }
   | { path: "messages"; id: string; before?: string }
@@ -68,6 +78,7 @@ async function request(
   read:
     | Read
     | Send
+    | NoteRequest
     | { path: "screen"; id: string }
     | { path: "session"; view?: string },
   signal: AbortSignal,
@@ -81,6 +92,13 @@ async function request(
   if (read.path === "messages") {
     headers.set("x-ob-thread", read.id)
     if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
+  } else if (read.path === "create" || read.path === "read") {
+    headers.set("content-type", "application/json")
+    body = JSON.stringify({
+      id: read.id,
+      name: read.name,
+      ...(read.path === "create" ? { text: read.text } : {}),
+    })
   } else if (read.path === "app") {
     headers.set("content-type", "application/json")
     body = decodeURIComponent(read.binding)
@@ -952,6 +970,28 @@ function Dashboard() {
 }
 
 window.addEventListener("pagehide", retire)
-root.render(<Dashboard />)
+async function submitNote(note: NoteRequest) {
+  // Only one request runs at a time. A later receipt cannot resolve an earlier lost write.
+  const earlier = unconfirmed
+  if (note.path === "create") unconfirmed = true
+  const response = await request(note, AbortSignal.timeout(22000))
+  if (note.path === "create") {
+    if (response.status !== 204) throw new Error()
+    unconfirmed = earlier
+    return ""
+  }
+  return (await response.json()).text as string
+}
+root.render(
+  team ? (
+    <Result<Project[]> read={{ path: "projects" }}>
+      {(projects) => (
+        <TeamProjects projects={projects} t={t} submit={submitNote} />
+      )}
+    </Result>
+  ) : (
+    <Dashboard />
+  ),
+)
 document.addEventListener("visibilitychange", visibilityChanged)
 visibilityChanged()

@@ -1,4 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
+import {
+  linkSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
 import {
   SHARED_VIKING_ROOT_KEY_SETTING,
@@ -7,6 +16,7 @@ import {
 } from "../viking-target"
 import { account, personalMemory } from "./event-test-support"
 import type { Assignment } from "./protocol"
+import { teamDashboard } from "./team-dashboard"
 import { teamNotes } from "./team-memory"
 
 const cleanup: (() => void)[] = []
@@ -14,8 +24,11 @@ afterEach(() => {
   for (const close of cleanup.splice(0).reverse()) close()
 })
 
-function fixture(deployment: "external" | "managed" = "external") {
-  const db = openDatabase(":memory:")
+function fixture(
+  deployment: "external" | "managed" = "external",
+  path = ":memory:",
+) {
+  const db = openDatabase(path)
   cleanup.push(() => db.close())
   const { sessionTokenHash } = account(db, "alice")
   personalMemory(db)
@@ -23,7 +36,8 @@ function fixture(deployment: "external" | "managed" = "external") {
     live: true,
     calls: [] as Request[],
     bootstrap: () => {},
-    respond: () => Response.json({ status: "ok", result: "approved" }),
+    respond: (): Response | Promise<Response> =>
+      Response.json({ status: "ok", result: "approved" }),
   }
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -119,7 +133,7 @@ function fixture(deployment: "external" | "managed" = "external") {
     )
   const notes = open()
   const read = () => notes.read("design", "brief")
-  return { db, state, notes, read, service, controller, open }
+  return { db, state, notes, read, service, controller, open, row }
 }
 
 test("project notes use only the approved account and the current dashboard session", async () => {
@@ -243,4 +257,195 @@ test("bound replies, refuse redirects and require an exact creation receipt", as
   await expect(notes.create("design", "brief", "note")).rejects.toThrow(
     "unavailable",
   )
+})
+
+const assets = { script: "fixture", style: "" }
+async function dashboardFixture(path?: string) {
+  const f = fixture("external", path)
+  const listener = teamDashboard([f.notes], assets, f.controller.signal)
+  cleanup.push(() => {
+    void listener.close()
+  })
+  const origin = `http://127.0.0.1:${listener.port}`
+  const cookie = "ob_session=alice"
+  const page = await fetch(origin, {
+    headers: {
+      cookie,
+      "sec-fetch-site": "none",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    },
+  })
+  const shell = await page.text()
+  const key = shell.match(/name="ob-fleet" content="([^"]+)"/)?.[1]
+  if (!key) throw new Error("No dashboard key")
+  const post = (
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ) =>
+    fetch(`${origin}/fleet/${path}`, {
+      method: "POST",
+      headers: {
+        cookie,
+        origin,
+        "sec-fetch-site": "same-origin",
+        "x-ob-fleet": key,
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    })
+  return { ...f, listener, shell, post }
+}
+
+test("Team dashboard grants cannot be duplicated or redirected and expose only mounted projects", async () => {
+  const { notes, open, listener, shell, post, state, service } =
+    await dashboardFixture()
+  const controller = new AbortController()
+  expect(() => teamDashboard([notes], assets, controller.signal)).toThrow()
+  expect(() =>
+    teamDashboard([open(), open()], assets, controller.signal),
+  ).toThrow()
+  expect(() =>
+    teamDashboard([{ ...notes }], assets, controller.signal),
+  ).toThrow()
+  expect(shell).toContain('name="ob-team"')
+  expect(shell).not.toContain(service.rootKey)
+  expect(shell).not.toContain(service.baseUrl)
+  const invalidHeaders: Record<string, string>[] = [
+    { cookie: "ob_session=alice; ob_session=alice" },
+    { cookie: "ob_session=bob" },
+    { origin: "https://other.test" },
+    { "x-ob-fleet": "other" },
+    { "sec-fetch-site": "cross-site" },
+    { authorization: "Bearer unrelated" },
+  ]
+  for (const headers of invalidHeaders) {
+    expect((await post("projects", undefined, headers)).ok).toBe(false)
+  }
+  for (const path of [
+    "send",
+    "memory",
+    "screen",
+    "app",
+    "messages",
+    "conversations",
+    "projects?other=1",
+  ])
+    expect((await post(path)).ok).toBe(false)
+  expect(await (await post("projects")).json()).toEqual([
+    { id: "design", slug: "alpha", readOnly: false },
+  ])
+  const target = { id: "design", name: "brief" }
+  for (const input of [
+    { ...target, name: "../other" },
+    { ...target, id: "private" },
+    { ...target, text: "write" },
+    '{"id":"other","id":"design","name":"brief"}',
+  ])
+    expect((await post("read", input)).ok).toBe(false)
+  expect(state.calls).toHaveLength(0)
+  const read = await post("read", target)
+  expect(read.headers.get("cache-control")).toBe("no-store")
+  expect(await read.json()).toEqual({ text: "approved" })
+  await listener.close()
+  expect(() => teamDashboard([notes], assets, controller.signal)).toThrow()
+})
+
+test("a lost Team write stays spent, including concurrent submits and malformed receipts", async () => {
+  const { state, post } = await dashboardFixture()
+  const data = { id: "design", name: "new", text: "hello" }
+  for (const text of ["", "a".repeat(8193), "\ud800"])
+    expect((await post("create", { ...data, text })).status).toBe(400)
+  expect(state.calls).toHaveLength(0)
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<Response>()
+  state.respond = () => {
+    started.resolve()
+    return release.promise
+  }
+  const first = post("create", data)
+  await started.promise
+  try {
+    expect((await post("create", data)).status).toBe(409)
+  } finally {
+    release.resolve(
+      Response.json({
+        status: "ok",
+        result: { uri: "viking://resources/wrong.md" },
+      }),
+    )
+  }
+  expect((await first).ok).toBe(false)
+  const before = state.calls.length
+  expect((await post("create", { ...data, text: "other" })).status).toBe(409)
+  expect(state.calls).toHaveLength(before)
+})
+
+test("a lost Team lease clears the listener and withholds late replies", async () => {
+  const { state, post, listener } = await dashboardFixture()
+  state.respond = () => {
+    state.live = false
+    return Response.json({ status: "ok", result: "private" })
+  }
+  const result = await post("read", { id: "design", name: "brief" })
+  expect(result.status).toBe(403)
+  expect(await result.text()).toBe("")
+  await listener.closed
+})
+
+test("Team dashboard pins the original controller and checks standby holds before and during use", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-team-dashboard-"))
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, "control.sqlite")
+  const { post, state, open } = await dashboardFixture(path)
+  const hold = join(dir, ".standby-hold")
+  const start = () =>
+    teamDashboard([open()], assets, new AbortController().signal)
+  writeFileSync(hold, "hold")
+  expect(start).toThrow()
+  rmSync(hold)
+  const alias = join(dir, "alias")
+  linkSync(path, alias)
+  expect(start).toThrow()
+  rmSync(alias)
+  state.bootstrap = () => writeFileSync(hold, "hold")
+  const res = await post("read", { id: "design", name: "brief" })
+  expect(res.status).toBe(403)
+  expect(state.calls).toHaveLength(1)
+  rmSync(hold)
+  expect((await post("projects")).status).toBe(401)
+  renameSync(path, alias)
+  writeFileSync(path, "changed")
+  expect(start).toThrow()
+})
+
+test("the Team dashboard refuses mixed managed OpenViking origins", async () => {
+  const { db, service, row, notes, controller } = fixture("managed")
+  const login = account(db, "bob")
+  db.setVikingProjectMember({
+    projectId: "design",
+    userId: "bob",
+    role: "editor",
+    addedAt: 1,
+    addedBy: null,
+  })
+  const other = teamNotes(
+    db,
+    { ...row, owner: "bob", workload: "bob" },
+    {
+      sessionTokenHash: login.sessionTokenHash,
+      upstream: () => ({ ...service, baseUrl: "https://other.test" }),
+      ready() {},
+    },
+    () => true,
+    controller.signal,
+  )
+  expect(() =>
+    teamDashboard([notes, other], assets, controller.signal),
+  ).toThrow()
+  expect(() =>
+    teamDashboard([other, notes], assets, controller.signal),
+  ).toThrow()
 })

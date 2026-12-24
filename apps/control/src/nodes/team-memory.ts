@@ -1,3 +1,5 @@
+import { lstatSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { Db } from "@open-bot/db"
 import { PROJECT_VOLUME_PREFIX } from "../../../../packages/team-projects"
@@ -14,6 +16,47 @@ import { type Assignment, unavailable } from "./protocol"
 export type TeamNotes = {
   read(projectId: string, name: string): Promise<string>
   create(projectId: string, name: string, text: string): Promise<void>
+}
+
+type DashboardBinding = {
+  signal: AbortSignal
+  owner: string
+  sessionTokenHash: string
+  projects: () => { id: string; slug: string; readOnly: boolean }[]
+  perform: (
+    id: string,
+    name: string,
+    signal: AbortSignal,
+    text?: string,
+  ) => Promise<string>
+}
+
+// Browser registration uses the very same authority as ready(). Never
+// accept a separately supplied login hash, owner, project list or endpoint.
+const bindings = new WeakMap<
+  TeamNotes,
+  { db: Db; upstream: SharedVikingUpstream; access: DashboardBinding }
+>()
+export function teamNoteBinding(notes: TeamNotes, first: TeamNotes) {
+  const binding = bindings.get(notes)
+  const anchor = bindings.get(first)
+  if (
+    !binding ||
+    !anchor ||
+    binding.db !== anchor.db ||
+    !isDeepStrictEqual(binding.upstream, anchor.upstream)
+  )
+    throw unavailable()
+  return binding.access
+}
+
+function checkController(db: Db) {
+  const path = db.currentFile()
+  if (
+    path &&
+    lstatSync(join(dirname(path), ".standby-hold"), { throwIfNoEntry: false })
+  )
+    throw unavailable()
 }
 
 export type MemoryApproval = {
@@ -59,11 +102,61 @@ export function teamNotes(
   )
     throw unavailable()
 
-  const note = async (projectId: string, name: string, content?: string) => {
-    try {
-      const mount = row.teamStorage?.projects.find(
-        (p) => p.projectId === projectId,
+  const mounts = row.teamStorage.projects
+  const authorize = (dashboard: boolean) => {
+    if (dashboard) checkController(db)
+    const { mode, sharedViking: config } = getTeamConfig(db)
+    const user = db.userById(row.owner)
+    if (
+      !user ||
+      user.disabled ||
+      user.mustChangePassword ||
+      session.userId !== row.owner ||
+      session.expiresAt <= Date.now() ||
+      !isDeepStrictEqual(session, db.sessionByHash(sessionTokenHash)) ||
+      mode !== "team" ||
+      !config.enabled ||
+      config.deployment !== upstream.deployment ||
+      !isDeepStrictEqual(approval.upstream(), upstream) ||
+      (config.deployment === "external"
+        ? config.externalUrl?.replace(/\/+$/, "") !== upstream.baseUrl ||
+          config.externalRootKey !== upstream.rootKey ||
+          config.externalAuthMode !== upstream.authMode
+        : db.getSetting(SHARED_VIKING_ROOT_KEY_SETTING) !== upstream.rootKey) ||
+      signal.aborted
+    )
+      throw unavailable()
+    const principal = buildPrincipal(db, user)
+    const projects = mounts.map(({ projectId, volume, readOnly }) => {
+      const slug = volume.slice(PROJECT_VOLUME_PREFIX.length)
+      const access = principal.projects.get(slug)
+      if (
+        !access ||
+        access.project.id !== projectId ||
+        access.project.accountId !== projectAccountId(slug) ||
+        access.canWrite !== !readOnly
       )
+        throw unavailable()
+      return { id: projectId, slug, readOnly }
+    })
+    if (
+      !projects.length ||
+      !active() ||
+      signal.aborted ||
+      session.expiresAt <= Date.now()
+    )
+      throw unavailable()
+    return { user, principal, projects }
+  }
+
+  const note = async (
+    projectId: string,
+    name: string,
+    operation: AbortSignal | null,
+    content?: string,
+  ) => {
+    try {
+      const mount = mounts.find((p) => p.projectId === projectId)
       if (
         !mount ||
         typeof name !== "string" ||
@@ -80,44 +173,16 @@ export function teamNotes(
       const slug = mount.volume.slice(PROJECT_VOLUME_PREFIX.length)
       const uri = `${projectVirtualRoot(slug)}/ob-team-note-${name}.md`
       const end = performance.now() + 15000
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
+      const deadline = AbortSignal.any([
+        signal,
+        operation ?? signal,
+        AbortSignal.timeout(15000),
+      ])
       const current = () => {
-        const { mode, sharedViking: config } = getTeamConfig(db)
-        const user = db.userById(row.owner)
-        if (
-          !user ||
-          user.disabled ||
-          user.mustChangePassword ||
-          session.userId !== row.owner ||
-          session.expiresAt <= Date.now() ||
-          !isDeepStrictEqual(session, db.sessionByHash(sessionTokenHash)) ||
-          mode !== "team" ||
-          !config.enabled ||
-          config.deployment !== upstream.deployment ||
-          !isDeepStrictEqual(approval.upstream(), upstream) ||
-          (config.deployment === "external"
-            ? config.externalUrl?.replace(/\/+$/, "") !== upstream.baseUrl ||
-              config.externalRootKey !== upstream.rootKey ||
-              config.externalAuthMode !== upstream.authMode
-            : db.getSetting(SHARED_VIKING_ROOT_KEY_SETTING) !==
-              upstream.rootKey) ||
-          deadline.aborted
-        )
-          throw unavailable()
-        const principal = buildPrincipal(db, user)
-        const access = principal.projects.get(slug)
-        if (
-          !access ||
-          access.project.id !== projectId ||
-          access.project.accountId !== projectAccountId(slug) ||
-          access.canWrite !== !mount.readOnly ||
-          !active() ||
-          deadline.aborted ||
-          performance.now() >= end ||
-          session.expiresAt <= Date.now()
-        )
-          throw unavailable()
-        return { user, principal }
+        if (deadline.aborted || performance.now() >= end) throw unavailable()
+        const grant = authorize(operation !== null)
+        if (deadline.aborted || performance.now() >= end) throw unavailable()
+        return grant
       }
       // The gateway also provisions account identities. Fence each request,
       // including requests after that asynchronous bootstrap, and bound replies.
@@ -184,11 +249,23 @@ export function teamNotes(
       throw unavailable()
     }
   }
-  return {
-    read: (projectId, name) => note(projectId, name),
+  const notes: TeamNotes = {
+    read: (projectId, name) => note(projectId, name, null),
     async create(projectId, name, text) {
       if (typeof text !== "string") throw unavailable()
-      await note(projectId, name, text)
+      await note(projectId, name, null, text)
     },
   }
+  bindings.set(notes, {
+    db,
+    upstream,
+    access: Object.freeze({
+      signal,
+      owner: row.owner,
+      sessionTokenHash,
+      projects: () => authorize(true).projects,
+      perform: note,
+    }),
+  })
+  return notes
 }

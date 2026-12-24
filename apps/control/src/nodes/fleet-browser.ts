@@ -1,6 +1,26 @@
+import { sha256 } from "../passwords"
 import type { PageInstallation } from "./pages"
 
-export type FleetAssets = { script: string; style: string }
+export type FleetAssets = { script: string; style: string; team?: boolean }
+
+export function sessionHash(req: Request) {
+  const cookies = (req.headers.get("cookie") ?? "")
+    .split(";")
+    .map((item) => item.trim())
+    .filter((item) => item.startsWith("ob_session="))
+  if (cookies.length !== 1) return null
+  const token = cookies[0].slice("ob_session=".length)
+  return token ? sha256(token) : null
+}
+
+export function fleetPost(req: Request, origin: string, key: string) {
+  return (
+    req.method === "POST" &&
+    req.headers.get("sec-fetch-site") === "same-origin" &&
+    req.headers.get("origin") === origin &&
+    req.headers.get("x-ob-fleet") === key
+  )
+}
 
 function page(
   body: string,
@@ -59,6 +79,7 @@ export function fleetBrowser(
         `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="ob-fleet" content="${key}">
+${assets.team ? '<meta name="ob-team" content="notes">' : ""}
 ${app ? `<meta name="ob-app" content="${encodeURIComponent(JSON.stringify({ pluginId: app.pluginId, staticFrame: { version: 1, installId: app.installId, frameRevision: app.frameRevision, tabId: app.tabId } }))}">` : ""}
 ${screen ? `<meta name="ob-screen" content="${encodeURIComponent(screen)}">` : ""}
 ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn))}">` : ""}<title>Open Bot</title>
@@ -74,13 +95,7 @@ ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn
     if (url.pathname === "/fleet.css") return page(assets.style, "text/css")
     return null
   }
-  if (
-    req.method !== "POST" ||
-    site !== "same-origin" ||
-    headers.get("origin") !== origin ||
-    headers.get("x-ob-fleet") !== key
-  )
-    return null
+  if (!fleetPost(req, origin, key)) return null
   if (url.pathname === "/fleet/session")
     return new Response(null, {
       status: 204,
