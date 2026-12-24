@@ -1,16 +1,14 @@
 // Run only on a trusted, fenced recovery host. These checks can detect drift,
 // but cannot establish exclusive access to a remote disk or stop its writers.
+
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import {
   type BigIntStats,
   closeSync,
-  fsyncSync,
   linkSync,
   lstatSync,
-  mkdtempSync,
   openSync,
-  rmSync,
   writeFileSync,
 } from "node:fs"
 import { basename, dirname, join } from "node:path"
@@ -20,12 +18,17 @@ import {
   streamToFileWithHash,
   verifyEncryptedFileComplete,
 } from "../apps/control/src/backup-crypto"
-import {
-  operatorFile,
-  operatorInput,
-} from "../apps/control/src/nodes/operator-files"
+import { operatorFile } from "../apps/control/src/nodes/operator-files"
 import { type Approval, checkFleetSources } from "./backup-fleet"
 import { controlSources, snapshotControl } from "./capture-control"
+import {
+  archiveEnv,
+  archiveKey,
+  fleetFormat,
+  sync,
+  tarOptions,
+  temporary,
+} from "./fleet-archive"
 import {
   canonical,
   check,
@@ -57,26 +60,6 @@ function sources(database: string, path: string, exclude: string[]) {
   return { control, summary, digest: hash.digest("hex") }
 }
 
-function sync(path: string) {
-  const fd = openSync(path, "r")
-  try {
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-}
-
-async function temporary<T>(parent: string, run: (dir: string) => Promise<T>) {
-  const path = mkdtempSync(join(parent, ".capture-"))
-  const id = privateDirectory(path)
-  try {
-    return await run(path)
-  } finally {
-    check(privateDirectory(path) === id)
-    rmSync(path, { recursive: true })
-  }
-}
-
 async function encrypt(
   stage: string,
   approval: Approval,
@@ -91,12 +74,8 @@ async function encrypt(
   try {
     const tar = Bun.spawn(
       [
-        "/usr/bin/tar",
+        ...tarOptions,
         "--format=pax",
-        "--numeric-owner",
-        "--acls",
-        "--xattrs",
-        "--xattrs-include=*",
         "--sparse",
         "--transform=flags=rh;s,^\\./,volumes/,",
         "-czf",
@@ -113,7 +92,7 @@ async function encrypt(
         ...approval.nodes.map(({ id }) => `./${id}`),
       ],
       {
-        env: { LC_ALL: "C", PATH: "/usr/bin:/bin" },
+        env: archiveEnv,
         stdin: "ignore",
         stdout: "pipe",
         stderr: log,
@@ -138,9 +117,8 @@ export async function captureFleet(args: string[]) {
   const output = dirname(archive)
   const input = operatorFile(path)
   const approval = input.value as Approval
-  const password = operatorInput(secret)
-  const key = password.bytes.toString("utf8").replace(/\n$/, "")
-  check(/^[a-f0-9]{64}$/.test(key))
+  const password = archiveKey(secret)
+  const { key } = password
   check(
     join(output, basename(archive)) === archive &&
       !lstatSync(archive, { throwIfNoEntry: false }),
@@ -187,7 +165,7 @@ export async function captureFleet(args: string[]) {
       const result = await temporary(scratch, async (stage) => {
         await snapshotControl(control, stage)
         const manifest = {
-          format: "open-bot-fleet-v1",
+          format: fleetFormat,
           createdAt: Date.now(),
           inventory,
           summary,

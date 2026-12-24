@@ -55,8 +55,12 @@ function checkWal(path: string, size: bigint) {
 
 export function controlSources(
   database: string,
-  observe: (path: string, file: ReturnType<typeof canonical>) => void,
+  mode:
+    | "standalone"
+    | ((path: string, file: ReturnType<typeof canonical>) => void),
 ) {
+  const standalone = mode === "standalone"
+  const observe = standalone ? undefined : mode
   const root = dirname(database)
   check(database === join(root, controlName))
   const databases: string[] = []
@@ -67,7 +71,7 @@ export function controlSources(
     if (!dir) return []
     check(dir.isDirectory())
     // SQLite readers can create shared memory files in these directories.
-    observe(relative, dir)
+    observe?.(relative, dir)
     return readdirSync(path, { encoding: "buffer" })
       .map((name) => {
         const text = name.toString()
@@ -85,16 +89,16 @@ export function controlSources(
   function sqlite(relative: string) {
     const file = regular(relative)
     check(file.size >= 512n)
-    observe(relative, file)
+    observe?.(relative, file)
     databases.push(relative)
     for (const suffix of ["-shm", "-wal", "-journal"]) {
       const name = relative + suffix
       if (!lstatSync(join(root, name), { throwIfNoEntry: false })) continue
-      check(suffix !== "-journal")
+      check(!standalone && suffix !== "-journal")
       const sidecar = regular(name)
       if (suffix === "-wal" && sidecar.size > 0n) {
         checkWal(join(root, relative), sidecar.size)
-        observe(name, sidecar)
+        observe?.(name, sidecar)
       }
     }
   }
@@ -102,7 +106,7 @@ export function controlSources(
     const names = new Set(entries(dir))
     for (const name of names) {
       const path = join(dir, name)
-      if (personal && name === ".generation") {
+      if (!standalone && personal && name === ".generation") {
         regular(path)
         continue
       }
@@ -119,7 +123,7 @@ export function controlSources(
     if (name === "shared") {
       for (const hash of entries(dir)) {
         const path = join(dir, hash)
-        if (hash === ".generation") {
+        if (!standalone && hash === ".generation") {
           regular(path)
           continue
         }
@@ -136,13 +140,14 @@ export function controlSources(
     if (files.length) media.push(dir)
     for (const name of files) {
       const path = join(dir, name)
-      observe(path, regular(path))
+      const file = regular(path)
+      observe?.(path, file)
     }
   }
   return { root, databases, media }
 }
 
-async function verifyMedia(snapshot: string, root: string) {
+export async function verifyMedia(snapshot: string, root: string) {
   const db = new Database(snapshot, { readonly: true })
   try {
     for (const [dir, sql] of [

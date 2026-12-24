@@ -206,9 +206,10 @@ function requiredVolumes(rows: FleetRows, approval: Approval) {
 
 export function checkFleetSources(
   args: string[],
-  capture?: {
-    exclude: string[]
-    observe: (path: string, file: ReturnType<typeof canonical>) => void
+  options?: {
+    exclude?: string[]
+    observe?: (path: string, file: ReturnType<typeof canonical>) => void
+    recoveredRoot?: string
   },
 ) {
   const [action, database, path] = args
@@ -228,7 +229,9 @@ export function checkFleetSources(
     "externalRecovery",
   ])
   const approval = input.value as Approval
-  const root = approval.root
+  // A clean recovery host has its own volume root. Keep the independent
+  // approval byte-for-byte intact, including near the operator file limit.
+  const root = options?.recoveredRoot ?? approval.root
   const base = privateDirectory(root)
   const control = dirname(database)
   const plugins = join(control, "plugin-db")
@@ -240,7 +243,7 @@ export function checkFleetSources(
   return inspectFleetBackup(database, (rows) => {
     const { hosts, count, mode } = requiredVolumes(rows, approval)
     const excluded = new Set([
-      ...(capture?.exclude ?? []),
+      ...(options?.exclude ?? []),
       identity(file),
       identity(db),
       identity(canonical(control)),
@@ -269,7 +272,7 @@ export function checkFleetSources(
     const mounted = storageMounts(paths)
     const roots = new Map<string, string>()
     function directory(dir: string, children: string[]) {
-      capture?.observe(dir, canonical(dir))
+      options?.observe?.(dir, canonical(dir))
       const key = privateDirectory(dir)
       check(!excluded.has(key))
       excluded.add(key)
@@ -284,7 +287,7 @@ export function checkFleetSources(
         const volume = join(dir, id)
         check(!mounted.some(({ path }) => path.startsWith(`${volume}/`)))
         roots.set(volume, identity(canonical(volume)))
-        inspectVolume(volume, excluded, capture?.observe)
+        inspectVolume(volume, excluded, options?.observe)
       }
     }
     const ledgers = checkFleetLedgers(rows.ledgers, plugins)
