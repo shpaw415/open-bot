@@ -1480,6 +1480,36 @@ function databaseClient(
           .get() ?? null
       )
     },
+    // Terminal traffic can be frequent. Validate the session and personal
+    // working directory in one indexed read, without loading provider data.
+    projectTerminalAuthorized(
+      userId: string,
+      sessionHash: string,
+      desktopToken: string,
+      personalProjectId: string | null,
+      path: string,
+      now: number,
+    ) {
+      return Boolean(
+        sqlite
+          .query(`
+            SELECT 1 FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            JOIN desktops d ON d.user_id = u.id
+            WHERE s.token_hash = ? AND s.expires_at > ? AND u.id = ?
+              AND u.disabled = 0 AND u.must_change_password = 0
+              AND d.llm_token = ?
+              AND (? IS NULL OR EXISTS (
+                SELECT 1 FROM projects p
+                WHERE p.id = ? AND p.user_id = u.id AND p.path = ?
+              ))
+          `)
+          .get(
+            sessionHash, now, userId, desktopToken,
+            personalProjectId, personalProjectId, path,
+          ),
+      )
+    },
     deleteSession(id: string) {
       orm.delete(sessions).where(eq(sessions.id, id)).run()
     },

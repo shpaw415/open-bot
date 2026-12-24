@@ -2432,56 +2432,6 @@ export function spawnLogin(
   }
 }
 
-export function spawnProjectShell(
-  userId: string,
-  opts: {
-    cwd: string
-    cols: number
-    rows: number
-    onData: (data: Uint8Array) => void
-  },
-): LoginProc {
-  const n = names(userId)
-  const args = [
-    "docker",
-    "exec",
-    "-it",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    "-e",
-    "TERM=xterm-256color",
-    "-w",
-    opts.cwd,
-    n.opencode,
-    "bash",
-  ]
-  const proc = Bun.spawn(args, {
-    terminal: {
-      cols: opts.cols,
-      rows: opts.rows,
-      data(_terminal: unknown, data: Uint8Array) {
-        opts.onData(data.slice())
-      },
-    },
-  } as Parameters<typeof Bun.spawn>[1])
-  const terminal = (
-    proc as {
-      terminal?: LoginProc["terminal"] & { setRawMode(enabled: boolean): void }
-    }
-  ).terminal
-  if (!terminal) throw new Error("project shell pty missing")
-  terminal.setRawMode(true)
-  return {
-    terminal,
-    exited: proc.exited,
-    kill() {
-      proc.kill()
-    },
-  }
-}
-
 export const RESTART_DRAIN_MAX_MS = 600_000
 const RESTART_DRAIN_POLL_MS = 5_000
 

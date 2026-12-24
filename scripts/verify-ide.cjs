@@ -55,6 +55,12 @@ const dialogs = []
       dialogs.push(dialog.message())
       return dialog.accept()
     })
+    let terminals = 0
+    const disconnected = Promise.withResolvers()
+    await page.routeWebSocket("**/api/projects/demo/terminal?*", (ws) => {
+      terminals++
+      ws.onClose(() => disconnected.resolve())
+    })
     await page.route("**/*", async (route) => {
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
@@ -72,6 +78,8 @@ const dialogs = []
         return route.fulfill({
           path: path.join(vs, p.slice("/monaco/vs/".length)),
         })
+      if (p === "/api/desktop")
+        return route.fulfill({ json: { phase: "running" } })
       if (p === "/api/projects/demo/files")
         return route.fulfill({
           json: Object.keys(files).map((name) => ({ name, type: "file" })),
@@ -137,13 +145,30 @@ const dialogs = []
     await released()
     assert.deepEqual(requests, ["b.txt", "a.txt", "a.txt"])
     assert.equal(await open("a.txt"), "changed")
+    // Hide preserves the shell. Kill must not open a replacement.
+    const button = (name) => page.getByRole("button", { name, exact: true })
+    await button("Show terminal").click()
+    await page.locator(".xterm textarea").waitFor({ state: "attached" })
+    await button("Hide terminal").click()
+    await button("Show terminal").click()
+    await button("Kill terminal").click()
+    await page.locator(".xterm").waitFor({ state: "detached" })
+    await Promise.race([
+      disconnected.promise,
+      page.waitForTimeout(2000).then(() => {
+        throw Error("terminal still connected")
+      }),
+    ])
+    assert.equal(terminals, 1)
     await page.evaluate(() => window.done())
     assert.equal(
       await page.evaluate(() => window.monaco.editor.getModels().length),
       0,
     )
     assert.deepEqual(errors, [])
-    console.log("IDE discard, background refresh and model cleanup passed")
+    console.log(
+      "IDE discard, background refresh, terminal close and model cleanup passed",
+    )
   } finally {
     await browser.close()
   }

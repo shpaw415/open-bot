@@ -47,6 +47,7 @@ export function ProjectTerminal({
     let fit: { fit: () => void } | null = null
     let ws: WebSocket | null = null
     let disposed = false
+    const encoder = new TextEncoder()
 
     const fitHost = () => {
       if (!activeRef.current) return
@@ -81,7 +82,7 @@ export function ProjectTerminal({
       fitHost()
       term.onData((data) => {
         if (ws?.readyState === WebSocket.OPEN)
-          ws.send(new TextEncoder().encode(data))
+          ws.send(encoder.encode(data))
       })
       term.onResize(({ cols, rows }) => {
         if (ws?.readyState === WebSocket.OPEN)
@@ -103,7 +104,7 @@ export function ProjectTerminal({
       ws.binaryType = "arraybuffer"
       ws.onopen = () => {
         fitHost()
-        term?.focus()
+        if (activeRef.current) term?.focus()
       }
       ws.onmessage = (event) => {
         if (!term) return
@@ -135,15 +136,19 @@ export function ProjectTerminal({
       ws.onclose = () => {
         if (!disposed) term?.write("\r\nconnection closed\r\n")
       }
-      requestAnimationFrame(() => fitHost())
     })()
 
     return () => {
       disposed = true
       fitRef.current = null
       observer.disconnect()
-      ws?.close()
+      if (ws) {
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+        ws.close()
+      }
       term?.dispose()
+      term = null
+      fit = null
       termRef.current = null
     }
   }, [project.id])
