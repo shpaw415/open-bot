@@ -21,7 +21,17 @@ class Peer(socketserver.BaseRequestHandler):
             time.sleep(0.1)
 
 
-for port in (5902, 5903):
+import os
+
+if os.environ.get("TEST_X11"):
+    for _ in range(100):
+        if os.path.exists("/tmp/.X11-unix/X2"):
+            break
+        time.sleep(0.05)
+    subprocess.Popen(["x11vnc", "-display", ":2", "-localhost", "-rfbport", "5902",
+                      "-forever", "-nopw", "-noxdamage", "-noshm", "-nocursorshape"])
+
+for port in (() if os.environ.get("TEST_X11") else (5902, 5903)):
     server = socketserver.ThreadingTCPServer(("127.0.0.1", port), Peer)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 with open("/tmp/tokens", "w") as tokens:

@@ -8,6 +8,7 @@ import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
 import { binding, unavailable } from "./protocol"
 import { desktopRoutes } from "./routes"
+import type { ScreenSocket } from "./screen-socket"
 
 const lifetime = 15 * 60_000
 
@@ -37,6 +38,10 @@ export function desktopReadGateway(
   current: () => boolean,
   assets?: FleetAssets,
   claimTurns?: (ids: string[]) => void,
+  viewer?: {
+    files: ReadonlyMap<string, Uint8Array>
+    claim: (ids: string[]) => void
+  },
 ) {
   const { grants, lookup } = desktopInventory(db.placement, nodes)
   if (
@@ -46,7 +51,12 @@ export function desktopReadGateway(
     approvals.length > grants.size
   )
     throw unavailable()
-  if (claimTurns && !assets) throw unavailable()
+  if (((claimTurns || viewer) && !assets) || (viewer && claimTurns))
+    throw unavailable()
+  const screens = new Map<
+    string,
+    { id: string; thread: string; display: number }
+  >()
   const turns = new Map<
     string,
     {
@@ -77,12 +87,14 @@ export function desktopReadGateway(
   }
   for (const approval of approvals) {
     const withTurn = claimTurns && approval && Object.hasOwn(approval, "turn")
+    const withScreen = viewer && approval && Object.hasOwn(approval, "screen")
     fields(approval, [
       "digest",
       "revision",
       "tokenHash",
       "expiresAt",
       ...(withTurn ? ["turn"] : []),
+      ...(withScreen ? ["screen"] : []),
     ])
     const { digest, revision, tokenHash, expiresAt } = approval
     const grant = grants.get(digest)
@@ -99,6 +111,19 @@ export function desktopReadGateway(
       throw unavailable()
     const session = db.sessionByHash(tokenHash)
     if (!session || session.userId !== grant.owner) throw unavailable()
+    if (withScreen) {
+      const screen = approval.screen
+      fields(screen, ["id", "thread", "display"])
+      if (
+        typeof screen.id !== "string" ||
+        !/^[a-f0-9]{32}$/.test(screen.id) ||
+        typeof screen.thread !== "string" ||
+        !/^ses_[\w-]{1,128}$/.test(screen.thread) ||
+        expiresAt > now + 300_000
+      )
+        throw unavailable()
+      screens.set(grant.owner, screen)
+    }
     if (withTurn) {
       const turn = approval.turn
       fields(turn, ["id", "thread", "providerID", "modelID", "textHash"])
@@ -171,7 +196,12 @@ export function desktopReadGateway(
       throw unavailable()
     },
     routes: desktopRoutes(db.placement, (node, digest, service) => {
-      if (service !== "chat" && service !== "memory") throw unavailable()
+      if (
+        service !== "chat" &&
+        service !== "memory" &&
+        !(viewer && service === "screen")
+      )
+        throw unavailable()
       const peer = lookup(node, digest).routes.get(service)
       if (!peer) throw unavailable()
       return peer
@@ -186,8 +216,39 @@ export function desktopReadGateway(
   })
   const history = desktopHistory(db, coordinator, generationFor, {
     memory: true,
+    viewer: viewer?.files,
     prompts: claimTurns ? true : undefined,
   })
+  const screen = history.screen
+  if (viewer && screen) {
+    const ids = new Set<string>()
+    for (const [owner, approval] of screens) {
+      const generation = generationFor(owner)
+      const login = access.get(owner)
+      if (!generation || !login || ids.has(approval.id)) throw unavailable()
+      ids.add(approval.id)
+      screen.approve({
+        owner,
+        generation,
+        tokenHash: login.tokenHash,
+        thread: approval.thread,
+        display: approval.display,
+        // The operator attests one uninterrupted exclusive hold. Withdrawal
+        // or replacement of the approval file permanently ends the grant.
+        holdId: () => (current() ? approval.id : null),
+      })
+    }
+    if (!ids.size) throw unavailable()
+    viewer.claim([...ids])
+  }
+  // An interactive login ends with its hold, even if it has no socket open.
+  // Never silently downgrade a stale desktop tab to a read-only session.
+  function activeLogin(owner: string) {
+    if (!generationFor(owner)) return false
+    if (!screens.has(owner) || screen?.activeThread(owner)) return true
+    access.delete(owner)
+    return false
+  }
   if (claimTurns) {
     const ids = new Set<string>()
     for (const [owner, turn] of turns) {
@@ -218,6 +279,15 @@ export function desktopReadGateway(
     maxRequestBodySize: 12_000_000,
     development: false,
     error: () => denied(503),
+    websocket: {
+      data: {} as ScreenSocket,
+      maxPayloadLength: 2 * 1024 * 1024,
+      backpressureLimit: 2 * 1024 * 1024,
+      closeOnBackpressureLimit: true,
+      open: (ws) => ws.data.open(ws),
+      message: (ws, data) => ws.data.message(data),
+      close: (ws) => ws.data.close(),
+    },
     async fetch(req, listener) {
       const host = `127.0.0.1:${listener.port}`
       const origin = `http://${host}`
@@ -227,8 +297,7 @@ export function desktopReadGateway(
         req.headers.get("host") !== host ||
         url.origin !== origin ||
         (!assets && req.headers.get("origin") !== origin) ||
-        req.headers.has("authorization") ||
-        req.headers.has("upgrade")
+        req.headers.has("authorization")
       )
         return denied()
       if (
@@ -242,8 +311,22 @@ export function desktopReadGateway(
       const login = hash && db.sessionByHash(hash)
       if (!login || !hash) return denied(401)
       const entry = access.get(login.userId)
-      if (entry?.tokenHash !== hash || !generationFor(login.userId))
+      if (entry?.tokenHash !== hash || !activeLogin(login.userId))
         return denied()
+      if (req.headers.has("upgrade") || url.pathname.startsWith("/desktop/")) {
+        if (
+          !screen ||
+          req.method !== "GET" ||
+          (!req.headers.has("upgrade") &&
+            (req.headers.get("sec-fetch-site") !== "same-origin" ||
+              !/^\/desktop\/view\/(core|vendor)\/.+\.js$/.test(url.pathname) ||
+              url.search))
+        )
+          return denied()
+        return screen.serve(req, url, hash, listener.port ?? 0, (data) =>
+          listener.upgrade(req, { data }),
+        )
+      }
       const route = assets
         ? fleetBrowser(
             assets,
@@ -252,6 +335,7 @@ export function desktopReadGateway(
             url,
             origin,
             history.pendingPrompt?.(login.userId),
+            screens.get(login.userId)?.thread,
           )
         : { request: req, target: url }
       if (!route) return denied()
@@ -261,6 +345,14 @@ export function desktopReadGateway(
           route.headers.set("x-ob-change", live.pulse(login.userId, view))
         return route
       }
+      if (screen && url.pathname === "/fleet/screen")
+        return screen.serve(
+          req,
+          route.target,
+          hash,
+          listener.port ?? 0,
+          () => false,
+        )
       const response = await history.serve(
         route.request,
         route.target,
@@ -268,7 +360,7 @@ export function desktopReadGateway(
         origin,
         () => {},
       )
-      if (!generationFor(login.userId)) return denied()
+      if (!activeLogin(login.userId)) return denied()
       const thread = req.headers.get("x-ob-thread")
       if (
         assets &&
@@ -302,7 +394,7 @@ export function desktopReadGateway(
     done.resolve()
   }
   const timer = setInterval(() => {
-    for (const owner of access.keys()) generationFor(owner)
+    for (const owner of access.keys()) activeLogin(owner)
     live.sweep((owner) => access.has(owner))
     if (!access.size) void close()
   }, 500)

@@ -21,6 +21,7 @@ export async function startNode(
   placement: Assignment,
   label = "",
   storage?: { home: string; usrLocal: string; personalMemory: string },
+  displaySocket?: string,
 ) {
   // sshd StrictModes checks the parent directory. Never relax it for /tmp.
   const dir = mkdtempSync(join(homedir(), ".ob-node-test-"))
@@ -59,6 +60,9 @@ export async function startNode(
         "--cap-drop=ALL",
         "--read-only",
         "--stop-signal=SIGKILL",
+        ...(displaySocket && (i === 1 || i === 2)
+          ? [`--volume=${displaySocket}:/tmp/.X11-unix`, "--env=TEST_X11=1"]
+          : []),
         ...(storage && i === 0
           ? [`--volume=${storage.personalMemory}:/pilot/memory`]
           : []),
@@ -70,6 +74,9 @@ export async function startNode(
           : []),
         ...(i === 1
           ? [
+              ...(displaySocket
+                ? ["--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m"]
+                : []),
               "--tmpfs=/home/agent/workspace:rw,nosuid,nodev,noexec,size=2m,uid=1000,gid=1000,mode=0700",
               "--user=1000:1000",
             ]

@@ -256,6 +256,40 @@ class Service(http.server.BaseHTTPRequestHandler):
 
 
 signal.alarm(120)
+if os.environ.get("TEST_X11"):
+    # In a network-disabled agent container the only client is the
+    # corresponding computer sidecar on our private X11 socket.
+    import ctypes
+    import subprocess
+    subprocess.Popen(["Xvfb", ":2", "-screen", "0", "320x240x24", "-nolisten", "tcp", "-ac"])
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    for _ in range(100):
+        display = ctypes.c_void_p(x.XOpenDisplay(b":2"))
+        if display.value:
+            break
+        time.sleep(0.05)
+    assert display.value
+    window = x.XDefaultRootWindow(display)
+    x.XSelectInput(display, window, 1)  # KeyPressMask
+    def draw():
+        color = 0xff0000 if owner == "alice" else 0x0000ff
+        x.XCreateGC.restype = ctypes.c_void_p
+        gc = ctypes.c_void_p(x.XCreateGC(display, window, 0, None))
+        while True:
+            x.XSetWindowBackground(display, window, color)
+            x.XClearWindow(display, window)
+            # A detailed gradient also exercises noVNC image decoding.
+            for i in range(256):
+                x.XSetForeground(display, gc, i * 0x010101)
+                x.XFillRectangle(display, window, gc, 64 + i, 0, 1, 240)
+            x.XFlush(display)
+            event = ctypes.create_string_buffer(256)
+            x.XWindowEvent(display, window, 1, event)
+            key = x.XLookupKeysym(event, 0)
+            color = {ord("a"): 0x00ff00, ord("b"): 0xffff00}.get(key, color)
+    threading.Thread(target=draw, daemon=True).start()
+
 if sys.argv[1] == "4096":
     for port in (4700, 4740):
         document = http.server.ThreadingHTTPServer(("127.0.0.1", port), Service)

@@ -226,6 +226,7 @@ test("only the approved browser tab can use the dashboard, with no API fallback"
     expect(page.headers.get("content-security-policy")).toContain(
       "frame-ancestors 'none'",
     )
+    expect(page.headers.get("content-security-policy")).not.toContain("img-src")
     const key = (await page.text()).match(
       /name="ob-fleet" content="([^"]+)"/,
     )?.[1]
@@ -425,6 +426,119 @@ test("database aliases cannot reopen a reserved turn or bypass a hold", async ()
     expect(start).toThrow("Invalid controller database path")
   } finally {
     await gateway.close()
+    cleanup()
+  }
+})
+
+test("interactive access requires a trusted viewer and a fresh, matching exclusive hold", async () => {
+  const { db, args, approval, save, cleanup } = setup()
+  const root = join(args[0], "..", "viewer")
+  const script = join(root, "core/rfb.js")
+  const screen = { id: "a".repeat(32), thread: "ses_demo", display: 2 }
+  const start = () => serveDesktopFleet(args, assets, false, root)
+  try {
+    mkdirSync(join(root, "core"), { recursive: true, mode: 0o700 })
+    mkdirSync(join(root, "vendor"), { mode: 0o700 })
+    writeFileSync(join(root, "vnc.html"), "unused", { mode: 0o600 })
+    writeFileSync(script, "trusted", { mode: 0o600 })
+    expect(start).toThrow()
+    save([{ ...approval, screen }])
+    expect(start).toThrow()
+    const row = {
+      userId: "alice",
+      sessionId: screen.thread,
+      display: 2,
+      rfbPort: 5902,
+      lastActiveAt: Date.now(),
+    }
+    db.upsertThreadScreen(row)
+    for (const change of [
+      { screen: null },
+      { screen: { ...screen, id: "../path" } },
+      { screen: { ...screen, thread: "ses_other" } },
+      { screen: { ...screen, display: 3 } },
+      { screen: { ...screen, owner: "bob" } },
+      { expiresAt: Date.now() + 310000 },
+      { turn: reviewed },
+    ]) {
+      save([{ ...approval, screen, ...change }])
+      expect(start).toThrow()
+    }
+    save([{ ...approval, screen }])
+    expect(() => serveDesktopFleet(args)).toThrow()
+    expect(() => serveDesktopFleet(args, assets)).toThrow()
+    expect(() => serveDesktopFleet(args, assets, true)).toThrow()
+    expect(() => serveDesktopFleet(args, assets, true, root)).toThrow()
+    symlinkSync(script, join(root, "vendor/alias.js"))
+    expect(start).toThrow()
+    rmSync(join(root, "vendor/alias.js"))
+    const gateway = start()
+    try {
+      const origin = `http://127.0.0.1:${gateway.port}`
+      const cookie = "ob_session=alice"
+      const page = await fetch(origin, {
+        headers: {
+          cookie,
+          "sec-fetch-site": "none",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      })
+      expect(page.headers.get("content-security-policy")).toContain(
+        "img-src data:;",
+      )
+      const html = await page.text()
+      expect(html).toContain('name="ob-screen" content="ses_demo"')
+      const key = html.match(/name="ob-fleet" content="([^"]+)"/)?.[1] ?? ""
+      const headers = {
+        cookie,
+        origin,
+        "sec-fetch-site": "same-origin",
+        "x-ob-fleet": key,
+        "content-type": "application/json",
+      }
+      const post = (sessionId: string, change: Record<string, string> = {}) =>
+        fetch(`${origin}/fleet/screen`, {
+          method: "POST",
+          headers: { ...headers, ...change },
+          body: JSON.stringify({ sessionId }),
+        })
+      expect((await post("ses_other")).status).toBe(403)
+      expect(
+        (await post(screen.thread, { "x-ob-fleet": "wrong" })).status,
+      ).toBe(403)
+      expect(
+        (await post(screen.thread, { origin: "https://example.com" })).status,
+      ).toBe(403)
+      expect(
+        (await post(screen.thread, { cookie: "ob_session=other" })).status,
+      ).toBe(403)
+      expect((await post(screen.thread)).status).toBe(200)
+      const get = (path: string) => fetch(origin + path, { headers })
+      for (const path of [
+        "/api/desktop",
+        "/api/desktop/screen",
+        "/desktop/view/vnc.html",
+        "/desktop/view/websockify",
+      ])
+        expect((await get(path)).status).toBe(403)
+      writeFileSync(script, "changed")
+      expect(await (await get("/desktop/view/core/rfb.js")).text()).toBe(
+        "trusted",
+      )
+      const pulse = () =>
+        fetch(`${origin}/fleet/session`, { method: "POST", headers })
+      expect((await pulse()).status).toBe(204)
+      db.upsertThreadScreen({ ...row, display: 3, rfbPort: 5903 })
+      expect((await pulse()).status).toBe(403)
+      expect((await post(screen.thread)).status).toBe(403)
+      db.upsertThreadScreen(row)
+      expect((await post(screen.thread)).status).toBe(403)
+    } finally {
+      await gateway.close()
+    }
+    expect(start).toThrow()
+  } finally {
     cleanup()
   }
 })

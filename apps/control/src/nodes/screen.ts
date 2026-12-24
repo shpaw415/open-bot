@@ -278,6 +278,14 @@ export function screenPilot(
   }
   return {
     approve,
+    activeThread(owner: string) {
+      const entry = grants.get(owner)
+      try {
+        return entry?.source.current() ? entry.grant.thread : null
+      } catch {
+        return null
+      }
+    },
     serve,
     handles: isDesktopPath,
   }

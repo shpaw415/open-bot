@@ -16,6 +16,9 @@ document.documentElement.lang = french ? "fr" : "en"
 const key =
   document.querySelector<HTMLMetaElement>('meta[name="ob-fleet"]')?.content ??
   ""
+const desktopThread = document.querySelector<HTMLMetaElement>(
+  'meta[name="ob-screen"]',
+)?.content
 const host = document.getElementById("root") ?? document.body
 const root = createRoot(host)
 const lifetime = new AbortController()
@@ -48,7 +51,11 @@ function turnBody(text: string) {
 }
 type Send = { path: "send"; id: string; text: string }
 async function request(
-  read: Read | Send | { path: "session"; view?: string },
+  read:
+    | Read
+    | Send
+    | { path: "screen"; id: string }
+    | { path: "session"; view?: string },
   signal: AbortSignal,
 ) {
   const headers = new Headers({ "x-ob-fleet": key })
@@ -57,6 +64,9 @@ async function request(
   if (read.path === "messages") {
     headers.set("x-ob-thread", read.id)
     if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
+  } else if (read.path === "screen") {
+    headers.set("content-type", "application/json")
+    body = JSON.stringify({ sessionId: read.id })
   } else if (read.path === "send") {
     headers.set("x-ob-thread", read.id)
     headers.set("content-type", "application/json")
@@ -570,42 +580,163 @@ function Memory() {
   )
 }
 
+type Viewer = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
+  disconnect(): void
+  scaleViewport: boolean
+}
+async function loadViewer(): Promise<
+  new (
+    element: HTMLElement,
+    url: string,
+  ) => Viewer
+> {
+  // Resolved at runtime only by the controller with a reviewed viewer.
+  const modulePath = new URL("/desktop/view/core/rfb.js", location.origin).href
+  return (await import(modulePath)).default
+}
+
+function Desktop({ thread }: { thread: string }) {
+  const target = useRef<HTMLDivElement>(null)
+  const [state, setState] = useState<
+    "ready" | "connecting" | "connected" | "ended"
+  >("ready")
+  const stop = useRef<() => void>(() => {})
+  useLayoutEffect(() => {
+    const hide = () => {
+      if (document.hidden) stop.current()
+    }
+    document.addEventListener("visibilitychange", hide)
+    return () => {
+      document.removeEventListener("visibilitychange", hide)
+      stop.current()
+    }
+  }, [])
+  async function connect() {
+    const element = target.current
+    if (!element || document.hidden || lifetime.signal.aborted) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let viewer: Viewer | undefined
+    function connected() {
+      if (signal.aborted) return
+      clearTimeout(timeout)
+      setState("connected")
+    }
+    const finish = () => {
+      if (signal.aborted) return
+      controller.abort()
+      clearTimeout(timeout)
+      stop.current = () => {}
+      // The pinned noVNC event implementation ignores AbortSignal options.
+      viewer?.removeEventListener("connect", connected)
+      viewer?.removeEventListener("disconnect", finish)
+      viewer?.removeEventListener("credentialsrequired", finish)
+      element.replaceChildren()
+      setState("ended")
+      viewer?.disconnect()
+    }
+    const timeout = setTimeout(finish, 20000)
+    stop.current = finish
+    setState("connecting")
+    try {
+      const response = await request({ path: "screen", id: thread }, signal)
+      const { path } = await response.json()
+      const RFB = await loadViewer()
+      if (signal.aborted || lifetime.signal.aborted || document.hidden)
+        return finish()
+      viewer = new RFB(element, `ws://${location.host}/${path}`)
+      viewer.scaleViewport = true
+      viewer.addEventListener("connect", connected)
+      viewer.addEventListener("disconnect", finish)
+      viewer.addEventListener("credentialsrequired", finish)
+    } catch {
+      finish()
+    }
+  }
+  const active = state === "connected" || state === "connecting"
+  return (
+    <section className="desktop">
+      <div className="controls">
+        <strong>{t("Linux desktop", "Bureau Linux")}</strong>
+        <output>
+          {state === "connected"
+            ? t("Connected", "Connecté")
+            : state === "connecting"
+              ? t("Connecting…", "Connexion…")
+              : state === "ended"
+                ? t("Disconnected", "Déconnecté")
+                : null}
+        </output>
+        {active ? (
+          <button type="button" onClick={() => stop.current()}>
+            {t("Disconnect", "Déconnecter")}
+          </button>
+        ) : (
+          <button type="button" onClick={connect}>
+            {t("Connect", "Connecter")}
+          </button>
+        )}
+      </div>
+      <p>
+        {t(
+          "Keyboard and pointer control the approved screen. Never enter passwords or sign in here.",
+          "Le clavier et le pointeur contrôlent l’écran autorisé. Ne saisissez aucun mot de passe et ne vous authentifiez pas ici.",
+        )}
+      </p>
+      <div className="viewer" ref={target} />
+    </section>
+  )
+}
+
 function Dashboard() {
   const action = useTurn()
   const [revision, refresh] = useState(0)
-  const [memory, showMemory] = useState(false)
+  const [tab, select] = useState("history")
   return (
     <Turn.Provider value={action}>
       <header>
         <h1>
           Open Bot{" "}
           <small>
-            {turn
-              ? t("Approved chat", "Discussion approuvée")
-              : t("Read only", "Lecture seule")}
+            {desktopThread
+              ? t("Interactive desktop", "Bureau interactif")
+              : turn
+                ? t("Approved chat", "Discussion approuvée")
+                : t("Read only", "Lecture seule")}
           </small>
         </h1>
         <nav>
           <button
             type="button"
-            aria-pressed={!memory}
-            onClick={() => showMemory(false)}
+            aria-pressed={tab === "history"}
+            onClick={() => select("history")}
           >
             Conversations
           </button>
           <button
             type="button"
-            aria-pressed={memory}
-            onClick={() => showMemory(true)}
+            aria-pressed={tab === "memory"}
+            onClick={() => select("memory")}
           >
             OpenViking
           </button>
+          {desktopThread && (
+            <button
+              type="button"
+              aria-pressed={tab === "desktop"}
+              onClick={() => select("desktop")}
+            >
+              {t("Desktop", "Bureau")}
+            </button>
+          )}
         </nav>
         <button type="button" onClick={() => refresh(revision + 1)}>
           {t("Refresh", "Actualiser")}
         </button>
       </header>
-      {memory ? (
+      {tab === "desktop" && desktopThread ? (
+        <Desktop key={revision} thread={desktopThread} />
+      ) : tab === "memory" ? (
         <Memory key={revision} />
       ) : (
         <Result<Thread[]> key={revision} read={{ path: "conversations" }}>

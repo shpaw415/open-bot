@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7d · Assigned Linux desktop.** The [interactive dashboard mode](node-supervision.md#assigned-linux-desktop) connects each approved personal login to one already held screen. Two Chrome profiles exercise rendering and input through separate SSH endpoints on one Docker host. General chat, automatic screen management, Team, installed apps and live multi-host acceptance remain open.
+
 **Stage 7c · Assigned desktop live updates.** The [browser modes](node-supervision.md#assigned-desktop-live-updates) refresh the current conversation when a message changes on its assigned desktop. The two-profile exercise includes delayed replies and a lost submission acknowledgement. General chat, desktop interaction, Team and app integration and live multi-host acceptance remain open.
 
 **Stage 7b · Assigned desktop chat.** The [opt-in chat command](node-supervision.md#assigned-desktop-chat) lets each approved personal login submit one reviewed text message on its assigned running desktop. The browser exercise includes a lost acknowledgement. General chat, live events, desktop interaction, Team, app integration and live multi-host acceptance remain open.
