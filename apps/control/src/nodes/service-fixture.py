@@ -201,7 +201,26 @@ class Service(http.server.BaseHTTPRequestHandler):
             turn = json.loads(payload)
             text = turn["parts"][0]["text"]
             if dashboard:
-                if text != (f"Merci {owner}" if second else f"Bonjour {owner} 🌍"):
+                greeting = f"Bonjour {owner} 🌍"
+                if followups and (second or owner == "bob"):
+                    files = [("notes.txt", (f"test upload {owner} 🌍\n" * 6000).encode())]
+                    if second:
+                        files.append(("after.txt", b"after"))
+                    uploads = Path("/home/agent/workspace/uploads")
+                    prefix = "" if second else greeting + "\n\n"
+                    paths = text.removeprefix(prefix).split("\n")
+                    if not text.startswith(prefix) or len(paths) != len(files):
+                        return self.send_error(400)
+                    for path, (name, content) in zip(paths, files):
+                        if not re.fullmatch(f"Joined file: {uploads}/[a-f0-9]{{16}}-{re.escape(name)}", path):
+                            return self.send_error(400)
+                        if Path(path.removeprefix("Joined file: ")).read_bytes() != content:
+                            return self.send_error(400)
+                    if len(list(uploads.iterdir())) != len(files):
+                        return self.send_error(400)
+                    if not turn.pop("system", "").startswith("The user joined files"):
+                        return self.send_error(400)
+                elif text != greeting:
                     return self.send_error(400)
             elif label == "scheduled":
                 if text != "Scheduled greeting":

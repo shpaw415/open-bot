@@ -8,6 +8,7 @@ import {
   type FleetTurn,
   type FollowupFile,
   fleetFollowups,
+  validateFleetTurn,
 } from "./fleet-followups"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
@@ -161,12 +162,8 @@ export async function desktopReadGateway(
     }
     if (withTurn) {
       const turn = approval.turn
-      fields(turn, ["id", "thread", "providerID", "modelID", "textHash"])
-      if (
-        typeof turn.id !== "string" ||
-        !/^[a-f0-9]{32}$/.test(turn.id) ||
-        expiresAt > now + 300_000
-      )
+      validateFleetTurn(turn, grant.routes.has("uploads"))
+      if (!/^[a-f0-9]{32}$/.test(turn.id) || expiresAt > now + 300_000)
         throw unavailable()
       turns.set(grant.owner, turn)
     }
@@ -237,14 +234,16 @@ export async function desktopReadGateway(
       throw unavailable()
     },
     routes: desktopRoutes(db.placement, (node, digest, service) => {
+      const grant = lookup(node, digest)
       if (
         service !== "chat" &&
         service !== "memory" &&
+        !(service === "uploads" && turns.get(grant.owner)?.attachments) &&
         !(apps && service === "page") &&
         !((viewer || apps) && service === "screen")
       )
         throw unavailable()
-      const peer = lookup(node, digest).routes.get(service)
+      const peer = grant.routes.get(service)
       if (!peer) throw unavailable()
       return peer
     }),
@@ -345,6 +344,7 @@ export async function desktopReadGateway(
       const approve = (value: FleetTurn) => {
         if (!activeLogin(owner)) throw unavailable()
         register({ ...value, owner, generation, tokenHash: login.tokenHash })
+        turns.set(owner, value)
       }
       approve(turn)
       if (followups) {
@@ -357,6 +357,7 @@ export async function desktopReadGateway(
             {
               digest: login.digest,
               revision: grant.revision,
+              uploads: grant.routes.has("uploads"),
               tokenHash: login.tokenHash,
             },
             claimTurns,
@@ -474,7 +475,11 @@ export async function desktopReadGateway(
       if (route instanceof Response) {
         if (route.status === 204 && url.pathname === "/fleet/session") {
           chain?.acknowledge(req.headers.get("x-ob-receipt"))
-          if (pending && turnKey) route.headers.set("x-ob-turn", turnKey)
+          if (pending && turnKey) {
+            route.headers.set("x-ob-turn", turnKey)
+            if (pending.fileCount)
+              route.headers.set("x-ob-files", String(pending.fileCount))
+          }
           const view = req.headers.get("x-ob-view")
           if (view)
             route.headers.set("x-ob-change", live.pulse(login.userId, view))

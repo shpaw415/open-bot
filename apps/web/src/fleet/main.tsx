@@ -8,6 +8,12 @@ import {
   useState,
 } from "react"
 import { createRoot } from "react-dom/client"
+import {
+  type JoinedFile,
+  MAX_JOIN_BYTES,
+  promptParts,
+  readJoinedFile,
+} from "../join-file"
 import "./fleet.css"
 
 const french = navigator.language.startsWith("fr")
@@ -37,8 +43,8 @@ function retire() {
   document.body.hidden = false
   host.textContent = unconfirmed
     ? t(
-        "Access ended. Submission unconfirmed. Check history with the operator before any new send.",
-        "Accès terminé. Envoi non confirmé. Vérifiez l’historique avec l’opérateur avant tout nouvel envoi.",
+        "Access ended. Submission unconfirmed. Check history and any uploads with the operator before any new send.",
+        "Accès terminé. Envoi non confirmé. Vérifiez l’historique et les fichiers avec l’opérateur avant tout nouvel envoi.",
       )
     : t(
         "Access ended. Reopen the dashboard with an approved login.",
@@ -51,10 +57,13 @@ type Read =
   | { path: "app"; binding: string }
   | { path: "messages"; id: string; before?: string }
   | { path: "memory"; query: string }
-function turnBody(text: string) {
-  return JSON.stringify({ parts: [{ type: "text", text }] })
+function turnBody(text: string, files: JoinedFile[]) {
+  return JSON.stringify({
+    parts: files.length ? promptParts(text, files) : [{ type: "text", text }],
+  })
 }
-type Send = { path: "send"; id: string; text: string; turnKey?: string }
+type Send = { path: "send"; id: string; body: string; turnKey?: string }
+type TurnOptions = { turnKey?: string; fileCount?: number }
 async function request(
   read:
     | Read
@@ -82,7 +91,7 @@ async function request(
     if (read.turnKey) headers.set("x-ob-turn", read.turnKey)
     headers.set("x-ob-thread", read.id)
     headers.set("content-type", "application/json")
-    body = turnBody(read.text)
+    body = read.body
   } else if (read.path === "memory") {
     headers.set("content-type", "application/json")
     body = JSON.stringify({
@@ -131,7 +140,14 @@ async function checkLogin(visible: number) {
     if (deferredScroll) scrollToLatest(deferredScroll)
     const next = response.headers.get("x-ob-turn")
     if (next)
-      window.dispatchEvent(new CustomEvent("ob-followup", { detail: next }))
+      window.dispatchEvent(
+        new CustomEvent<TurnOptions>("ob-followup", {
+          detail: {
+            turnKey: next,
+            fileCount: Number(response.headers.get("x-ob-files")),
+          },
+        }),
+      )
     const revision = response.headers.get("x-ob-change")
     if (revision && view && view === activeView) view.changed(revision)
     timer = window.setTimeout(() => checkLogin(visible), 2000)
@@ -267,12 +283,13 @@ const title = (thread: Thread) =>
 const encoded = document.querySelector<HTMLMetaElement>(
   'meta[name="ob-turn"]',
 )?.content
-const turn: {
-  thread: string
-  providerID: string
-  modelID: string
-  turnKey?: string
-} | null = encoded ? JSON.parse(decodeURIComponent(encoded)) : null
+const turn:
+  | (TurnOptions & {
+      thread: string
+      providerID: string
+      modelID: string
+    })
+  | null = encoded ? JSON.parse(decodeURIComponent(encoded)) : null
 
 // Keep one submission state across navigation and history refreshes.
 // Never pass a write to Result, which can retry on remount.
@@ -280,7 +297,9 @@ function useTurn() {
   const [state, setState] = useState<
     "ready" | "invalid" | "pending" | "submitted" | "unknown"
   >("ready")
-  const [turnKey, setTurnKey] = useState(turn?.turnKey)
+  const [{ turnKey, fileCount = 0 }, setOptions] = useState<TurnOptions>(
+    turn ?? {},
+  )
   const [submissions, setSubmissions] = useState(0)
   const locked = useRef(false)
   // Only a confirmed submission may advance in this tab. A new key
@@ -288,24 +307,30 @@ function useTurn() {
   useEffect(() => {
     if (state !== "submitted" || !turnKey) return
     const next = (event: Event) => {
-      const key = (event as CustomEvent<string>).detail
-      if (key === turnKey) return
+      const options = (event as CustomEvent<TurnOptions>).detail
+      if (!options.turnKey || options.turnKey === turnKey) return
       receipt = null
-      setTurnKey(key)
+      setOptions(options)
       locked.current = false
       setState("ready")
     }
     window.addEventListener("ob-followup", next)
     return () => window.removeEventListener("ob-followup", next)
   }, [state, turnKey])
-  async function send(text: string) {
-    if (!turn || locked.current || !text.trim()) return
+  async function send(text: string, files: JoinedFile[]) {
+    if (
+      !turn ||
+      locked.current ||
+      files.length !== fileCount ||
+      (!files.length && !text.trim())
+    )
+      return
     unconfirmed = true
     locked.current = true
     setState("pending")
     try {
       const response = await request(
-        { path: "send", id: turn.thread, text, turnKey },
+        { path: "send", id: turn.thread, body: turnBody(text, files), turnKey },
         AbortSignal.timeout(35000),
       )
       if (response.status === 400 || response.status === 413) {
@@ -324,15 +349,86 @@ function useTurn() {
       setState("unknown")
     }
   }
-  return { state, send, turnKey, submissions }
+  return { state, send, turnKey, fileCount, submissions }
 }
 
 const Turn = createContext<ReturnType<typeof useTurn> | null>(null)
+
+// One picker per reviewed position keeps the order independent of native
+// sorting and lets users choose files from different directories.
+function ApprovedFiles({
+  count,
+  ready,
+}: {
+  count: number
+  ready: (files: JoinedFile[]) => void
+}) {
+  const [error, setError] = useState(false)
+  const selection = useRef(0)
+  const slots = useRef<(File | undefined)[]>([])
+  async function select(index: number, file?: File) {
+    const version = ++selection.current
+    slots.current[index] = file
+    ready([])
+    setError(false)
+    const items = slots.current.filter((item): item is File => !!item)
+    if (
+      items.some((item) => !item.size) ||
+      items.reduce((sum, item) => sum + item.size, 0) > MAX_JOIN_BYTES
+    ) {
+      setError(true)
+      return
+    }
+    if (items.length !== count) return
+    try {
+      const batch = await Promise.all(items.map(readJoinedFile))
+      if (version === selection.current) ready(batch)
+    } catch {
+      if (version === selection.current) setError(true)
+    }
+  }
+  return (
+    <div>
+      <p>
+        {t(
+          "Up to 4 MiB total. Remove leading and trailing spaces from the message.",
+          "Maximum de 4 Mio au total. Retirez les espaces autour du message.",
+        )}
+      </p>
+      {Array.from({ length: count }, (_, index) => {
+        const position = index + 1
+        return (
+          <label key={position}>
+            {t(
+              `Approved file ${position} of ${count}`,
+              `Fichier approuvé ${position} sur ${count}`,
+            )}
+            <input
+              type="file"
+              onChange={(event) =>
+                void select(index, event.currentTarget.files?.[0])
+              }
+            />
+          </label>
+        )
+      })}
+      {error && (
+        <p role="alert">
+          {t(
+            "Check file sizes and readability.",
+            "Vérifiez la taille et la lisibilité des fichiers.",
+          )}
+        </p>
+      )}
+    </div>
+  )
+}
 
 function Composer({ reload }: { reload: () => void }) {
   const draft = useId()
   const action = useContext(Turn)
   const [text, setText] = useState("")
+  const [files, setFiles] = useState<JoinedFile[]>([])
   if (!turn || !action) return null
   if (action.state === "pending")
     return <output>{t("Sending…", "Envoi…")}</output>
@@ -354,8 +450,8 @@ function Composer({ reload }: { reload: () => void }) {
         ) : (
           <p role="alert">
             {t(
-              "Submission unconfirmed. Check history with the operator before any new send.",
-              "Envoi non confirmé. Vérifiez l’historique avec l’opérateur avant tout nouvel envoi.",
+              "Submission unconfirmed. Check history and any uploads with the operator before any new send.",
+              "Envoi non confirmé. Vérifiez l’historique et les fichiers avec l’opérateur avant tout nouvel envoi.",
             )}
           </p>
         )}
@@ -364,13 +460,27 @@ function Composer({ reload }: { reload: () => void }) {
         </button>
       </div>
     )
-  const oversized = new TextEncoder().encode(turnBody(text)).length > 32768
+  // Count only the envelope here. Control bounds and verifies the base64 payloads separately.
+  const envelope = files.map((file) => ({
+    ...file,
+    url: `data:${file.mime};base64,`,
+  }))
+  const oversized =
+    new TextEncoder().encode(turnBody(text, envelope)).length > 32768
+  const disabled =
+    oversized ||
+    (action.fileCount
+      ? files.length !== action.fileCount || text !== text.trim()
+      : !text.trim())
   const label = t("Exact approved message", "Message exact approuvé")
   return (
     <div className="composer">
       <label htmlFor={draft}>
         {label} · {turn.providerID}/{turn.modelID}
       </label>
+      {action.fileCount > 0 && (
+        <ApprovedFiles count={action.fileCount} ready={setFiles} />
+      )}
       {oversized ? (
         <p role="alert">
           {t(
@@ -381,17 +491,24 @@ function Composer({ reload }: { reload: () => void }) {
       ) : (
         action.state === "invalid" && (
           <p role="alert">
-            {t(
-              "Check the approved text and size.",
-              "Vérifiez le texte approuvé et sa taille.",
-            )}
+            {action.fileCount
+              ? t(
+                  "Check the approved message and select the exact files again.",
+                  "Vérifiez le message approuvé et sélectionnez à nouveau les fichiers exacts.",
+                )
+              : t(
+                  "Check the approved text and size.",
+                  "Vérifiez le texte approuvé et sa taille.",
+                )}
           </p>
         )
       )}
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          if (!oversized) void action.send(text)
+          if (disabled) return
+          void action.send(text, files)
+          setFiles([])
         }}
       >
         <textarea
@@ -403,7 +520,7 @@ function Composer({ reload }: { reload: () => void }) {
           autoComplete="off"
           spellCheck={false}
         />
-        <button type="submit" disabled={oversized || !text.trim()}>
+        <button type="submit" disabled={disabled}>
           {t("Send once", "Envoyer une fois")}
         </button>
       </form>

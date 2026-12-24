@@ -39,6 +39,7 @@ export function fleetBrowser(
     providerID: string
     modelID: string
     turnKey?: string
+    fileCount?: number
   } | null,
   screen?: string | null,
   app?: PageInstallation,

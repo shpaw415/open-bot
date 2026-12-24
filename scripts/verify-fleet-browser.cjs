@@ -39,6 +39,17 @@ async function verify(origin) {
         await compose(page).fill(text)
         await page.getByRole("button", { name: "Send once" }).click()
       }
+      const picker = (page) => page.locator('input[type="file"]')
+      const notes = (owner) => ({
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from(`test upload ${owner} 🌍\n`.repeat(6000)),
+      })
+      const after = {
+        name: "after.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("after"),
+      }
       const begin = async (owner) => {
         const page = await browser.newPage({ locale: "en-US" })
         page.on("pageerror", (error) => errors.push(error))
@@ -53,6 +64,9 @@ async function verify(origin) {
               response.status() === 204 &&
               !!response.request().headers()["x-ob-receipt"],
           )
+        await compose(page).waitFor()
+        if (owner === "bob") await picker(page).setInputFiles(notes(owner))
+        else assert.equal(await picker(page).count(), 0)
         await send(page, `Bonjour ${owner} 🌍`)
         if (owner === "bob") {
           await page.getByText(/Submission unconfirmed/).waitFor()
@@ -102,11 +116,55 @@ async function verify(origin) {
         }),
         409,
       )
-      await send(alice, "Merci alice")
-      await alice.getByText("Merci alice", { exact: true }).waitFor()
+      const first = alice.getByLabel("Approved file 1 of 2")
+      const second = alice.getByLabel("Approved file 2 of 2")
+      const button = alice.getByRole("button", { name: "Send once" })
+      await first.setInputFiles(after)
+      assert.equal(await button.isDisabled(), true)
+      // Check the combined limit locally without submitting the boundary files.
+      const large = (extra) => ({
+        name: "limit.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.alloc(4 * 1024 * 1024 - after.buffer.length + extra, 97),
+      })
+      await second.setInputFiles(after)
+      await first.setInputFiles(large(1))
+      await alice.getByText(/Check file sizes/).waitFor()
+      assert.equal(await button.isDisabled(), true)
+      await first.setInputFiles(large(0))
+      await button.click({ trial: true })
+      // Both a reversed pair and an equal-length edit must be rejected
+      // before any file or prompt reaches the assigned desktop.
+      for (const [one, two] of [
+        [after, notes("alice")],
+        [notes("other"), after],
+      ]) {
+        await first.setInputFiles(one)
+        await second.setInputFiles(two)
+        const rejected = alice.waitForResponse(
+          (r) => r.url() === `${origin}/fleet/send` && r.status() === 400,
+        )
+        await button.click()
+        await rejected
+        await alice.getByText(/select the exact files again/).waitFor()
+        assert.equal(await first.inputValue(), "")
+        assert.equal(await second.inputValue(), "")
+      }
+      await second.setInputFiles(after)
+      await first.setInputFiles(notes("alice"))
+      const sent = alice.waitForResponse(
+        (r) => r.url() === `${origin}/fleet/send`,
+      )
+      await button.click()
+      const acknowledgement = await sent
+      assert.equal(acknowledgement.status(), 204)
+      assert.ok(acknowledgement.headers()["x-ob-receipt"])
+      await alice.getByText(/Submitted/).waitFor()
+      await alice.getByText(/^Joined file:/).waitFor()
       await alice.reload()
       await alice.getByRole("button", { name: "alice", exact: true }).click()
-      await alice.getByText("Merci alice", { exact: true }).waitFor()
+      await alice.getByText(/^Joined file:/).waitFor()
+      assert.equal(await picker(alice).count(), 0)
       assert.equal(await compose(alice).count(), 0)
       assert.deepEqual(errors, [])
       return
