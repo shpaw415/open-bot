@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Verify chat history across a personal desktop move
+
+See [Stage 7w](docs/node-supervision.md#chat-history-across-a-desktop-move). Capture only a fingerprint of an explicitly approved idle root conversation on the running source. Compare it on the committed replacement alongside the workspace and memory checks. Keep the operator modes explicit, the control database read-only and traffic approval separate. Run the handoff, history, memory, pinned SSH and storage exercises and workspace type checks. Ship the CLI and control sources together. No migration, image or production startup change.
+
 ## Host separation at gateway startup
 
 See [Stage 7v](docs/node-supervision.md#check-host-separation-at-gateway-startup). With `--separate-hosts` inspect only the pinned grants for approved personal logins on at least two nodes. Recheck all logins before spending receipts. Keep inspection read-only and separate from routing authority. Run the Stage 7m, read gateway and pinned SSH checks including workspace live review and workspace types. Ship matching control and operator sources after the Stage 7m supervisor. No migration, image or production startup change.

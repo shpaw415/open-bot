@@ -909,6 +909,36 @@ Only exit zero with `{"ok":true}` confirms the probes passed. Exit 2 reports a g
 
 Ship the CLI with matching control and DB code. No migration, image rebuild or production startup change. On rollback withdraw the approval and keep traffic closed until equivalent verification is complete. Run the [disposable OpenViking exercise](#disposable-transfer-exercise) for the real search response and the SSH handoff suites below for the live route checks. The latter use service doubles with real SSH and Docker volumes on one host.
 
+### Chat history across a desktop move
+
+Stage 7w extends the [live destination check](#live-destination-check) with an optional comparison of one conversation. Get the owner's consent. Use a trusted controller and a disposable, nonsecret personal thread. Close other writers and keep them stopped from capture through verification. The checks sample status and cannot exclude a concurrent write.
+
+1. While the three-volume source is still running, prepare a private [fleet inventory](#desktop-fleet-preflight) with exactly one source grant and separate pinned lifecycle, chat, screen and memory keys. Capture uses only the chat key. Follow the file ownership and permission rules above. Choose an idle, top-level conversation visible in the session list, with visible user text and a completed assistant text reply to that message. The last response must have a matching parent ID, a stop reason of `stop`, a completion timestamp and no error or summary flag. Synthetic and ignored text do not count. Exclude sandbox, council, worker and cron sessions and resolve pending messages, agent questions and deletions through normal operations. Use the source binding, current running revision, exact thread and an expiry within 15 minutes in a separate approval file. Replace the example values.
+
+```json
+{
+  "digest": "REVIEWED_SOURCE_BINDING",
+  "revision": 0,
+  "expiresAt": 0,
+  "thread": "ses_demo"
+}
+```
+
+```sh
+bun --no-env-file scripts/verify-desktop-handoff.ts --capture-chat /srv/pilot/control.sqlite /run/private/source.json /run/private/source-chat.json
+```
+
+2. Keep the returned `chatSha256` private and outside both desktops. Only the controller sees the transcript for comparison. It hashes the parsed message array in order, including message metadata and parts, together with the owner, source generation and thread. Changing field order may require manual investigation. The existing 16 MiB history response limit applies. Capture sends no prompt and grants no traffic access.
+3. Complete the offline transfer, commit and start the replacement as above. Add the same `thread` and the captured `chatSha256` to the full destination approval alongside the file and memory digests. The two chat fields and the flag are required together. Keep the source offline.
+
+```sh
+bun --no-env-file scripts/verify-desktop-handoff.ts --with-chat /srv/pilot/control.sqlite /run/private/fleet.json /run/private/handoff.json
+```
+
+Require exit zero and `{"ok":true,"chat":true}` for this exercise. A mismatch or an unavailable check returns the same generic failure as the original command. Keep traffic closed and investigate using the retained source evidence. Never substitute a fresh hash from the replacement. The check covers only the selected history returned by the service. It cannot establish completeness of other conversations or on-disk data.
+
+Ship the CLI and matching control sources together. No migration, image or normal startup change. On rollback withdraw the approvals and keep traffic closed until equivalent checks pass. Run the [personal desktop transfer exercise](#personal-desktop-transfer-exercise), `bun --no-env-file test apps/control/src/nodes/{handoff,history,memory}.test.ts`, `TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" bun --no-env-file test --timeout 120000 apps/control/src/nodes/handoff-ssh.test.ts` and `bun run typecheck`. The SSH exercise changes transcript data on the replacement volume and checks for refusal. Both endpoints use service doubles on one Docker host. Repeat with the real chat service on independent hosts before acceptance.
+
 ### Personal desktop transfer exercise
 
 Stage 2e adds a disposable [three-volume test](../apps/control/src/nodes/storage-copy.test.ts). Use the [storage test host](#disposable-transfer-exercise) and reviewed local image IDs in `sha256:…` form. Run as a non-root user with Docker access. The desktop image needs Python 3, Google Chrome, the plugin configuration helper and the Chromium sync script. The temporary filesystem must support executable files, rsync metadata and private directories. Check that the full personal move and OpenViking cases both run with zero skips.
