@@ -1,6 +1,6 @@
 import { readBoundedBytes } from "../body-limit"
 import { sha256 } from "../passwords"
-import type { FleetTurn, fleetFollowups } from "./fleet-followups"
+import type { FleetStart, FleetTurn, fleetFollowups } from "./fleet-followups"
 import { fields, parseOperatorJson } from "./operator-files"
 import { plainPromptText } from "./prompts"
 
@@ -23,7 +23,7 @@ export function fleetReview(
   return async function propose(
     req: Request,
     owner: string,
-    turn: FleetTurn,
+    turn: FleetStart,
     chain: ReturnType<typeof fleetFollowups>,
     active: () => boolean,
     retire: () => void,
@@ -41,7 +41,6 @@ export function fleetReview(
       })
     if (
       !key ||
-      !proof ||
       !chain.canReview(key, proof) ||
       req.headers.get("x-ob-thread") !== thread ||
       req.headers.get("content-type") !== "application/json"

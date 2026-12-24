@@ -60,6 +60,7 @@ export function fleetBrowser(
     modelID: string
     turnKey?: string
     liveReview?: boolean
+    reviewFirst?: boolean
     fileCount?: number
   } | null,
   screen?: string | null,
@@ -116,6 +117,7 @@ ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn
     if (turn === undefined) return null
     if (
       !turn ||
+      turn.reviewFirst ||
       headers.get("x-ob-thread") !== turn.thread ||
       (turn.turnKey && headers.get("x-ob-turn") !== turn.turnKey)
     )

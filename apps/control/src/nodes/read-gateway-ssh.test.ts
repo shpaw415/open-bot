@@ -95,7 +95,7 @@ const cases = {
   interactive:
     "interactive apps execute only their own pinned script and lose state on hide",
   review:
-    "live operator review binds follow-ups to exact text on a confirmed login",
+    "live operator review binds first drafts and follow-ups to exact text on a confirmed login",
   api: "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
   followups:
     "operator follow-ups stay on the original login and require a confirmed send",
@@ -246,7 +246,13 @@ for (const [mode, description] of Object.entries(cases)) {
                     thread: "ses_demo",
                     providerID: "fixture",
                     modelID: "chat",
-                    textHash: sha256(JSON.stringify(`Bonjour ${owner} 🌍`)),
+                    ...(mode === "review" && owner === "alice"
+                      ? { reviewFirst: true }
+                      : {
+                          textHash: sha256(
+                            JSON.stringify(`Bonjour ${owner} 🌍`),
+                          ),
+                        }),
                     ...(mode === "followups" && owner === "bob"
                       ? { attachments: attachments(owner) }
                       : {}),
@@ -375,7 +381,7 @@ for (const [mode, description] of Object.entries(cases)) {
                   if (decision) {
                     decisions++
                     tty.write(
-                      decisions === 1 ? "decline\n" : `${decision[1]}\n`,
+                      decisions === 2 ? "decline\n" : `${decision[1]}\n`,
                     )
                   }
                 },
@@ -653,14 +659,15 @@ for (const [mode, description] of Object.entries(cases)) {
             const receipts = readdirSync(dir).filter((name) =>
               name.startsWith(".fleet-turn-"),
             )
-            expect(receipts).toHaveLength(3)
+            expect(receipts).toHaveLength(4)
             for (const name of receipts) {
               expect(name).toMatch(/^\.fleet-turn-[a-f0-9]{32}$/)
               expect(statSync(join(dir, name)).size).toBe(0)
             }
             for (const { turn } of approvals)
               expect(receipts).toContain(`.fleet-turn-${turn?.id}`)
-            expect(decisions).toBe(2)
+            expect(decisions).toBe(3)
+            expect(transcript).toContain("Bonjour alice")
             expect(transcript).toContain('"owner":"alice"')
             expect(transcript).not.toContain('"owner":"bob"')
             expect(transcript).toContain("Merci")

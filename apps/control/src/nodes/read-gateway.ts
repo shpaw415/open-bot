@@ -5,6 +5,7 @@ import { type DesktopNode, desktopInventory } from "./fleet"
 import { type FleetAssets, fleetBrowser, sessionHash } from "./fleet-browser"
 import { fleetEvents } from "./fleet-events"
 import {
+  type FleetStart,
   type FleetTurn,
   type FollowupFile,
   fleetFollowups,
@@ -14,6 +15,7 @@ import { fleetReview, type ReviewDraft } from "./fleet-review"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
 import { type PageInstallation, pageInstallationActive } from "./pages"
+import { nativePromptTarget, plainPromptEligible } from "./prompts"
 import { binding, unavailable } from "./protocol"
 import { desktopRoutes } from "./routes"
 import { monitorHold } from "./screen-holds"
@@ -83,7 +85,7 @@ export async function desktopReadGateway(
     string,
     { id: string; thread: string; display: number }
   >()
-  const turns = new Map<string, FleetTurn>()
+  const turns = new Map<string, FleetStart>()
   const chains = new Map<string, ReturnType<typeof fleetFollowups>>()
   const access = new Map<
     string,
@@ -191,10 +193,14 @@ export async function desktopReadGateway(
     if (withTurn) {
       if (review && approval.liveReview !== true) throw unavailable()
       const turn = approval.turn
-      validateFleetTurn(turn, grant.routes.has("uploads"))
+      if (review && turn?.reviewFirst === true) {
+        fields(turn, ["id", "thread", "providerID", "modelID", "reviewFirst"])
+        if (typeof turn.id !== "string" || !nativePromptTarget(turn))
+          throw unavailable()
+      } else validateFleetTurn(turn, grant.routes.has("uploads"))
       if (!/^[a-f0-9]{32}$/.test(turn.id) || expiresAt > now + 300_000)
         throw unavailable()
-      turns.set(grant.owner, turn)
+      turns.set(grant.owner, { ...turn })
     }
     access.set(grant.owner, {
       digest,
@@ -218,6 +224,7 @@ export async function desktopReadGateway(
       // All services share the login, including final prompt authorization
       // while a turn is in flight. Do not wait for the next browser pulse.
       const report = reports.get(owner)
+      const turn = turns.get(owner)
       const team = db.getSetting("team_config")
       const now = Date.now()
       if (
@@ -239,6 +246,9 @@ export async function desktopReadGateway(
         row.desired === "running" &&
         row.observed === "running" &&
         credentials(owner) === entry.credentials &&
+        (!turn ||
+          !("reviewFirst" in turn) ||
+          plainPromptEligible(db, { ...turn, owner })) &&
         (!report || pageInstallationActive(db, owner, report))
       )
         return grant.generation
@@ -377,7 +387,9 @@ export async function desktopReadGateway(
         register({ ...value, owner, generation, tokenHash: login.tokenHash })
         turns.set(owner, value)
       }
-      approve(turn)
+      // Reserve the starting ID even for a draft. Until the operator
+      // approves exact text there is no prompt grant or usable send key.
+      if ("textHash" in turn) approve(turn)
       if (followups || review) {
         const grant = grants.get(login.digest)
         if (!grant) throw unavailable()
@@ -540,9 +552,18 @@ export async function desktopReadGateway(
         return frame
       }
       const chain = chains.get(login.userId)
-      const pending = turns.has(login.userId)
-        ? history.pendingPrompt?.(login.userId)
-        : undefined
+      const turn = turns.get(login.userId)
+      const pending =
+        turn && "reviewFirst" in turn
+          ? {
+              thread: turn.thread,
+              providerID: turn.providerID,
+              modelID: turn.modelID,
+              reviewFirst: true,
+            }
+          : turn
+            ? history.pendingPrompt?.(login.userId)
+            : undefined
       const turnKey = chain?.key()
       const route = assets
         ? fleetBrowser(
@@ -564,7 +585,7 @@ export async function desktopReadGateway(
           chain?.acknowledge(req.headers.get("x-ob-receipt"))
           if (!review && pending && turnKey) {
             route.headers.set("x-ob-turn", turnKey)
-            if (pending.fileCount)
+            if ("fileCount" in pending && pending.fileCount)
               route.headers.set("x-ob-files", String(pending.fileCount))
           }
           const view = req.headers.get("x-ob-view")
@@ -575,7 +596,6 @@ export async function desktopReadGateway(
       }
       if (url.pathname === "/fleet/review") {
         const owner = login.userId
-        const turn = turns.get(owner)
         if (!propose || !chain || !turn) return denied()
         return propose(
           req,

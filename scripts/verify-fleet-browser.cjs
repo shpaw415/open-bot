@@ -68,6 +68,26 @@ async function verify(origin) {
               response.status() === 204 &&
               !!response.request().headers()["x-ob-receipt"],
           )
+        if (review && owner === "alice") {
+          const draft = page.getByLabel(/Draft for the operator/)
+          await draft.waitFor()
+          assert.equal(await compose(page).count(), 0)
+          assert.equal(
+            await page.getByRole("button", { name: "Send once" }).count(),
+            0,
+          )
+          let sends = 0
+          const count = (req) => {
+            if (req.url() === `${origin}/fleet/send`) sends++
+          }
+          page.on("request", count)
+          await draft.fill("Bonjour alice 🌍")
+          await page.getByRole("button", { name: "Request review" }).click()
+          await compose(page).waitFor()
+          assert.equal(await compose(page).inputValue(), "Bonjour alice 🌍")
+          assert.equal(sends, 0)
+          page.off("request", count)
+        }
         await compose(page).waitFor()
         if (owner === "bob" && !review)
           await picker(page).setInputFiles(notes(owner))
