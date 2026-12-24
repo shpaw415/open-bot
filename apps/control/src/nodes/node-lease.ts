@@ -86,8 +86,10 @@ export async function runNodeLease(
       const until = performance.now() + limit
       if (
         report !== undefined &&
-        (kind !== "worker" ||
-          phase !== "confirmed" ||
+        (!(
+          (kind === "worker" && phase === "confirmed") ||
+          (kind === "team" && phase === "running" && receive)
+        ) ||
           report.length > 10924 ||
           !/^[A-Za-z0-9+/]+=*$/.test(report))
       )
@@ -97,7 +99,7 @@ export async function runNodeLease(
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
         const reply = await Promise.race([
-          leaseLine(reader, receive ? 11000 : 160),
+          leaseLine(reader, receive && kind !== "team" ? 11000 : 160),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(unavailable()), limit)
           }),

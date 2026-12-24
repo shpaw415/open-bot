@@ -298,8 +298,8 @@ export function leaseKeys(
   kind: "team" | "sandbox",
   grant: unknown,
   digest: string,
+  script = join(import.meta.dir, `supervise-${kind}.ts`),
 ) {
-  const script = join(import.meta.dir, `supervise-${kind}.ts`)
   for (const file of [script, dir, process.execPath])
     if (!/^\/[A-Za-z0-9./@_-]+$/.test(file))
       throw Error("unsupported fixture path")

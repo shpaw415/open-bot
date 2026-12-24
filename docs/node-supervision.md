@@ -971,6 +971,33 @@ Stage 7n adds browsing and semantic search to the [Team project dashboard](#team
 
 Keep the Stage 7l deployment and shutdown procedures. To withdraw discovery stop the affected session and issue a fresh approval without the option. Ship matching web and control sources. No migration, image refresh or production startup change. Repeat the Stage 7l tests, including the pinned OpenViking and Chrome run. The two profiles check browsing, search, project changes and membership withdrawal with a local model fixture on one host. Live search quality and separate VM validation remain open.
 
+## Team project files
+
+Stage 7p lets an approved [Team dashboard](#team-project-dashboard) member read reviewed text files directly from a shared project mounted on that member’s assigned desktop. This uses the same short supervised session and dashboard login as project notes. OpenViking stays separate. A read never uploads, indexes or changes the file.
+
+1. Follow the [Team supervision](#team-desktop-supervision) and [project notes](#team-project-notes) instructions. Use shared managed or external memory. Keep the agent offline. Pin a trusted Linux agent image with `/usr/bin/python3`, procfs and read access for UID 1000. Verify every mount path, project membership and file independently. Use only disposable content reviewed for secrets.
+2. Before computing the Team grant digest, add `projectFiles` to the individual [TeamGrant](../apps/control/src/nodes/team-grant.ts). Omit it to keep files disabled. Include 1–32 unique project and name pairs. Each project must already be mounted. Use regular single-link files at the project root, 1–8192 bytes of UTF-8 text. Use a 1–63 character ASCII base name beginning with a letter or digit, followed by letters, digits, underscores or hyphens and the extension `.md` or `.txt`. Supply the lowercase SHA-256 of the exact bytes, including any final newline.
+
+```json
+{
+  "projectFiles": [
+    {"projectId": "design", "name": "README.md", "sha256": "REPLACE_WITH_64_HEX_DIGITS"}
+  ]
+}
+```
+
+3. Review the revised digest on both sides. Keep the same restricted key and forced command. Grants with files use `ob-team-files-v1`. At each renewal control can request one approved index. The node checks the project mount boundary through Linux procfs, reads through the pinned agent with a 1.5 second Docker limit and returns only matching bytes at the next renewal. Control rechecks the digest, text format, live lease, membership and login. A missed three-second renewal withdraws access and cancels pending reads. A late peer has one further three-second interval to send its challenge for a clean stop. Without a stop receipt, retain the reservation and verify shutdown independently. Keep the original 120-second expiry.
+4. Choose the project and a name under **Shared files**. Markdown displays as plain text. A missing, linked or changed file gives an error. Review the new contents and issue a fresh grant before displaying a changed document. Withdrawing access cannot recall a copy already read. To roll back, stop the listener and the supervised groups, verify shutdown and issue fresh grants without files. Keep all reservations and consumed locks.
+
+Ship the node forced command, control, web and operator sources together. No migration, image rebuild or ordinary startup change. Run the Stage 7l checks, the following tests and workspace type checks. Set both reviewed full local image IDs, install Chrome and make Playwright available to Node for the two-profile trial. The exercise uses idle agents, real project volumes and a local OpenViking fixture. Team chat and interactive Team screens remain outside this trial.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{team-files,team-grant,team-memory}.test.ts
+TEST_NODE_DOCKER=1 TEST_NODE_VIKING=1 TEST_FLEET_BROWSER=1 \
+  TEST_NODE_AGENT_IMAGE="${REVIEWED_AGENT_IMAGE_ID:?Set a pinned agent image}" TEST_NODE_VIKING_IMAGE="${REVIEWED_VIKING_IMAGE_ID:?Set a pinned OpenViking image}" \
+  bun --no-env-file test --timeout 180000 apps/control/src/nodes/team-ssh.test.ts
+```
+
 ## Sandbox lifecycle
 
 For a monitored fleet, [Stage 5n](ovhcloud-scaling-plan.md#scheduled-service-grants) can reserve the sandbox with the same login, plan and quota checks. The node grant and launch review below still apply.

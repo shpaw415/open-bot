@@ -12,6 +12,7 @@ import { account, personalMemory } from "./event-test-support"
 import { leaseLine } from "./node-lease"
 import { sshOptions } from "./ssh"
 import { docker, leaseKeys, startListener } from "./ssh-test-support"
+import { readTeamFile } from "./team-file-reader"
 import { displayVolume, type TeamGrant, teamDigest } from "./team-grant"
 import type { TeamNotes } from "./team-memory"
 import { runTeamDesktop } from "./team-session"
@@ -25,7 +26,9 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
 test.skipIf(
   process.env.TEST_NODE_VIKING !== "1" || process.env.TEST_NODE_DOCKER !== "1",
 )(
-  "supervised Team accounts share project notes through real OpenViking until revocation",
+  process.env.TEST_FLEET_BROWSER === "1" && process.env.TEST_NODE_AGENT_IMAGE
+    ? "supervised Team project files and OpenViking notes stay scoped through SSH, Chrome and revocation"
+    : "supervised Team accounts share project notes through real OpenViking until revocation",
   async () => {
     const { withSharedViking } = await import("./storage-viking.test-support")
     await withSharedViking((baseUrl, rootKey) =>
@@ -73,6 +76,9 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       upstream && process.env.TEST_FLEET_BROWSER === "1"
         ? volume(`ob-proj-${privateSlug}`)
         : null
+    const agentImage = extra && process.env.TEST_NODE_AGENT_IMAGE
+    if (agentImage && !/^sha256:[a-f0-9]{64}$/.test(agentImage))
+      throw Error("Use a pinned agent image ID")
     const inventory = [{ projectId: "design", volume: shared, node: "east" }]
     if (extra)
       inventory.push({ projectId: "internal", volume: extra, node: "east" })
@@ -98,7 +104,8 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       kinds: ["desktop"],
       volumeSlots: 10,
     })
-    db.placement.quota("desktop", 3, 1)
+    const owners = ["writer", "viewer", "lost", ...(agentImage ? ["late"] : [])]
+    db.placement.quota("desktop", owners.length, 1)
     db.createVikingProject({
       id: "design",
       slug,
@@ -124,7 +131,7 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
         updatedAt: 1,
         archivedAt: null,
       })
-    const plans = ["writer", "viewer", "lost"].map((owner) => {
+    const plans = owners.map((owner) => {
       account(db, owner, owner, 120000)
       personalMemory(db, owner)
       db.setVikingProjectMember({
@@ -176,13 +183,16 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
         "--stop-signal=SIGKILL",
         ...mounts.flatMap((m) => ["--mount", `type=volume,volume-nocopy,${m}`]),
         "--entrypoint=/bin/sleep",
-        image,
+        agentImage && mounts.some((m) => m.endsWith("dst=/home/agent"))
+          ? agentImage
+          : image,
         "180",
       )
       containers.push(id)
       return id
     }
     const path = `/home/agent/workspace/shared/${slug}`
+    const sharedText = "Roadmap <b>shared</b> 🌍"
     const notes = new Map<string, TeamNotes>()
     async function provision(index: number) {
       const { placement: assignment } = rows[index]
@@ -191,6 +201,33 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       const x11 = `src=${display},dst=/tmp/.X11-unix`
       const grant: TeamGrant = {
         assignment,
+        ...(agentImage && assignment.owner !== "lost"
+          ? {
+              projectFiles: [
+                ...["README.md", "linked.txt", "changed.txt", "hard.txt"].map(
+                  (name) => ({
+                    projectId: "design",
+                    name,
+                    sha256: sha256(sharedText),
+                  }),
+                ),
+                {
+                  projectId: "design",
+                  name: "full.txt",
+                  sha256: sha256("a".repeat(8192)),
+                },
+                ...(index === 0
+                  ? [
+                      {
+                        projectId: "internal",
+                        name: "README.md",
+                        sha256: sha256("Internal document"),
+                      },
+                    ]
+                  : []),
+              ],
+            }
+          : {}),
         expiresAt: Date.now() + 110000,
         agent: create(
           `src=${storage.home},dst=/home/agent`,
@@ -209,7 +246,15 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       const dir = mkdtempSync(join(homedir(), ".ob-team-"))
       cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
       const digest = teamDigest(grant)
-      leaseKeys(dir, "team", grant, digest)
+      leaseKeys(
+        dir,
+        "team",
+        grant,
+        digest,
+        assignment.owner === "late"
+          ? join(import.meta.dir, "team-delayed.test-support.ts")
+          : undefined,
+      )
       const { peer, disconnect } = await startListener(dir)
       cleanup.push(disconnect)
       const approval = {
@@ -264,6 +309,32 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       exec(viewer.grant, `test ! -e /home/agent/private && cat ${path}/note`),
     ).toBe("shared")
     expect(() => exec(viewer.grant, `echo changed > ${path}/note`)).toThrow()
+    if (agentImage)
+      exec(
+        writer.grant,
+        `printf '%s' '${sharedText}' > ${path}/README.md
+       ln -s README.md ${path}/linked.txt
+       echo 'unreviewed' > ${path}/changed.txt
+       cp ${path}/README.md ${path}/hard.txt
+       ln ${path}/hard.txt ${path}/alias.txt
+       printf '%s' '${"a".repeat(8192)}' > ${path}/full.txt
+       printf '%s' 'Internal document' > /home/agent/workspace/shared/${privateSlug}/README.md`,
+      )
+    if (agentImage) {
+      // Identical, reviewed bytes on the home filesystem must still fail.
+      const shadow = structuredClone(writer.grant)
+      const project = shadow.assignment.teamStorage?.projects.find(
+        (p) => p.projectId === "design",
+      )
+      if (!project) throw Error("No project")
+      project.volume = "ob-proj-shadow"
+      const shadowPath = "/home/agent/workspace/shared/shadow"
+      exec(
+        writer.grant,
+        `mkdir ${shadowPath} && cp ${path}/README.md ${shadowPath}/README.md`,
+      )
+      expect(readTeamFile(shadow, "0")).toBe("AA==")
+    }
     const edit = notes.get("writer")
     const view = notes.get("viewer")
     const marker = crypto.randomUUID()
@@ -285,6 +356,7 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
             "node",
             join(import.meta.dir, "../../../../scripts/verify-team-fleet.cjs"),
             `http://127.0.0.1:${dashboard.port}`,
+            ...(agentImage ? ["--files"] : []),
           ],
           { stdout: "pipe", stderr: "inherit", timeout: 55000 },
         )
@@ -322,6 +394,25 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       if (!stale) throw Error("Registration did not run")
       await expect(stale.read("design", "brief")).rejects.toThrow("unavailable")
       expect(await edit.read("design", "brief")).toContain(marker)
+    }
+    if (agentImage) {
+      // A late running challenge must get a stop reply. The real forced
+      // command emits its receipt only after both members have exited.
+      const late = await launch(3)
+      await expect(late.session).resolves.toEqual({ wasRunning: true })
+      expect(
+        db.placement.activeByGeneration(late.grant.assignment.generation)
+          ?.observed,
+      ).toBe("stopped")
+      expect(
+        docker(
+          "inspect",
+          "--format",
+          "{{.State.Status}}",
+          late.grant.agent,
+          late.grant.screen,
+        ),
+      ).toBe("exited\nexited")
     }
     cancel.abort()
     await writer.session
