@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,8 +7,8 @@ import type { NotifyChannel } from "../../../packages/notify-policy"
 import { EventHub } from "./events"
 import { patchNotifyPolicy } from "./notify-policy"
 import {
-  PushNotifier,
   notifyChannelForEvent,
+  PushNotifier,
   pushPayloadFromEvent,
 } from "./push-notify"
 import {
@@ -121,7 +121,9 @@ async function decryptAes128Gcm(
   )
   const enc = new TextEncoder()
   const prkKey = await hmacSha256(authSecret, ecdhSecret)
-  const keyInfo = new Uint8Array(14 + uaPublicRaw.length + asPublicRaw.length + 1)
+  const keyInfo = new Uint8Array(
+    14 + uaPublicRaw.length + asPublicRaw.length + 1,
+  )
   keyInfo.set(enc.encode("WebPush: info\0"), 0)
   keyInfo.set(uaPublicRaw, 14)
   keyInfo.set(asPublicRaw, 14 + uaPublicRaw.length)
@@ -142,7 +144,10 @@ async function decryptAes128Gcm(
 
   const aesKey = await crypto.subtle.importKey(
     "raw",
-    cek.buffer.slice(cek.byteOffset, cek.byteOffset + cek.byteLength) as ArrayBuffer,
+    cek.buffer.slice(
+      cek.byteOffset,
+      cek.byteOffset + cek.byteLength,
+    ) as ArrayBuffer,
     { name: "AES-GCM" },
     false,
     ["decrypt"],
@@ -919,5 +924,257 @@ describe("PushNotifier event & reply dispatch", () => {
     await Bun.sleep(80)
     expect(fetched.filter((url) => url.includes("ses_flip"))).toHaveLength(2)
     expect(await sent()).toEqual(["ses_plain", "ses_watch"])
+  })
+})
+
+describe("delivery lifecycle", () => {
+  const endpoint = "https://push.example/device-private"
+  const payload = {
+    kind: "test",
+    id: "id",
+    tag: "tag",
+    title: "title",
+    body: "",
+  } as const
+
+  test("a transfer during DNS stops dispatch and transport failures retain no endpoint", async () => {
+    const db = tempDb()
+    const { keys } = await generateUaKeys()
+    upsertPushSubscription(db, "a", { endpoint, keys })
+    let calls = 0
+    const fetchImpl = (async (_url: RequestInfo | URL): Promise<Response> => {
+      calls++
+      throw Error(`failed to reach ${endpoint}`)
+    }) as typeof fetch
+    const outcome = await sendWebPushToUser(db, "a", payload, {
+      resolveDns: async () => {
+        upsertPushSubscription(db, "b", { endpoint, keys })
+        return fakeGlobalDns()
+      },
+      fetchImpl,
+    })
+    expect(outcome).toEqual({ sent: 0, failed: 1, pruned: 0 })
+    expect(calls).toBe(0)
+    const failure = await sendWebPush(
+      { endpoint, keys },
+      await getOrCreateVapidKeys(db),
+      payload,
+      {
+        resolveDns: fakeGlobalDns,
+        fetchImpl,
+      },
+    )
+    expect(calls).toBe(1)
+    expect(failure).toEqual({ ok: false })
+  })
+
+  test("late 410s only prune unchanged registrations in a mixed delivery", async () => {
+    const db = tempDb()
+    const { keys } = await generateUaKeys()
+    for (const path of ["gone", "renewed", "ok"])
+      upsertPushSubscription(db, "a", { endpoint: endpoint + path, keys }, 100)
+    const outcome = await sendWebPushToUser(db, "a", payload, {
+      resolveDns: fakeGlobalDns,
+      fetchImpl: (async (url: RequestInfo | URL) => {
+        if (String(url).endsWith("renewed"))
+          upsertPushSubscription(db, "a", { endpoint: String(url), keys }, 100)
+        return new Response(null, {
+          status: String(url).endsWith("ok") ? 201 : 410,
+        })
+      }) as typeof fetch,
+    })
+    expect(outcome).toEqual({ sent: 1, failed: 2, pruned: 1 })
+    expect(listPushSubscriptions(db, "a").map((row) => row.endpoint)).toEqual([
+      `${endpoint}renewed`,
+      `${endpoint}ok`,
+    ])
+    upsertPushSubscription(db, "b", { endpoint: `${endpoint}renewed`, keys })
+    expect(listPushSubscriptions(db, "a").map((row) => row.endpoint)).toEqual([
+      `${endpoint}ok`,
+    ])
+  })
+
+  test("the push deadline includes a DNS resolver that never returns", async () => {
+    const db = tempDb()
+    const { keys } = await generateUaKeys()
+    const vapid = await getOrCreateVapidKeys(db)
+    const deadline = new AbortController()
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
+      deadline.signal,
+    )
+    let calls = 0
+    try {
+      const result = await sendWebPush({ endpoint, keys }, vapid, payload, {
+        resolveDns: () => {
+          deadline.abort()
+          return new Promise<string[]>(() => {})
+        },
+        fetchImpl: (async (_url: RequestInfo | URL) => {
+          calls++
+          return new Response()
+        }) as typeof fetch,
+      })
+      expect(timeout).toHaveBeenCalledWith(10_000)
+      expect(result.ok).toBe(false)
+      expect(calls).toBe(0)
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  test("streaming skips all reads and checks live subscriptions when the turn ends", () => {
+    const db = tempDb()
+    const keys = { auth: "placeholder", p256dh: "placeholder" }
+    upsertPushSubscription(db, "a", { endpoint, keys })
+    const reads = spyOn(db, "getSetting")
+    const clock = spyOn(Date, "now").mockReturnValue(100)
+    let resolves = 0
+    try {
+      const notifier = new PushNotifier(db, async () => {
+        resolves++
+        return null
+      })
+      const delta = {
+        type: "message.part.updated",
+        properties: { part: { sessionID: "s" } },
+      }
+      for (const user of ["a", "b"]) {
+        for (let i = 0; i < 10_000; i++) {
+          notifier.observeUpstream(user, delta)
+          notifier.observeEmitted(user, { type: "plugins.changed" })
+        }
+      }
+      expect(reads).not.toHaveBeenCalled()
+      notifier.observeUpstream("b", {
+        type: "session.idle",
+        properties: { sessionID: "s" },
+      })
+      expect(resolves).toBe(0)
+      notifier.observeUpstream("b", delta)
+      upsertPushSubscription(db, "b", { endpoint: `${endpoint}b`, keys })
+      notifier.observeUpstream("b", {
+        type: "session.idle",
+        properties: { sessionID: "s" },
+      })
+      expect(resolves).toBe(1)
+      clock.mockReturnValue(100 + 2 * 60 * 60 * 1000 + 1)
+      notifier.observeUpstream("a", {
+        type: "session.idle",
+        properties: { sessionID: "s" },
+      })
+      expect(resolves).toBe(1)
+    } finally {
+      clock.mockRestore()
+      reads.mockRestore()
+    }
+  })
+
+  test("deletes, errors and desktop stops abort only the matching pending replies", async () => {
+    const db = tempDb()
+    const keys = { auth: "placeholder", p256dh: "placeholder" }
+    upsertPushSubscription(db, "a", { endpoint, keys })
+    upsertPushSubscription(db, "b", { endpoint: `${endpoint}b`, keys })
+    const signals: AbortSignal[] = []
+    const gate = Promise.withResolvers<void>()
+    const notifier = new PushNotifier(
+      db,
+      async () => null,
+      (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.signal) signals.push(init.signal)
+        await gate.promise
+        return Response.json({ id: "unrelated" })
+      }) as typeof fetch,
+      { resolveDns: fakeGlobalDns },
+    )
+    for (const [user, sessionID] of [
+      ["a", "deleted"],
+      ["a", "error"],
+      ["a", "stop"],
+      ["b", "deleted"],
+    ] as const) {
+      notifier.observeUpstream(user, {
+        type: "message.part.updated",
+        properties: { sessionID },
+      })
+      notifier.observeUpstream(
+        user,
+        { type: "session.idle", properties: { sessionID } },
+        { base: "https://desktop.example", auth: "placeholder" },
+      )
+    }
+    notifier.observeUpstream("a", {
+      type: "session.deleted",
+      properties: { info: { id: "deleted" } },
+    })
+    notifier.observeUpstream("a", {
+      type: "session.error",
+      properties: { sessionID: "error" },
+    })
+    expect(signals.map((signal) => signal.aborted)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
+    notifier.clearUser("a")
+    expect(signals.map((signal) => signal.aborted)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ])
+    gate.resolve()
+    await Bun.sleep(0)
+    expect(signals).toHaveLength(4)
+  })
+
+  test("only a matching session and matching reply can start browser delivery", async () => {
+    const db = tempDb()
+    const { keys } = await generateUaKeys()
+    upsertPushSubscription(db, "a", { endpoint, keys })
+    const paths: string[] = []
+    const notifier = new PushNotifier(
+      db,
+      async () => null,
+      (async (url: RequestInfo | URL) => {
+        const path = new URL(String(url)).pathname
+        paths.push(path)
+        if (path === "/session/missing")
+          return Response.json({ title: "No ID" })
+        if (path === "/session/other") return Response.json({ id: "unrelated" })
+        if (path === "/session/check") return Response.json({ id: "check" })
+        return Response.json([
+          {
+            info: {
+              id: "message",
+              role: "assistant",
+              sessionID: "unrelated",
+              time: { completed: Date.now() },
+            },
+            parts: [{ type: "text", text: "other thread" }],
+          },
+        ])
+      }) as typeof fetch,
+      { resolveDns: fakeGlobalDns },
+    )
+    for (const sessionID of ["missing", "other", "check"]) {
+      notifier.observeUpstream("a", {
+        type: "message.part.updated",
+        properties: { sessionID },
+      })
+      notifier.observeUpstream(
+        "a",
+        { type: "session.idle", properties: { sessionID } },
+        { base: "https://desktop.example", auth: "placeholder" },
+      )
+    }
+    await Bun.sleep(0)
+    expect(paths).toEqual([
+      "/session/missing",
+      "/session/other",
+      "/session/check",
+      "/session/check/message",
+    ])
+    expect(db.getSetting("web_push_vapid")).toBeNull()
   })
 })
