@@ -86,6 +86,16 @@ export function rotateStandbyAuthority(db: Database) {
   const saved = db.query("SELECT 1 FROM app_settings WHERE key=? AND value=?")
   check(saved.get(SERVICE_GENERATION_SETTING, generation))
   if (retained) check(saved.get(SHARED_VIKING_ROOT_KEY_SETTING, sharedRoot))
+  requireRetiredAuthority(db)
+}
+
+export function requireRetiredAuthority(db: Database) {
+  const generation = db
+    .query<{ value: string }, [string]>(
+      "SELECT value FROM app_settings WHERE key=?",
+    )
+    .get(SERVICE_GENERATION_SETTING)
+  check(generation && /^[a-f0-9]{64}$/.test(generation.value))
   check(
     !db
       .query(`SELECT 1 FROM app_settings WHERE key GLOB 'ai_grants:*' OR key GLOB 'plugin_services:*'
