@@ -34,6 +34,9 @@ export type FleetAdapter = {
   // Last synchronous provider check before acquiring the SQLite lock.
   // File identity checks belong here, outside the in-memory sample fence.
   beforeCommit?: () => boolean
+  // A spend freeze only stops new purchases. Keep the pre-intent journal
+  // snapshot through dispatch so a completed cycle invalidates prior quotes.
+  canCreate: (previous: Lifecycle | null) => boolean
   create: (target: Target) => Promise<void>
   remove: (machine: Machine) => Promise<void>
 }
@@ -42,7 +45,8 @@ export type ScaleSample = {
   demand: Demand
   healthyManual: string[]
   // Synchronous revocation fence for the sampled demand, approved plan,
-  // provider inventory, spend and emergency stop. No I/O under the DB lock.
+  // provider inventory and emergency stop. For purchases also fence quota
+  // and spend authority. No I/O under the DB lock.
   current: () => boolean
 }
 
@@ -79,6 +83,15 @@ function group(request: PlacementRequest) {
   }
 }
 
+export function fleetPolicy(
+  deployment: string,
+  plan: ReturnType<typeof previewScalingPlan>,
+) {
+  return createHash("sha256")
+    .update(JSON.stringify([deployment, plan]))
+    .digest("hex")
+}
+
 // Isolated controller only. Nothing here grants access to a workload, runs
 // a queued request or authorizes reuse of a machine after a restore.
 export function scaleFleet(
@@ -98,9 +111,7 @@ export function scaleFleet(
   )
     throw stale()
   const pool = plan.pool
-  const policy = createHash("sha256")
-    .update(JSON.stringify([deployment, plan]))
-    .digest("hex")
+  const policy = fleetPolicy(deployment, plan)
   const journal = scalingJournal(sqlite)
   const capacity = { region: plan.region, ...pool.capacity }
   const target = (row: Lifecycle): Target => ({
@@ -192,7 +203,8 @@ export function scaleFleet(
     if (observation.state === "unknown") return "unknown"
     if (!previous || previous.phase === "removed") {
       if (observation.state !== "empty") return "unreconciled"
-      if (plan.budgetReachedAt) return "budget"
+      if (plan.budgetReachedAt || provider.canCreate(previous) !== true)
+        return "budget"
       const reason = pressure(sample.demand)
       if (reason !== "capacity" && reason !== "warm") return reason
       const row = journal.next(previous, { phase: "starting", policy })
@@ -285,14 +297,22 @@ export function scaleFleet(
       if (current() !== true) throw stale()
       const result = decide(previous, observation, sample)
       if (current() !== true) throw stale()
+      if (
+        typeof result !== "string" &&
+        result.action === "create" &&
+        provider.canCreate(previous) !== true
+      )
+        throw stale()
       return result
     })
     if (typeof decision === "string") return decision
     // Only the transaction that inserted the intent may dispatch it. An
     // uncertain response leaves the slot occupied for inventory reconciliation.
     if (current() !== true || sqlite.inTransaction) throw stale()
-    if (decision.action === "create") await provider.create(decision.target)
-    else await provider.remove(decision.target)
+    if (decision.action === "create") {
+      if (provider.canCreate(previous) !== true) throw stale()
+      await provider.create(decision.target)
+    } else await provider.remove(decision.target)
     return decision.action
   }
   return { reconcile, status: journal.latest }

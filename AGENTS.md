@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## OVHcloud spending controls
+
+See [Stage 5i](docs/ovhcloud-scaling-plan.md#spending-controls). Require fresh, independently reconciled spending evidence for every new VM, including warm capacity. A budget freeze must preserve active work and verified removal. Run Nova, fleet, plan and type checks. Ship the pilot scripts together. No migration or production change.
+
 ## Queue demand in the isolated scaling pilot
 
 See [Stage 5h](docs/ovhcloud-scaling-plan.md#queue-demand-and-memory-pressure). Use complete, fresh scheduler observations and original job deadlines. Keep Open Bot Worker grants and production holds intact. Run the scaling, Nova, Worker pool and type checks in the guide. Ship the pilot scripts and shared Worker limit together. No migration or image change.

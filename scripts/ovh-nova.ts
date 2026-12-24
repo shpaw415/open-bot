@@ -5,6 +5,7 @@ import { scalingJournal } from "../packages/db/src/scaling"
 import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
 import { type FleetAdapter, type ScaleSample, scaleFleet } from "./scale-fleet"
 import { label, previewScalingPlan } from "./scaling-plan"
+import { type SpendEvidence, spendMonitor } from "./scaling-spend"
 
 export type NovaPool = {
   deployment: string
@@ -147,6 +148,7 @@ function nova(
   journal: ReturnType<typeof scalingJournal>,
   boot: ReturnType<typeof prepareBootstrap> | null,
   signal: AbortSignal,
+  canCreate: (previous?: ReturnType<typeof journal.latest>) => boolean,
 ): FleetAdapter {
   const base = `https://compute.${pool.region.toLowerCase()}.cloud.ovh.net/v2.1/${pool.project}/servers`
   function pending(target: Target, machine: string | null) {
@@ -185,6 +187,7 @@ function nova(
     else headers["X-OpenStack-Nova-API-Version"] = "2.1"
     if (body) headers["Content-Type"] = "application/json"
     requireValid(current() === true && !signal.aborted && validFiles())
+    if (method === "POST") requireValid(canCreate())
     const response = await send(
       auth
         ? "https://auth.cloud.ovh.net/v3/auth/tokens?nocatalog"
@@ -310,6 +313,7 @@ function nova(
   }
   return {
     beforeCommit: validFiles,
+    canCreate,
     async observe(target) {
       try {
         // Old configuration may finish an existing lifecycle only.
@@ -403,7 +407,14 @@ export function ovhFleet(
     "ovh-" +
     createHash("sha256").update(JSON.stringify(policy)).digest("base64url")
   const journal = scalingJournal(db)
-  function reconcile(sample: ScaleSample, token: string, proof?: NovaProof) {
+  const monitor = spendMonitor(previewScalingPlan(text), deployment)
+  function reconcile(
+    sample: ScaleSample & { spend?: SpendEvidence },
+    token: string,
+    proof?: NovaProof,
+  ) {
+    const previous = journal.latest()
+    const approval = monitor.evaluate(previous, sample.spend)
     const { current } = sample
     const signal = AbortSignal.timeout(15000)
     const authorized = () => current() === true && !signal.aborted
@@ -416,11 +427,19 @@ export function ovhFleet(
       journal,
       boot,
       signal,
+      approval.canCreate,
     )
     return scaleFleet(db, text, deployment, provider).reconcile({
-      ...sample,
+      demand: sample.demand,
+      healthyManual: sample.healthyManual,
       current: authorized,
     })
   }
-  return { reconcile, status: journal.latest }
+  return {
+    reconcile,
+    status: journal.latest,
+    spendScope: () => monitor.scope(journal.latest()),
+    spendReport: (evidence?: SpendEvidence) =>
+      monitor.evaluate(journal.latest(), evidence).report,
+  }
 }

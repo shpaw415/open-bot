@@ -42,7 +42,7 @@ function micros(value: unknown, path: string, min = 0) {
   return BigInt(integer(value, path, min, Number.MAX_SAFE_INTEGER))
 }
 
-function decimal(amount: bigint) {
+export function decimal(amount: bigint) {
   return `${String(amount / 1000000n)}.${String(amount % 1000000n).padStart(6, "0")}`
 }
 
