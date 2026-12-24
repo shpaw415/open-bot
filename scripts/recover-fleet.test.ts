@@ -215,7 +215,7 @@ test("revalidates missing volume, ledger, media, standalone databases and draini
   const f = await recovery()
   const { dest } = f.unpack()
   const db = join(dest, "control/open-bot.sqlite")
-  async function repack() {
+  async function repack(args = f.args) {
     const tar = Bun.spawnSync([
       "/usr/bin/tar",
       "--format=pax",
@@ -240,7 +240,7 @@ test("revalidates missing volume, ledger, media, standalone databases and draini
         sha256: createHash("sha256").update(cipher).digest("hex"),
       }),
     )
-    return recoverFleet(f.args)
+    return recoverFleet(args)
   }
   for (const path of [
     join(dest, "volumes/a/alice-home"),
@@ -267,6 +267,19 @@ test("revalidates missing volume, ledger, media, standalone databases and draini
     "UPDATE placement_nodes SET draining=1; INSERT INTO worker_deployments VALUES('worker','bundle','revision','authority','endpoint')",
   )
   sql.close()
+  const manifestPath = join(dest, "manifest.json")
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+  const latest = join(f.dir, "latest")
+  copyFileSync(f.path, latest)
+  const args = ["--reconcile", f.database, latest, ...f.args]
+  expect(manifest.format).toBe("open-bot-fleet-v2")
+  manifest.checkpoint = "invalid"
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  await expect(repack()).rejects.toThrow()
+  delete manifest.checkpoint
+  manifest.format = "open-bot-fleet-v1"
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  await expect(repack(args)).rejects.toThrow()
   expect((await repack()).status).toBe("offline")
   const restored = new Database(join(f.target, "control/open-bot.sqlite"), {
     readonly: true,
@@ -337,3 +350,208 @@ test.skipIf(process.env.TEST_FLEET_RECOVERY !== "1")(
     db.close()
   },
 )
+async function standby(mode: Parameters<typeof capture>[0] = "personal") {
+  const f = await recovery(mode)
+  const latest = join(f.dir, "latest")
+  copyFileSync(f.path, latest)
+  const args = ["--reconcile", f.database, latest, ...f.args]
+  const run = () => recoverFleet(args)
+  async function refuse() {
+    await expect(run()).rejects.toThrow()
+    expect(readdirSync(f.parent)).toEqual([])
+  }
+  const fresh = async () => {
+    const archive = join(f.output, crypto.randomUUID())
+    const receipt = await captureFleet([
+      f.database,
+      f.path,
+      f.secret,
+      f.scratch,
+      archive,
+    ])
+    args[3] = archive
+    writeFileSync(f.record, JSON.stringify(receipt))
+  }
+  return { ...f, latest, run, refuse, args, fresh }
+}
+test("standby reconciliation compares private receipts, mount roles, media, external recovery and generation before publishing", async () => {
+  for (const mode of ["personal", "managed", "external"] as const) {
+    const f = await standby(mode)
+    expect(await f.run()).toEqual({
+      ...f.receipt,
+      status: "offline",
+      reconciled: true,
+    })
+    expect(readdirSync(f.parent)).toEqual(["new"])
+    const latest = new Database(f.database, { readonly: true })
+    expect(
+      latest.query("SELECT draining FROM placement_nodes").values(),
+    ).toEqual([[0], [0]])
+    latest.close()
+  }
+})
+
+test("a newer receipt in a private WAL, even at equal row count, blocks the old archive", async () => {
+  const f = await standby()
+  const ledger = new Database(join(f.control, f.ledger))
+  try {
+    ledger.exec(
+      "PRAGMA journal_mode=WAL;UPDATE orders SET fingerprint='newest'",
+    )
+    await f.refuse()
+    expect(ledger.query("SELECT * FROM orders").values()).toEqual([
+      ["paid", "newest"],
+    ])
+  } finally {
+    ledger.close()
+  }
+})
+
+test("refuse later job claims, active or interrupted deliveries and unsettled companion tasks", async () => {
+  const f = await standby()
+  const sql = new Database(f.database)
+  try {
+    sql.exec(
+      "INSERT INTO cron_jobs(id,user_id,name,message,kind,created_at,claimed_due_at,next_run_at) VALUES('job','alice','name','private','every',1,100,200)",
+    )
+    await f.refuse()
+    sql.exec("UPDATE cron_jobs SET dispatch_id='active'")
+    await f.fresh()
+    await f.refuse()
+    expect(f.db.recoverCronDispatches()).toBe(1)
+    await f.fresh()
+    await f.refuse()
+    sql.exec("UPDATE cron_jobs SET last_error=NULL, next_run_at=100")
+    await f.fresh()
+    await f.refuse()
+    sql.exec("UPDATE cron_jobs SET next_run_at=200")
+    for (const status of ["running", "unknown", "waiting", "done"]) {
+      f.db.setSetting(
+        "companion_tasks:alice",
+        JSON.stringify({ sessions: [], tasks: [{ status }] }),
+      )
+      await f.fresh()
+      if (status !== "done") await f.refuse()
+    }
+    expect((await f.run()).reconciled).toBeTrue()
+    const restored = new Database(join(f.target, "control/open-bot.sqlite"), {
+      readonly: true,
+    })
+    expect(
+      restored
+        .query("SELECT claimed_due_at,next_run_at FROM cron_jobs")
+        .values(),
+    ).toEqual([[100, 200]])
+    restored.close()
+  } finally {
+    sql.close()
+  }
+})
+
+test("verify volume contents, link groups and media independently of database state", async () => {
+  for (const change of ["data", "links", "media"]) {
+    const f = await standby()
+    const home = join(f.root, "a/alice-home")
+    if (change === "data") {
+      writeFileSync(join(home, "data"), randomBytes(f.data.length))
+      utimesSync(join(home, "data"), f.mtime, f.mtime)
+    } else if (change === "links") {
+      const path = join(home, "other")
+      const tmp = join(f.dir, "data")
+      copyFileSync(path, tmp)
+      renameSync(tmp, path)
+      utimesSync(path, f.mtime, f.mtime)
+    } else writeFileSync(join(f.control, "workspace-media", f.id), "diff")
+    await f.refuse()
+  }
+})
+
+test("require independent matching inventory and refuse withdrawal or late source changes", async () => {
+  const f = await standby()
+  await expect(
+    recoverFleet(["--reconcile", f.database, f.path, ...f.args.slice(3)]),
+  ).rejects.toThrow()
+  f.input.desktops[0].revision++
+  writeFileSync(f.latest, JSON.stringify(f.input))
+  await f.refuse()
+  copyFileSync(f.path, f.latest)
+  const pending = f.run()
+  copyFileSync(f.path, f.latest)
+  await expect(pending).rejects.toThrow()
+  const drift = f.run()
+  f.db.setSetting("changed", "secret")
+  await expect(drift).rejects.toThrow()
+  const cli = Bun.spawnSync([
+    process.execPath,
+    "--no-env-file",
+    join(import.meta.dir, "recover-fleet.ts"),
+    ...f.args,
+  ])
+  expect(cli.exitCode).toBe(2)
+  expect(cli.stderr.toString()).toBe("")
+  expect(JSON.parse(cli.stdout.toString())).toEqual({
+    ok: false,
+    error: "fleet recovery unavailable",
+  })
+  expect(readdirSync(f.parent)).toEqual([])
+})
+
+test("a cleared scheduler claim cannot hide pending publication, queue delivery, answers or deletion", async () => {
+  const f = await standby()
+  const db = new Database(f.database)
+  try {
+    db.exec(
+      "INSERT INTO cron_jobs(id,user_id,name,message,kind,created_at,claimed_due_at,next_run_at) VALUES('job','alice','name','private','every',1,100,200)",
+    )
+    for (const step of [
+      "INSERT INTO cron_notices(id,user_id,job_id,job_name,created_at) VALUES('n','alice','job','name',1)",
+      "UPDATE cron_notices SET summary='sent'; INSERT INTO thread_queue(id,user_id,session_id,seq,text,created_at) VALUES('q','alice','s',1,'private',1)",
+      "DELETE FROM thread_queue; INSERT INTO agent_questions(id,user_id,source,run_id,message_id,label,thread_id,spec,created_at,expires_at,state) VALUES('a','alice','thread','r','m','name','s','{}',1,2,'answered')",
+      "UPDATE agent_questions SET state='sending'",
+      "UPDATE agent_questions SET state='resumed'; INSERT INTO thread_deletions(user_id,id,ids,done,failed,phase) VALUES('alice','b','[]',0,'[]','deleting')",
+    ]) {
+      db.exec(step)
+      await f.fresh()
+      await f.refuse()
+    }
+    db.exec("DELETE FROM thread_deletions")
+    await f.fresh()
+    expect((await f.run()).reconciled).toBeTrue()
+  } finally {
+    db.close()
+  }
+})
+
+test("CLI compares separately exported control and volumes with originals detached", async () => {
+  const f = await standby()
+  const exported = join(f.dir, "final")
+  mkdirSync(exported, { mode: 0o700 })
+  expect(
+    Bun.spawnSync(["/usr/bin/cp", "-a", "--", f.root, f.control, exported])
+      .exitCode,
+  ).toBe(0)
+  renameSync(f.root, join(f.dir, "detached"))
+  renameSync(f.control, join(f.dir, "detached-control"))
+  const root = join(exported, "mounted")
+  writeFileSync(f.latest, JSON.stringify({ ...f.input, root }))
+  f.args[1] = join(exported, "control/open-bot.sqlite")
+  const run = () =>
+    Bun.spawnSync([
+      process.execPath,
+      "--no-env-file",
+      join(import.meta.dir, "recover-fleet.ts"),
+      ...f.args,
+    ])
+  const first = run()
+  expect(first.stderr.toString()).toBe("")
+  expect(first.exitCode).toBe(0)
+  expect(JSON.parse(first.stdout.toString())).toEqual({
+    ...f.receipt,
+    reconciled: true,
+    status: "offline",
+  })
+  f.args[7] = join(f.parent, "repeat")
+  writeFileSync(join(root, "b/bob-mem/marker"), "changed")
+  expect(run().exitCode).toBe(2)
+  expect(readdirSync(f.parent)).toEqual(["new"])
+})

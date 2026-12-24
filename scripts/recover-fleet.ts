@@ -43,6 +43,7 @@ import {
   privateDirectory,
   storageMounts,
 } from "./offline-storage"
+import { reconciliation } from "./reconcile-fleet"
 
 type Receipt = {
   sha256: string
@@ -165,14 +166,25 @@ function validateManifest(dir: string, { inventory, receipt }: Inputs) {
   check(file.isFile() && file.nlink === 1n && file.size <= 72n * 1024n)
   const manifest = parseOperatorJson(readFileSync(name)) as {
     format: string
+    checkpoint?: string
     createdAt: number
     inventory: unknown
     summary: unknown
   }
-  fields(manifest, ["format", "createdAt", "inventory", "summary"])
+  const legacy = manifest.format === "open-bot-fleet-v1"
+  fields(manifest, [
+    "format",
+    "createdAt",
+    "inventory",
+    "summary",
+    ...(legacy ? [] : ["checkpoint"]),
+  ])
   const { bytes: _, sha256: __, ...summary } = receipt
   check(
-    manifest.format === fleetFormat &&
+    (legacy ||
+      (manifest.format === fleetFormat &&
+        typeof manifest.checkpoint === "string" &&
+        /^[a-f0-9]{64}$/.test(manifest.checkpoint))) &&
       Number.isSafeInteger(manifest.createdAt) &&
       manifest.createdAt > 0 &&
       isDeepStrictEqual(manifest.inventory, inventory) &&
@@ -180,7 +192,7 @@ function validateManifest(dir: string, { inventory, receipt }: Inputs) {
       (!Object.keys(summary).length ||
         isDeepStrictEqual(manifest.summary, summary)),
   )
-  return manifest.summary
+  return manifest
 }
 
 // The legacy pause helper tolerates databases from before these services.
@@ -212,7 +224,7 @@ async function restoreTree(dir: string, inputs: Inputs) {
   mkdirSync(root, { mode: 0o700 })
   await readArchive(inputs, dir, "extract")
   inputs.recheck()
-  const summary = validateManifest(dir, inputs)
+  const { summary, checkpoint } = validateManifest(dir, inputs)
   privateDirectory(root)
   privateDirectory(control)
   const media = ["media-vault", "workspace-media"]
@@ -251,18 +263,32 @@ async function restoreTree(dir: string, inputs: Inputs) {
     recoveredRoot: root,
   })
   check(isDeepStrictEqual(recovered, summary))
-  return recovered
+  return { recovered, checkpoint }
 }
 
 export async function recoverFleet(args: string[]) {
-  const inputs = recoveryInputs(args)
+  const reconcile = args[0] === "--reconcile"
+  const inputs = recoveryInputs(reconcile ? args.slice(3) : args)
   const { archive, key, receipt, parent, target, recheck } = inputs
+  const latest = reconcile
+    ? reconciliation(
+        args[1],
+        args[2],
+        inputs.approval,
+        parent,
+        inputs.inventory,
+      )
+    : null
   check((await sha256File(archive)) === receipt.sha256)
   await verifyEncryptedFileComplete(archive, key)
   recheck()
   return temporary(parent, async (work) => {
     const dir = join(work, "restore")
-    const recovered = await restoreTree(dir, inputs)
+    const { recovered, checkpoint } = await restoreTree(dir, inputs)
+    if (latest) {
+      check(checkpoint)
+      await latest.compare(work, dir, checkpoint)
+    }
     const expected = privateDirectory(dir)
     check(
       Bun.spawnSync(["/usr/bin/sync", "-f", dir], {
@@ -271,6 +297,7 @@ export async function recoverFleet(args: string[]) {
         stderr: "ignore",
       }).exitCode === 0,
     )
+    latest?.current()
     recheck()
     // GNU mv -n can return success for an existing destination. Check the
     // directory identity too, and never merge into a competing restore.
@@ -286,6 +313,7 @@ export async function recoverFleet(args: string[]) {
       bytes: receipt.bytes,
       sha256: receipt.sha256,
       status: "offline",
+      ...(latest ? { reconciled: true } : {}),
     }
   })
 }
