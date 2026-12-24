@@ -1535,11 +1535,11 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
               id,
               modelId,
               {},
-              delta.tool_calls ? "tool_calls" : "stop",
+              "tool_calls" in delta ? "tool_calls" : "stop",
             ),
           )
-          // This estimate describes a fresh CLI replay, not a resumable
-          // OpenCode context. Sending the optional usage frame triggers
+          // Estimate the original OpenCode transcript for diagnostics.
+          // Sending that size as an optional usage frame triggers
           // automatic compaction during reads or even after the verdict.
           trace.reviewUsageEstimate = threadUsage(
             body.messages,

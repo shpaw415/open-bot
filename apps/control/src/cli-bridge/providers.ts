@@ -269,6 +269,8 @@ export const PROVIDER_TIMEOUT_MS = 30 * 60_000
 // Fixed wire messages shared by the isolated bridge and council diagnostics.
 // Never forward CLI error strings or excerpts of the review history.
 export const reviewReplayErrors = {
+  review_checkpoint_failed:
+    "The isolated review could not verify a page checkpoint or preserve its blockers. Check council status and resume on unchanged source.",
   review_history_limit:
     "Isolated review history exceeded 1 MiB before a verdict. Resume with narrower reads using offset and limit.",
   review_replay_failed:

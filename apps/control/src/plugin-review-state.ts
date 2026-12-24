@@ -1,4 +1,6 @@
 import type { Db } from "@open-bot/db"
+import { reviewReplayErrors } from "./cli-bridge/providers"
+import type { Review } from "./plugin-council"
 
 export const VIEW_ROOT = "/home/agent/.open-bot/review-views"
 export const VIEW_DIR_PATTERN =
@@ -9,10 +11,41 @@ export type ReviewRef = {
   revision: string
   councilId: string
   name: string
-  members?: { sessionId: string }[]
+  members?: Review["members"]
+  lastAttempt?: Review["lastAttempt"]
   approvedAt?: number
   outcome?: { revision: string }
   viewDir?: string
+}
+
+// A terminal bridge failure has no verdict. Its fixed diagnostic lets the
+// owner close after finish, but never acts as a receipt for tests or release.
+// A resume changes session IDs, invalidating the prior attempt for closure.
+export function recordedReplayFailure(review: ReviewRef) {
+  const attempt = review.lastAttempt
+  if (
+    !attempt ||
+    attempt.revision !== review.revision ||
+    !review.members?.length ||
+    !attempt.diagnostics.some((d) => d.status === "invalid_report") ||
+    attempt.diagnostics.length !== review.members.length
+  )
+    return false
+  return review.members.every(({ role, sessionId }) => {
+    const diagnostic = attempt.diagnostics.find(
+      (d) => d.role === role && d.sessionId === sessionId,
+    )
+    if (!diagnostic || !sessionId) return false
+    const { status, reason } = diagnostic
+    return (
+      status === "approved" ||
+      status === "receipt" ||
+      status === "changes_requested" ||
+      (status === "invalid_report" &&
+        !!reason &&
+        Object.hasOwn(reviewReplayErrors, reason))
+    )
+  })
 }
 
 export function reviewKey(userId: string) {
