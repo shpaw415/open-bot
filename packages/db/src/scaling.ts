@@ -1,10 +1,15 @@
 import type { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
-import { desc, eq, sql } from "drizzle-orm"
+import { desc, eq, or, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { type NodeSpec, PlacementError, placementStore } from "./placement"
-import { placementNodes, scalingNodes } from "./schema"
+import {
+  desktopMoves,
+  placementNodes,
+  placements,
+  scalingNodes,
+} from "./schema"
 
 export type Lifecycle = typeof scalingNodes.$inferSelect
 type Transition =
@@ -31,6 +36,30 @@ export function scalingJournal(sqlite: Database) {
         .pendingMoves()
         .some((m) => m.node === node || m.destination === node)
     )
+  }
+  // Placements and moves retain their original node and generation, even
+  // after cleanup or cancellation. An intervening short-lived hold must
+  // invalidate idle time even if it ends before the next observation.
+  function idleMark(node: string) {
+    if (!sqlite.inTransaction) stale()
+    if (held(node)) return null
+    const assignment = db
+      .select({ id: placements.generation })
+      .from(placements)
+      .where(eq(placements.node, node))
+      .orderBy(desc(sql`rowid`))
+      .limit(1)
+      .get()
+    const move = db
+      .select({ id: desktopMoves.generation })
+      .from(desktopMoves)
+      .where(
+        or(eq(desktopMoves.node, node), eq(desktopMoves.destination, node)),
+      )
+      .orderBy(desc(sql`rowid`))
+      .limit(1)
+      .get()
+    return { node, assignment: assignment?.id ?? null, move: move?.id ?? null }
   }
   function stale(): never {
     throw new PlacementError("stale")
@@ -100,6 +129,7 @@ export function scalingJournal(sqlite: Database) {
     },
     latest,
     held,
+    idleMark,
     // Exclude managed nodes, including drained tombstones, so a forgotten
     // manual host cannot quietly disappear from the budget and fit checks.
     manual: () =>

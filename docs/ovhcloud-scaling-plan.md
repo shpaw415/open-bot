@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5o · Verified scale-in.** The [monitored controller](#verified-scale-in) checks Docker activity and placement history before draining a managed VM. It repeats the probe before deletion. Independent proof of storage detachment and activity outside Docker, automated billing and physical acceptance remain open.
+
 **Stage 5n · Scheduled service grants.** The [monitored queue](#scheduled-service-grants) can now reserve one Open Bot API Worker call or sandbox using a fresh host observation and independent approval. The rollout still needs billing collection, activity and provider evidence, and physical acceptance.
 
 **Stage 5m · Live host memory.** The [monitored pilot](#live-host-memory) measures available memory through the restricted SSH probes on manual nodes and the verified managed VM. It still needs independent activity, grant, spending and provider evidence.
@@ -439,7 +441,7 @@ Use [monitoredScalingPilot](../scripts/scaling-telemetry.ts) instead of the raw 
 1. Install the matching [forced command](../scripts/scaling-node.ts) on each approved Linux host. Run directly on the host with its own Docker daemon and host memory view. Keep the dedicated SSH keys, private files and pinned images. Retain the fixed command and use separate keys and endpoints for manual and managed probes. The original capacity challenge remains supported.
 2. Construct `monitoredScalingPilot(db, { plan, inventory, reserveMiB }, config, bootstrap, waits)` using absolute private paths to the reviewed plan and manual registration inventory. Set a positive whole-MiB reserve for the OS and other services on each host. Use the largest required reserve if hosts differ. Verify that each planned workload still fits. The controller subtracts the reserve from Linux `MemAvailable`, rounds down to whole MiB, floors at zero and caps the result at approved capacity. Existing reservation, image, quota and storage checks still apply.
 3. Keep the same operator-only resume, queue tickets, admin and desktop progress interfaces. Call `tick({ current, idle }, token, spend, proof)`. Supply a synchronous in-memory revocation check and a function returning fresh idle evidence or `null` after the probes. Invalidate authority on any input change. Obtain spending and Nova proof independently. The spending deadline includes the full sweep. A verified proof requires the corresponding VM to answer with the correct instance stamp. The first approved SSH pin stays bound to that lifecycle. Provide a new independently verified host key for each replacement VM. Omit the proof while the VM is still booting. Detached or deleted machines require the existing external proof and cannot receive work.
-4. Each sweep sends one fresh nonce and each reviewed grant digest through `ob-memory-v1` in batches of up to four sessions. It compares host and Docker identities within the sweep. The 15-second window includes SSH time. Only bounded memory readings and opaque node references reach scheduling. A failed sweep pauses the controller and discards pending tickets. Verify the inventory and reconcile the journal before resuming. Restart with fresh approvals after replacing reviewed files. Existing assignments survive a pause.
+4. Each sweep sends one fresh nonce and each reviewed grant digest through `ob-memory-v1` on manual hosts and `ob-activity-v1` on the pool VM in batches of up to four sessions. It compares host and Docker identities within the sweep. The 15-second window includes SSH time. Only bounded memory readings and opaque node references reach scheduling. A failed sweep pauses the controller and discards pending tickets. Verify the inventory and reconcile the journal before resuming. Restart with fresh approvals after replacing reviewed files. Existing assignments survive a pause.
 
 Ship the matching pilot scripts on control and manual nodes. Refresh the approved pool base image before creating a new lifecycle. Finish any older lifecycle with its original approved configuration first. On rollback pause, reconcile outstanding operations and stop the monitored controller. The older capacity checks remain available. No DB migration, application container rebuild or production activation.
 
@@ -469,6 +471,23 @@ TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" b
 TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{worker-session,sandbox-grant}.test.ts
 TEST_NODE_DOCKER=1 TEST_NODE_SANDBOX_IMAGE="$SANDBOX_IMAGE_ID" bun --no-env-file test --timeout 120000 apps/control/src/nodes/{sandbox-ssh,sandbox-completion,sandbox-turn}.test.ts
 bun --no-env-file test --timeout 60000 apps/control/src/workers/pool.test.ts
+bun run typecheck
+```
+
+## Verified scale-in
+
+Use the [monitored controller](#live-host-memory) and follow the [Nova operator contract](#operator-contract). Keep the VM dedicated to this controller. Only the replaceable VM can drain automatically. The lower-level scheduler and Nova adapter are for isolated tests with caller-supplied evidence.
+
+1. Keep `idle()` at `null` during work or uncertainty. Otherwise return the current managed node and an integer activity epoch. Change the epoch for every interruption, including indexing, transfers, maintenance and work between observations. Keep `current()` tied to the evidence and all independent approvals. Stop on a controller change or lost exclusivity.
+2. The zero-warm policy requires five minutes of continuous observations less than 15 seconds apart. A busy Docker report, missing provider verification, placement or pending transfer breaks continuity. Even a placement removed or a transfer cancelled between samples restarts the timer. The drain transaction checks the latest placement and transfer generations again. Retain their history.
+3. The restricted pool probe reports `busy` for any container, even a stopped one, any Docker volume or any custom network. An empty result covers Docker at observation time only. Keep other writers fenced. Check retained storage, bind mounts, external memory services and other processes independently. Never remove data just to make the probe pass.
+4. After `draining`, confirm shutdown, cleanup and detachment independently. Keep the probe reachable and supply `detached` proof plus fresh idle evidence for that node. The controller requires an empty pool VM and repeats the fleet challenge and idle check before Nova's final inventory read. Keep the activity lease valid through dispatch. Both sweeps share the original deadline. If either sweep fails, inspect the paused controller and reconcile discarded tickets before resuming. A failure after the deletion intent leaves the slot in `deleting`. Stop automation, fence the sender and follow [inventory recovery](#inventory-and-recovery). Never repeat an uncertain DELETE. Confirm removal with independent terminal proof.
+
+Ship the trusted controller, DB package and pool probe together. Refresh the approved VM base image for the new command. Finish any older lifecycle with its matching configuration first. No schema, application image or production routing change. On rollback pause provisioning, reconcile operations and preserve the journal and all placement history. Run the Stage 5n suites plus these checks with Bun 1.5.0. Nova and multi-host activity are simulated. The restricted command test uses real SSH and Docker with synthetic cloud-init metadata.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-bootstrap.test.ts
+bun --no-env-file test --timeout 60000 scripts/scale-fleet.test.ts packages/db/src
 bun run typecheck
 ```
 

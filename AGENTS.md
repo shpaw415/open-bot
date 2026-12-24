@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Verified scale-in
+
+See [Stage 5o](docs/ovhcloud-scaling-plan.md#verified-scale-in). Preserve placement and transfer history. Only drain the dedicated managed VM after continuous verified idle. Require independent shutdown and detach evidence and repeat the restricted activity check before deletion. Keep uncertain operations occupied. Run the Nova, SSH bootstrap, scheduler, DB and Stage 5n suites. Ship controller scripts and DB package together and refresh the pool base image. No migration or production activation.
+
 ## Scheduled service grants
 
 See [Stage 5n](docs/ovhcloud-scaling-plan.md#scheduled-service-grants). Preserve the original Worker deadline and independent approvals for each service. Check live sandbox logins, shared quotas, image pins and destination before issuing the grant. Keep dispatch, effects and cleanup in the existing isolated pilots. Run the scheduled Worker, sandbox SSH, pool and Stage 5m checks with pinned images. Ship matching control and operator scripts. No migration, image rebuild or production activation.

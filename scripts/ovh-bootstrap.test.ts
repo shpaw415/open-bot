@@ -16,7 +16,7 @@ import {
   startListener,
 } from "../apps/control/src/nodes/ssh-test-support"
 import { prepareBootstrap } from "./ovh-bootstrap"
-import { inspectBoot, instanceStamp } from "./ovh-node-probe"
+import { dockerVacancy, inspectBoot, instanceStamp } from "./ovh-node-probe"
 import { probe } from "./register-scaling-nodes"
 
 test("incomplete cloud-init or malformed instance data fails before reading any image grant", async () => {
@@ -35,6 +35,32 @@ test("incomplete cloud-init or malformed instance data fails before reading any 
       }),
     ).rejects.toThrow("unavailable")
     expect(reads).toBe(status === "done" ? 2 : 1)
+  }
+})
+
+test("pool vacancy checks stopped containers, retained volumes and custom networks without exposing identifiers", () => {
+  const calls: string[][] = []
+  expect(
+    dockerVacancy((...args) => {
+      calls.push(args)
+      return ""
+    }),
+  ).toBe("empty")
+  expect(calls).toEqual([
+    ["ps", "--all", "--quiet"],
+    ["volume", "ls", "--quiet"],
+    ["network", "ls", "--quiet", "--filter", "type=custom"],
+  ])
+  for (const [command] of calls) {
+    expect(dockerVacancy((cmd) => (cmd === command ? "private-id" : ""))).toBe(
+      "busy",
+    )
+    expect(() =>
+      dockerVacancy((cmd) => {
+        if (cmd === command) throw Error("unavailable")
+        return ""
+      }),
+    ).toThrow()
   }
 })
 
@@ -133,7 +159,32 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       await expect(
         boot.verify(`pool-${crypto.randomUUID()}`, machine, signal, () => true),
       ).rejects.toThrow()
+      const activity = `ob-activity-v1 ${target.grant.digest} ${nonce}`
+      const result = await probe(options, activity, AbortSignal.timeout(15000))
+      expect(result.startsWith(`${activity} `)).toBeTrue()
+      expect(result.slice(activity.length + 1)).toMatch(
+        /^[a-f0-9]{64} [a-f0-9]{64} [0-9]+ (busy|empty) [a-f0-9]{64}\n$/,
+      )
+      expect(result.endsWith(` ${instanceStamp(nonce, machine)}\n`)).toBeTrue()
       await expect(probe(options, "not-a-probe")).rejects.toThrow()
+      let revoked = false
+      await expect(
+        inspectBoot(
+          grant,
+          activity,
+          (cmd) =>
+            cmd === "status" ? JSON.stringify({ status: "done" }) : machine,
+          (cmd) => {
+            if (cmd === "network") {
+              rmSync(grant)
+              writeFileSync(grant, spec.content, { mode: 0o400 })
+              revoked = true
+            }
+            return ""
+          },
+        ),
+      ).rejects.toThrow()
+      expect(revoked).toBeTrue()
     } finally {
       await listener?.disconnect()
       rmSync(dir, { recursive: true, force: true })

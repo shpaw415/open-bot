@@ -78,7 +78,11 @@ export function availableMemoryMiB(meminfo: string) {
 }
 
 // Trusted host report. Never accept a Docker argument from the SSH request.
-export async function inspectNode(path: string, request: string) {
+export async function inspectNode(
+  path: string,
+  request: string,
+  vacancy?: () => "empty" | "busy",
+) {
   const file = operatorInput(path)
   const {
     capacity: spec,
@@ -86,7 +90,8 @@ export async function inspectNode(path: string, request: string) {
     digest,
   } = nodeGrant(parsePlanJson(file.bytes.toString("utf8")))
   const nonce = request.split(" ")[2]
-  const measure = request === `ob-memory-v1 ${digest} ${nonce}`
+  const activity = vacancy && request === `ob-activity-v1 ${digest} ${nonce}`
+  const measure = activity || request === `ob-memory-v1 ${digest} ${nonce}`
   if (
     !/^[a-f0-9]{64}$/.test(nonce) ||
     (!measure && request !== `ob-capacity-v1 ${digest} ${nonce}`)
@@ -130,15 +135,17 @@ export async function inspectNode(path: string, request: string) {
       throw unavailable()
   }
   if (images.worker) await checkWorkerImage(images.worker)
+  const readings: (number | string)[] = []
+  if (measure)
+    readings.push(availableMemoryMiB(readFileSync("/proc/meminfo", "utf8")))
+  if (activity) readings.push(vacancy())
   if (!file.current()) throw unavailable()
   // A common nonce detects aliases within one run without returning stable IDs.
   return [
     request,
     hash(`${nonce} host ${machine}`),
     hash(`${nonce} daemon ${info.ID}`),
-    ...(measure
-      ? [availableMemoryMiB(readFileSync("/proc/meminfo", "utf8"))]
-      : []),
+    ...readings,
   ].join(" ")
 }
 

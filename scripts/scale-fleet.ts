@@ -50,6 +50,8 @@ export type ScaleSample = {
   onVerified?: (node: string) => void
   // Read-only account and group checks on the controller database.
   eligible?: (generation: string) => boolean
+  // Compare the idle observation with placement history inside the drain transaction.
+  canDrain?: (node: string) => boolean
   demand: Demand
   healthyManual: string[]
   // Synchronous revocation fence for the sampled demand, approved plan,
@@ -282,7 +284,8 @@ export function scaleFleet(
         (demand.node !== undefined && demand.node !== previous.node) ||
         !Number.isSafeInteger(demand.idleMs) ||
         demand.idleMs < 300000 ||
-        journal.held(previous.node)
+        journal.held(previous.node) ||
+        (sample.canDrain && sample.canDrain(previous.node) !== true)
       )
         return "keep"
       return journal.next(previous, { phase: "draining" }).phase
@@ -296,9 +299,10 @@ export function scaleFleet(
 
   async function reconcile(input: ScaleSample) {
     if (journal.inTransaction) throw stale()
-    const { current, onCapacity, onVerified, eligible } = input
+    const { current, onCapacity, onVerified, eligible, canDrain } = input
     const sample = {
       current,
+      canDrain,
       ...structuredClone({
         healthyManual: input.healthyManual,
         demand: input.demand,
