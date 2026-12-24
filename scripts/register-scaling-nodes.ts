@@ -151,6 +151,7 @@ export function manualTargets(
     claim(keys, publicKey(peer.identity))
     return {
       grant,
+      peer,
       options,
       candidate: rolling
         ? nodeGrant({ id, region, capacity, images: entry.candidate })

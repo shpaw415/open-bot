@@ -5,10 +5,10 @@ import { instanceStamp } from "./ovh-node-probe"
 import type { NovaProof } from "./ovh-nova"
 import { manualTargets, probe } from "./register-scaling-nodes"
 import { freshnessMs } from "./scaling-demand"
-import { type Hosts, scheduledScalingPilot } from "./scaling-scheduler"
+import { type Hosts, serviceScheduler } from "./scaling-scheduler"
 import type { SpendEvidence } from "./scaling-spend"
 
-type Args = Parameters<typeof scheduledScalingPilot>
+type Args = Parameters<typeof serviceScheduler>[0]
 type Inventory = { plan: string; inventory: string; reserveMiB: number }
 type Activity = {
   current: () => boolean
@@ -113,14 +113,23 @@ export function monitoredScalingPilot(
   )
   const fleet = manualTargets(plan, inventory, "telemetry", bootstrap)
   const boot = prepareBootstrap(fleet.text, bootstrap, exchange)
-  const scheduler = scheduledScalingPilot(
-    db,
-    fleet.text,
-    config,
-    bootstrap,
-    waits,
-    send,
-    exchange,
+  const scheduler = serviceScheduler(
+    [db, fleet.text, config, bootstrap, waits, send, exchange],
+    [
+      ...fleet.targets.map(({ grant, peer }) => ({
+        ...peer,
+        id: grant.id,
+        images: grant.images,
+      })),
+      {
+        id: null,
+        address: boot.address,
+        port: 22,
+        identity: bootstrap.identity,
+        knownHosts: bootstrap.knownHosts,
+        images: structuredClone(bootstrap.images),
+      },
+    ],
   )
   // A managed host gets a new approved SSH pin only for a new lifecycle.
   let managed: ReturnType<typeof boot.probeTarget> | undefined

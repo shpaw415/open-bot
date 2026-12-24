@@ -4,7 +4,23 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { desktopPlacement } from "../apps/control/src/desktop-placement"
+import {
+  sandboxInput,
+  sandboxProfile,
+} from "../apps/control/src/nodes/sandbox-grant"
+import type { Peer } from "../apps/control/src/nodes/ssh"
 import { run } from "../apps/control/src/nodes/ssh-test-support"
+import {
+  type WorkerCall,
+  workerSnapshot,
+} from "../apps/control/src/nodes/worker-grant"
+import { runWorkerCall } from "../apps/control/src/nodes/worker-session"
+import { workerNode } from "../apps/control/src/nodes/worker-test-support"
+import { digest } from "../apps/control/src/workers/placement"
+import {
+  controlResources,
+  workerLimits,
+} from "../apps/control/src/workers/resources"
 import { openDatabase } from "../packages/db/src"
 import { placementStore } from "../packages/db/src/placement"
 import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
@@ -1647,15 +1663,16 @@ test("scheduler counts transient work between samples before draining and replac
   expect(writes().map((w) => w.init.method)).toEqual(["POST", "DELETE", "POST"])
 })
 
-function monitored() {
+function monitored(live?: { peer: Peer; image: string }) {
   const f = scheduled()
   const { db, key, root, bootstrap } = f
+  if (live) bootstrap.images.worker = live.image
   const plan = join(root, "plan")
   const inventory = join(root, "inventory")
   const entries = f.queued.healthyManual.map((id, i) => {
     key(id)
     const knownHosts = join(root, `${id}-pin`)
-    const address = `10.10.0.${i + 3}`
+    const address = !i && live ? live.peer.address : `10.10.0.${i + 3}`
     writeFileSync(knownHosts, `${address} ${key(`${id}-host`)}\n`, {
       mode: 0o600,
     })
@@ -1664,7 +1681,7 @@ function monitored() {
       images: bootstrap.images,
       peer: {
         address,
-        port: 22,
+        port: !i && live ? live.peer.port : 22,
         user: "probe",
         identity: join(root, id),
         knownHosts,
@@ -1975,5 +1992,411 @@ test("telemetry preserves spending expiry from sweep entry through the final Nov
       expect(c.admin.view().reading?.costs).toBeNull()
     }
     expect(writes()).toHaveLength(0)
+  }
+})
+
+function serviceFixture(live?: { peer: Peer; image: string }) {
+  const f = monitored(live)
+  const { db, bootstrap, entries } = f
+  const owner = "alice"
+  const source = readFileSync(
+    join(import.meta.dir, "../examples/workers/ledger/worker.ts"),
+    "utf8",
+  )
+  const call: WorkerCall = {
+    image: bootstrap.images.worker,
+    audience: "orders",
+    input: { id: "synthetic-order", amount: 3 },
+    placement: {
+      account: owner,
+      generation: "release",
+      members: [
+        {
+          account: owner,
+          installation: "ledger",
+          revision: "approved",
+          authority: "orders",
+          source,
+          digest: digest(source),
+          entry: "worker.ts",
+          trust: "operator-approved-local",
+          input: { id: "string", amount: "integer" },
+          target: { effect: "database.receipt" },
+        },
+      ],
+    },
+  }
+  const login = { owner, sessionTokenHash: "approved-session" }
+  db.createSession({
+    id: "session",
+    userId: owner,
+    tokenHash: login.sessionTokenHash,
+    expiresAt: Date.now() + 60000,
+  })
+  const plan = {
+    profile: "locked" as const,
+    image: bootstrap.images.sandbox,
+    diskMiB: 128,
+    region: pool.region,
+    idleMs: 2000,
+    expiresAt: Date.now() + 60000,
+    input: { source: "/home/agent/demo.txt", text: "private sandbox input" },
+  }
+  const peer = {
+    ...entries[0].peer,
+    identity: "/keys/worker",
+    knownHosts: "/keys/host",
+    user: "runner",
+  }
+  function free() {
+    db.placement.stop("local", "first-wake")
+    db.placement.removed("local", "first-wake")
+  }
+  return { ...f, login, call, peer, plan, free }
+}
+
+test("service tickets bind a Worker grant to the approved host and original invocation deadline", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const {
+    controller: c,
+    call,
+    peer,
+    lease,
+    entries,
+    free,
+    tick,
+    db,
+    writes,
+  } = serviceFixture()
+  free()
+  const original = structuredClone(call)
+  const ticket = c.enqueueWorker(call, 128, lease)
+  call.input = { id: "replaced", amount: 4 }
+  expect(() => ticket.reserveWorker(() => peer)).toThrow()
+  expect(await tick()).toBe("blocked")
+  for (const bad of [
+    null,
+    entries[0].peer,
+    { ...peer, port: 23 },
+    { ...peer, address: entries[1].peer.address },
+  ])
+    expect(() => ticket.reserveWorker(() => bad)).toThrow()
+  expect(db.placement.active().some((r) => r.kind === "worker")).toBeFalse()
+  clock.mockReturnValue(9000)
+  const grant = ticket.reserveWorker((node, intent) => {
+    expect(node).toBe("local")
+    expect(JSON.stringify(intent)).not.toContain("synthetic-order")
+    intent.audience = "replaced"
+    return peer
+  })
+  expect(grant).toMatchObject({
+    ...workerSnapshot(original, peer, "plugin"),
+    assignment: {
+      kind: "worker",
+      node: "local",
+      pinnedNode: "local",
+      observed: "pending",
+      owner: "alice",
+    },
+  })
+  expect(grant.expiresAt - Date.now()).toBeLessThanOrEqual(2000)
+  expect(JSON.stringify(grant)).not.toContain("synthetic-order")
+  expect(() => ticket.reserveWorker(() => peer)).toThrow()
+  expect(writes()).toHaveLength(0)
+})
+
+test("service tickets respect shared Worker limits without charging a call or buying capacity", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const {
+    controller: c,
+    call,
+    lease,
+    free,
+    tick,
+    writes,
+    telemetry,
+    peer,
+  } = serviceFixture()
+  const pool = Symbol()
+  for (let i = 0; i < workerLimits.perAccount; i++) {
+    const held = controlResources.reserve(
+      "alice",
+      Symbol(),
+      pool,
+      workerLimits,
+      { idle: () => false, close() {} },
+    )
+    if (!held) throw Error("missing Worker reservation")
+    cleanup.push(held.release)
+  }
+  const before = controlResources.usage("alice")
+  telemetry.memory.fill(0)
+  const ticket = c.enqueueWorker(call, 128, lease)
+  expect(await tick()).toBe("blocked")
+  clock.mockReturnValue(2000)
+  expect(await tick()).toBe("blocked")
+  expect(writes()).toHaveLength(0)
+  free()
+  telemetry.memory.fill(9000)
+  await tick()
+  expect(() => ticket.reserveWorker(() => peer)).toThrow()
+  expect(c.admin.view().reading?.blocked).toMatchObject({ quota: 1, policy: 0 })
+  expect(controlResources.usage("alice")).toEqual(before)
+})
+
+test("service tickets reject malformed calls, incompatible images, ineligible logins and expired sandbox grants", () => {
+  const { controller: c, lease, login, plan, call } = serviceFixture()
+  for (const patch of [
+    { image: plan.image },
+    { input: {} },
+    { audience: "" },
+    { placement: { ...call.placement, group: "shared" } },
+  ])
+    expect(() => c.enqueueWorker({ ...call, ...patch }, 128, lease)).toThrow()
+  expect(() => c.enqueueWorker(call, 0, lease)).toThrow()
+  expect(() => c.enqueueWorker(call, 128, lease, "site")).toThrow()
+  expect(() =>
+    c.enqueueSandbox({ ...login, owner: "other" }, plan, lease),
+  ).toThrow()
+  for (const patch of [
+    { image: call.image },
+    { idleMs: 1 },
+    { expiresAt: Date.now() + 5000 },
+    { input: { ...plan.input, source: "/home/agent/.env" } },
+  ])
+    expect(() =>
+      c.enqueueSandbox(login, { ...plan, ...patch }, lease),
+    ).toThrow()
+})
+
+test("service tickets keep sandbox grants private and recheck the live login and quota", async () => {
+  const {
+    controller: c,
+    lease,
+    login,
+    plan,
+    db,
+    tick,
+    free,
+    writes,
+  } = serviceFixture()
+  free()
+  const hash = sandboxInput(plan.input).inputHash
+  const ticket = c.enqueueSandbox(login, plan, lease)
+  plan.input.text = "replaced"
+  expect(await tick()).toBe("blocked")
+  expect(() => ticket.reserveSandbox(() => false)).toThrow()
+  const grant = ticket.reserveSandbox((node, snapshot) => {
+    expect(node).toBe("local")
+    snapshot.image = "mutated"
+    return true
+  })
+  expect(grant.inputHash).toBe(hash)
+  expect(sandboxProfile(grant).network).toBe("off")
+  expect(JSON.stringify(grant)).not.toContain("private sandbox input")
+  expect(grant.assignment.volumes).toEqual([
+    `scratch-${grant.assignment.generation}`,
+  ])
+  const pending = c.enqueueSandbox(login, plan, lease)
+  await tick()
+  db.placement.quota("sandbox", 1, 1)
+  expect(() => pending.reserveSandbox(() => true)).toThrow()
+  db.placement.quota("sandbox", 4, 2)
+  db.deleteSession("session")
+  expect(() => pending.reserveSandbox(() => true)).toThrow()
+  expect(writes()).toHaveLength(0)
+})
+
+test("service tickets distinguish local sandbox quota from withdrawn login", async () => {
+  const {
+    controller: c,
+    login,
+    lease,
+    plan,
+    db,
+    tick,
+    writes,
+  } = serviceFixture()
+  c.enqueueSandbox(login, plan, lease)
+  for (let i = 0; i < 3; i++) {
+    const id = `local-${i}`
+    db.createSandboxThread({
+      id,
+      userId: "alice",
+      sessionId: id,
+      profileId: null,
+      profile: "{}",
+      container: id,
+      network: id,
+      tokenHash: id,
+      state: "running",
+      createdAt: 1,
+      expiresAt: plan.expiresAt,
+      lastActiveAt: 1,
+    })
+  }
+  await tick()
+  expect(c.admin.view().reading?.blocked).toMatchObject({ quota: 1, policy: 0 })
+  db.deleteSession("session")
+  await tick()
+  expect(c.admin.view().reading?.blocked).toMatchObject({ quota: 0, policy: 1 })
+  expect(writes()).toHaveLength(0)
+})
+
+test("service tickets recheck session loss before paying for sandbox capacity", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const {
+    controller: c,
+    lease,
+    login,
+    plan,
+    db,
+    tick,
+    cloud,
+    writes,
+    telemetry,
+  } = serviceFixture()
+  telemetry.memory.fill(0)
+  c.enqueueSandbox(login, plan, lease)
+  expect(await tick()).toBe("blocked")
+  clock.mockReturnValue(2200)
+  let lists = 0
+  cloud.intercept = (url) => {
+    if (url === list && ++lists === 2) db.deleteSession("session")
+    return undefined
+  }
+  await expect(tick()).rejects.toThrow()
+  expect(lists).toBe(2)
+  expect(writes()).toHaveLength(0)
+})
+
+test("service tickets can reserve a verified VM but cannot renew a timed-out Worker", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const {
+    controller: c,
+    lease,
+    peer,
+    call,
+    tick,
+    bootstrap,
+    writes,
+    telemetry,
+  } = serviceFixture()
+  telemetry.memory = [0, 0, 9000]
+  const worker = c.enqueueWorker(call, 128, lease)
+  expect(await tick()).toBe("blocked")
+  clock.mockReturnValue(1600)
+  expect(await tick()).toBe("create")
+  expect(() => worker.reserveWorker(() => peer)).toThrow()
+  expect(await tick(true)).toBe("ready")
+  const managed = { ...peer, address: bootstrap.address }
+  clock.mockReturnValue(11000)
+  expect(() => worker.reserveWorker(() => managed)).toThrow()
+  const fresh = c.enqueueWorker(call, 128, { ...lease, enteredAt: 11000 })
+  expect(await tick(true)).toBe("keep")
+  expect(() => fresh.reserveWorker(() => peer)).toThrow()
+  expect(fresh.reserveWorker(() => managed).assignment.node).toBe(
+    required(c.status()).node,
+  )
+  expect(writes()).toHaveLength(1)
+})
+
+test.skipIf(
+  process.env.TEST_NODE_DOCKER !== "1" ||
+    process.env.TEST_WORKER_DOCKER !== "1",
+)(
+  "service tickets deliver a scheduled API Worker to the real SSH runner once",
+  async () => {
+    const image = process.env.TEST_WORKER_IMAGE
+    if (!image) throw Error("Provide the pinned Worker image")
+    const listener = await workerNode()
+    try {
+      const { peer } = listener
+      const {
+        controller: c,
+        call,
+        free,
+        lease,
+        tick,
+        db,
+        writes,
+      } = serviceFixture({ peer, image })
+      free()
+      const ticket = c.enqueueWorker(call, 128, lease)
+      await tick()
+      const grant = ticket.reserveWorker(() => peer)
+      const approval = {
+        peer,
+        current: lease.current,
+        digest: listener.provision(grant),
+      }
+      const invoke = () =>
+        runWorkerCall(db, call, grant, approval, AbortSignal.timeout(10000))
+      expect(await invoke()).toEqual({
+        effect: "database.receipt",
+        row: { id: "synthetic-order", amount: 3 },
+      })
+      await expect(invoke()).rejects.toThrow()
+      expect(
+        db.placement.activeByGeneration(grant.assignment.generation)?.observed,
+      ).toBe("stopped")
+      expect(writes()).toHaveLength(0)
+    } finally {
+      await listener.close()
+    }
+  },
+)
+
+test("service ticket expiry during final inventory fences only its own purchase", async () => {
+  const wall = spyOn(Date, "now")
+  const clock = spyOn(performance, "now")
+  cleanup.push(
+    () => wall.mockRestore(),
+    () => clock.mockRestore(),
+  )
+  const now = Date.UTC(2026, 9, 10)
+  for (const mode of ["blocked", "subthreshold", "purchasing"]) {
+    clock.mockReturnValue(1000)
+    wall.mockReturnValue(now)
+    const {
+      controller: c,
+      lease,
+      request,
+      call,
+      tick,
+      cloud,
+      writes,
+      telemetry,
+    } = serviceFixture()
+    telemetry.memory.fill(0)
+    const worker = c.enqueueWorker(call, 128, { ...lease, deadline: 1800 })
+    if (mode === "purchasing") {
+      expect(await tick()).toBe("blocked")
+      clock.mockReturnValue(1600)
+      wall.mockReturnValue(now + 600)
+    } else {
+      if (mode === "blocked") worker.block("provider")
+      c.enqueue(request, lease)
+    }
+    let reads = 0
+    cloud.intercept = (url) => {
+      if (url === list && ++reads === 2) {
+        clock.mockReturnValue(1800)
+        wall.mockReturnValue(now + 800)
+      }
+      return undefined
+    }
+    if (mode === "purchasing") {
+      await expect(tick()).rejects.toThrow()
+      expect(writes()).toHaveLength(0)
+    } else {
+      expect(await tick()).toBe("create")
+      expect(writes()).toHaveLength(1)
+    }
+    expect(reads).toBe(2)
   }
 })

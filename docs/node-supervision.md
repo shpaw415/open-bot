@@ -703,6 +703,8 @@ Ship pilot control only. On rollback, withdraw the memory approval, abort the se
 
 ## Sandbox lifecycle
 
+For a monitored fleet, [Stage 5n](ovhcloud-scaling-plan.md#scheduled-service-grants) can reserve the sandbox with the same login, plan and quota checks. The node grant and launch review below still apply.
+
 Stage 3e exercises [sandbox placement](../apps/control/src/nodes/sandbox-session.ts) on a trusted Linux node with a dedicated Docker administrator. Use one controller, synchronized clocks, a disposable database and synthetic data. Keep normal control and the local sandbox scheduler off this database. The pilot starts the real OpenCode daemon with networking disabled. It has no prompt route, model access, MCP secrets or personal desktop fallback. Stage 3f adds a separate [restricted completion](#restricted-sandbox-completion).
 
 1. Register sandbox capacity and set a separate sandbox quota. Pass only healthy, approved node IDs to `reserveNodeSandbox` with a current owner session, a region, a positive disk budget, a reviewed local sandbox image ID and the built-in `locked` or `code` profile. Control counts active local and assigned sandboxes against the instance and user caps. Each reservation charges the profile CPU and memory plus one scratch slot. Disk is a reservation only. Limit and monitor storage separately on the host.
@@ -851,6 +853,8 @@ bun run typecheck
 Operator tools and tests only. Deploy the matching controller script and probe together. No migration, service rollout or desktop image change. To roll back, end the exercise and retire the keys, clients and scratch mounts.
 
 ## Assigned Worker invocation
+
+For a monitored fleet, [Stage 5n](ovhcloud-scaling-plan.md#scheduled-service-grants) can reserve the approved Worker call on a verified host. Keep the original deadline and follow the same independent grant review, dispatch and cleanup checks below.
 
 Stage 4a runs one Open Bot plugin API handler on an assigned Worker node. The isolated [controller](../apps/control/src/nodes/worker-session.ts) returns a validated proposal. Control retains all authority over the HTTP request, broker, grants, commits and notifications. Use only synthetic data, a dedicated controller with exclusive SQLite storage and a disposable Linux amd64 node. Keep production ingress and marketplace distribution closed. Keep the normal plugin and site pools off this test installation. No dashboard, desktop or OpenViking service is needed.
 

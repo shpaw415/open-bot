@@ -11,10 +11,11 @@ import { completeGroup, type ManualMemory, maxRequests } from "./scale-fleet"
 import { freshnessMs, type QueueSnapshot } from "./scaling-demand"
 import { scalingPilot } from "./scaling-pilot"
 import { previewScalingPlan } from "./scaling-plan"
+import { type ServicePin, scalingServices } from "./scaling-services"
 import type { SpendEvidence } from "./scaling-spend"
 
 type Block = Exclude<QueueSnapshot["pending"][number]["reason"], "capacity">
-type Admission = {
+export type Admission = {
   enteredAt: number
   deadline: number
   // Trusted synchronous authorization lease. No database, network or file I/O.
@@ -22,6 +23,8 @@ type Admission = {
 }
 type Job = Admission & {
   request: PlacementRequest
+  check: () => "quota" | "policy" | null
+  expiresAt: number
   block: Block | null
   since?: number
   until?: number
@@ -41,6 +44,21 @@ function requireCurrent(ok: unknown): asserts ok {
 export function scheduledScalingPilot(
   ...args: Parameters<typeof scalingPilot>
 ) {
+  return scalingQueue(...args).controller
+}
+
+// Only the monitored adapter binds service grants to the approved inventory.
+export function serviceScheduler(
+  args: Parameters<typeof scalingPilot>,
+  pins: ServicePin[],
+) {
+  const { controller, queue, region } = scalingQueue(...args)
+  return { ...controller, ...scalingServices(args[0], region, queue, pins) }
+}
+
+export type ServiceQueue = ReturnType<typeof scalingQueue>["queue"]
+
+function scalingQueue(...args: Parameters<typeof scalingPilot>) {
   const [db, text] = args
   const plan = previewScalingPlan(text)
   const pilot = scalingPilot(...args)
@@ -81,6 +99,7 @@ export function scheduledScalingPilot(
     try {
       return (
         job.current() === true &&
+        Date.now() < job.expiresAt &&
         performance.now() < job.deadline &&
         jobs.get(job.request.generation) === job
       )
@@ -99,13 +118,12 @@ export function scheduledScalingPilot(
     for (const job of jobs.values()) if (!live(job)) remove(job)
   }
 
-  function eligible(request: PlacementRequest) {
+  function denial({ request, check }: Job): Block | null {
     const user = db.userById(request.owner)
-    if (!user || user.disabled || user.mustChangePassword) return false
-    if (request.kind !== "desktop") return true
+    if (!user || user.disabled || user.mustChangePassword) return "policy"
+    if (request.kind !== "desktop") return check()
     const desktop = db.desktop(request.owner)
-    return (
-      !!desktop &&
+    return !!desktop &&
       teamMode(db) === "personal" &&
       request.volumes.length === 3 &&
       isDeepStrictEqual(
@@ -123,7 +141,8 @@ export function scheduledScalingPilot(
           request.generation,
         ),
       )
-    )
+      ? null
+      : "policy"
   }
 
   // Avoid relying on a prior capacity failure. Recheck the complete group,
@@ -151,9 +170,10 @@ export function scheduledScalingPilot(
     for (const job of jobs.values()) {
       const { request, enteredAt, deadline, block } = job
       const now = performance.now()
-      if (block || !eligible(request)) {
+      const blocked = block ?? denial(job)
+      if (blocked) {
         job.since = undefined
-        result.push({ reason: block ?? "policy", deadline })
+        result.push({ reason: blocked, deadline })
         continue
       }
       const { reason } = assess(request, manual)
@@ -181,7 +201,12 @@ export function scheduledScalingPilot(
     return result
   }
 
-  function enqueue(input: PlacementRequest, admission: Admission) {
+  function queue(
+    input: PlacementRequest,
+    admission: Admission,
+    check: Job["check"] = () => null,
+    expiresAt = Infinity,
+  ) {
     prune()
     if (jobs.size >= maxRequests) {
       pause()
@@ -217,6 +242,7 @@ export function scheduledScalingPilot(
         enteredAt <= now &&
         Number.isFinite(requestedDeadline) &&
         deadline > now &&
+        Date.now() < expiresAt &&
         request.region === plan.region &&
         request.pinnedNode === null &&
         completeGroup(request) &&
@@ -232,7 +258,15 @@ export function scheduledScalingPilot(
     // Validate IDs and resource limits before retaining a job. Transient
     // quota, ownership and capacity refusals can change while it waits.
     assess(request, [])
-    const job: Job = { request, current, enteredAt, deadline, block: null }
+    const job: Job = {
+      request,
+      check,
+      expiresAt,
+      current,
+      enteredAt,
+      deadline,
+      block: null,
+    }
     jobs.set(request.generation, job)
     invalidate()
     return {
@@ -255,27 +289,21 @@ export function scheduledScalingPilot(
         job.since = undefined
         invalidate()
       },
-      // Separate, explicit personal-desktop approval. The caller verifies
-      // session, authorization, storage roles and destination on this node.
-      reserveDesktop(
+      reserve<T>(
         approve: (node: string, request: PlacementRequest) => boolean,
+        finish: (
+          assignment: ReturnType<typeof db.placement.reserve>["placement"],
+        ) => T,
       ) {
         const sample = offer
-        requireCurrent(
-          sample &&
-            !busy &&
-            live(job) &&
-            !job.block &&
-            request.kind === "desktop" &&
-            request.volumes.length === 3,
-        )
+        requireCurrent(sample && !busy && live(job) && !job.block)
         requireCurrent(
           !db.scaling.inTransaction &&
             (!sample.telemetryCurrent || sample.telemetryCurrent() === true),
         )
         const result = db.scaling.atomic(() => {
           requireCurrent(sample.current())
-          requireCurrent(eligible(request))
+          requireCurrent(!denial(job))
           // Placement sorts by node ID. Try manual capacity separately so
           // a managed node cannot win merely by sorting first.
           const local = assess(request, sample.manual)
@@ -289,13 +317,40 @@ export function scheduledScalingPilot(
               sample.current() &&
               live(job),
           )
-          requireCurrent(eligible(request))
-          const { created, placement } = db.placement.reserve(request, [node])
-          requireCurrent(created && sample.current() && live(job))
-          return placement
+          requireCurrent(!denial(job))
+          const pinned =
+            request.kind === "worker"
+              ? { ...request, pinnedNode: node }
+              : request
+          const { created, placement } = db.placement.reserve(pinned, [node])
+          requireCurrent(created)
+          const result = finish(placement)
+          requireCurrent(sample.current() && live(job))
+          return result
         })
         remove(job)
         return result
+      },
+    }
+  }
+
+  function enqueue(input: PlacementRequest, admission: Admission) {
+    const { cancel, block, reserve } = queue(input, admission)
+    return {
+      cancel,
+      block,
+      reserveDesktop(
+        approve: (node: string, request: PlacementRequest) => boolean,
+      ) {
+        return reserve(
+          (node, request) => {
+            requireCurrent(
+              request.kind === "desktop" && request.volumes.length === 3,
+            )
+            return approve(node, request)
+          },
+          (assignment) => assignment,
+        )
       },
     }
   }
@@ -350,12 +405,16 @@ export function scheduledScalingPilot(
         if (idle.epoch !== idleSource) idleEpoch++
         idleSource = idle.epoch
       }
+      // A service timeout only fences its own purchase. Unrelated short
+      // calls can expire during the desktop's final inventory request.
+      let purchasing: Job | undefined
       let revoked = false
       function valid() {
         try {
           if (
             !revoked &&
             current() === true &&
+            (!purchasing || live(purchasing)) &&
             [...jobs.values()].every((job) => job.current() === true) &&
             stamp === version &&
             !paused &&
@@ -388,7 +447,9 @@ export function scheduledScalingPilot(
           },
           eligible(generation) {
             const job = jobs.get(generation)
-            return !!job && eligible(job.request)
+            if (!job || !live(job) || denial(job)) return false
+            purchasing = job
+            return true
           },
         },
       )
@@ -418,7 +479,7 @@ export function scheduledScalingPilot(
       busy = false
     }
   }
-  return {
+  const controller = {
     admin: {
       ...pilot.admin,
       pause,
@@ -447,4 +508,5 @@ export function scheduledScalingPilot(
     status: pilot.status,
     spendScope: pilot.spendScope,
   }
+  return { controller, queue, region: plan.region }
 }

@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
-import type { Db } from "@open-bot/db"
+import type { Db, PlacementRequest } from "@open-bot/db"
 import { maxSandboxesInstance, maxSandboxesPerUser } from "../env"
-import { builtinSandboxProfile } from "../sandbox"
 import { leaseLine, leaseStopped } from "./node-lease"
 import { unavailable } from "./protocol"
 import {
@@ -15,6 +14,7 @@ import {
   type SandboxInput,
   sandboxDigest,
   sandboxInput,
+  sandboxPolicy,
   sandboxProfile,
   sandboxSnapshot,
 } from "./sandbox-grant"
@@ -34,65 +34,73 @@ function currentLogin(db: Db, { owner, sessionTokenHash }: Login) {
   )
 }
 
+export type SandboxPlan = Pick<
+  SandboxGrant,
+  "profile" | "image" | "expiresAt" | "idleMs"
+> & {
+  region: string
+  diskMiB: number
+  completion?: CompletionApproval
+  input?: SandboxInput
+}
+
+// Use the same limits for queued demand and the final reservation.
+export function sandboxBlock(db: Db, login: Login, expiresAt: number) {
+  const remaining = expiresAt - Date.now()
+  if (!currentLogin(db, login) || !(remaining > 5000 && remaining <= 120000))
+    return "policy" as const
+  const active = db.placement.active().filter((row) => row.kind === "sandbox")
+  const local = db.liveSandboxes()
+  return local.length + active.length < maxSandboxesInstance &&
+    local.filter((r) => r.userId === login.owner).length +
+      active.filter((r) => r.owner === login.owner).length <
+      maxSandboxesPerUser
+    ? null
+    : ("quota" as const)
+}
+
+export function sandboxIntent(owner: string, plan: SandboxPlan) {
+  const { profile, image, expiresAt, idleMs, region, diskMiB } = plan
+  const snapshot = {
+    profile,
+    image,
+    expiresAt,
+    idleMs,
+    inputHash: sandboxInput(plan.input).inputHash,
+    ...(plan.completion ? { completion: completionPin(plan.completion) } : {}),
+  }
+  const selected = sandboxPolicy(snapshot)
+  const generation = crypto.randomUUID()
+  const request: PlacementRequest = {
+    kind: "sandbox",
+    owner,
+    generation,
+    workload: generation,
+    region,
+    pinnedNode: null,
+    diskMiB,
+    cpuMillis: selected.limits.cpus * 1000,
+    memoryMiB: selected.limits.memoryMb,
+    volumes: [`scratch-${generation}`],
+  }
+  return { request, snapshot }
+}
+
 export function reserveNodeSandbox(
   db: Db,
   login: Login,
-  plan: Pick<SandboxGrant, "profile" | "image" | "expiresAt" | "idleMs"> & {
-    region: string
-    diskMiB: number
-    completion?: CompletionApproval
-    input?: SandboxInput
-  },
+  plan: SandboxPlan,
   ready: readonly string[],
 ): SandboxGrant {
   return db.atomic(() => {
-    const { owner } = login
-    const { profile, image, expiresAt, idleMs, region, diskMiB } = plan
-    const selected = builtinSandboxProfile(profile)
-    const active = db.placement.active().filter((row) => row.kind === "sandbox")
-    const local = db.liveSandboxes()
-    const remaining = expiresAt - Date.now()
-    if (
-      !selected ||
-      !currentLogin(db, login) ||
-      remaining <= 5000 ||
-      remaining > 120000 ||
-      !(local.length + active.length < maxSandboxesInstance) ||
-      !(
-        local.filter((r) => r.userId === owner).length +
-          active.filter((r) => r.owner === owner).length <
-        maxSandboxesPerUser
-      )
-    )
-      throw unavailable()
-    const generation = crypto.randomUUID()
+    const { request, snapshot } = sandboxIntent(login.owner, plan)
+    if (sandboxBlock(db, login, snapshot.expiresAt)) throw unavailable()
     const { placement: assignment, created } = db.placement.reserve(
-      {
-        kind: "sandbox",
-        owner,
-        generation,
-        workload: generation,
-        region,
-        pinnedNode: null,
-        diskMiB,
-        cpuMillis: selected.limits.cpus * 1000,
-        memoryMiB: selected.limits.memoryMb,
-        volumes: [`scratch-${generation}`],
-      },
+      request,
       ready,
     )
     if (!created) throw unavailable()
-    const grant = {
-      assignment,
-      profile,
-      image,
-      expiresAt,
-      idleMs,
-      inputHash: sandboxInput(plan.input).inputHash,
-      ...(plan.completion
-        ? { completion: completionPin(plan.completion) }
-        : {}),
-    }
+    const grant = { assignment, ...snapshot }
     sandboxProfile(grant)
     return grant
   })
