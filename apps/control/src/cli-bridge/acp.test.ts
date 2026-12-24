@@ -210,6 +210,30 @@ test("closing the client ends the agent: its stdio ends with ours", async () => 
   expect(alive).toBe(false)
 })
 
+test("a short-lived catalog helper can exit as soon as its agent closes", async () => {
+  // Bun test keeps its own event loop alive. Check a standalone caller,
+  // just like apply-config at desktop boot. The unref'd timer only fires
+  // if something else keeps that process alive after close() returns.
+  const helper = Bun.spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      "-e",
+      `import { AcpClient } from ${JSON.stringify(join(import.meta.dir, "acp.ts"))}
+       const client = await AcpClient.spawn({
+         argv: ${JSON.stringify(agent())},
+         cwd: process.cwd(),
+         env: { PATH: process.env.PATH },
+       })
+       await client.close()
+       if (await client.exited !== 0) throw Error("Agent failed")
+       setTimeout(() => { process.exitCode = 1 }, 500).unref()`,
+    ],
+    { cwd: dir, stderr: "inherit" },
+  )
+  expect(await helper.exited).toBe(0)
+})
+
 test("initialize is the first message and asks for nothing the bridge cannot answer", async () => {
   const client = await open()
   try {

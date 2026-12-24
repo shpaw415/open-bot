@@ -103,16 +103,26 @@ RUN test "$(bun --version)" = "1.5.0" \
     && ln -sf /opt/cf-ai/node_modules/.bin/cf-ai /usr/local/bin/cf-ai \
     && chmod -R a+rx /opt/cf-ai
 
-# CLI subscription providers for the cli-bridge (apps/control/src/cli-bridge):
-# Claude Code via npm, Muse as its self-updating launcher script.
-# The bridge reports a missing CLI per-request, so neither install is
-# allowed to fail the image build.
-RUN (npm install -g @anthropic-ai/claude-code && claude --version) \
-    || echo "claude-code install failed; cli-bridge will report it missing"
-# Codex (OpenAI), best-effort like Claude Code: the bridge speaks to its
-# app-server and reports it missing when the install failed.
-RUN (npm install -g @openai/codex && codex --version) \
-    || echo "codex install failed; cli-bridge will report it missing"
+# Only the launchers belong in the persistent /usr/local volume. Docker
+# copies that tree for each new desktop and boot checksums it on every wake.
+# Keep the two optional installs independent. A previous image's launcher
+# can survive on the volume, so never leave a partial install at its target.
+# Even --version can create locks and links in the caller's home. Keep
+# that build-time state out of the home Docker seeds for every new user.
+RUN --mount=type=tmpfs,target=/home/agent chown agent:agent /home/agent \
+    && if npm install -g --prefix /opt/claude-code @anthropic-ai/claude-code \
+        && su -s /bin/sh agent -c '/opt/claude-code/bin/claude --version'; then \
+      ln -s /opt/claude-code/bin/claude /usr/local/bin/claude; \
+    else \
+      rm -rf /opt/claude-code && echo "claude-code install failed; cli-bridge will report it missing"; \
+    fi
+RUN --mount=type=tmpfs,target=/home/agent chown agent:agent /home/agent \
+    && if npm install -g --prefix /opt/codex @openai/codex \
+        && su -s /bin/sh agent -c '/opt/codex/bin/codex --version'; then \
+      ln -s /opt/codex/bin/codex /usr/local/bin/codex; \
+    else \
+      rm -rf /opt/codex && echo "codex install failed; cli-bridge will report it missing"; \
+    fi
 # Muse's launcher downloads its binary next to the launcher script, so
 # it cannot live in root-owned /usr/local/bin: build a seed (launcher +
 # pre-downloaded binary) that seed-muse.sh copies into ~/.local/bin at
@@ -138,7 +148,7 @@ RUN curl -fsSL -o /tmp/agy-install.sh https://antigravity.google/cli/install.sh 
 # installed there. Take it here, once, while the tree is stable and cached
 # with the downloads above. The steps below only add small CLI files to
 # /usr/local, and the last step syncs those into the copy (rsync, no rewrite),
-# so a seed or script edit no longer re-creates a 1.1 GB layer.
+# so a seed or script edit does not rebuild the entire snapshot.
 RUN cp -a /usr/local /opt/image-usr-local
 
 COPY images/opencode/gpio-3d /opt/gpio-3d

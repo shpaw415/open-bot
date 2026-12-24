@@ -169,6 +169,20 @@ export class AcpClient {
     }
   }
 
+  // A losing timeout still keeps a short-lived caller like the desktop
+  // catalog helper alive. Clear it whenever the agent exits, even by signal.
+  private async exitedWithin(ms: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms)
+    })
+    try {
+      return await Promise.race([this.exited.then(() => true), timeout])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   // Closing stdin is how an agent is asked to leave (the spec's stdio
   // transport ends with it); a process still up after a grace period is
   // killed.
@@ -180,18 +194,13 @@ export class AcpClient {
     } catch {
       // already gone
     }
-    const code = await Promise.race([this.exited, sleep(3000).then(() => null)])
-    if (code !== null) return
+    if (await this.exitedWithin(3000)) return
     try {
       this.proc.kill()
     } catch {
       // already gone
     }
-    const killed = await Promise.race([
-      this.exited,
-      sleep(2000).then(() => null),
-    ])
-    if (killed !== null) return
+    if (await this.exitedWithin(2000)) return
     try {
       this.proc.kill(9)
     } catch {
@@ -325,10 +334,6 @@ function defaultAgentRequestHandler(
   reject: (code: number, message: string) => void,
 ) {
   reject(ACP_METHOD_NOT_FOUND, "method not found")
-}
-
-function sleep(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms))
 }
 
 // `initialize` is the conversation's first message and fixes the
