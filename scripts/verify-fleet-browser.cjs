@@ -7,6 +7,7 @@ async function verify(origin) {
   const browser = await chromium.launch({ channel: "chrome" })
   try {
     const errors = []
+    const workspace = process.argv[3] === "workspace"
     const cookie = (value) => ({
       url: origin,
       name: "ob_session",
@@ -31,6 +32,21 @@ async function verify(origin) {
         const rgba = context.getImageData(10, 10, 1, 1).data
         return expected.every((value, i) => Math.abs(rgba[i] - value) < 35)
       }, rgb)
+    const searchMemory = async (page, owner) => {
+      await page.getByRole("button", { name: "OpenViking" }).click()
+      await page.getByRole("searchbox").fill("salut 🌍")
+      await page.getByRole("button", { name: "Search", exact: true }).click()
+      await page.getByText(owner, { exact: true }).waitFor()
+      assert.deepEqual(await page.locator("article p").allTextContents(), [
+        owner,
+      ])
+      assert.equal(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth > innerWidth,
+        ),
+        false,
+      )
+    }
     const open = async (owner) => {
       const page = await browser.newPage({
         locale: "en-US",
@@ -41,7 +57,9 @@ async function verify(origin) {
       })
       page.setDefaultTimeout(8000)
       page.on("pageerror", (error) => errors.push(error))
-      if (process.argv[3] === "desktop") {
+      const interactive =
+        process.argv[3] === "desktop" || (workspace && owner === "alice")
+      if (interactive) {
         await page.addInitScript(() => {
           window.blocked = []
           document.addEventListener("securitypolicyviolation", (event) =>
@@ -51,11 +69,46 @@ async function verify(origin) {
       }
       await page.context().addCookies([cookie(owner)])
       assert.equal((await page.goto(origin)).status(), 200)
+      if (workspace) {
+        const denied = await page.evaluate(async (screen) => {
+          const key = document.querySelector('meta[name="ob-fleet"]').content
+          const path = screen ? "/fleet/send" : "/fleet/screen"
+          const body = screen
+            ? { parts: [{ type: "text", text: "Bonjour bob 🌍" }] }
+            : { sessionId: "ses_demo" }
+          return (
+            await fetch(path, {
+              method: "POST",
+              headers: {
+                "x-ob-thread": "ses_demo",
+                "x-ob-fleet": key,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify(body),
+            })
+          ).status
+        }, interactive)
+        assert.equal(denied, 403)
+        assert.equal(
+          await page.locator('meta[name="ob-turn"]').count(),
+          interactive ? 0 : 1,
+        )
+        assert.equal(
+          await page.locator('meta[name="ob-screen"]').count(),
+          interactive ? 1 : 0,
+        )
+        if (interactive) await searchMemory(page, owner)
+        else {
+          assert.equal(
+            await page.evaluate(
+              async () => (await fetch("/desktop/view/core/rfb.js")).status,
+            ),
+            403,
+          )
+        }
+      }
       const app = page.getByRole("button", { name: "App", exact: true })
-      if (
-        process.argv[3] === "apps" ||
-        (process.argv[3] === "desktop" && owner === "alice")
-      ) {
+      if (process.argv[3] === "apps" || (interactive && owner === "alice")) {
         assert.equal(await page.locator("iframe").count(), 0)
         const result = page.waitForResponse((r) =>
           new URL(r.url()).pathname.startsWith("/api/pages/_frame/"),
@@ -81,7 +134,7 @@ async function verify(origin) {
           .waitFor()
         assert.equal(await app.count(), 0)
       }
-      if (process.argv[3] === "desktop") {
+      if (interactive) {
         await page.getByRole("button", { name: "Desktop", exact: true }).click()
         assert.equal(await page.locator("iframe").count(), 0)
         assert.equal(await page.locator("canvas").count(), 0)
@@ -174,7 +227,7 @@ async function verify(origin) {
       const draft = page.getByRole("textbox", {
         name: /Exact approved message/,
       })
-      if (process.argv[3] === "chat") {
+      if (process.argv[3] === "chat" || workspace) {
         await live.waitFor()
         let attempts = 0
         // Bob's fixture holds a partial history response while a newer
@@ -311,26 +364,21 @@ async function verify(origin) {
         assert.equal(attempts, 3) // Only the deliberate replay above.
       }
       assert.equal(await draft.count(), 0)
-      await page.getByRole("button", { name: "OpenViking" }).click()
-      await page.getByRole("searchbox").fill("salut 🌍")
-      await page.getByRole("button", { name: "Search", exact: true }).click()
-      await page.getByText(owner, { exact: true }).waitFor()
-      assert.deepEqual(await page.locator("article p").allTextContents(), [
-        owner,
-      ])
-      assert.equal(
-        await page.evaluate(
-          () => document.documentElement.scrollWidth > innerWidth,
-        ),
-        false,
-      )
+      await searchMemory(page, owner)
       return page
     }
-    const [alice, bob] = await Promise.all([open("alice"), open("bob")])
-    if (process.argv[3] === "desktop") {
+    // Keep Alice's verified screen connected throughout Bob's approved send.
+    // The keypress below must still reach that same display after the reply.
+    const [alice, bob] = workspace
+      ? [await open("alice"), await open("bob")]
+      : await Promise.all([open("alice"), open("bob")])
+    if (process.argv[3] === "desktop" || workspace) {
       await alice.locator(".viewer canvas").click()
       await alice.keyboard.press("a")
       await pixel(alice, [0, 255, 0])
+      assert.deepEqual(await alice.evaluate(() => window.blocked), [])
+    }
+    if (process.argv[3] === "desktop") {
       await pixel(bob, [0, 0, 255])
       await bob.locator(".viewer canvas").click()
       await bob.keyboard.press("b")
@@ -341,11 +389,10 @@ async function verify(origin) {
       await bob.getByRole("button", { name: "Connect", exact: true }).click()
       await pixel(bob, [255, 255, 0])
       await pixel(alice, [0, 255, 0])
-      for (const page of [alice, bob])
-        assert.deepEqual(await page.evaluate(() => window.blocked), [])
+      assert.deepEqual(await bob.evaluate(() => window.blocked), [])
     }
     assert.equal(await visibility(alice, true), true)
-    if (process.argv[3] === "desktop")
+    if (process.argv[3] === "desktop" || workspace)
       assert.equal(await alice.locator("canvas").count(), 0)
     await alice.context().addCookies([cookie("bob")])
     assert.equal(await visibility(alice, false), true)
