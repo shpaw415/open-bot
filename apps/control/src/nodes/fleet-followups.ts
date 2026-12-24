@@ -61,10 +61,53 @@ export function fleetFollowups(
   let key: string = crypto.randomUUID()
   let receipt: string | undefined
   let confirmed = false
+  let count = 0
+  const limit = 8
   const witnesses: (() => boolean)[] = []
   const current = () => witnesses.every((check) => check())
+  function advance(
+    turn: FleetTurn,
+    check: { witness: () => boolean } | { timely: () => boolean },
+  ) {
+    if (reserved.has(turn.id)) throw unavailable()
+    reserved.add(turn.id)
+    claim([turn.id])
+    if ("witness" in check) witnesses.push(check.witness)
+    else if (!check.timely()) throw unavailable()
+    count++
+    if (!current()) throw unavailable()
+    approve(turn)
+    last = turn.id
+    key = crypto.randomUUID()
+    receipt = undefined
+    confirmed = false
+  }
+  function canReview(sentKey: string | null, proof: string | null) {
+    return !!receipt && receipt === proof && sentKey === key && count < limit
+  }
   return {
     current,
+    canReview,
+    review(
+      sentKey: string,
+      proof: string,
+      textHash: string,
+      timely: () => boolean,
+    ) {
+      if (!canReview(sentKey, proof)) throw unavailable()
+      const { thread, providerID, modelID } = original
+      advance(
+        {
+          thread,
+          providerID,
+          modelID,
+          id: crypto.randomUUID().replaceAll("-", ""),
+          textHash,
+        },
+        { timely },
+      )
+      return key
+    },
     key: () => key,
     // A 204 from the remote desktop is only half the exchange. A lost
     // response to the browser must not unlock a later operator approval.
@@ -79,7 +122,7 @@ export function fleetFollowups(
     // Only a trusted operator signal after a confirmed submission may
     // authorize a successor. The original login deadline never changes.
     extend(read: (previous: string) => FollowupFile | null) {
-      if (!confirmed || witnesses.length >= 8) return
+      if (!confirmed || count >= limit) return
       const file = read(last)
       if (!file) return
       const input = file.value as Record<string, unknown>
@@ -94,21 +137,12 @@ export function fleetFollowups(
         turn.thread !== original.thread ||
         turn.providerID !== original.providerID ||
         turn.modelID !== original.modelID ||
-        reserved.has(turn.id) ||
         !/^[a-f0-9]{32}$/.test(turn.id) ||
         !/^[a-f0-9]{64}$/.test(turn.textHash) ||
         !file.current()
       )
         throw unavailable()
-      reserved.add(turn.id)
-      claim([turn.id])
-      witnesses.push(file.current)
-      if (!current()) throw unavailable()
-      approve(turn)
-      last = turn.id
-      key = crypto.randomUUID()
-      receipt = undefined
-      confirmed = false
+      advance(turn, { witness: file.current })
     },
   }
 }

@@ -10,6 +10,7 @@ import {
   fleetFollowups,
   validateFleetTurn,
 } from "./fleet-followups"
+import { fleetReview, type ReviewDraft } from "./fleet-review"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
 import { type PageInstallation, pageInstallationActive } from "./pages"
@@ -41,12 +42,14 @@ export async function desktopReadGateway(
     claimTurns,
     workspace = false,
     followups = false,
+    review,
     viewer,
     apps,
   }: {
     monitorHolds?: boolean
     workspace?: boolean
     followups?: boolean
+    review?: ReviewDraft
     claimTurns?: (ids: string[]) => void
     viewer?: {
       files: ReadonlyMap<string, Uint8Array>
@@ -66,6 +69,7 @@ export async function desktopReadGateway(
   if (
     (monitorHolds && !viewer) ||
     (followups && !claimTurns) ||
+    (review && (!claimTurns || workspace || followups)) ||
     ((claimTurns || viewer || apps) && !assets) ||
     workspace !== Boolean(viewer && claimTurns)
   )
@@ -108,6 +112,7 @@ export async function desktopReadGateway(
       "tokenHash",
       "expiresAt",
       ...(withTurn ? ["turn"] : []),
+      ...(withTurn && review ? ["liveReview"] : []),
       ...(withScreen ? ["screen"] : []),
       ...(withApp ? ["app"] : []),
     ])
@@ -156,6 +161,7 @@ export async function desktopReadGateway(
       screens.set(grant.owner, screen)
     }
     if (withTurn) {
+      if (review && approval.liveReview !== true) throw unavailable()
       const turn = approval.turn
       validateFleetTurn(turn, grant.routes.has("uploads"))
       if (!/^[a-f0-9]{32}$/.test(turn.id) || expiresAt > now + 300_000)
@@ -344,7 +350,7 @@ export async function desktopReadGateway(
         turns.set(owner, value)
       }
       approve(turn)
-      if (followups) {
+      if (followups || review) {
         const grant = grants.get(login.digest)
         if (!grant) throw unavailable()
         chains.set(
@@ -366,6 +372,7 @@ export async function desktopReadGateway(
     }
   }
   const lifetimeSignal = new AbortController()
+  const propose = review && fleetReview(review, lifetimeSignal.signal)
   // Supervision streams must not consume the application route pool.
   const monitors = desktopRoutes(db.placement, (node, digest, service) => {
     const peer = lookup(node, digest).routes.get("hold")
@@ -502,7 +509,9 @@ export async function desktopReadGateway(
             req,
             url,
             origin,
-            pending && turnKey ? { ...pending, turnKey } : pending,
+            pending && turnKey
+              ? { ...pending, turnKey, liveReview: review ? true : undefined }
+              : pending,
             screens.get(login.userId)?.thread,
             reports.get(login.userId),
           )
@@ -511,7 +520,7 @@ export async function desktopReadGateway(
       if (route instanceof Response) {
         if (route.status === 204 && url.pathname === "/fleet/session") {
           chain?.acknowledge(req.headers.get("x-ob-receipt"))
-          if (pending && turnKey) {
+          if (!review && pending && turnKey) {
             route.headers.set("x-ob-turn", turnKey)
             if (pending.fileCount)
               route.headers.set("x-ob-files", String(pending.fileCount))
@@ -521,6 +530,19 @@ export async function desktopReadGateway(
             route.headers.set("x-ob-change", live.pulse(login.userId, view))
         }
         return route
+      }
+      if (url.pathname === "/fleet/review") {
+        const owner = login.userId
+        const turn = turns.get(owner)
+        if (!propose || !chain || !turn) return denied()
+        return propose(
+          req,
+          owner,
+          turn,
+          chain,
+          () => activeLogin(owner),
+          () => access.delete(owner),
+        )
       }
       if (pages && url.pathname === "/fleet/app")
         return pages.serve(
@@ -552,8 +574,12 @@ export async function desktopReadGateway(
         chain &&
         turnKey &&
         !req.signal.aborted
-      )
-        response.headers.set("x-ob-receipt", chain.submitted(turnKey))
+      ) {
+        const receipt = chain.submitted(turnKey)
+        response.headers.set("x-ob-receipt", receipt)
+        if (review && chain.canReview(turnKey, receipt))
+          response.headers.set("x-ob-can-review", "1")
+      }
       const thread = req.headers.get("x-ob-thread")
       if (
         assets &&
@@ -598,6 +624,7 @@ export async function desktopReadGateway(
     if (!access.size) void close()
   }, 500)
   function extend(read: (previous: string) => FollowupFile | null) {
+    if (!followups) return
     for (const [owner, chain] of chains) {
       if (!activeLogin(owner)) continue
       try {

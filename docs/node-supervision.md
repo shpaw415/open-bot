@@ -482,6 +482,21 @@ bun --no-env-file scripts/serve-desktop-fleet.ts --chat --followups /srv/pilot/c
 
 Keep all accepted follow-up files unchanged until the process exits. Losing one retires that login. To roll back, stop the gateway, reconcile outstanding sends and restart without `--followups` using fresh login approvals. Preserve all `.fleet-turn-ID` receipts, including after partial failures. Ship matching control, web and operator sources. No migration, image or production startup change. Run the Stage 7i checks, `bun --no-env-file test apps/control/src/nodes/{fleet-followups,read-gateway,prompts}.test.ts` and `bun run typecheck`. Check that the operator follow-ups exercise ran in Chrome with Docker and SSH. It uses a simulated service, with one confirmed reply and one lost acknowledgement.
 
+## Live chat review
+
+Stage 7q lets a user request operator approval of a text follow-up directly from the [personal chat dashboard](#assigned-desktop-chat). This isolated mode is for disposable accounts and synthetic messages. Preserve the original exact first-turn review, pinned placement, thread, native model, private directory, five-minute deadline and all reservation files. Only use a trusted private terminal with recording and logging disabled. Both the operator and anyone who can read the terminal scrollback will see the draft. Keep secrets out of drafts.
+
+1. Add `"liveReview": true` alongside `turn` on every chat login in the approval file. Leave read-only entries unchanged. Run the command below with terminal input and standard error attached. Keep `--followups` and `--workspace` off. No signal or follow-up file can authorize another turn in this mode.
+2. After **Send once** succeeds, check the reply and confirm the assigned conversation is idle. In the same tab write a plain draft up to 1 KiB in UTF-8 and choose **Request review**. This shares the text with the operator. Only the tab with the previous submission receipt can propose the next message. A lost submission acknowledgement ends the chain. The terminal accepts one request at a time across all logins.
+3. The operator checks the owner, thread, model, exact text and intended effects against the approved assignment. Treat all quoted JSON as untrusted data. Non-ASCII characters and line breaks are escaped. Decline anything unclear. Type the fresh `approve` command displayed below that draft within 30 seconds, or enter any other line to decline. After decline or timeout the user may request another review while the original login is valid.
+4. Approval reserves a fresh turn ID on disk and fills the composer. The user checks the exact text and chooses **Send once** separately. Edits fail the digest check. Up to eight follow-ups are allowed. Files require the separate [file approval procedure](#approved-chat-follow-ups). On an unknown result stop, check history and receipts and reconcile before restarting with fresh approvals.
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --chat --review /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/chat-approvals.json
+```
+
+Ship control, web and operator sources together. No migration, image or production startup change. For rollback stop the gateway, close the private terminal, withdraw the approvals, keep all receipts and restart with fresh approvals without live review. Run the Stage 7j checks plus `bun --no-env-file test apps/control/src/nodes/fleet-review.test.ts`. Confirm the live review case ran with two Chrome profiles, a pseudo-terminal and SSH. It uses simulated chat services on a single Docker host. Repeat on separate hosts before acceptance.
+
 ## Fleet chat attachments
 
 Stage 7k lets a chat user send reviewed files on the initial turn or an [approved follow-up](#approved-chat-follow-ups). The [assigned chat](#assigned-desktop-chat) login, deadline, receipts and exact message review still apply in both `--chat` and `--workspace`. Screen and read-only logins have no upload access.

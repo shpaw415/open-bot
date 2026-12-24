@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7q · Live chat review.** After a confirmed personal message, users can [request review of the next draft](node-supervision.md#live-chat-review) in the same dashboard. The operator can approve exact text in a private terminal without preparing another file. General chat without per-message operator approval, Team chat and screens, interactive plugins, automatic screen management, separate-host acceptance and production Worker release remain open.
+
 **Stage 7p · Team project files.** The [supervised Team dashboard](node-supervision.md#team-project-files) can read approved text files through the current member’s assigned desktop alongside shared OpenViking notes. Team chat and screens, general personal chat, interactive plugins, automatic screen allocation and release, multi-host acceptance and production Worker release remain open.
 
 **Stage 7o · Screen hold monitoring.** The private gateway can [monitor an existing hold](node-supervision.md#screen-hold-monitoring) on the assigned node and retire the affected login on loss. Independent operator approval remains mandatory. Automatic screen allocation and release, general chat, Team desktop integration, interactive plugins, live multi-host trials and production Worker release remain open.

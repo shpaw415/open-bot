@@ -32,7 +32,8 @@ async function verify(origin) {
         const rgba = context.getImageData(10, 10, 1, 1).data
         return expected.every((value, i) => Math.abs(rgba[i] - value) < 35)
       }, rgb)
-    if (process.argv[3] === "followups") {
+    const review = process.argv[3] === "review"
+    if (review || process.argv[3] === "followups") {
       const compose = (page) =>
         page.getByRole("textbox", { name: /Exact approved message/ })
       const send = async (page, text) => {
@@ -65,7 +66,8 @@ async function verify(origin) {
               !!response.request().headers()["x-ob-receipt"],
           )
         await compose(page).waitFor()
-        if (owner === "bob") await picker(page).setInputFiles(notes(owner))
+        if (owner === "bob" && !review)
+          await picker(page).setInputFiles(notes(owner))
         else assert.equal(await picker(page).count(), 0)
         await send(page, `Bonjour ${owner} 🌍`)
         if (owner === "bob") {
@@ -79,6 +81,45 @@ async function verify(origin) {
         return page
       }
       const [alice, bob] = await Promise.all([begin("alice"), begin("bob")])
+      if (review) {
+        let sends = 0
+        alice.on("request", (req) => {
+          if (req.url() === `${origin}/fleet/send`) sends++
+        })
+        const proposal = alice.getByLabel(/Draft for the operator/)
+        const request = alice.getByRole("button", { name: "Request review" })
+        assert.equal(await bob.getByLabel(/Draft for the operator/).count(), 0)
+        for (const oversized of ["a".repeat(1025), "🌍".repeat(300)]) {
+          await proposal.fill(oversized)
+          assert.equal(await proposal.inputValue(), oversized)
+          assert.equal(await request.isDisabled(), true)
+        }
+        await proposal.fill("Decline this draft")
+        await request.click()
+        await alice.getByText(/Draft not approved/).waitFor()
+        await proposal.fill("Merci 🌍")
+        await request.click()
+        await compose(alice).waitFor()
+        assert.equal(await compose(alice).inputValue(), "Merci 🌍")
+        assert.equal(
+          await alice
+            .locator(".log")
+            .getByText("Merci 🌍", { exact: true })
+            .count(),
+          0,
+        )
+        assert.equal(sends, 0)
+        await send(alice, "Edited")
+        await alice.getByRole("alert").waitFor()
+        await send(alice, "Merci 🌍")
+        await alice
+          .locator(".log")
+          .getByText("Merci 🌍", { exact: true })
+          .waitFor()
+        assert.equal(sends, 2)
+        assert.deepEqual(errors, [])
+        return
+      }
       process.stdout.write("review\n")
       await compose(alice).waitFor({ timeout: 10000 })
       assert.equal(await compose(alice).inputValue(), "")

@@ -72,8 +72,17 @@ function turnBody(text: string, files: JoinedFile[]) {
     parts: files.length ? promptParts(text, files) : [{ type: "text", text }],
   })
 }
-type Send = { path: "send"; id: string; body: string; turnKey?: string }
-type TurnOptions = { turnKey?: string; fileCount?: number }
+type Send = {
+  path: "send" | "review"
+  id: string
+  body: string
+  turnKey?: string
+}
+type TurnOptions = {
+  turnKey?: string
+  fileCount?: number
+  liveReview?: boolean
+}
 async function request(
   read:
     | Read
@@ -113,7 +122,8 @@ async function request(
   } else if (read.path === "screen") {
     headers.set("content-type", "application/json")
     body = JSON.stringify({ sessionId: read.id })
-  } else if (read.path === "send") {
+  } else if (read.path === "send" || read.path === "review") {
+    if (read.path === "review" && receipt) headers.set("x-ob-receipt", receipt)
     if (read.turnKey) headers.set("x-ob-turn", read.turnKey)
     headers.set("x-ob-thread", read.id)
     headers.set("content-type", "application/json")
@@ -134,7 +144,8 @@ async function request(
     signal: AbortSignal.any([lifetime.signal, signal]),
   })
   if (response.status === 401 || response.status === 403) retire()
-  if (!response.ok && read.path !== "send") throw new Error()
+  if (!response.ok && read.path !== "send" && read.path !== "review")
+    throw new Error()
   return response
 }
 
@@ -327,11 +338,56 @@ function useTurn() {
     turn ?? {},
   )
   const [submissions, setSubmissions] = useState(0)
+  const [approvedText, setApprovedText] = useState("")
+  const [review, setReview] = useState<
+    "idle" | "waiting" | "declined" | "lost"
+  >("idle")
+  const reviewing = useRef(false)
+  async function propose(text: string) {
+    if (
+      !turn?.liveReview ||
+      !turnKey ||
+      !receipt ||
+      state !== "submitted" ||
+      reviewing.current
+    )
+      return
+    reviewing.current = true
+    setReview("waiting")
+    try {
+      const response = await request(
+        {
+          path: "review",
+          turnKey,
+          id: turn.thread,
+          body: JSON.stringify({ text }),
+        },
+        AbortSignal.timeout(35000),
+      )
+      const next = response.headers.get("x-ob-turn")
+      if (response.status === 400 || response.status === 409) {
+        setReview("declined")
+        return
+      }
+      if (response.status !== 204 || !next || next === turnKey)
+        throw new Error()
+      receipt = null
+      setApprovedText(text)
+      setOptions({ turnKey: next })
+      locked.current = false
+      setState("ready")
+      setReview("idle")
+    } catch {
+      setReview("lost")
+    } finally {
+      reviewing.current = false
+    }
+  }
   const locked = useRef(false)
   // Only a confirmed submission may advance in this tab. A new key
   // remounts an empty composer and never sends the previous draft.
   useEffect(() => {
-    if (state !== "submitted" || !turnKey) return
+    if (state !== "submitted" || !turnKey || turn?.liveReview) return
     const next = (event: Event) => {
       const options = (event as CustomEvent<TurnOptions>).detail
       if (!options.turnKey || options.turnKey === turnKey) return
@@ -366,7 +422,10 @@ function useTurn() {
       } else {
         unconfirmed = response.status !== 204
         if (!unconfirmed) {
-          receipt = response.headers.get("x-ob-receipt")
+          receipt =
+            turn.liveReview && !response.headers.has("x-ob-can-review")
+              ? null
+              : response.headers.get("x-ob-receipt")
           setSubmissions((count) => count + 1)
         }
         setState(response.status === 204 ? "submitted" : "unknown")
@@ -375,7 +434,16 @@ function useTurn() {
       setState("unknown")
     }
   }
-  return { state, send, turnKey, fileCount, submissions }
+  return {
+    state,
+    send,
+    turnKey,
+    fileCount,
+    submissions,
+    approvedText,
+    propose,
+    review,
+  }
 }
 
 const Turn = createContext<ReturnType<typeof useTurn> | null>(null)
@@ -450,20 +518,103 @@ function ApprovedFiles({
   )
 }
 
+function LiveDraft({ action }: { action: ReturnType<typeof useTurn> }) {
+  const [text, setText] = useState("")
+  const id = useId()
+  const waiting = action.review === "waiting"
+  const oversized = new TextEncoder().encode(text).length > 1024
+  if (action.review === "lost")
+    return (
+      <p role="alert">
+        {t(
+          "Review status unknown. Check with the operator before continuing.",
+          "État de la vérification inconnu. Consultez l’opérateur avant de continuer.",
+        )}
+      </p>
+    )
+  return (
+    <>
+      <p>
+        <label htmlFor={id}>
+          {t(
+            "Draft for the operator · 1 KiB maximum",
+            "Brouillon pour l’opérateur · 1 Kio maximum",
+          )}
+        </label>
+      </p>
+      <p>
+        {t(
+          "The operator will see this text. You choose when to send it after approval.",
+          "L’opérateur verra ce texte. Vous choisissez quand l’envoyer après approbation.",
+        )}
+      </p>
+      {oversized && (
+        <p role="alert">
+          {t("Shorten the draft.", "Raccourcissez le brouillon.")}
+        </p>
+      )}
+      {action.review === "declined" && (
+        <p role="alert">
+          {t(
+            "Draft not approved. Check the text and operator availability.",
+            "Brouillon non approuvé. Vérifiez le texte et la disponibilité de l’opérateur.",
+          )}
+        </p>
+      )}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!oversized && text.trim()) void action.propose(text)
+        }}
+      >
+        <textarea
+          id={id}
+          rows={2}
+          value={text}
+          disabled={waiting}
+          onChange={(event) => setText(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button type="submit" disabled={waiting || oversized || !text.trim()}>
+          {waiting
+            ? t("Waiting…", "En attente…")
+            : t("Request review", "Demander une vérification")}
+        </button>
+      </form>
+    </>
+  )
+}
+
 function Composer({ reload }: { reload: () => void }) {
   const draft = useId()
   const action = useContext(Turn)
-  const [text, setText] = useState("")
+  const [text, setText] = useState(action?.approvedText ?? "")
   const [files, setFiles] = useState<JoinedFile[]>([])
   if (!turn || !action) return null
   if (action.state === "pending")
     return <output>{t("Sending…", "Envoi…")}</output>
+  if (action.state === "submitted" && turn.liveReview && receipt)
+    return (
+      <div className="composer">
+        <output>
+          {t(
+            "Submitted. The operator can review your next message.",
+            "Message envoyé. L’opérateur peut examiner le message suivant.",
+          )}
+        </output>
+        <LiveDraft action={action} />
+        <button type="button" onClick={reload}>
+          {t("Refresh messages", "Actualiser les messages")}
+        </button>
+      </div>
+    )
   if (action.state === "submitted" || action.state === "unknown")
     return (
       <div className="composer">
         {action.state === "submitted" ? (
           <output>
-            {action.turnKey
+            {action.turnKey && !turn.liveReview
               ? t(
                   "Submitted. If another message is approved, the composer will reopen.",
                   "Message envoyé. Si un autre message est approuvé, la zone de saisie réapparaîtra.",

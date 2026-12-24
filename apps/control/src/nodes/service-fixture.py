@@ -13,7 +13,9 @@ import time
 
 
 label = sys.argv[2] if len(sys.argv) > 2 else ""
-followups = label.startswith("followups:")
+review = label.startswith("review:")
+label = label.removeprefix("review:")
+followups = review or label.startswith("followups:")
 label = label.removeprefix("followups:")
 dashboard = followups or label.startswith("dashboard:")
 label = label.removeprefix("dashboard:")
@@ -202,7 +204,10 @@ class Service(http.server.BaseHTTPRequestHandler):
             text = turn["parts"][0]["text"]
             if dashboard:
                 greeting = f"Bonjour {owner} 🌍"
-                if followups and (second or owner == "bob"):
+                if review:
+                    if text != ("Merci 🌍" if second else greeting):
+                        return self.send_error(400)
+                elif followups and (second or owner == "bob"):
                     files = [("notes.txt", (f"test upload {owner} 🌍\n" * 6000).encode())]
                     if second:
                         files.append(("after.txt", b"after"))
