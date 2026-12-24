@@ -26,6 +26,7 @@ import { placementStore } from "../packages/db/src/placement"
 import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
 import { instanceStamp } from "./ovh-node-probe"
 import { type NovaPool, type NovaProof, ovhFleet } from "./ovh-nova"
+import type { UsageConfig } from "./ovh-usage"
 import { demandSampler } from "./scaling-demand"
 import { scalingPilot } from "./scaling-pilot"
 import { previewScalingPlan } from "./scaling-plan"
@@ -1663,7 +1664,7 @@ test("scheduler counts transient work between samples before draining and replac
   expect(writes().map((w) => w.init.method)).toEqual(["POST", "DELETE", "POST"])
 })
 
-function monitored(live?: { peer: Peer; image: string }) {
+function monitored(live?: { peer: Peer; image: string }, usage?: UsageConfig) {
   const f = scheduled()
   const { db, key, root, bootstrap } = f
   if (live) bootstrap.images.worker = live.image
@@ -1699,7 +1700,7 @@ function monitored(live?: { peer: Peer; image: string }) {
   const open = (reserveMiB = 512) =>
     monitoredScalingPilot(
       db,
-      { plan, inventory, reserveMiB },
+      { plan, inventory, reserveMiB, usage },
       pool,
       bootstrap,
       { workerWaitMs: 500, sandboxWaitMs: 1000 },
@@ -1948,6 +1949,178 @@ test("telemetry retains the approved managed host key across verified sweeps", a
   expect(c.admin.view().paused).toBeTrue()
   expect([calls.length, telemetry.requests.length]).toEqual(before)
   expect(c.status()?.phase).toBe("ready")
+})
+
+function bills() {
+  const costs = { control: 0, pool: 0, fail: false }
+  const usage: UsageConfig = {
+    account: "ca",
+    controlProject: "e".repeat(32),
+    token: () => "private-billing-token",
+    maxAgeSeconds: 60,
+    send: async (url) => {
+      const compute = url.includes(pool.project)
+      if (costs.fail && compute) throw Error("private-billing-token")
+      const now = new Date(Date.now()).toISOString()
+      return Response.json({
+        lastUpdate: now,
+        period: { from: `${now.slice(0, 7)}-01T00:00:00Z`, to: now },
+        totalPrice: {
+          currencyCode: "CAD",
+          value: compute ? costs.pool : costs.control,
+        },
+      })
+    },
+  }
+  return { usage, costs }
+}
+
+test("project totals only raise the independent forecast and either failure freezes purchases", async () => {
+  const { usage, costs } = bills()
+  const {
+    controller: c,
+    tick,
+    request,
+    lease,
+    activity,
+    writes,
+  } = monitored(undefined, usage)
+  c.enqueue(request, lease)
+  costs.control = 60
+  costs.pool = 40
+  const shared = reading(c.spendScope())
+  shared.fixed.manual = shared.fixed.control
+  expect(await c.tick(activity, secret, shared)).toBe("budget")
+  expect(c.admin.view().reading?.costs).toMatchObject({
+    accrued: "100.000000",
+    alert: "spent",
+  })
+  costs.control = 0
+  const estimate = reading(c.spendScope())
+  estimate.fixed.control.accruedMicros = 60000000
+  const pending = c.tick(activity, secret, estimate)
+  estimate.fixed.control.accruedMicros = 0
+  expect(await pending).toBe("budget")
+  expect(c.admin.view().reading?.costs?.accrued).toBe("100.000000")
+  costs.fail = true
+  costs.pool = 0
+  expect(await tick()).toBe("budget")
+  expect(c.admin.view().reading?.costs).toBeNull()
+  expect(JSON.stringify(c.admin.view())).not.toContain("private-billing-token")
+  expect(writes()).toHaveLength(0)
+  costs.fail = false
+  expect(await c.tick(activity, secret)).toBe("budget")
+  expect(await tick()).toBe("create")
+})
+
+test("billing checks authority and private files before reading credentials and sending each request", async () => {
+  for (const cut of ["lease", "inventory", "credential", "second", "reuse"]) {
+    const { usage } = bills()
+    let authorized = cut !== "lease"
+    let credentials = 0
+    let sent = 0
+    usage.token = () => {
+      credentials++
+      if (cut === "credential") authorized = false
+      return cut === "reuse" ? secret : "billing-token"
+    }
+    usage.send = async () => {
+      sent++
+      if (cut === "second") authorized = false
+      return Response.json({})
+    }
+    const {
+      controller: c,
+      activity,
+      inventory,
+      calls,
+      tick,
+      telemetry,
+      lease,
+      request,
+      writes,
+    } = monitored(undefined, usage)
+    c.enqueue(request, lease)
+    activity.current = () => authorized
+    if (cut === "inventory") writeFileSync(inventory, "[]")
+    if (cut === "reuse") {
+      expect(await tick()).toBe("budget")
+      expect(writes()).toHaveLength(0)
+    } else {
+      await expect(tick()).rejects.toThrow("unavailable")
+      expect(c.admin.view().paused).toBeTrue()
+      expect(calls).toHaveLength(0)
+      expect(telemetry.requests).toHaveLength(0)
+    }
+    expect(credentials).toBe(cut === "lease" || cut === "inventory" ? 0 : 1)
+    expect(sent).toBe(cut === "second" ? 1 : 0)
+  }
+})
+
+test("emergency pause cancels both billing reads before SSH and Nova", async () => {
+  const { usage } = bills()
+  const signals: AbortSignal[] = []
+  usage.send = async (_url, init) => {
+    const signal = init.signal as AbortSignal
+    signals.push(signal)
+    await new Promise((resolve) =>
+      signal.addEventListener("abort", resolve, { once: true }),
+    )
+    throw Error("private-billing-token")
+  }
+  const {
+    controller: c,
+    tick,
+    request,
+    lease,
+    writes,
+    telemetry,
+  } = monitored(undefined, usage)
+  c.enqueue(request, lease)
+  const pending = tick()
+  expect(signals).toHaveLength(2)
+  await expect(tick()).rejects.toThrow()
+  c.admin.pause()
+  await expect(pending).rejects.toThrow()
+  expect(signals.every((s) => s.aborted)).toBeTrue()
+  expect(telemetry.requests).toHaveLength(0)
+  expect(writes()).toHaveLength(0)
+})
+
+test("an expired project read fences the final Nova create request", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(100)
+  cleanup.push(() => clock.mockRestore())
+  const { usage } = bills()
+  usage.maxAgeSeconds = 1
+  const {
+    controller: c,
+    tick,
+    request,
+    lease,
+    cloud,
+    writes,
+  } = monitored(undefined, usage)
+  c.enqueue(request, lease)
+  let count = 0
+  cloud.intercept = (url) => {
+    if (url === list && ++count === 2) clock.mockReturnValue(1100)
+    return undefined
+  }
+  await expect(tick()).rejects.toThrow()
+  expect(count).toBe(2)
+  expect(writes()).toHaveLength(0)
+  expect(c.status()?.phase).toBe("starting")
+})
+
+test("verified scale-in and recovery continue through a billing outage", async () => {
+  const { usage, costs } = bills()
+  const { interval, at, observe, proof, writes } = await idlePool(usage)
+  costs.fail = true
+  await interval(0)
+  expect(await at(300)).toBe("draining")
+  expect(await observe(proof("detached"))).toBe("delete")
+  expect(await observe(proof("deleted"))).toBe("removed")
+  expect(writes().map((w) => w.init.method)).toEqual(["POST", "DELETE"])
 })
 
 test("telemetry preserves spending expiry from sweep entry through the final Nova request", async () => {
@@ -2402,10 +2575,10 @@ test("service ticket expiry during final inventory fences only its own purchase"
   }
 })
 
-async function idlePool() {
+async function idlePool(usage?: UsageConfig) {
   const clock = spyOn(performance, "now").mockReturnValue(1000)
   cleanup.push(() => clock.mockRestore())
-  const f = monitored()
+  const f = monitored(undefined, usage)
   const { controller: c, request, lease, tick, proof, db, activity } = f
   const ticket = c.enqueue(request, lease)
   expect(await tick()).toBe("create")
