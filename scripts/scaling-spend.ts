@@ -146,22 +146,29 @@ export function spendMonitor(plan: Plan, deployment: string) {
       } as const
       // Do not let a clock correction renew this approval during inventory.
       let last = now
-      let allowed = !occupied && !report.frozen
-      function canCreate(previous = row) {
+      let valid = true
+      function fresh() {
         const wall = Date.now()
         const elapsed = performance.now() - start
-        allowed =
-          allowed &&
-          previous?.node === row?.node &&
-          previous?.phase === row?.phase &&
+        valid =
+          valid &&
           wall >= last &&
           wall < expires &&
           elapsed >= 0 &&
           elapsed < expires - now
         last = wall
+        return valid
+      }
+      let allowed = !occupied && !report.frozen
+      function canCreate(previous = row) {
+        allowed =
+          allowed &&
+          previous?.node === row?.node &&
+          previous?.phase === row?.phase &&
+          fresh()
         return allowed
       }
-      return { report, canCreate }
+      return { report, canCreate, fresh, until: start + (expires - now) }
     } catch {
       return {
         report: { ...base, alert: "unavailable" as const, frozen: true },

@@ -154,6 +154,7 @@ function nova(
   boot: ReturnType<typeof prepareBootstrap> | null,
   signal: AbortSignal,
   canCreate: (previous?: ReturnType<typeof journal.latest>) => boolean,
+  telemetryCurrent?: () => boolean,
 ): FleetAdapter {
   const base = `https://compute.${pool.region.toLowerCase()}.cloud.ovh.net/v2.1/${pool.project}/servers`
   function pending(target: Target, machine: string | null) {
@@ -171,7 +172,9 @@ function nova(
   let filesCurrent = () => true
   function validFiles() {
     try {
-      return filesCurrent()
+      return (
+        filesCurrent() && (!telemetryCurrent || telemetryCurrent() === true)
+      )
     } catch {
       return false
     }
@@ -191,7 +194,7 @@ function nova(
     if (auth) headers["X-Subject-Token"] = token
     else headers["X-OpenStack-Nova-API-Version"] = "2.1"
     if (body) headers["Content-Type"] = "application/json"
-    requireValid(current() === true && !signal.aborted && validFiles())
+    requireValid(validFiles() && current() === true && !signal.aborted)
     if (method === "POST") requireValid(canCreate())
     const response = await send(
       auth
@@ -218,7 +221,7 @@ function nova(
             (method === "POST" ? 202 : method === "DELETE" ? 204 : 200),
       )
       const data = method === "DELETE" ? {} : await readJson(response)
-      requireValid(!signal.aborted && current() === true && validFiles())
+      requireValid(validFiles() && current() === true && !signal.aborted)
       return data
     } finally {
       void response.body?.cancel().catch(() => {})
@@ -415,13 +418,17 @@ export function ovhFleet(
   const journal = fleetJournal(db)
   const monitor = spendMonitor(previewScalingPlan(text), deployment)
   function reconcile(
-    sample: ScaleSample & { spend?: SpendEvidence },
+    sample: ScaleSample & {
+      spend?: SpendEvidence
+      spendCurrent?: () => boolean
+      telemetryCurrent?: () => boolean
+    },
     token: string,
     proof?: NovaProof,
   ) {
     const previous = journal.latest()
     const approval = monitor.evaluate(previous, sample.spend)
-    const { current } = sample
+    const { current, spendCurrent } = sample
     const signal = AbortSignal.timeout(15000)
     const authorized = () => current() === true && !signal.aborted
     const provider = nova(
@@ -433,7 +440,9 @@ export function ovhFleet(
       journal,
       boot,
       signal,
-      approval.canCreate,
+      (row) =>
+        (!spendCurrent || spendCurrent() === true) && approval.canCreate(row),
+      sample.telemetryCurrent,
     )
     return scaleFleet(db, text, deployment, provider).reconcile({
       onCapacity: sample.onCapacity,
@@ -447,6 +456,14 @@ export function ovhFleet(
   return {
     reconcile,
     status: journal.latest,
+    // Check descriptors before cloning. Retain the original deadline through
+    // an asynchronous sweep, even when the wall clock is adjusted.
+    snapshotSpend(evidence?: SpendEvidence) {
+      const { fresh, until } = monitor.evaluate(journal.latest(), evidence)
+      return fresh
+        ? { evidence: structuredClone(evidence), fresh, until }
+        : undefined
+    },
     spendScope: () => monitor.scope(journal.latest()),
     spendReport: (evidence?: SpendEvidence) =>
       monitor.evaluate(journal.latest(), evidence).report,

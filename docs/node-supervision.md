@@ -1056,7 +1056,7 @@ Success prints only the checked and registered counts. Failure exits 1. Inspect 
 
 Registration leaves nodes **draining**. It stores no credentials, routing grants, images or persistent readiness. Configure quotas, independently verify storage and issue workload-specific grants before lifting drain through the placement store. Supply current healthy IDs at reservation time. Repeat the [desktop preflight](#desktop-fleet-preflight) before dashboard traffic. For rollback, revoke probe keys and leave the fleet drained. Preserve any active assignments and volumes. No migration or image rebuild.
 
-Run the following on a disposable host with local desktop, OpenViking, sandbox and reviewed Worker images. Confirm the [registration suite](../scripts/register-scaling-nodes.test.ts) ran all seven tests. Its two-node success uses simulated responses. Real SSH and Docker verify individual hosts and reject two aliases on one machine. Repeat registration with two physical machines before an automatic scale-out trial.
+Run the following on a disposable host with local desktop, OpenViking, sandbox and reviewed Worker images. Confirm the [registration suite](../scripts/register-scaling-nodes.test.ts) ran all eight tests, including the [live memory challenge](ovhcloud-scaling-plan.md#live-host-memory). Its two-node success uses simulated responses. Real SSH and Docker verify individual hosts and reject two aliases on one machine. Repeat registration with two physical machines before an automatic scale-out trial.
 
 ```sh
 export TEST_WORKER_IMAGE="$(bun run images --worker)"

@@ -56,6 +56,27 @@ export function nodeDocker(...args: string[]) {
   return p.stdout.toString().trim()
 }
 
+// Linux reports kB in units of 1024 bytes. Missing data is never a zero
+// reading, which could otherwise turn a failed probe into a VM purchase.
+export function availableMemoryMiB(meminfo: string) {
+  function kib(name: string) {
+    const rows = meminfo
+      .split("\n")
+      .filter((line) => line.startsWith(`${name}:`))
+    const match = /^[ \t]+([0-9]+)[ \t]+kB$/.exec(
+      rows[0]?.slice(name.length + 1) ?? "",
+    )
+    if (rows.length !== 1 || !match) throw unavailable()
+    const value = Number(match[1])
+    if (!Number.isSafeInteger(value)) throw unavailable()
+    return value
+  }
+  const total = kib("MemTotal")
+  const available = kib("MemAvailable")
+  if (total === 0 || available > total) throw unavailable()
+  return Math.floor(available / 1024)
+}
+
 // Trusted host report. Never accept a Docker argument from the SSH request.
 export async function inspectNode(path: string, request: string) {
   const file = operatorInput(path)
@@ -65,9 +86,10 @@ export async function inspectNode(path: string, request: string) {
     digest,
   } = nodeGrant(parsePlanJson(file.bytes.toString("utf8")))
   const nonce = request.split(" ")[2]
+  const measure = request === `ob-memory-v1 ${digest} ${nonce}`
   if (
     !/^[a-f0-9]{64}$/.test(nonce) ||
-    request !== `ob-capacity-v1 ${digest} ${nonce}`
+    (!measure && request !== `ob-capacity-v1 ${digest} ${nonce}`)
   )
     throw unavailable()
   const info = JSON.parse(
@@ -114,6 +136,9 @@ export async function inspectNode(path: string, request: string) {
     request,
     hash(`${nonce} host ${machine}`),
     hash(`${nonce} daemon ${info.ID}`),
+    ...(measure
+      ? [availableMemoryMiB(readFileSync("/proc/meminfo", "utf8"))]
+      : []),
   ].join(" ")
 }
 

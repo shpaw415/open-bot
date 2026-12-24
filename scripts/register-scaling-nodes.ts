@@ -87,16 +87,23 @@ function bootstrap(
 export function manualTargets(
   planPath: string,
   inventoryPath: string,
-  mode: "registration" | "update" | "rollback",
+  mode: "registration" | "update" | "rollback" | "telemetry",
+  reserved?: {
+    address: string
+    identity: string
+    knownHosts: string
+    probeKey: string
+  },
 ) {
-  const rolling = mode !== "registration"
+  const rolling = mode === "update" || mode === "rollback"
   const input = operatorInput(planPath)
-  const plan = previewScalingPlan(input.bytes.toString("utf8"))
+  const text = input.bytes.toString("utf8")
+  const plan = previewScalingPlan(text)
   const inventory = operatorInput(inventoryPath)
   const checks = [input.current, inventory.current]
   const entries = parsePlanJson(inventory.bytes.toString("utf8"))
   if (
-    (mode !== "rollback" && plan.budgetReachedAt) ||
+    ((mode === "registration" || mode === "update") && plan.budgetReachedAt) ||
     plan.manual.length > 32 ||
     !Array.isArray(entries) ||
     entries.length !== plan.manual.length
@@ -105,6 +112,12 @@ export function manualTargets(
   const endpoints = new Set<string>()
   const files = new Set<string>()
   const keys = new Set<string>()
+  if (reserved) {
+    endpoints.add(fleetEndpoint(reserved.address, 22))
+    files.add(reserved.identity)
+    files.add(reserved.knownHosts)
+    keys.add(reserved.probeKey.split(" ")[1])
+  }
   const manual = new Map(plan.manual.map((node) => [node.id, node]))
   const targets = entries.map((entry) => {
     fields(
@@ -144,7 +157,7 @@ export function manualTargets(
         : null,
     }
   })
-  return { targets, current: () => checks.every((check) => check()) }
+  return { text, targets, current: () => checks.every((check) => check()) }
 }
 
 export async function registerScalingNodes(args: string[], exchange = probe) {

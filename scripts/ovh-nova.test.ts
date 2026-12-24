@@ -15,6 +15,7 @@ import { scalingPilot } from "./scaling-pilot"
 import { previewScalingPlan } from "./scaling-plan"
 import { scheduledScalingPilot } from "./scaling-scheduler"
 import type { SpendEvidence } from "./scaling-spend"
+import { monitoredScalingPilot } from "./scaling-telemetry"
 
 const pool: NovaPool = {
   deployment: "approved",
@@ -226,6 +227,9 @@ function setup(kinds = ["desktop"]) {
   }
   const writes = () => calls.filter((c) => c.init.method !== "GET")
   return {
+    root,
+    key,
+    send,
     pilot,
     scheduler,
     desktop,
@@ -1641,4 +1645,335 @@ test("scheduler counts transient work between samples before draining and replac
   expect(s.status()?.node).not.toBe(placed.node)
   expect(s.status()?.machine).toBe(replacement)
   expect(writes().map((w) => w.init.method)).toEqual(["POST", "DELETE", "POST"])
+})
+
+function monitored() {
+  const f = scheduled()
+  const { db, key, root, bootstrap } = f
+  const plan = join(root, "plan")
+  const inventory = join(root, "inventory")
+  const entries = f.queued.healthyManual.map((id, i) => {
+    key(id)
+    const knownHosts = join(root, `${id}-pin`)
+    const address = `10.10.0.${i + 3}`
+    writeFileSync(knownHosts, `${address} ${key(`${id}-host`)}\n`, {
+      mode: 0o600,
+    })
+    return {
+      id,
+      images: bootstrap.images,
+      peer: {
+        address,
+        port: 22,
+        user: "probe",
+        identity: join(root, id),
+        knownHosts,
+      },
+    }
+  })
+  writeFileSync(plan, f.text, { mode: 0o600 })
+  writeFileSync(inventory, JSON.stringify(entries), { mode: 0o600 })
+  const telemetry = {
+    memory: [9000, 9000, 9000],
+    alter: async (_index: number, line: string, _signal?: AbortSignal) => line,
+    requests: [] as string[],
+  }
+  const open = (reserveMiB = 512) =>
+    monitoredScalingPilot(
+      db,
+      { plan, inventory, reserveMiB },
+      pool,
+      bootstrap,
+      { workerWaitMs: 500, sandboxWaitMs: 1000 },
+      f.send,
+      async (opts, request, signal) => {
+        expect(db.scaling.inTransaction).toBeFalse()
+        if (request.startsWith("ob-capacity-v1 ")) return f.cloud.probe(request)
+        telemetry.requests.push(request)
+        const index = opts.includes(bootstrap.address)
+          ? 2
+          : opts.includes(entries[0].peer.address)
+            ? 0
+            : 1
+        const host = "abc"[index].repeat(64)
+        const daemon = "def"[index].repeat(64)
+        const stamp =
+          index === 2
+            ? ` ${instanceStamp(request.split(" ")[2], f.machine)}`
+            : ""
+        return telemetry.alter(
+          index,
+          `${request} ${host} ${daemon} ${telemetry.memory[index]}${stamp}\n`,
+          signal,
+        )
+      },
+    )
+  const controller = open()
+  controller.resume()
+  const activity = { current: f.queued.current, idle: () => null }
+  const tick = (verified = false) =>
+    controller.tick(
+      activity,
+      secret,
+      reading(controller.spendScope()),
+      verified ? f.proof("verified") : undefined,
+    )
+  return {
+    ...f,
+    open,
+    entries,
+    plan,
+    inventory,
+    telemetry,
+    controller,
+    activity,
+    tick,
+  }
+}
+
+test("telemetry takes manual and managed headroom from a single fresh challenge", async () => {
+  const {
+    controller: c,
+    db,
+    request,
+    lease,
+    telemetry,
+    tick,
+    writes,
+  } = monitored()
+  db.placement.stop("local", "first-wake")
+  db.placement.removed("local", "first-wake")
+  const job = c.enqueue(request, lease)
+  // A free reservation slot cannot override physical memory pressure.
+  telemetry.memory[0] = request.memoryMiB + 511
+  expect(await tick()).toBe("create")
+  expect(c.admin.view().reading?.minAvailableMiB).toBe(request.memoryMiB - 1)
+  telemetry.memory[2] = 1
+  expect(await tick(true)).toBe("ready")
+  expect(() => job.reserveDesktop(() => true)).toThrow()
+  expect(c.progress.read("alice", "alice-wake")?.stage).toBe("queued")
+  telemetry.memory[2] = request.memoryMiB + 512
+  expect(await tick(true)).toBe("keep")
+  expect(c.progress.read("alice", "alice-wake")?.stage).toBe("prepared")
+  expect(job.reserveDesktop(() => true).node).toBe(required(c.status()).node)
+  expect(writes()).toHaveLength(1)
+  const nonces = telemetry.requests.map((line) => line.split(" ")[2])
+  expect(nonces).toHaveLength(8)
+  expect(new Set(nonces).size).toBe(3)
+  expect(new Set(nonces.slice(-3)).size).toBe(1)
+  expect(telemetry.requests.join(" ")).not.toContain(secret)
+})
+
+test("telemetry rejects stale challenges, missing data, duplicate hosts or daemons and out-of-range readings", async () => {
+  const { controller: c, telemetry, tick, calls, open } = monitored()
+  for (const amount of [0, 0.5, NaN, Infinity, -1])
+    expect(() => open(amount)).toThrow()
+  let stale = ""
+  telemetry.alter = async (i, line) => {
+    if (!i) stale = line
+    return line
+  }
+  expect(await tick()).toBe("blocked")
+  expect(c.admin.view().reading?.minAvailableMiB).toBe(8192)
+  const before = calls.length
+  for (const change of [
+    (_s: string) => stale,
+    (s: string) => s.replace("a".repeat(64), "b".repeat(64)),
+    (s: string) => s.replace("d".repeat(64), "e".repeat(64)),
+    (s: string) => s.replace("9000\n", "-1\n"),
+    (s: string) => s.replace("9000\n", "2147483648\n"),
+    (s: string) => s.replace("9000\n", "\n"),
+    (s: string) => s.replace("9000\n", "01\n"),
+    (s: string) => `${s}extra`,
+    () => {
+      throw Error("private node diagnostic")
+    },
+  ]) {
+    telemetry.alter = async (i, line) => (i === 0 ? change(line) : line)
+    await expect(tick()).rejects.toThrow("unavailable")
+    expect(c.admin.view()).toMatchObject({
+      paused: true,
+      busy: false,
+      reading: null,
+    })
+    expect(calls.length).toBe(before)
+    c.resume()
+  }
+})
+
+test("telemetry requires a distinct managed host and the matching Nova machine stamp", async () => {
+  const { controller: c, request, lease, tick, telemetry, writes } = monitored()
+  c.enqueue(request, lease)
+  expect(await tick()).toBe("create")
+  for (const alter of [
+    (s: string) => s.replace(/ [a-f0-9]{64}\n$/, "\n"),
+    (s: string) => s.replace("c".repeat(64), "a".repeat(64)),
+    (s: string) => s.replace(/ [a-f0-9]{64}\n$/, ` ${"0".repeat(64)}\n`),
+  ]) {
+    telemetry.alter = async (i, line) => (i === 2 ? alter(line) : line)
+    await expect(tick(true)).rejects.toThrow("unavailable")
+    expect(c.status()?.phase).toBe("starting")
+    c.resume()
+  }
+  expect(writes()).toHaveLength(1)
+})
+
+test("telemetry counts SSH time against freshness and pause aborts a live sweep", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const { controller: c, telemetry, tick, calls } = monitored()
+  telemetry.alter = async (_i, line) => {
+    clock.mockReturnValue(16000)
+    return line
+  }
+  await expect(tick()).rejects.toThrow("unavailable")
+  expect(calls).toHaveLength(0)
+  c.resume()
+  const release = Promise.withResolvers<void>()
+  telemetry.alter = async (_i, line, signal) => {
+    await release.promise
+    expect(signal?.aborted).toBeTrue()
+    return line
+  }
+  const pending = tick()
+  expect(c.admin.view().busy).toBeTrue()
+  await expect(tick()).rejects.toThrow()
+  c.admin.pause()
+  expect(c.resume).toThrow()
+  release.resolve()
+  await expect(pending).rejects.toThrow()
+  expect(calls).toHaveLength(0)
+})
+
+test("telemetry revokes offers and purchases on operator file replacement", async () => {
+  for (const cut of ["ssh", "POST", "reserve"]) {
+    const {
+      controller: c,
+      telemetry,
+      tick,
+      entries,
+      request,
+      lease,
+      writes,
+      cloud,
+      db,
+    } = monitored()
+    const file = entries[1].peer.knownHosts
+    const revoke = () => writeFileSync(file, "withdrawn")
+    if (cut === "reserve") {
+      db.placement.stop("local", "first-wake")
+      db.placement.removed("local", "first-wake")
+    }
+    const job = c.enqueue(request, lease)
+    if (cut === "ssh")
+      telemetry.alter = async (i, line) => {
+        if (i === 1) revoke()
+        return line
+      }
+    if (cut === "POST") {
+      let count = 0
+      cloud.intercept = (url) => {
+        if (url === list && ++count === 2) revoke()
+        return undefined
+      }
+    }
+    if (cut === "reserve") {
+      expect(await tick()).toBe("blocked")
+      revoke()
+      expect(() => job.reserveDesktop(() => true)).toThrow()
+    } else await expect(tick()).rejects.toThrow()
+    expect(writes()).toHaveLength(0)
+    expect(db.placement.activeByGeneration(request.generation)).toBeFalsy()
+  }
+})
+
+test("telemetry cannot replace frozen spending evidence during SSH or invoke supplied getters", async () => {
+  const { controller: c, lease, request, activity, writes } = monitored()
+  c.enqueue(request, lease)
+  const spent = reading(c.spendScope())
+  spent.computeMicros = 100000000
+  const pass = c.tick(activity, secret, spent)
+  spent.computeMicros = 0
+  expect(await pass).toBe("budget")
+  let invoked = false
+  Object.defineProperty(spent, "hourlyMicros", {
+    get() {
+      invoked = true
+      return 1
+    },
+  })
+  expect(await c.tick(activity, secret, spent)).toBe("budget")
+  expect(invoked).toBeFalse()
+  expect(writes()).toHaveLength(0)
+})
+
+test("telemetry retains the approved managed host key across verified sweeps", async () => {
+  const {
+    controller: c,
+    request,
+    lease,
+    tick,
+    bootstrap,
+    key,
+    calls,
+    telemetry,
+  } = monitored()
+  c.enqueue(request, lease)
+  expect(await tick()).toBe("create")
+  expect(await tick(true)).toBe("ready")
+  const before = [calls.length, telemetry.requests.length]
+  writeFileSync(
+    bootstrap.knownHosts,
+    `${bootstrap.address} ${key("other-host")}\n`,
+  )
+  await expect(tick(true)).rejects.toThrow("unavailable")
+  expect(c.admin.view().paused).toBeTrue()
+  expect([calls.length, telemetry.requests.length]).toEqual(before)
+  expect(c.status()?.phase).toBe("ready")
+})
+
+test("telemetry preserves spending expiry from sweep entry through the final Nova request", async () => {
+  const now = Date.UTC(2026, 9, 10)
+  const wall = spyOn(Date, "now").mockReturnValue(now)
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(
+    () => wall.mockRestore(),
+    () => clock.mockRestore(),
+  )
+  for (const cut of ["sweep", "rollback", "dispatch"]) {
+    wall.mockReturnValue(now)
+    clock.mockReturnValue(1000)
+    const {
+      controller: c,
+      request,
+      lease,
+      activity,
+      telemetry,
+      cloud,
+      writes,
+    } = monitored()
+    c.enqueue(request, lease)
+    const spend = reading(c.spendScope())
+    spend.observedAt -= 59000
+    telemetry.alter = async (_i, line) => {
+      clock.mockReturnValue(cut === "sweep" ? 3000 : 1600)
+      if (cut === "rollback") wall.mockReturnValue(now - 1)
+      return line
+    }
+    let count = 0
+    cloud.intercept = (url) => {
+      if (url === list && ++count === 2) clock.mockReturnValue(2050)
+      return undefined
+    }
+    const result = c.tick(activity, secret, spend)
+    if (cut === "dispatch") {
+      await expect(result).rejects.toThrow()
+      expect(count).toBe(2)
+    } else {
+      expect(await result).toBe("budget")
+      expect(c.status()).toBeNull()
+      expect(c.admin.view().reading?.costs).toBeNull()
+    }
+    expect(writes()).toHaveLength(0)
+  }
 })
