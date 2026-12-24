@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Standby reconciliation
+
+See [Stage 6e](docs/ovhcloud-scaling-plan.md#standby-reconciliation). Compare the v2 archive against independent final exports on an isolated host with rsync. Preserve claims, receipts and witness records. Keep v1 recovery inspection-only. No automatic promotion or traffic. Ship the matching reader before the writer with control and DB helpers. Run the Stage 6a, 6c and 6e checks. No migration or image rebuild.
+
 ## Hosted controller fencing
 
 See [Stage 6d](docs/ovhcloud-scaling-plan.md#hosted-controller-fencing). Run only on the independent witness with the control project identity. Preserve the one-way journal outside both controllers. Require fresh provider observations, physical exclusion and separate standby reconciliation. Never grant promotion from a receipt. Run the fence, usage and pinned Nova checks separately. Use the matching checkout and installed dependencies with Bun 1.5.0 and /usr/bin/flock on the witness. Run the simulated fence suite before draining. No migration, image rebuild or production activation.

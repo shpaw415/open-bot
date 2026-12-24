@@ -32,7 +32,11 @@ function run(command: string[]) {
   check(!result.error && result.status === 0 && result.stdout.length === 0)
 }
 
-function transfer(sources: string[], destination: string, verify: boolean) {
+export function transfer(
+  sources: string[],
+  destination: string,
+  verify: boolean,
+) {
   run([
     "/usr/bin/rsync",
     // Double X includes rsync's own attributes (e.g. user.rsync.%stat).

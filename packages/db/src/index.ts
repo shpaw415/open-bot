@@ -1189,7 +1189,7 @@ function mapUser(row: typeof users.$inferSelect | undefined): User | null {
   }
 }
 
-const interruptedDispatch =
+export const interruptedDispatch =
   "Scheduled dispatch interrupted. Check the destination before running again."
 
 // Enabling an old one-shot or restoring its original schedule must not

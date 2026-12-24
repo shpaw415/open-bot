@@ -1,6 +1,7 @@
 // Offline only. Never archive the control directory wholesale or copy loose WAL
 // files. Every database in the archive must stand on its own.
 import { Database } from "bun:sqlite"
+import { createHash } from "node:crypto"
 import {
   closeSync,
   lstatSync,
@@ -182,6 +183,7 @@ export async function snapshotControl(
   stage: string,
 ) {
   const dest = join(stage, "control")
+  const checkpoint = createHash("sha256")
   for (const name of sources.databases) {
     const target = join(dest, name)
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
@@ -191,6 +193,10 @@ export async function snapshotControl(
     } finally {
       db.close()
     }
+    // Bind every committed database, including private ledgers, before the
+    // copy drains nodes and rotates or removes any authority. Keep this
+    // digest inside the authenticated archive, never in public diagnostics.
+    checkpoint.update(JSON.stringify([name, await sha256File(target)]))
     const copy = new Database(target, { readwrite: true })
     try {
       copy.exec("PRAGMA journal_mode=DELETE")
@@ -207,4 +213,5 @@ export async function snapshotControl(
     checkFleetLedgers(rows.ledgers, join(dest, plugins)),
   )
   await verifyMedia(snapshot, sources.root)
+  return checkpoint.digest("hex")
 }

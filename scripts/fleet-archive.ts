@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { operatorInput } from "../apps/control/src/nodes/operator-files"
 import { check, privateDirectory, storageMounts } from "./offline-storage"
 
-export const fleetFormat = "open-bot-fleet-v1"
+export const fleetFormat = "open-bot-fleet-v2"
 export const tarOptions = [
   "/usr/bin/tar",
   "--numeric-owner",

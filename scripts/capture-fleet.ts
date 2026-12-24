@@ -37,7 +37,11 @@ import {
   storageMounts,
 } from "./offline-storage"
 
-function sources(database: string, path: string, exclude: string[]) {
+export function fleetSources(
+  database: string,
+  path: string,
+  exclude: string[],
+) {
   const hash = createHash("sha256")
   function observe(name: string, file: BigIntStats) {
     // SQLite may create shared memory files as part of a read. Track actual
@@ -152,7 +156,7 @@ export async function captureFleet(args: string[]) {
     return { exclude, mounted: storageMounts(roots) }
   }
   const before = boundaries()
-  const initial = sources(database, path, before.exclude)
+  const initial = fleetSources(database, path, before.exclude)
   check(input.current() && password.current())
   const { root: _, ...inventory } = approval
   const { summary, control } = initial
@@ -163,9 +167,10 @@ export async function captureFleet(args: string[]) {
     return await temporary(output, async (dir) => {
       const file = join(dir, "archive")
       const result = await temporary(scratch, async (stage) => {
-        await snapshotControl(control, stage)
+        const checkpoint = await snapshotControl(control, stage)
         const manifest = {
           format: fleetFormat,
+          checkpoint,
           createdAt: Date.now(),
           inventory,
           summary,
@@ -180,7 +185,12 @@ export async function captureFleet(args: string[]) {
       const sealed = canonical(file)
       await verifyEncryptedFileComplete(file, key)
       check((await sha256File(file)) === result.sha256)
-      check(isDeepStrictEqual(initial, sources(database, path, before.exclude)))
+      check(
+        isDeepStrictEqual(
+          initial,
+          fleetSources(database, path, before.exclude),
+        ),
+      )
       check(start === version() && isDeepStrictEqual(before, boundaries()))
       const final = canonical(file)
       check(
