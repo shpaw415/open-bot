@@ -13,7 +13,7 @@ const shInputs: (string | undefined)[] = []
 const shResult = { code: 0, stdout: "", stderr: "" }
 mock.module("./shell", () => ({
   ...shellModule,
-  docker: async () => "",
+  docker: async (args: string[]) => args[0] === "inspect" ? "127.0.0.1" : "",
   sh: async (args: string[], input?: string) => {
     // docker.ts's isRunning probes the container through sh — answer it so
     // capture/sync reach the code under test.
@@ -41,6 +41,73 @@ const fakeHub = (events: HubEvent[]) => ({
 })
 
 describe("restartOpencode", () => {
+  for (const status of [200, 503]) {
+    test(`the serving probe closes its unused HTTP ${status} body and refuses redirects`, async () => {
+      let cancelled = false
+      let redirect: RequestRedirect | undefined
+      const original = globalThis.fetch
+      globalThis.fetch = Object.assign(
+        async (_url: RequestInfo | URL, init?: RequestInit) => {
+          redirect = init?.redirect
+          const body = new ReadableStream({
+            cancel() {
+              cancelled = true
+            },
+          })
+          return new Response(body, { status })
+        },
+        { preconnect: original.preconnect },
+      )
+      try {
+        const id = `status-${status}`
+        let checks = 0
+        await restartOpencode(id, {
+          desktop,
+          busy: async () => ++checks === 1,
+        })
+        await pendingRestart(id)
+        expect(cancelled).toBe(true)
+        expect(redirect).toBe("error")
+        expect(pkillCount()).toBe(status === 200 ? 1 : 0)
+      } finally {
+        globalThis.fetch = original
+      }
+    })
+  }
+
+  test("a superseded request cannot restart after the idle check", async () => {
+    let current = true
+    await restartOpencode("u-stale-idle", {
+      desktop,
+      current: () => current,
+      busy: async () => {
+        current = false
+        return false
+      },
+    })
+    expect(pkillCount()).toBe(0)
+    expect(pendingRestart("u-stale-idle")).toBeUndefined()
+  })
+
+  test("a deferred restart rechecks its owner after the serving probe", async () => {
+    let current = true
+    let checks = 0
+    await restartOpencode("u-stale-drain", {
+      desktop,
+      current: () => current,
+      pollMs: 1,
+      busy: async () => ++checks <= 2,
+      serving: async () => {
+        current = false
+        return true
+      },
+    })
+    await pendingRestart("u-stale-drain")
+    expect(current).toBe(false)
+    expect(pkillCount()).toBe(0)
+    expect(pendingRestart("u-stale-drain")).toBeUndefined()
+  })
+
   test("kills immediately when the desktop is idle", async () => {
     await restartOpencode("u-idle", {
       desktop,
@@ -102,6 +169,52 @@ describe("restartOpencode", () => {
       serving: async () => true,
     })
     expect(pkillCount()).toBe(2)
+  })
+
+  async function pauseDrain(id: string, current: () => boolean, serving: boolean) {
+    let first = true
+    const idle = Promise.withResolvers<boolean>()
+    await restartOpencode(id, {
+      desktop,
+      current,
+      busy: async () => {
+        if (!first) return idle.promise
+        first = false
+        return true
+      },
+      serving: async () => serving,
+    })
+    return () => idle.resolve(false)
+  }
+
+  test("an unrelated restart joining a conditional drain keeps its own request", async () => {
+    const id = "u-shared"
+    let current = true
+    const release = await pauseDrain(id, () => current, true)
+    await restartOpencode(id, { desktop, busy: async () => true })
+    current = false
+    release()
+    await pendingRestart(id)
+    expect(pkillCount()).toBe(1)
+    expect(pendingRestart(id)).toBeUndefined()
+  })
+
+  test("a replacement desktop does not inherit an obsolete serving probe", async () => {
+    const id = "u-replaced"
+    let current = true
+    const release = await pauseDrain(id, () => current, false)
+    const old = pendingRestart(id)
+    current = false
+    let calls = 0
+    await restartOpencode(id, {
+      desktop: { ...desktop, opencodePassword: "rotated" },
+      busy: async () => ++calls === 1,
+      serving: async () => true,
+    })
+    release()
+    await Promise.all([old, pendingRestart(id)])
+    expect(pkillCount()).toBe(1)
+    expect(pendingRestart(id)).toBeUndefined()
   })
 
   test("gives up waiting at the deadline and kills anyway", async () => {

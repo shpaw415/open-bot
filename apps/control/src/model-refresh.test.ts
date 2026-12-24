@@ -16,20 +16,21 @@ const {
   catalogDiff,
   MODEL_REFRESH_SWEEP_MS,
   catalogSignature,
-  parseCliModels,
+  createModelCatalogSweep,
   parseServedCatalog,
   refreshUserModelCatalog,
-  sweepModelCatalogs,
 } = await import("./model-refresh")
 
 import type { ModelRefreshDeps, ServedCatalog } from "./model-refresh"
 
 const desktop = { opencodePassword: "secret" } as Desktop
 
-const dbWith = (userId: string) =>
+const dbWith = (...ids: string[]) =>
   ({
-    desktop: (id: string) => (id === userId ? desktop : null),
-    listUsers: () => [{ id: userId, disabled: false }],
+    desktop: (id: string) => (ids.includes(id) ? desktop : null),
+    listUsers: () => ids.map((id) => ({ id, disabled: false })),
+    userById: (id: string) =>
+      ids.includes(id) ? { id, disabled: false } : null,
   }) as unknown as Db
 
 const catalog = (connected: string[], models: string[]): ServedCatalog => ({
@@ -108,10 +109,12 @@ describe("catalog parsing", () => {
     expect(parseServedCatalog({ connected: ["openai"] })).toBeNull()
   })
 
-  test("cli output keeps one trimmed ref per line and drops junk", () => {
-    expect(
-      parseCliModels("openai/gpt-1\n\n  openai/gpt-2  \nnot a ref\n"),
-    ).toEqual(["openai/gpt-1", "openai/gpt-2"])
+  test("plain CLI fallback rejects the entire listing on a mixed provider", async () => {
+    const commands = catalogCommands(async () => ({
+      code: 0,
+      stdout: "openai/gpt-1\nxai/grok-1\n",
+    }))
+    expect(await commands.probe("u", "openai")).toBeNull()
   })
 
   test("signature is order-insensitive; diff names both directions", () => {
@@ -125,6 +128,33 @@ describe("catalog parsing", () => {
 })
 
 describe("refreshUserModelCatalog", () => {
+  test("failed daemon probes release the response body and decline redirects", async () => {
+    const original = globalThis.fetch
+    let cancelled = false
+    let redirect: RequestRedirect | undefined
+    globalThis.fetch = Object.assign(
+      async (_url: RequestInfo | URL, init?: RequestInit) => {
+        redirect = init?.redirect
+        const stream = new ReadableStream({
+          cancel() {
+            cancelled = true
+          },
+        })
+        return new Response(stream, { status: 503 })
+      },
+      { preconnect: original.preconnect },
+    )
+    try {
+      const id = "failed-fetch"
+      const result = await refreshUserModelCatalog(dbWith(id), undefined, id)
+      expect(result.status).toBe("unavailable")
+      expect(redirect).toBe("error")
+      expect(cancelled).toBe(true)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
   test("current catalog: no restart", async () => {
     const h = harness({
       served: catalog(["openai"], ["openai/gpt-1"]),
@@ -288,8 +318,9 @@ describe("refreshUserModelCatalog", () => {
     const h = harness({ served: catalog(["p"], ["p/a"]), probe: () => ["p/b"] })
     h.deps.prepare = async () => {
       h.deps.running = async () => false
+      return new Set()
     }
-    await sweepModelCatalogs(dbWith("stopped"), undefined, h.deps)
+    await createModelCatalogSweep(dbWith("stopped"), undefined, h.deps)()
     expect(h.restarts).toEqual([])
   })
 
@@ -385,27 +416,172 @@ describe("refreshUserModelCatalog", () => {
     expect(down.restarts).toEqual([])
   })
 
-  test("sweep iterates users and survives one user's failure", async () => {
+  test("overlapping ticks share the inventory and only check running desktops", async () => {
+    const sleeping = Array.from({ length: 64 }, (_, i) => `sleeping-${i}`)
+    const db = dbWith(...sleeping, "first", "last")
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const h = harness({ served: catalog(["p"], ["p/a"]), probe: () => ["p/a"] })
+    let listings = 0
+    const checks: string[] = []
+    h.deps.inventory = async () => {
+      listings++
+      return (id) => (sleeping.includes(id) ? "exited" : "running")
+    }
+    h.deps.running = async (id) => {
+      checks.push(id)
+      if (id === "last") {
+        entered.resolve()
+        await release.promise
+      }
+      return !sleeping.includes(id)
+    }
+    const sweep = createModelCatalogSweep(db, undefined, h.deps)
+    const first = sweep()
+    await entered.promise
+    const next = sweep()
+    release.resolve()
+    await Promise.all([first, next])
+    expect(checks).toHaveLength(2)
+    expect(checks).toEqual(["first", "last"])
+    expect(h.probes).toEqual(["p", "p"])
+    expect(listings).toBe(1)
+    await sweep()
+    expect(listings).toBe(2)
+    expect(h.probes).toHaveLength(4)
+  })
+
+  test("a failed listing falls back to individual checks and isolates desktop failures", async () => {
     const h = harness({
       served: catalog(["openai"], ["openai/gpt-1"]),
       probe: () => ["openai/gpt-1"],
     })
-    await sweepModelCatalogs(dbWith("u-sweep"), hubFor(h.events), h.deps)
+    h.deps.inventory = async () => {
+      throw Error("inventory unavailable")
+    }
+    h.deps.running = async (id) => {
+      if (id === "first") throw Error("restarting")
+      return true
+    }
+    await createModelCatalogSweep(
+      dbWith("first", "u-sweep"),
+      undefined,
+      h.deps,
+    )()
     expect(h.probes).toEqual(["openai"])
   })
+
+  test("disabling an account during discovery stops further probes and restart", async () => {
+    const db = dbWith("disabled")
+    const h = harness({
+      served: catalog(["p", "q"], ["p/a", "q/b"]),
+      probe: () => null,
+    })
+    const user = db.userById("disabled")
+    if (!user) throw new Error("missing account fixture")
+    db.userById = () => user
+    h.deps.probe = async (_, provider) => {
+      h.probes.push(provider)
+      user.disabled = true
+      return [`${provider}/updated`]
+    }
+    const result = await refreshUserModelCatalog(
+      db,
+      hubFor(h.events),
+      "disabled",
+      h.deps,
+    )
+    expect(result.status).toBe("skipped")
+    expect(h.probes).toEqual(["p"])
+    expect(h.restarts).toEqual([])
+    expect(h.events).toEqual([])
+  })
+
+  test("a desktop replaced during confirmation cannot publish the old refresh", async () => {
+    const id = "replaced"
+    const db = dbWith(id)
+    const h = harness({ served: null, probe: () => ["p/new"] })
+    h.deps.served = async () => {
+      if (!h.restarts.length) return catalog(["p"], ["p/old"])
+      db.desktop = () => ({ ...desktop, opencodePassword: "rotated" })
+      return catalog(["p"], ["p/new"])
+    }
+    const result = await refreshUserModelCatalog(
+      db,
+      hubFor(h.events),
+      id,
+      h.deps,
+    )
+    expect(await result.confirmed).toBe(false)
+    expect(h.events).toEqual([])
+  })
+
+  test("restart diagnostics report counts without account or model IDs", async () => {
+    const id = "private-owner"
+    const h = harness({
+      served: catalog(["p"], ["p/private-old"]),
+      servedAfterRestart: catalog(["p"], ["p/private-new"]),
+      probe: () => ["p/private-new"],
+    })
+    const logs: string[] = []
+    const log = console.log
+    console.log = (...args) => logs.push(args.join(" "))
+    try {
+      const result = await refreshUserModelCatalog(
+        dbWith(id),
+        undefined,
+        id,
+        h.deps,
+      )
+      expect(await result.confirmed).toBe(true)
+    } finally {
+      console.log = log
+    }
+    expect(logs.join(" ")).toContain("+1/-1")
+    expect(logs.join(" ")).not.toContain("private")
+  })
+})
+
+test("a revoked command cannot start a second CLI process", async () => {
+  const calls: string[][] = []
+  const commands = catalogCommands(async (_, args) => {
+    calls.push(args)
+    return { code: 0, stdout: "truncated" }
+  })
+  await commands.prepare("u", ["codex", "openai"], () => false)
+  await commands.prepare("u", ["cloudflare-workers-ai"], () => false)
+  expect(await commands.probe("u", "openai", () => false)).toBeNull()
+  expect(calls).toHaveLength(3)
+})
+
+test("bridge-only desktops refresh config without a models.dev command", async () => {
+  const calls: string[][] = []
+  const commands = catalogCommands(async (_, args) => {
+    calls.push(args)
+    return { code: 0, stdout: "refreshed:codex\n" }
+  })
+  expect([...(await commands.prepare("u", ["claude-code"]))]).toEqual([])
+  expect([...(await commands.prepare("u", ["codex", "muse-code"]))]).toEqual([
+    "muse-code",
+  ])
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toContain("bun")
+  await commands.prepare("u", ["codex", "openai"])
+  expect(calls.filter((args) => args.includes("--refresh"))).toHaveLength(1)
 })
 
 test("Workers AI lifecycle badges follow the connected desktop without restarting for status alone", async () => {
   const { chatModelDeprecated } = await import("./model-refresh")
   const provider = "cloudflare-workers-ai"
   const id = "@cf/example/chat"
-  const ref = provider + "/" + id
+  const ref = `${provider}/${id}`
   const served = catalog([provider], [ref])
   served.metadata = new Map([[ref, { status: "active" }]])
   const h = harness({ served, probe: () => null })
   let status = "deprecated"
   h.deps.probe = async () => ({ refs: [ref], metadata: new Map([[ref, { status }]]) })
-  const check = () => sweepModelCatalogs(dbWith("worker-status"), hubFor(h.events), h.deps)
+  const db = dbWith("worker-status")
+  const check = createModelCatalogSweep(db, hubFor(h.events), h.deps)
   await check()
   await check()
   expect(chatModelDeprecated("worker-status", provider, id)).toBe(true)
@@ -417,6 +593,12 @@ test("Workers AI lifecycle badges follow the connected desktop without restartin
   expect(chatModelDeprecated("worker-status", provider, id)).toBe(false)
   expect(h.events).toHaveLength(2)
   expect(h.restarts).toEqual([])
+  status = "deprecated"
+  await check()
+  expect(chatModelDeprecated("worker-status", provider, id)).toBe(true)
+  db.listUsers = () => []
+  await check()
+  expect(chatModelDeprecated("worker-status", provider, id)).toBe(false)
 })
 
 test("Workers AI limit merge precedes the probe and a failed merge isolates that provider", async () => {

@@ -79,7 +79,7 @@ export function catalogCommands(exec: Exec) {
     return result?.code === 0 ? result.stdout : null
   }
   return {
-    async prepare(user: string, providers: string[]) {
+    async prepare(user: string, providers: string[], current = () => true) {
       const bridge = providers.filter((id) =>
         ["muse-code", "codex", "antigravity"].includes(id),
       )
@@ -92,15 +92,20 @@ export function catalogCommands(exec: Exec) {
           "/opt/open-bot/cli-bridge/refresh-models.ts",
           ...bridge,
         )
+        if (!current()) return new Set(providers)
         const lines = new Set(receipt?.split(/\r?\n/))
         for (const id of bridge)
           if (lines.has(`refreshed:${id}`)) unavailable.delete(id)
       }
       // Bridge catalogs come from config, independently of models.dev.
+      const remote = providers.filter(
+        (id) => !bridge.includes(id) && id !== "claude-code",
+      )
+      if (!remote.length) return unavailable
       if ((await run(user, 60, "opencode", "models", "--refresh")) === null) {
-        for (const id of providers)
-          if (!bridge.includes(id) && id !== "claude-code") unavailable.add(id)
+        for (const id of remote) unavailable.add(id)
       } else if (providers.includes("cloudflare-workers-ai")) {
+        if (!current()) return new Set(providers)
         // Probe the same limits that the new daemon will serve. Older desktop
         // images keep their original override until they are rebuilt.
         const path = "/opt/open-bot/workers-ai-limits.ts"
@@ -109,7 +114,7 @@ export function catalogCommands(exec: Exec) {
       }
       return unavailable
     },
-    async probe(user: string, provider: string) {
+    async probe(user: string, provider: string, current = () => true) {
       if (!/^[\w@][\w@.-]*$/.test(provider)) return null
       const verbose = await run(
         user,
@@ -121,6 +126,7 @@ export function catalogCommands(exec: Exec) {
       )
       const parsed = verbose && verboseCatalog(verbose, provider)
       if (parsed) return parsed
+      if (!current()) return null
       const plain = await run(user, 60, "opencode", "models", provider)
       const refs = plain?.trim().split(/\s*\n\s*/)
       return refs?.every(
