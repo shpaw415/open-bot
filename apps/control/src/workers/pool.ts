@@ -27,7 +27,7 @@ const defaults = {
   perOwner: workerLimits.perOwner,
   perGroup: 16,
   idleMs: 900_000,
-  deadlineMs: 10_000,
+  deadlineMs: workerLimits.deadlineMs,
   backoffMs: 1000,
 }
 type Group = {

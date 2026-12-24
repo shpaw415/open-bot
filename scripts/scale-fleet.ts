@@ -18,10 +18,14 @@ type Observation =
       dedicated: true
     })
 
+export const maxRequests = 64
+export type ManualMemory = { id: string; availableMiB: number }
+
 export type Demand =
-  | { kind: "idle"; idleMs: number }
+  | { kind: "idle"; idleMs: number; node?: string | null }
   | { kind: "blocked" }
   | { kind: "queued"; request: PlacementRequest }
+  | { kind: "queue"; requests: PlacementRequest[]; manual: ManualMemory[] }
 
 export type FleetAdapter = {
   // Trusted observations only. Unknown inventory, unverified ownership or
@@ -124,10 +128,36 @@ export function scaleFleet(
     if (demand.kind === "idle") {
       if (!Number.isSafeInteger(demand.idleMs) || demand.idleMs < 0)
         throw stale()
+      if (demand.node != null) throw stale()
       return pool.warm ? "warm" : "idle"
     }
-    if (demand.kind !== "queued") throw stale()
-    const r = demand.request
+    if (demand.kind === "queued") return assess(demand.request, ids)
+    if (
+      demand.kind !== "queue" ||
+      !Array.isArray(demand.requests) ||
+      !demand.requests.length ||
+      demand.requests.length > maxRequests ||
+      !Array.isArray(demand.manual) ||
+      demand.manual.length !== ids.length ||
+      !isDeepStrictEqual(demand.manual.map((m) => m.id).sort(), ids) ||
+      demand.manual.some(
+        (m) => !Number.isSafeInteger(m.availableMiB) || m.availableMiB < 0,
+      )
+    )
+      throw stale()
+
+    // Live memory can rule a node out, never increase its reservation limits.
+    // A quota denial or a request that already fits must not hide other work.
+    for (const request of demand.requests) {
+      const ready = demand.manual
+        .filter((m) => m.availableMiB >= request.memoryMiB)
+        .map((m) => m.id)
+      if (assess(request, ready) === "capacity") return "capacity"
+    }
+    return "blocked"
+  }
+
+  function assess(r: PlacementRequest, ready: string[]) {
     if (
       r.pinnedNode !== null ||
       r.region !== plan.region ||
@@ -140,10 +170,11 @@ export function scaleFleet(
     )
       return "ineligible"
     try {
-      journal.assess(r, ids)
+      journal.assess(r, ready)
       return "fits"
     } catch (error) {
       if (!(error instanceof PlacementError)) throw error
+      if (error.code === "stale") throw error
       return error.code
     }
   }
@@ -211,6 +242,7 @@ export function scaleFleet(
         observation.state !== "verified" ||
         pool.warm ||
         demand.kind !== "idle" ||
+        (demand.node !== undefined && demand.node !== previous.node) ||
         !Number.isSafeInteger(demand.idleMs) ||
         demand.idleMs < 300000 ||
         journal.held(previous.node)
