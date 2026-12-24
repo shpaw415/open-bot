@@ -5,6 +5,7 @@ import {
   NOTIFY_POLICY_EVENT,
   nativeAllowed,
   readNotifyPolicy,
+  refreshNotifyPolicy,
   resetNotifyPolicyStore,
   setNotifyType,
   setThreadRule,
@@ -323,6 +324,23 @@ describe("notification policy store", () => {
     expect(nativeAllowed("plugin")).toBe(false)
   })
 
+  test("an echo removing a confirmed thread override during a write is reconciled", async () => {
+    const loading = loadNotifyPolicy("u1")
+    const threads = { watched: "allow" }
+    respond(gets()[0], { types: { reply: false }, threads })
+    await loading
+    const edit = setNotifyType("cron", false)
+    await flush()
+    const types = { reply: false, cron: false }
+    acceptNotifyPolicy({ types, threads: {} })
+    respond(puts()[0], { types, threads })
+    await edit
+    expect(gets()).toHaveLength(2)
+    respond(gets()[1], { types, threads: {} })
+    await flush()
+    expect(nativeAllowed("reply", "watched")).toBe(false)
+  })
+
   test("a policy echoed on the hub is applied when nothing is in flight", async () => {
     expect(NOTIFY_POLICY_EVENT).toBe("notify.policy")
     acceptNotifyPolicy({ threads: { ses_1: "mute" } })
@@ -352,40 +370,75 @@ describe("notification policy store", () => {
     expect(nativeAllowed("reply", "ses_1")).toBe(true)
   })
 
-  test("an edit of the previous account never paints over the new one", async () => {
-    localStorage.setItem(
-      `${CACHE_PREFIX}u1`,
-      JSON.stringify({ types: { reply: false } }),
-    )
-    const loading = loadNotifyPolicy("u1")
-    respond(gets()[0]!, { types: { reply: false }, threads: {} })
-    await loading
-    expect(nativeAllowed("reply")).toBe(false)
-
-    const late = setNotifyType("security", false)
-    expect(nativeAllowed("security")).toBe(false)
-    // The new account starts from nothing: the previous account's rules —
-    // cached, optimistic or confirmed — decide none of its alerts.
+  test("changing accounts cancels queued edits and lets the next policy take effect immediately", async () => {
+    const start = loadNotifyPolicy("u1")
+    respond(gets()[0], {})
+    await start
+    const first = setNotifyType("security", false)
+    const queued = setThreadRule("private", "mute")
+    const edits = Promise.allSettled([first, queued])
+    await flush()
+    expect(puts()).toHaveLength(1)
     const switching = loadNotifyPolicy("u2")
-    expect(nativeAllowed("security")).toBe(true)
-    expect(nativeAllowed("reply")).toBe(true)
-    respond(gets()[1]!, { types: { cron: false }, threads: {} })
+    respond(gets()[1], { types: { cron: false } })
     await switching
+    const before = nativeAllowed("cron")
+    respond(puts()[0], { types: { security: false } })
     await flush()
-    // The new account's own copy arrived while that edit was in flight, so it
-    // is held, and read again once the edit lands.
-    expect(readNotifyPolicy()).toEqual({ types: {}, threads: {} })
-    // The first account's write lands now: nothing of it shows here…
-    respond(puts()[0]!, {
-      types: { reply: false, security: false },
-      threads: {},
-    })
-    await late
-    await flush()
-    expect(gets()).toHaveLength(3)
-    respond(gets()[2]!, { types: { cron: false }, threads: {} })
-    await flush()
-    // …and the second account's policy is what remains.
+    expect(puts()).toHaveLength(1)
+    expect(before).toBe(false)
+    expect((await edits).map((r) => r.status)).toEqual(["rejected", "rejected"])
+    expect(gets()).toHaveLength(2)
     expect(readNotifyPolicy()).toEqual({ types: { cron: false }, threads: {} })
+  })
+
+  test("a failed edit's recovery read cannot repaint or cache another account's rules", async () => {
+    const start = loadNotifyPolicy("u1")
+    respond(gets()[0], {})
+    await start
+    const first = setThreadRule("private", "mute").catch(() => {})
+    await flush()
+    puts()[0].answer.reject(new Error("offline"))
+    await flush()
+    expect(gets()).toHaveLength(2)
+    const switching = loadNotifyPolicy("u2")
+    respond(gets()[2], { types: { security: false } })
+    await switching
+    respond(gets()[1], { threads: { private: "mute" } })
+    await first
+    const expected = { types: { security: false }, threads: {} }
+    expect(readNotifyPolicy()).toEqual(expected)
+    expect(localStorage.getItem(`${CACHE_PREFIX}u2`)).toBe(JSON.stringify(expected))
+  })
+
+  test("signing back into the same account never reuses the old request", async () => {
+    const oldRead = loadNotifyPolicy("u1")
+    resetNotifyPolicyStore()
+    const nextRead = loadNotifyPolicy("u1")
+    expect(gets()).toHaveLength(2)
+    respond(gets()[1], { types: { cron: false } })
+    await nextRead
+    respond(gets()[0], { threads: { old: "mute" } })
+    await oldRead
+    expect(readNotifyPolicy()).toEqual({ types: { cron: false }, threads: {} })
+  })
+
+  test("overlapping reads share a request and cannot override a newer echo or edit", async () => {
+    const start = loadNotifyPolicy("u1")
+    await flush()
+    const refresh = refreshNotifyPolicy()
+    expect(gets()).toHaveLength(1)
+    acceptNotifyPolicy({ types: { reply: false } })
+    respond(gets()[0], {})
+    await Promise.all([start, refresh])
+    expect(nativeAllowed("reply")).toBe(false)
+    const stale = refreshNotifyPolicy()
+    const edit = setNotifyType("plugin", false)
+    await flush()
+    respond(puts()[0], { types: { plugin: false } })
+    await edit
+    respond(gets()[1], {})
+    await stale
+    expect(nativeAllowed("plugin")).toBe(false)
   })
 })

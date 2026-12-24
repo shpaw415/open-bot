@@ -105,7 +105,7 @@ import {
   validateModelChoice,
 } from "./effort"
 import { cookieSecure, names, trustProxy, webDist } from "./env"
-import type { EventHub, EventsSocketData, Upstream } from "./events"
+import { dashboardSessionCurrent, type EventHub, type EventsSocketData, type Upstream } from "./events"
 import {
   AUTH_BODY_MAX,
   bodyLimitResponse,
@@ -258,6 +258,7 @@ import {
 import {
   agentPreviewDaemon,
   mintPreviewFrame,
+  previewAccess,
   proxyPreviewFrame,
 } from "./preview"
 import {
@@ -603,7 +604,7 @@ type LoginSocket = {
   rows: number
 }
 
-type EventsSocket = EventsSocketData
+type EventsSocket = Required<EventsSocketData>
 
 type SocketData =
   | import("./nodes/screen-socket").ScreenSocket
@@ -2015,21 +2016,16 @@ export function createServer(
           return
         }
         if (ws.data.kind === "events") {
-          if (ws.data.tabId) {
-            const attached = uiControl.attachSocket(ws, {
-              tabId: ws.data.tabId,
-              userId: ws.data.userId,
-              sessionTokenHash: ws.data.sessionTokenHash ?? "",
-              sessionExpiresAt: ws.data.sessionExpiresAt ?? Date.now() + 86_400_000,
-            })
-            if (!attached) {
-              try {
-                ws.close(1013, "too_many_tabs")
-              } catch {}
-              return
-            }
+          const data = ws.data
+          const current = () => dashboardSessionCurrent(db, data)
+          if (!uiControl.attachSocket(ws, { ...data, current })) {
+            safeCloseSocket(ws, 1013, "too_many_tabs")
+            return
           }
-          hub.attach(ws, ws.data.userId)
+          if (!hub.attach(ws, data.userId, current)) {
+            uiControl.detachSocket(ws)
+            return
+          }
           sendDraftsHello(ws, ws.data)
           const { userId } = ws.data
           updatePluginPresence(userId, ws, true, (event) => {
@@ -2761,9 +2757,15 @@ async function api(
       if (passwordChangeBlocked(agent, url.pathname))
         return json({ error: "password change required" }, 403)
       holdOpen?.()
+      const active = previewAccess(db, agent.id, null)
       const body = await readJson(req)
-      return mintPreviewFrame(db, agent, String(body.sessionId ?? ""), () =>
-        agentPreviewDaemon(db, agent),
+      return mintPreviewFrame(
+        db,
+        agent,
+        String(body.sessionId ?? ""),
+        () => agentPreviewDaemon(db, agent),
+        active,
+        req.signal,
       )
     }
   }
@@ -3878,16 +3880,21 @@ async function api(
     )
   }
   if (url.pathname === "/api/preview/frame" && req.method === "POST") {
+    const active = previewAccess(db, user.id, sha256(readCookie(req)))
     const body = await readJson(req)
-    const desktop = await ensure(user, db)
     return mintPreviewFrame(
       db,
       user,
       String(body.sessionId ?? ""),
-      async () => ({
-        base: await opencodeBase(user.id),
-        headers: basic(desktop.opencodePassword),
-      }),
+      async () => {
+        const desktop = await ensure(user, db)
+        return {
+          base: await opencodeBase(user.id),
+          headers: basic(desktop.opencodePassword),
+        }
+      },
+      active,
+      req.signal,
     )
   }
   const deskLifecycle = /^\/api\/desk-frames\/(renew|retire|embed)$/.test(
@@ -7275,8 +7282,10 @@ async function eventsUpgrade(
   const token = readCookie(req)
   const tokenHash = token ? sha256(token) : ""
   const session = tokenHash ? db.sessionByHash(tokenHash) : null
-  const user = userFrom(req, db)
-  if (!user || !session) return json({ error: "unauthorized" }, 401)
+  if (!session || session.expiresAt <= Date.now())
+    return json({ error: "unauthorized" }, 401)
+  const user = db.userById(session.userId)
+  if (!user) return json({ error: "unauthorized" }, 401)
   if (user.disabled) return json({ error: "account disabled" }, 403)
   if (user.mustChangePassword) {
     return json({ error: "password change required" }, 403)

@@ -41,6 +41,15 @@ let policy: NotifyPolicy = emptyNotifyPolicy()
 let confirmed: NotifyPolicy = emptyNotifyPolicy()
 const listeners = new Set<() => void>()
 
+// A new sign-in gets its own write queue, even for the same account.
+// Reads are shared until an edit or an authoritative echo supersedes them.
+let writes = new AbortController()
+let refresh: { stop: AbortController; task: Promise<void> } | null = null
+function cancelRefresh() {
+  refresh?.stop.abort()
+  refresh = null
+}
+
 let chain: Promise<unknown> = Promise.resolve()
 /** Edits queued or in flight. */
 let pending = 0
@@ -116,6 +125,7 @@ function paint(next: NotifyPolicy, confirm: boolean) {
  * `carriesSomethingNewer`).
  */
 export function acceptNotifyPolicy(raw: unknown): boolean {
+  cancelRefresh()
   const next = parseNotifyPolicy(raw)
   if (pending > 0) {
     pendingEcho = next
@@ -125,32 +135,28 @@ export function acceptNotifyPolicy(raw: unknown): boolean {
   return true
 }
 
-/**
- * Whether a copy kept during an edit holds a rule the edit's answer lacks or
- * contradicts. The hub echoes every accepted write, so the copies that
- * arrive mid-flight are usually this tab's own echoes — an equal copy, or an
- * earlier one whose rules the answer all carries — and those need nothing. A
- * rule the answer does not hold came from a write the answer predates: most
- * often another device's, in the same instant.
- */
+// An older echo can lack a rule just added here. A missing rule that was
+// already confirmed and is still in our response can also mean another tab
+// removed it, so read the authoritative copy before trusting the response.
 function carriesSomethingNewer(
   kept: NotifyPolicy,
   answered: NotifyPolicy,
 ): boolean {
-  for (const [key, value] of Object.entries(kept.types)) {
-    if (answered.types[key as NotifyChannel] !== value) return true
-  }
-  for (const [key, value] of Object.entries(kept.threads)) {
-    const held = Object.hasOwn(answered.threads, key)
-      ? answered.threads[key]
-      : undefined
-    if (held !== value) return true
+  for (const section of ["types", "threads"] as const) {
+    const saved: Record<string, unknown> = answered[section]
+    const echo = kept[section]
+    for (const [key, value] of Object.entries(echo)) {
+      if (!Object.hasOwn(saved, key) || saved[key] !== value) return true
+    }
+    for (const key of Object.keys(confirmed[section])) {
+      if (!Object.hasOwn(echo, key) && Object.hasOwn(saved, key)) return true
+    }
   }
   return false
 }
 
-async function fetchPolicy(): Promise<NotifyPolicy> {
-  return parseNotifyPolicy(await api<unknown>(PATH))
+async function fetchPolicy(signal: AbortSignal): Promise<NotifyPolicy> {
+  return parseNotifyPolicy(await api<unknown>(PATH, { signal, cache: "no-store" }))
 }
 
 /**
@@ -158,16 +164,20 @@ async function fetchPolicy(): Promise<NotifyPolicy> {
  * settling after a dropped copy. An unreachable server changes nothing: the
  * copy in hand keeps applying.
  */
-export async function refreshNotifyPolicy(): Promise<void> {
-  if (!userId) return
-  const forUser = userId
-  try {
-    const next = await fetchPolicy()
-    if (forUser !== userId) return
-    acceptNotifyPolicy(next)
-  } catch {
-    // Offline, or an older control plane: the copy in hand keeps applying.
-  }
+export function refreshNotifyPolicy(): Promise<void> {
+  if (!userId || pending) return Promise.resolve()
+  if (refresh) return refresh.task
+  const stop = new AbortController()
+  const task = fetchPolicy(stop.signal)
+    .then((next) => {
+      if (!stop.signal.aborted) paint(next, true)
+    })
+    .catch(() => {}) // Offline, keep the policy already in hand.
+    .finally(() => {
+      if (refresh?.stop === stop) refresh = null
+    })
+  refresh = { stop, task }
+  return task
 }
 
 /**
@@ -179,9 +189,8 @@ export async function loadNotifyPolicy(nextUserId: string): Promise<void> {
   if (!nextUserId) return
   attachCacheListener()
   if (nextUserId !== userId) {
+    resetNotifyPolicyStore()
     userId = nextUserId
-    latest += 1
-    pendingEcho = null
     confirmed = readCache(nextUserId)
     paint(confirmed, false)
     pruneCache()
@@ -204,8 +213,11 @@ function attachCacheListener() {
   })
 }
 
-/** Test-only: forgets the account, the copies and the queue. */
+/** End the current login before the next account can use this tab. */
 export function resetNotifyPolicyStore(): void {
+  writes.abort()
+  writes = new AbortController()
+  cancelRefresh()
   userId = ""
   policy = emptyNotifyPolicy()
   confirmed = emptyNotifyPolicy()
@@ -263,10 +275,11 @@ export function notifyPolicyUnsupported(caught: unknown): boolean {
   return caught instanceof ApiHttpError && caught.status === 404
 }
 
-async function sendEdit(body: unknown): Promise<NotifyPolicy> {
+async function sendEdit(body: unknown, signal: AbortSignal): Promise<NotifyPolicy> {
   return parseNotifyPolicy(
     await api<unknown>(PATH, {
       method: "PUT",
+      signal,
       body: JSON.stringify(body),
     }),
   )
@@ -281,39 +294,32 @@ async function sendEdit(body: unknown): Promise<NotifyPolicy> {
  * returns, so the switches never show a rule the server refused.
  */
 function edit(optimistic: NotifyPolicy, body: unknown): Promise<NotifyPolicy> {
+  cancelRefresh()
   const id = ++latest
-  const forUser = userId
+  const { signal } = writes
   pending += 1
   paint(optimistic, false)
   const run = async (): Promise<NotifyPolicy> => {
+    // A queued write would otherwise use the next login's cookie.
+    signal.throwIfAborted()
     try {
-      const answered = await sendEdit(body)
-      if (forUser === userId) {
-        if (id === latest) {
-          // The answer is the server's state after this write; a copy kept
-          // meanwhile only matters if it holds a rule the answer lacks.
-          if (!pendingEcho || !carriesSomethingNewer(pendingEcho, answered))
-            pendingEcho = null
-          paint(answered, true)
-        } else confirmed = answered
-      }
+      const answered = await sendEdit(body, signal)
+      signal.throwIfAborted()
+      if (id === latest) {
+        if (!pendingEcho || !carriesSomethingNewer(pendingEcho, answered))
+          pendingEcho = null
+        paint(answered, true)
+      } else confirmed = answered
       return answered
     } catch (caught) {
-      if (forUser === userId && id === latest) {
-        try {
-          // Fresher than anything kept during the edit.
-          const fresh = await fetchPolicy()
-          pendingEcho = null
-          paint(fresh, true)
-        } catch {
-          pendingEcho = null
-          paint(confirmed, false)
-        }
+      if (!signal.aborted && id === latest) {
+        pendingEcho = null
+        const fresh = await fetchPolicy(signal).catch(() => null)
+        if (!signal.aborted && id === latest) paint(fresh ?? confirmed, !!fresh)
       }
       throw caught
     } finally {
-      pending = Math.max(0, pending - 1)
-      if (pending === 0 && pendingEcho) {
+      if (!signal.aborted && --pending === 0 && pendingEcho) {
         pendingEcho = null
         void refreshNotifyPolicy()
       }

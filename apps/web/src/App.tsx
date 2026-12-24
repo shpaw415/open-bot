@@ -74,7 +74,7 @@ import {
 } from "./notices"
 import { resetSubscriptionUsageStore } from "./subscription-usage"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
-import { loadNotifyPolicy } from "./notify-policy"
+import { loadNotifyPolicy, resetNotifyPolicyStore } from "./notify-policy"
 import { unsubscribePush } from "./push"
 import { PluginSurfaces } from "./PluginSurfaces"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
@@ -937,15 +937,14 @@ function Shell({
     return resetSubscriptionUsageStore
   }, [me.id])
 
-  // The notice center is session- and account-scoped: a new sign-in must
-  // start from an empty list, never the previous account's entries.
-  useEffect(() => {
-    if (!me.id) return
-    clearNotices()
-    setActiveNotice(null)
-    // …and the previous account's notification policy decides nothing either:
-    // this account's copy answers at once, the server's follows.
+  // Shell is keyed by account. Clear the bell and cancel policy work before
+  // the next sign-in can render or send requests with a different cookie.
+  useLayoutEffect(() => {
     void loadNotifyPolicy(me.id)
+    return () => {
+      resetNotifyPolicyStore()
+      clearNotices()
+    }
   }, [me.id])
 
   const tabs = useMemo(

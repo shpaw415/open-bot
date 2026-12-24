@@ -1,3 +1,4 @@
+import type { Db } from "@open-bot/db"
 import { HarnessSteps } from "./harness-steps"
 import { trimDashboardEvent } from "./messages-trim"
 import { type SessionBusyTracker, sessionBusyTracker } from "./session-busy"
@@ -9,6 +10,16 @@ export type EventsSocketData = {
   tabId?: string
   sessionTokenHash?: string
   sessionExpiresAt?: number
+}
+
+export function dashboardSessionCurrent(db: Db, data: EventsSocketData) {
+  const now = Date.now()
+  return (
+    !!data.sessionTokenHash &&
+    !!data.sessionExpiresAt &&
+    data.sessionExpiresAt > now &&
+    db.dashboardSessionActive(data.userId, data.sessionTokenHash, now)
+  )
 }
 
 export type HubSocket = {
@@ -153,6 +164,10 @@ type Pump = {
  */
 export class EventHub {
   private users = new Map<string, Pump>()
+  private clients = new WeakMap<
+    HubSocket,
+    { userId: string; current?: () => boolean }
+  >()
 
   constructor(
     private readonly resolve: (
@@ -187,9 +202,14 @@ export class EventHub {
   }
 
   private allowed(userId: string, ws: HubSocket) {
-    if (!this.socketPolicy) return true
+    const client = this.clients.get(ws)
+    if (client?.userId !== userId) return false
     try {
-      if (this.socketPolicy.authorize(userId, ws) === true) return true
+      if (
+        (!client.current || client.current()) &&
+        (!this.socketPolicy || this.socketPolicy.authorize(userId, ws))
+      )
+        return true
     } catch {}
     this.detach(ws)
     try {
@@ -216,8 +236,10 @@ export class EventHub {
     return pump
   }
 
-  attach(ws: HubSocket, userId: string) {
-    if (!this.allowed(userId, ws)) return
+  attach(ws: HubSocket, userId: string, current?: () => boolean) {
+    if (this.clients.has(ws)) this.detach(ws)
+    this.clients.set(ws, { userId, current })
+    if (!this.allowed(userId, ws)) return false
     const existing = this.users.get(userId)
     const pump = existing ?? this.createPump(userId, false)
     if (existing) {
@@ -240,28 +262,28 @@ export class EventHub {
       // socket already closed; its close handler detaches it
     }
     if (!existing) void this.stream(userId, pump)
+    return true
   }
 
   detach(ws: HubSocket) {
-    for (const [userId, pump] of this.users) {
-      if (!pump.sockets.delete(ws)) continue
-      pump.presence.delete(ws)
-      if (pump.sockets.size === 0) {
-        if (pump.ping) clearInterval(pump.ping)
-        pump.ping = null
-        if (this.socketPolicy?.foregroundOnly && !pump.keepAlive) {
-          this.stopPump(userId, pump)
-          this.busyTracker.clearUser(userId)
-          return
-        }
-        // Last dashboard socket left: keep the upstream pump alive in the
-        // background so observers (plugin hooks, media capture) still see
-        // desktop events while the desktop runs.
-        pump.background = true
-        pump.attempts = 0
-      }
+    const client = this.clients.get(ws)
+    if (!client) return
+    this.clients.delete(ws)
+    const { userId } = client
+    const pump = this.users.get(userId)
+    if (!pump?.sockets.delete(ws)) return
+    pump.presence.delete(ws)
+    if (pump.sockets.size) return
+    if (pump.ping) clearInterval(pump.ping)
+    pump.ping = null
+    if (this.socketPolicy?.foregroundOnly && !pump.keepAlive) {
+      this.stopPump(userId, pump)
+      this.busyTracker.clearUser(userId)
       return
     }
+    // Desktop observers still need events after the last tab disconnects.
+    pump.background = true
+    pump.attempts = 0
   }
 
   /** Record a dashboard tab's foreground/focus state so background push can skip active views. */
@@ -276,7 +298,7 @@ export class EventHub {
     },
   ) {
     const pump = this.users.get(userId)
-    if (!pump || !pump.sockets.has(ws)) return
+    if (!pump || !pump.sockets.has(ws) || !this.allowed(userId, ws)) return
     pump.presence.set(ws, {
       visible: input.visible === true,
       focused: input.focused === true,
@@ -292,8 +314,8 @@ export class EventHub {
   hasFocusedClient(userId: string): boolean {
     const pump = this.users.get(userId)
     if (!pump) return false
-    for (const p of pump.presence.values()) {
-      if (p.visible && p.focused) return true
+    for (const [ws, p] of pump.presence) {
+      if (p.visible && p.focused && this.allowed(userId, ws)) return true
     }
     return false
   }
@@ -303,12 +325,13 @@ export class EventHub {
     if (!sessionId) return false
     const pump = this.users.get(userId)
     if (!pump) return false
-    for (const p of pump.presence.values()) {
+    for (const [ws, p] of pump.presence) {
       if (
         p.visible &&
         p.focused &&
         p.tab === "chat" &&
-        p.sessionId === sessionId
+        p.sessionId === sessionId &&
+        this.allowed(userId, ws)
       ) {
         return true
       }
@@ -388,6 +411,7 @@ export class EventHub {
     if (!pump) return
     this.stopPump(userId, pump)
     for (const ws of [...pump.sockets]) {
+      this.clients.delete(ws)
       try {
         ws.close?.(1008, "session_revoked")
       } catch {}
@@ -440,9 +464,11 @@ export class EventHub {
         } else {
           const response = await fetch(`${upstream.base}/event`, {
             headers: { authorization: upstream.auth },
+            redirect: "error",
             signal: pump.abort.signal,
           })
           if (response.ok) body = response.body
+          else void response.body?.cancel().catch(() => {})
         }
         if (body) {
           connected = true

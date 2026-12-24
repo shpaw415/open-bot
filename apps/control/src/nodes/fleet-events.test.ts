@@ -12,6 +12,7 @@ function setup() {
         expect(sockets.has(owner)).toBe(false)
         sockets.set(owner, socket)
         socket.send('{"type":"opencode.up"}')
+        return true
       },
       detach(socket) {
         for (const [owner, existing] of sockets)

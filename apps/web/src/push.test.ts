@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { acceptNotifyPolicy, resetNotifyPolicyStore } from "./notify-policy"
 import {
+  ensureServiceWorker,
   notePushShown,
   readNativeSupport,
   resetPushClientState,
@@ -16,6 +18,7 @@ const origNotification = globalThis.Notification
 
 afterEach(() => {
   resetPushClientState()
+  resetNotifyPolicyStore()
   Object.defineProperty(globalThis, "window", {
     value: origWindow,
     configurable: true,
@@ -106,6 +109,119 @@ describe("push client helpers", () => {
     })
     expect(dup).toBe(false)
     expect(shown).toHaveLength(1)
+  })
+
+  for (const stop of ["mute", "sign-out", "fallback"] as const) {
+    test(`a delayed native notification checks access again before delivery (${stop})`, async () => {
+      const shown: string[] = []
+      const checking = Promise.withResolvers<void>()
+      const existing = Promise.withResolvers<Notification[]>()
+      const reg = {
+        getNotifications: () => {
+          checking.resolve()
+          return existing.promise
+        },
+        showNotification: async (title: string) => {
+          shown.push(title)
+          if (stop === "fallback") {
+            resetPushClientState()
+            throw new Error("unavailable")
+          }
+        },
+      }
+      Object.defineProperty(globalThis, "window", {
+        value: { isSecureContext: true },
+        configurable: true,
+      })
+      Object.defineProperty(globalThis, "navigator", {
+        value: {
+          serviceWorker: {
+            register: async () => reg,
+            ready: Promise.resolve(reg),
+            addEventListener: () => {},
+          },
+        },
+        configurable: true,
+      })
+      class FakeNotification {
+        static permission = "granted"
+        constructor(title: string) {
+          shown.push(title)
+        }
+      }
+      Object.defineProperty(globalThis, "Notification", {
+        value: FakeNotification,
+        configurable: true,
+      })
+      const result = showBrowserNotification({
+        kind: "reply",
+        channel: "reply",
+        id: "r",
+        sessionId: "s",
+        title: "Private",
+        body: "Reply",
+      })
+      await checking.promise
+      if (stop === "sign-out") resetPushClientState()
+      if (stop === "mute") acceptNotifyPolicy({ threads: { s: "mute" } })
+      existing.resolve([])
+      expect(await result).toBe(false)
+      expect(shown).toEqual(stop === "fallback" ? ["Private"] : [])
+    })
+  }
+
+  test("a stale registration failure preserves the new login's shared registration", async () => {
+    const pending = Promise.withResolvers<unknown>()
+    const reg = { active: {} }
+    let registrations = 0
+    Object.defineProperty(globalThis, "window", {
+      value: { isSecureContext: true },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        serviceWorker: {
+          register: async () => (++registrations === 1 ? pending.promise : reg),
+          ready: Promise.resolve(reg),
+          addEventListener: () => {},
+        },
+      },
+      configurable: true,
+    })
+    const first = ensureServiceWorker()
+    resetPushClientState()
+    const second = ensureServiceWorker()
+    pending.reject(new Error("registration failed"))
+    expect(await first).toBeNull()
+    expect(await second).toMatchObject(reg)
+    expect(ensureServiceWorker()).toBe(second)
+    expect(registrations).toBe(2)
+  })
+
+  test("a delayed logout cannot detach the next login's subscription", async () => {
+    const registration = Promise.withResolvers<unknown>()
+    let detached = false
+    Object.defineProperty(globalThis, "window", {
+      value: { isSecureContext: true },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, "navigator", {
+      value: { serviceWorker: { getRegistration: () => registration.promise } },
+      configurable: true,
+    })
+    const logout = unsubscribePush({ notifyServer: false })
+    resetPushClientState()
+    registration.resolve({
+      pushManager: {
+        getSubscription: async () => ({
+          unsubscribe: async () => {
+            detached = true
+          },
+        }),
+      },
+    })
+    await logout
+    expect(detached).toBe(false)
   })
 
   test("falls back to window Notification when serviceWorker.ready hangs past timeout", async () => {
@@ -279,6 +395,24 @@ describe("push client helpers", () => {
       expect(r3.subscribed).toBe(true)
       expect(configCalls).toBe(2)
       expect(subscribeCalls).toBe(2)
+
+      // Registration and permission work can outlive the initiating tab.
+      // A retired sync must never register its subscription or poison the
+      // cooldown for the next account.
+      const started = Promise.withResolvers<void>()
+      const pending = Promise.withResolvers<typeof fakeSub>()
+      reg.pushManager.getSubscription = () => {
+        started.resolve()
+        return pending.promise
+      }
+      const old = syncPushSubscription({ force: true, now: 130_000 })
+      await started.promise
+      resetPushClientState()
+      pending.resolve(fakeSub)
+      expect((await old).subscribed).toBe(false)
+      expect(subscribeCalls).toBe(2)
+      expect((await syncPushSubscription({ now: 130_001 })).subscribed).toBe(true)
+      expect(subscribeCalls).toBe(3)
     } finally {
       globalThis.fetch = origFetch
     }

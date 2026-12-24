@@ -1,5 +1,9 @@
 import type { Db } from "@open-bot/db"
-import { EventHub, type EventsSocketData } from "../events"
+import {
+  dashboardSessionCurrent,
+  EventHub,
+  type EventsSocketData,
+} from "../events"
 import { SessionBusyTracker } from "../session-busy"
 import type { desktopCoordinator } from "./coordinator"
 
@@ -32,19 +36,10 @@ export function desktopEventHub(
       foregroundOnly: true,
       authorize: (owner, socket) => {
         const data = socket.data as EventsSocketData | undefined
-        if (
-          data?.kind !== "events" ||
-          data.userId !== owner ||
-          !data.sessionTokenHash ||
-          !data.sessionExpiresAt ||
-          data.sessionExpiresAt <= Date.now()
-        )
-          return false
-        const session = db.sessionByHash(data.sessionTokenHash)
         return (
-          session?.userId === owner &&
-          session.expiresAt > Date.now() &&
-          enabled(owner)
+          data?.kind === "events" &&
+          data.userId === owner &&
+          dashboardSessionCurrent(db, data)
         )
       },
     },

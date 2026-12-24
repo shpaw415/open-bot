@@ -1,6 +1,5 @@
 "no action"
 
-import { getPluginRow, getVersionRow } from "../../../../lib/db"
 import { revalidatePluginPage } from "../../../../lib/page-cache"
 import {
   claimTrustMutationQuota,
@@ -9,28 +8,44 @@ import {
   isPluginAuthor,
   isPublishableTrustStatus,
   normalizeTrustReason,
-  type TrustVerdict,
+  trustTarget,
   trustUserAuth,
   upsertTrustRating,
 } from "../../../../lib/trust"
 
+async function ratingLimit(db: D1Database, userId: string) {
+  const quota = await claimTrustMutationQuota(db, userId)
+  if (!quota.ok) {
+    return Response.json(
+      {
+        error: `Rating rate limit reached (${quota.limit} updates per hour). Try again later.`,
+        code: "trust_rate_limit",
+        retryAfterSeconds: quota.retryAfterSeconds,
+      },
+      {
+        status: 429,
+        headers: { "retry-after": String(quota.retryAfterSeconds) },
+      },
+    )
+  }
+}
+
 export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const id = decodeURIComponent(context.params.id as string)
-  const row = await getPluginRow(context.env.DB, id)
-  if (!row || row.status !== "approved") {
+  const requested = new URL(context.request.url).searchParams.get("version")
+  const row = await trustTarget(context.env.DB, id, requested)
+  if (!row) {
     return Response.json({ error: "plugin not found" }, { status: 404 })
   }
-  const url = new URL(context.request.url)
-  const version = url.searchParams.get("version")?.trim() || row.latest_version
-  const verRow = await getVersionRow(context.env.DB, id, version)
-  if (!verRow || !isPublishableTrustStatus(verRow.security_status)) {
+  const { version } = row
+  if (!version || !isPublishableTrustStatus(row.security_status)) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }
   const auth = await trustUserAuth(context.env.DB, context.request, false)
   const viewerUserId = auth && "userId" in auth ? auth.userId : null
   const viewerIsAuthor = isPluginAuthor(
     row.owner_user_id,
-    verRow.review_requester,
+    row.review_requester,
     viewerUserId,
   )
   const trust = await getTrustSummary(
@@ -61,20 +76,18 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
     )
   }
   const id = decodeURIComponent(context.params.id as string)
-  const row = await getPluginRow(context.env.DB, id)
-  if (!row || row.status !== "approved") {
+  const raw: unknown = await context.request.json().catch(() => null)
+  const body =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as { version?: unknown; verdict?: unknown; reason?: unknown })
+      : null
+  const row = await trustTarget(context.env.DB, id, body?.version)
+  if (!row) {
     return Response.json({ error: "plugin not found" }, { status: 404 })
   }
-  let raw: unknown
-  try {
-    raw = await context.request.json()
-  } catch {
+  if (!body) {
     return Response.json({ error: "invalid json" }, { status: 400 })
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return Response.json({ error: "invalid json" }, { status: 400 })
-  }
-  const body = raw as { version?: unknown; verdict?: unknown; reason?: unknown }
   const verdict = body.verdict
   if (verdict !== "trustworthy" && verdict !== "untrustworthy") {
     return Response.json(
@@ -82,15 +95,11 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
       { status: 400 },
     )
   }
-  const version =
-    typeof body.version === "string" && body.version.trim()
-      ? body.version.trim()
-      : row.latest_version
-  const verRow = await getVersionRow(context.env.DB, id, version)
-  if (!verRow) {
+  const { version } = row
+  if (!version) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }
-  if (!isPublishableTrustStatus(verRow.security_status)) {
+  if (!isPublishableTrustStatus(row.security_status)) {
     return Response.json(
       {
         error: "Only published plugin versions can be rated.",
@@ -99,7 +108,7 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
       { status: 400 },
     )
   }
-  if (isPluginAuthor(row.owner_user_id, verRow.review_requester, auth.userId)) {
+  if (isPluginAuthor(row.owner_user_id, row.review_requester, auth.userId)) {
     return Response.json(
       {
         error: "Plugin authors cannot rate their own plugin.",
@@ -108,24 +117,12 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
       { status: 403 },
     )
   }
-  const checked = normalizeTrustReason(verdict as TrustVerdict, body.reason)
+  const checked = normalizeTrustReason(verdict, body.reason)
   if (!checked.ok) {
     return Response.json({ error: checked.error }, { status: 400 })
   }
-  const quota = await claimTrustMutationQuota(context.env.DB, auth.userId)
-  if (!quota.ok) {
-    return Response.json(
-      {
-        error: `Rating rate limit reached (${quota.limit} updates per hour). Try again later.`,
-        code: "trust_rate_limit",
-        retryAfterSeconds: quota.retryAfterSeconds,
-      },
-      {
-        status: 429,
-        headers: { "retry-after": String(quota.retryAfterSeconds) },
-      },
-    )
-  }
+  const limited = await ratingLimit(context.env.DB, auth.userId)
+  if (limited) return limited
   const saved = await upsertTrustRating(context.env.DB, {
     pluginId: id,
     version,
@@ -170,30 +167,17 @@ export async function onRequestDelete(context: EventContext<Env, "id", never>) {
     )
   }
   const id = decodeURIComponent(context.params.id as string)
-  const row = await getPluginRow(context.env.DB, id)
-  if (!row || row.status !== "approved") {
+  const requested = new URL(context.request.url).searchParams.get("version")
+  const row = await trustTarget(context.env.DB, id, requested)
+  if (!row) {
     return Response.json({ error: "plugin not found" }, { status: 404 })
   }
-  const url = new URL(context.request.url)
-  const version = url.searchParams.get("version")?.trim() || row.latest_version
-  const verRow = await getVersionRow(context.env.DB, id, version)
-  if (!verRow) {
+  const { version } = row
+  if (!version) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }
-  const quota = await claimTrustMutationQuota(context.env.DB, auth.userId)
-  if (!quota.ok) {
-    return Response.json(
-      {
-        error: `Rating rate limit reached (${quota.limit} updates per hour). Try again later.`,
-        code: "trust_rate_limit",
-        retryAfterSeconds: quota.retryAfterSeconds,
-      },
-      {
-        status: 429,
-        headers: { "retry-after": String(quota.retryAfterSeconds) },
-      },
-    )
-  }
+  const limited = await ratingLimit(context.env.DB, auth.userId)
+  if (limited) return limited
   const removed = await deleteTrustRating(
     context.env.DB,
     id,
@@ -211,7 +195,7 @@ export async function onRequestDelete(context: EventContext<Env, "id", never>) {
   }
   const viewerIsAuthor = isPluginAuthor(
     row.owner_user_id,
-    verRow.review_requester,
+    row.review_requester,
     auth.userId,
   )
   const trust = await getTrustSummary(

@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -73,6 +74,7 @@ import {
   nativeAllowed,
 } from "./notify-policy"
 import {
+  resetPushClientState,
   showBrowserNotification,
   subscribeServiceWorkerClicks,
   syncPushSubscription,
@@ -288,12 +290,14 @@ function deliver(
 async function deliverReply(
   sessionId: string,
   armedAt: number,
+  signal: AbortSignal,
   onOpenNotice: (notice: NoticeItem) => void,
 ): Promise<Toast | null> {
   if (watching(sessionId)) return null
-  const sessionBody = await api<unknown>(
-    `/api/opencode/session/${sessionId}`,
-  ).catch(() => null)
+  const path = `/api/opencode/session/${encodeURIComponent(sessionId)}`
+  const request = { signal, cache: "no-store" } as const
+  const sessionBody = await api<unknown>(path, request).catch(() => null)
+  if (signal.aborted || watching(sessionId)) return null
   // Fail closed: never notify if session metadata cannot be verified, or for
   // hidden worker/council/cron-run or subagent sessions.
   if (!sessionBody || typeof sessionBody !== "object") return null
@@ -302,8 +306,10 @@ async function deliverReply(
   if (row.parentID || title.startsWith("worker:") || title.startsWith("cron-run:"))
     return null
   const messagePage = await api<unknown>(
-    `/api/opencode/session/${sessionId}/message?limit=5`,
+    `${path}/message?limit=5`,
+    request,
   ).catch(() => null)
+  if (signal.aborted) return null
   const messageBody = Array.isArray(messagePage)
     ? messagePage
     : messagePage &&
@@ -339,6 +345,16 @@ export function AgentNotices({
 }) {
   const { subscribe } = useEventStream(true)
   const armed = useRef(new Map<string, number>())
+  const replies = useRef(new Map<string, AbortController>())
+  useLayoutEffect(() => {
+    resetPushClientState()
+    return () => {
+      resetPushClientState()
+      for (const request of replies.current.values()) request.abort()
+      replies.current.clear()
+      armed.current.clear()
+    }
+  }, [])
   const onOpenRef = useRef(onOpenNotice)
   const onNavigateRef = useRef(onNavigate)
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -524,7 +540,7 @@ export function AgentNotices({
         show(
           deliver(
             noticeFromQuestionEvent(props, id),
-            (sessionId) => onOpenRef.current(sessionId),
+            openFromNative,
             { claimTtlMs: REPEATABLE_CLAIM_TTL_MS },
           ),
         )
@@ -597,6 +613,7 @@ export function AgentNotices({
           props?.kind === "restore" ? "restauration" : "réinitialisation"
         void showBrowserNotification({
           id: `reset:${reqId}`,
+          channel: "reset",
           kind: "security",
           title: `Approbation requise (${kind})`,
           body: "L’agent demande votre confirmation par mot de passe.",
@@ -623,6 +640,7 @@ export function AgentNotices({
             : "Extension"
         void showBrowserNotification({
           id: `trust:${reqId}`,
+          channel: "trust",
           kind: "plugin",
           title: `Évaluer ${pluginName} ?`,
           body: "L’agent vous propose de publier un avis de fiabilité.",
@@ -630,6 +648,18 @@ export function AgentNotices({
           dedupeKey: `trust:${reqId}`,
         })
         playNotifySound()
+        return
+      }
+      if (event.type === "session.deleted") {
+        const props = event.properties as
+          | { sessionID?: unknown; info?: { id?: unknown } }
+          | undefined
+        const id = props?.sessionID ?? props?.info?.id
+        if (typeof id === "string") {
+          armed.current.delete(id)
+          replies.current.get(id)?.abort()
+          replies.current.delete(id)
+        }
         return
       }
       const armId = armsSession(event)
@@ -641,11 +671,20 @@ export function AgentNotices({
       const armedAt = armed.current.get(idleId)
       if (armedAt == null) return
       armed.current.delete(idleId)
-      void deliverReply(idleId, armedAt, openFromNative)
+      // A later idle event supersedes the older lookup for this thread.
+      // Keep other threads independent, including across a viewport change.
+      replies.current.get(idleId)?.abort()
+      const request = new AbortController()
+      replies.current.set(idleId, request)
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)])
+      void deliverReply(idleId, armedAt, signal, openFromNative)
         .then((next) => {
-          if (next) show(next)
+          if (next && !signal.aborted) show(next)
         })
         .catch(() => {})
+        .finally(() => {
+          if (replies.current.get(idleId) === request) replies.current.delete(idleId)
+        })
     })
   }, [mobile, subscribe])
 
