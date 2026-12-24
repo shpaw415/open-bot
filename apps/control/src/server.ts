@@ -26,7 +26,6 @@ import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { csrfErrorForCookieMutation, handleBackupApi } from "./backup-api"
 import { handleCatalogDirs } from "./catalog-dirs"
 import {
-  type CliId,
   cliProviderById,
   cliProviders,
   filterCliModels,
@@ -76,8 +75,6 @@ import {
   probeCliProviders,
   probeCliProvidersCached,
   restartOpencode,
-  spawnCliLogin,
-  spawnLogin,
   startDesktop,
   startError,
   stopDesktop,
@@ -152,13 +149,8 @@ import {
 import { oauthCallback } from "./connector-oauth"
 import { gatewayBase, grantPath, grantSettings, handleGateway } from "./ai-gateway"
 import { handleLlm } from "./llm"
-import { startLoginBrowser } from "./login-browser"
-import {
-  createLoginUrlScanner,
-  desktopLoginLinks,
-  isLocalUrl,
-  parseLocalCallbackUrl,
-} from "./login-urls"
+import { ProviderLogins, providerLoginAccess } from "./provider-login"
+import { parseLocalCallbackUrl } from "./login-urls"
 import { searchSettings, webSearch } from "./web-search"
 import { managedModels, managedSettings } from "./managed-ai"
 import { handleMcp } from "./mcp"
@@ -398,7 +390,7 @@ import {
   UiControlHub,
 } from "./ui-control-hub"
 import { projectTerminal } from "./project-terminal"
-import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
+import { ttySizeOr } from "./tty"
 import {
   handleTwoFactor,
   handleTwoFactorLogin,
@@ -615,32 +607,6 @@ type SocketData =
   | EventsSocket
   | DictationSocket
   | CompanionSocket
-
-type LoginSession = {
-  id: string
-  userId: string
-  provider?: string
-  // Set when this login drives a CLI subscription binary (claude/muse)
-  // instead of `opencode auth login`.
-  cli?: CliId
-  method?: string
-  started: boolean
-  done: boolean
-  cancelled: boolean
-  code: number | null
-  proc: ReturnType<typeof spawnLogin> | null
-  stopBrowser?: () => void
-  scanner: ReturnType<typeof createLoginUrlScanner>
-  urls: string[]
-  urlFlush: ReturnType<typeof setTimeout> | null
-  sockets: Set<Bun.ServerWebSocket<SocketData>>
-  expire: ReturnType<typeof setTimeout> | null
-  db?: Db
-  hub?: EventHub
-}
-
-const logins = new Map<string, LoginSession>()
-const browserUsers = new Set<string>()
 
 const approvals = new ResetApprovals()
 setInterval(() => approvals.sweep(), 60_000).unref?.()
@@ -1724,6 +1690,7 @@ export function createServer(
     throw new Error("Desktop history requires its own loopback pilot server")
   const workers = options.workerPilot && workerHttp(db, hub, options.workerPilot)
   bindInferenceHub(db, hub)
+  const logins = new ProviderLogins(db, hub)
   const uiControl = options.uiControl ?? new UiControlHub()
   const unregisterUiControl = registerUiControlHub(uiControl)
   const uiSessionLookup =
@@ -1853,7 +1820,7 @@ export function createServer(
           rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname.startsWith("/api/providers/login/")
         ) {
-          return await loginTtyUpgrade(rawReq, url, db, server)
+          return await loginTtyUpgrade(rawReq, url, db, server, logins)
         }
         if (
           rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
@@ -1907,7 +1874,7 @@ export function createServer(
           return redeemPluginPageEmbed(req, url, db)
         }
         if (url.pathname === "/api/pages/frame" && req.method === "POST") {
-          return await api(req, url, db, hub, holdOpen)
+          return await api(req, url, db, hub, logins, holdOpen)
         }
         if (url.pathname.startsWith("/api/pages/")) {
           // Plugin pages proxy long-lived responses (SSE); no idle timeout.
@@ -1949,6 +1916,7 @@ export function createServer(
             url,
             db,
             hub,
+            logins,
             holdOpen,
             server,
             uiControl,
@@ -2034,7 +2002,7 @@ export function createServer(
           return
         }
         if (ws.data.kind === "login") {
-          openLogin(ws)
+          logins.open(ws, ws.data.sessionId, ws.data.cols, ws.data.rows)
           return
         }
         if (ws.data.kind === "term") return ws.data.open(ws)
@@ -2180,7 +2148,7 @@ export function createServer(
           return
         }
         if (ws.data.kind === "login") {
-          writeLogin(ws, message)
+          logins.write(ws, ws.data.sessionId, message)
           return
         }
         if (ws.data.kind === "term") return ws.data.message(message)
@@ -2243,7 +2211,7 @@ export function createServer(
           return
         }
         if (ws.data.kind === "login") {
-          closeLogin(ws)
+          logins.disconnect(ws, ws.data.sessionId)
           return
         }
         if (ws.data.kind === "term") return ws.data.close()
@@ -2268,6 +2236,7 @@ export function createServer(
   const origStop = server.stop.bind(server)
   server.stop = ((closeActiveConnections?: boolean) => {
     stopDeletions?.()
+    logins.shutdown()
     unregisterUiControl()
     workers?.rooms?.shutdown()
     return origStop(closeActiveConnections)
@@ -2517,6 +2486,7 @@ async function api(
   url: URL,
   db: Db,
   hub: EventHub,
+  logins: ProviderLogins,
   holdOpen?: () => void,
   server?: Bun.Server<SocketData>,
   uiControl?: UiControlHub,
@@ -5730,42 +5700,41 @@ async function api(
         403,
       )
     }
-    await ensure(user, db)
-    const body = await readJson(req)
-    if (String(body.provider).startsWith(pluginPrefix))
+    const denied = () => json({ error: "login no longer available" }, 403)
+    const hash = sha256(readCookie(req))
+    const token = db.desktop(user.id)?.llmToken
+    if (!token) return denied()
+    const current = providerLoginAccess(db, user.id, hash, token)
+    const active = () => !req.signal.aborted && current()
+    if (!active()) return denied()
+    const body = await readJson(req, AUTH_BODY_MAX)
+    if (!active()) return denied()
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      (body.provider != null &&
+        (typeof body.provider !== "string" || body.provider.includes("\0"))) ||
+      (body.method != null &&
+        (typeof body.method !== "string" || body.method.includes("\0")))
+    )
+      return json({ error: "invalid login options" }, 400)
+    const provider = body.provider || undefined
+    const method = body.method || undefined
+    if (provider?.startsWith(pluginPrefix))
       return json({ error: "plugin managed" }, 409)
-    // A provider disconnected at the config level (logout fallback) is
-    // excluded by the daemon; re-enable it so this login can proceed.
-    if (typeof body.provider === "string" && !isCliProviderId(body.provider)) {
-      await enableOpencodeProvider(user.id, body.provider).catch(() => false)
-      if (body.provider === "openai" && teamMode(db) === "team") {
-        await syncOpenAiBrokerConfig(user.id, false).catch(() => false)
+    await ensure(user, db)
+    if (!active()) return denied()
+    // A disconnected provider is excluded by the daemon until re-enabled.
+    if (provider && !isCliProviderId(provider)) {
+      await enableOpencodeProvider(user.id, provider, active).catch(() => false)
+      if (!active()) return denied()
+      if (provider === "openai" && teamMode(db) === "team") {
+        await syncOpenAiBrokerConfig(user.id, false, active).catch(() => false)
+        if (!active()) return denied()
       }
     }
-    const id = crypto.randomUUID()
-    const session: LoginSession = {
-      id,
-      userId: user.id,
-      provider: body.provider ? String(body.provider) : undefined,
-      cli: isCliProviderId(body.provider) ? body.provider : undefined,
-      method: body.method ? String(body.method) : undefined,
-      started: false,
-      done: false,
-      cancelled: false,
-      code: null,
-      proc: null,
-      scanner: createLoginUrlScanner(),
-      urls: [],
-      urlFlush: null,
-      sockets: new Set(),
-      expire: null,
-      db,
-      hub,
-    }
-    session.expire = setTimeout(() => {
-      if (!session.started) logins.delete(id)
-    }, 30_000)
-    logins.set(id, session)
+    const id = logins.create(user.id, hash, current, provider, method)
     return json({ id })
   }
   if (
@@ -5773,13 +5742,19 @@ async function api(
     req.method === "POST"
   ) {
     const id = decodeURIComponent(url.pathname.split("/")[4] ?? "")
-    const session = logins.get(id)
-    if (!session || session.userId !== user.id)
-      return json({ error: "not found" }, 404)
-    if (!session.started || session.done)
+    const hash = sha256(readCookie(req))
+    const session = logins.find(id, user.id, hash)
+    if (!session) return json({ error: "not found" }, 404)
+    if (!session.socket || session.finishing)
       return json({ error: "login is not active — start the login again" }, 409)
-    const body = await readJson(req)
-    const parsed = parseLocalCallbackUrl(body.url)
+    const body = await readJson(req, AUTH_BODY_MAX)
+    if (
+      req.signal.aborted ||
+      session.finishing ||
+      logins.find(id, user.id, hash) !== session
+    )
+      return json({ error: "login is no longer active" }, 409)
+    const parsed = parseLocalCallbackUrl(body?.url)
     if (!parsed.ok) return json({ error: parsed.error }, 400)
     const container = names(user.id).opencode
     const relay = await sh(
@@ -5812,7 +5787,6 @@ async function api(
       return json(
         {
           error:
-            relay.stderr.trim().slice(0, 200) ||
             "could not reach the login server inside the desktop",
         },
         502,
@@ -7336,6 +7310,7 @@ async function loginTtyUpgrade(
   url: URL,
   db: Db,
   server: Bun.Server<SocketData>,
+  logins: ProviderLogins,
 ): Promise<Response | undefined> {
   const match = url.pathname.match(
     /^\/api\/providers\/login\/([^/]+)\/(?:tty|browser\/([a-f0-9]{64}))$/,
@@ -7343,82 +7318,26 @@ async function loginTtyUpgrade(
   if (!match) return json({ error: "not found" }, 404)
   const user = userFrom(req, db)
   if (!user) return json({ error: "unauthorized" }, 401)
-  const session = logins.get(match[1] ?? "")
-  if (!session || session.userId !== user.id)
-    return json({ error: "not found" }, 404)
-  if (
-    user.disabled ||
-    teamWriteLocked(db, user.role) ||
-    !sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db))
-  )
+  if (!sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db)))
     return json({ error: "forbidden" }, 403)
+  const session = logins.find(match[1] ?? "", user.id, sha256(readCookie(req)))
+  if (!session) return json({ error: "not found" }, 404)
   if (match[2]) {
-    const links = desktopLoginLinks(
-      session.urls,
-      session.method,
-      session.provider,
-    )
-    const link = Object.keys(links).find((key) => links[key] === match[2])
-    if (!link || !session.started || session.done || session.cancelled)
-      return json({ error: "inactive login link" }, 404)
-    const notifyError = () => {
-      for (const socket of session.sockets)
-        socket.send(JSON.stringify({ op: "browser-error" }))
-    }
-    if (browserUsers.has(user.id)) {
-      notifyError()
-      return json({ error: "sign-in browser already open" }, 409)
-    }
-    const tokenHash = sha256(readCookie(req))
     server.timeout(req, 60)
-    browserUsers.add(user.id)
-    const starting = startLoginBrowser(user.id, link)
-    const stop = () => {
-      if (session.stopBrowser !== stop) return
-      session.stopBrowser = undefined
-      void starting
-        .then((view) => view.close())
-        .catch(() => {})
-        .finally(() => browserUsers.delete(user.id))
-    }
-    session.stopBrowser = stop
-    try {
-      const { target } = await starting
-      // Recheck the dashboard session after launch and during a long login.
-      let nextCheck = 0
-      const active = () => {
-        if (session.stopBrowser !== stop) return false
-        if (Date.now() < nextCheck) return true
-        const login = db.sessionByHash(tokenHash)
-        if (!login || login.expiresAt <= Date.now() || login.userId !== user.id)
-          return false
-        const owner = db.userById(user.id)
-        if (!owner || owner.disabled || teamWriteLocked(db, owner.role))
-          return false
-        nextCheck = Date.now() + 1000
-        return true
-      }
-      if (
-        active() &&
-        server.upgrade(req, {
-          data: {
-            kind: "proxy",
-            target,
-            upstream: null,
-            queue: [],
-            onClose: stop,
-            onActivity: active,
-          },
-        })
-      )
-        return undefined
-    } catch {
-      // Failed launch or upgrade. Never forward Docker diagnostics.
-    }
-    stop()
-    notifyError()
-    return json({ error: "sign-in browser unavailable" }, 503)
+    return logins.browser(session, match[2], req, (target, onActivity, onClose) =>
+      server.upgrade(req, {
+        data: {
+          kind: "proxy",
+          target,
+          upstream: null,
+          queue: [],
+          onActivity,
+          onClose,
+        },
+      }),
+    )
   }
+  if (session.socket) return json({ error: "login already attached" }, 409)
   const ok = server.upgrade(req, {
     data: {
       kind: "login",
@@ -7428,129 +7347,6 @@ async function loginTtyUpgrade(
     },
   })
   return ok ? undefined : new Response("upgrade failed", { status: 400 })
-}
-
-function openLogin(ws: Bun.ServerWebSocket<SocketData>) {
-  if (ws.data.kind !== "login") return
-  const session = logins.get(ws.data.sessionId)
-  if (!session || session.done) {
-    ws.send(ttyExitFrame(session?.code ?? null))
-    ws.close()
-    return
-  }
-  if (session.started) {
-    ws.send(ttyExitFrame(null, "login already attached"))
-    ws.close()
-    return
-  }
-  session.sockets.add(ws)
-  try {
-    startLogin(session, ws.data.cols, ws.data.rows)
-  } catch (error) {
-    session.done = true
-    session.sockets.delete(ws)
-    ws.send(
-      ttyExitFrame(1, error instanceof Error ? error.message : "login failed"),
-    )
-    ws.close()
-    logins.delete(session.id)
-  }
-}
-
-function startLogin(session: LoginSession, cols: number, rows: number) {
-  session.started = true
-  if (session.expire) {
-    clearTimeout(session.expire)
-    session.expire = null
-  }
-  function publishLinks(fresh: string[]) {
-    if (session.done || session.cancelled || fresh.every(isLocalUrl)) return
-    session.urls = session.scanner.urls().filter((u) => !isLocalUrl(u))
-    const frame = JSON.stringify({
-      op: "urls",
-      urls: session.urls,
-      desktop: desktopLoginLinks(
-        session.urls,
-        session.method,
-        session.provider,
-      ),
-    })
-    for (const sock of session.sockets) {
-      try {
-        sock.send(frame)
-      } catch {
-        // socket already closed
-      }
-    }
-  }
-  const onData = (data: Uint8Array) => {
-    if (session.urlFlush) clearTimeout(session.urlFlush)
-    publishLinks(session.scanner.push(data))
-    // Flush a URL ending right at the edge of the last chunk.
-    session.urlFlush = setTimeout(() => {
-      session.urlFlush = null
-      publishLinks(session.scanner.flush())
-    }, 350)
-    session.urlFlush.unref?.()
-    for (const sock of session.sockets) {
-      try {
-        sock.send(data)
-      } catch {
-        // socket already closed
-      }
-    }
-  }
-  session.proc = session.cli
-    ? spawnCliLogin(session.userId, session.cli, { cols, rows, onData })
-    : spawnLogin(session.userId, {
-        provider: session.provider,
-        method: session.method,
-        cols,
-        rows,
-        onData,
-      })
-  void finishLogin(session)
-}
-
-function writeLogin(
-  ws: Bun.ServerWebSocket<SocketData>,
-  message: string | Buffer,
-) {
-  if (ws.data.kind !== "login") return
-  const session = logins.get(ws.data.sessionId)
-  const terminal = session?.proc?.terminal
-  if (!session || !terminal || session.done) return
-  if (typeof message === "string") {
-    const resize = parseTtyControl(message)
-    if (resize) terminal.resize(resize.cols, resize.rows)
-    return
-  }
-  terminal.write(new Uint8Array(message))
-}
-
-function closeLogin(ws: Bun.ServerWebSocket<SocketData>) {
-  if (ws.data.kind !== "login") return
-  const session = logins.get(ws.data.sessionId)
-  if (!session) return
-  session.sockets.delete(ws)
-  if (session.done || session.cancelled) return
-  session.cancelled = true
-  session.stopBrowser?.()
-  if (session.urlFlush) {
-    clearTimeout(session.urlFlush)
-    session.urlFlush = null
-  }
-  try {
-    session.proc?.kill()
-  } catch {
-    // already exited
-  }
-  try {
-    session.proc?.terminal.close()
-  } catch {
-    // already closed
-  }
-  logins.delete(session.id)
 }
 
 async function termUpgrade(
@@ -7589,82 +7385,6 @@ async function termUpgrade(
   return server.upgrade(req, { data })
     ? undefined
     : new Response("upgrade failed", { status: 400 })
-}
-
-async function finishLogin(session: LoginSession) {
-  const proc = session.proc
-  if (!proc) return
-  const code = await proc.exited
-  session.stopBrowser?.()
-  if (session.urlFlush) {
-    clearTimeout(session.urlFlush)
-    session.urlFlush = null
-  }
-  if (session.cancelled) return
-  session.code = code
-  session.done = true
-  let note: string | undefined
-  if (code === 0 && session.cli && session.db) {
-    // CLI subscription login: reflect the new login state in opencode's
-    // auth.json so the provider turns connected, then the restart below
-    // picks it up. Per-desktop state — never part of the team snapshot.
-    const row = session.db.desktop(session.userId)
-    if (row) {
-      await syncCliAuth(
-        session.userId,
-        basic(row.opencodePassword).authorization,
-      ).catch(() => null)
-    }
-  }
-  if (code === 0) {
-    // Team mode: a successful provider login by the admin refreshes the
-    // shared auth snapshot and fans it out (best effort, fire-and-forget).
-    const admin = session.db?.userById(session.userId)
-    if (
-      !session.cli &&
-      session.db &&
-      admin &&
-      admin.role === "admin" &&
-      teamMode(session.db) === "team"
-    ) {
-      void refreshTeamOpencodeAuth(
-        session.db,
-        session.userId,
-        session.hub,
-      ).catch((error: unknown) => {
-        console.error(
-          `team opencode auth refresh after login failed: ${
-            error instanceof Error ? error.message : error
-          }`,
-        )
-      })
-    }
-    try {
-      await restartOpencode(session.userId, {
-        db: session.db,
-        hub: session.hub,
-      })
-    } catch {
-      note = "provider saved, but OpenCode did not restart"
-    }
-  }
-  if (session.cancelled) return
-  const frame = ttyExitFrame(code, note)
-  for (const sock of session.sockets) {
-    try {
-      sock.send(frame)
-      sock.close()
-    } catch {
-      // socket already closed
-    }
-  }
-  session.sockets.clear()
-  try {
-    proc.terminal.close()
-  } catch {
-    // already closed
-  }
-  logins.delete(session.id)
 }
 
 function freshDesktop(userId: string) {

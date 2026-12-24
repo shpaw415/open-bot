@@ -1523,27 +1523,26 @@ function databaseClient(
           ),
       )
     },
-    // The desktop relay has no dashboard login. Browser-minted previews
-    // require the original login as well as the same live desktop.
-    previewAuthorized(
+    // Use one indexed read for a live desktop and, for dashboard requests,
+    // its original login. Provider changes also depend on the current role.
+    desktopAccessRole(
       userId: string,
       sessionHash: string | null,
       desktopToken: string,
       now: number,
-    ) {
-      return Boolean(
-        sqlite
-          .query(`
-            SELECT 1 FROM users u JOIN desktops d ON d.user_id = u.id
-            WHERE u.id = ? AND u.disabled = 0 AND u.must_change_password = 0
-              AND d.llm_token = ?
-              AND (? IS NULL OR EXISTS (
-                SELECT 1 FROM sessions s
-                WHERE s.token_hash = ? AND s.user_id = u.id AND s.expires_at > ?
-              ))
-          `)
-          .get(userId, desktopToken, sessionHash, sessionHash, now),
-      )
+    ): Role | null {
+      const row = sqlite
+        .query(`
+          SELECT u.role FROM users u JOIN desktops d ON d.user_id = u.id
+          WHERE u.id = ? AND u.disabled = 0 AND u.must_change_password = 0
+            AND d.llm_token = ?
+            AND (? IS NULL OR EXISTS (
+              SELECT 1 FROM sessions s
+              WHERE s.token_hash = ? AND s.user_id = u.id AND s.expires_at > ?
+            ))
+        `)
+        .get(userId, desktopToken, sessionHash, sessionHash, now) as { role: Role } | null
+      return row?.role ?? null
     },
     deleteSession(id: string) {
       orm.delete(sessions).where(eq(sessions.id, id)).run()

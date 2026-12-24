@@ -13,6 +13,7 @@ import {
   type VikingProvider,
   vikingProviderReady,
 } from "@open-bot/db"
+import { type PtyOptions, spawnDesktopPty } from "./project-shell"
 import { manualPackages } from "./apt-snapshot"
 import {
   CLI_BRIDGE_KEY,
@@ -2377,68 +2378,19 @@ export async function endpoint(
   return `http://${ip}:${port}`
 }
 
-export type LoginProc = {
-  terminal: {
-    write(data: string | BufferSource): number
-    resize(cols: number, rows: number): void
-    close(): void
-  }
-  exited: Promise<number>
-  kill(): void
-}
-
 export function spawnLogin(
   userId: string,
-  opts: {
-    provider?: string
-    method?: string
-    cols: number
-    rows: number
-    onData: (data: Uint8Array) => void
-  },
-): LoginProc {
-  const n = names(userId)
-  const args = [
-    "docker",
-    "exec",
-    "-it",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    "-e",
-    "TERM=xterm-256color",
-    ...(opts.provider ? ["-e", `OB_AUTH_PROVIDER=${opts.provider}`] : []),
-    ...(opts.method ? ["-e", `OB_AUTH_METHOD=${opts.method}`] : []),
-    "-w",
-    "/home/agent/workspace",
-    n.opencode,
-    "/opt/open-bot/opencode-auth.sh",
-    "login",
-  ]
-  const proc = Bun.spawn(args, {
-    terminal: {
-      cols: opts.cols,
-      rows: opts.rows,
-      data(_terminal: unknown, data: Uint8Array) {
-        opts.onData(data.slice())
-      },
-    },
-  } as Parameters<typeof Bun.spawn>[1])
-  const terminal = (
-    proc as {
-      terminal?: LoginProc["terminal"] & { setRawMode(enabled: boolean): void }
-    }
-  ).terminal
-  if (!terminal) throw new Error("login pty missing")
-  terminal.setRawMode(true)
-  return {
-    terminal,
-    exited: proc.exited,
-    kill() {
-      proc.kill()
-    },
-  }
+  opts: PtyOptions & { provider?: string; method?: string },
+) {
+  const env: string[] = []
+  if (opts.provider) env.push(`OB_AUTH_PROVIDER=${opts.provider}`)
+  if (opts.method) env.push(`OB_AUTH_METHOD=${opts.method}`)
+  return spawnDesktopPty(
+    userId,
+    opts,
+    ["/opt/open-bot/opencode-auth.sh", "login"],
+    env,
+  )
 }
 
 export const RESTART_DRAIN_MAX_MS = 600_000
@@ -3050,8 +3002,10 @@ export async function disconnectOpencodeProvider(
 export async function enableOpencodeProvider(
   userId: string,
   providerId: string,
+  current?: () => boolean,
 ): Promise<boolean> {
   const config = await readOpencodeConfig(userId)
+  if (current && !current()) return false
   if (!config || !applyProviderEnable(config, providerId)) return false
   return writeOpencodeConfig(userId, config)
 }
@@ -3136,8 +3090,10 @@ export function applyOpenAiBrokerToOpencodeConfig(
 export async function syncOpenAiBrokerConfig(
   userId: string,
   active: boolean,
+  current?: () => boolean,
 ): Promise<boolean> {
   const config = await readOpencodeConfig(userId)
+  if (current && !current()) return false
   if (!config) throw new Error("broker config unavailable")
   if (!applyOpenAiBrokerToOpencodeConfig(config, active)) {
     return false
@@ -3251,19 +3207,23 @@ export async function syncChatAuth(
   auth: string,
   entries: ChatKeyEntry[],
   revoke: ChatKeyEntry[] = [],
+  current?: () => boolean,
 ): Promise<{ applied: boolean; changed: string[]; removed: string[] }> {
   const none = { applied: false, changed: [], removed: [] }
   if (entries.length === 0 && revoke.length === 0) return none
   const n = names(userId)
-  if (!(await isRunning(n.opencode))) return none
+  if (!(await isRunning(n.opencode)) || (current && !current())) return none
   const known = new Set<string>()
   try {
     const base = await endpoint(userId, "opencode", 4096)
+    if (current && !current()) return none
     const response = await fetch(`${base}/provider`, {
       headers: { authorization: auth },
       signal: AbortSignal.timeout(10_000),
+      redirect: "error",
     })
-    if (response.ok) {
+    if (!response.ok) void response.body?.cancel().catch(() => {})
+    else {
       const body = (await response.json()) as { all?: { id?: string }[] }
       for (const item of body.all ?? []) {
         if (item.id) known.add(item.id)
@@ -3272,6 +3232,7 @@ export async function syncChatAuth(
   } catch {
     // catalog unreadable; sync by slug identity
   }
+  if (current && !current()) return none
   const matches = (slug: string) => known.size === 0 || known.has(slug)
   const payloadEntries = entries
     .filter((item) => matches(item.slug))
@@ -3422,8 +3383,10 @@ export async function fetchDesktopSubscriptionUsage(
 export async function syncCliAuth(
   userId: string,
   auth: string,
+  current?: () => boolean,
 ): Promise<{ applied: boolean; status: CliStatus[] | null }> {
   const status = await probeCliProviders(userId)
+  if (current && !current()) return { applied: false, status: null }
   cliProbeCache.set(userId, { at: Date.now(), status })
   if (!status) return { applied: false, status: null }
   const byId = new Map(status.map((row) => [row.id, row]))
@@ -3437,66 +3400,18 @@ export async function syncCliAuth(
       revoke.push({ slug: provider.id, key: CLI_BRIDGE_KEY })
     }
   }
-  const synced = await syncChatAuth(userId, auth, entries, revoke)
+  const synced = await syncChatAuth(userId, auth, entries, revoke, current)
   return { applied: synced.applied, status }
 }
 
-/**
- * Interactive subscription login for a CLI provider (`claude auth
- * login`, `muse login`, `agy login`) over the same PTY path as
- * spawnLogin.
- */
 export function spawnCliLogin(
   userId: string,
   providerId: CliId,
-  opts: {
-    cols: number
-    rows: number
-    onData: (data: Uint8Array) => void
-  },
-): LoginProc {
+  opts: PtyOptions,
+) {
   const provider = cliProviderById(providerId)
-  if (!provider) throw new Error(`unknown CLI provider: ${providerId}`)
-  const n = names(userId)
-  const args = [
-    "docker",
-    "exec",
-    "-it",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    "-e",
-    "TERM=xterm-256color",
-    "-w",
-    "/home/agent/workspace",
-    n.opencode,
-    provider.bin,
-    ...provider.loginArgs,
-  ]
-  const proc = Bun.spawn(args, {
-    terminal: {
-      cols: opts.cols,
-      rows: opts.rows,
-      data(_terminal: unknown, data: Uint8Array) {
-        opts.onData(data.slice())
-      },
-    },
-  } as Parameters<typeof Bun.spawn>[1])
-  const terminal = (
-    proc as {
-      terminal?: LoginProc["terminal"] & { setRawMode(enabled: boolean): void }
-    }
-  ).terminal
-  if (!terminal) throw new Error("login pty missing")
-  terminal.setRawMode(true)
-  return {
-    terminal,
-    exited: proc.exited,
-    kill() {
-      proc.kill()
-    },
-  }
+  if (!provider) throw new Error("unknown CLI provider")
+  return spawnDesktopPty(userId, opts, [provider.bin, ...provider.loginArgs])
 }
 
 /**

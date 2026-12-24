@@ -5,16 +5,27 @@ const headerSize = 8
 const maxQueued = 1024 * 1024 + headerSize
 let relay: string | undefined
 
-// A Docker-managed TTY survives the client that opened it. Put the PTY
-// inside the desktop and tie its lifetime to the attached input pipe.
+export type PtyOptions = {
+  cols: number
+  rows: number
+  onData: (data: Uint8Array) => void
+}
+
 export function spawnProjectShell(
   userId: string,
-  opts: {
-    cwd: string
-    cols: number
-    rows: number
-    onData: (data: Uint8Array) => void
-  },
+  opts: PtyOptions & { cwd: string },
+) {
+  return spawnDesktopPty(userId, opts, ["/bin/bash"])
+}
+
+// A Docker-managed TTY survives the client that opened it. Put the PTY
+// inside the desktop and tie its lifetime to the attached input pipe.
+// Only host code selects the executable. Never evaluate a shell command.
+export function spawnDesktopPty(
+  userId: string,
+  opts: PtyOptions & { cwd?: string },
+  command: [string, ...string[]],
+  env: string[] = [],
 ) {
   relay ??= readFileSync(new URL("./project-shell.py", import.meta.url), "utf8")
   const proc = Bun.spawn(
@@ -28,8 +39,9 @@ export function spawnProjectShell(
       "HOME=/home/agent",
       "-e",
       "TERM=xterm-256color",
+      ...env.flatMap((entry) => ["-e", entry]),
       "-w",
-      opts.cwd,
+      opts.cwd ?? "/home/agent/workspace",
       names(userId).opencode,
       "/usr/bin/python3",
       "-I",
@@ -38,6 +50,7 @@ export function spawnProjectShell(
       relay,
       String(opts.rows),
       String(opts.cols),
+      ...command,
     ],
     { stdin: "pipe", stdout: "pipe", stderr: "ignore" },
   )
@@ -68,7 +81,8 @@ export function spawnProjectShell(
   function send(bytes?: Uint8Array, cols = 0, rows = 0) {
     if (closed) return
     const size = bytes?.byteLength ?? 0
-    if (headerSize + size + queued > maxQueued) throw new Error("terminal input overflow")
+    if (headerSize + size + queued > maxQueued)
+      throw new Error("terminal input overflow")
     const frame = Buffer.allocUnsafe(headerSize + size)
     frame.writeUInt32BE(size, 0)
     frame.writeUInt16BE(rows, 4)
