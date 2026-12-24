@@ -4,7 +4,7 @@ if (!GlobalRegistrator.isRegistered)
   GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import Stack from "@shpaw415/mui-lite/Stack"
 import { act, StrictMode, useEffect } from "react"
 import { flushSync } from "react-dom"
@@ -14,9 +14,11 @@ import {
   chatColumnWidth,
   isNarrowPane,
   PANE_ROW_GAP,
+  subscribeEventSocket,
   useElementWidth,
   useEventStream,
 } from "./hooks"
+import { ThreadDraftSyncClient } from "./thread-draft-sync"
 
 /**
  * Pane-width contract behind the split-screen small view: a view hosted
@@ -104,21 +106,30 @@ function PaneRowProbe() {
 
 class FakeSocket {
   static sockets: FakeSocket[] = []
+  static OPEN = 1
+  readyState = 0
+  sent: { type: string; properties: Record<string, unknown> }[] = []
   onopen: (() => void) | null = null
   onclose: (() => void) | null = null
   onerror: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
-  closed = false
+  get closed() {
+    return this.readyState === 3
+  }
   constructor(_url: string) {
     FakeSocket.sockets.push(this)
   }
   close() {
-    this.closed = true
+    this.readyState = 3
     this.onclose?.()
   }
   open() {
+    this.readyState = FakeSocket.OPEN
     this.onopen?.()
     this.sendEvent("opencode.up")
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data))
   }
   sendEvent(type: string) {
     this.onmessage?.({ data: JSON.stringify({ type }) })
@@ -130,43 +141,6 @@ function StreamProbe() {
   useEffect(() => subscribe(() => {}), [subscribe])
   return <span data-testid="live">{String(live)}</span>
 }
-
-test("shared event stream reconnects after close and retires a silent half-open socket after wake", async () => {
-  const originalSocket = globalThis.WebSocket
-  const originalNow = Date.now
-  let clock = originalNow()
-  Date.now = () => clock
-  ;(globalThis as any).WebSocket = FakeSocket
-  FakeSocket.sockets = []
-  const probe = await mountProbe(<StreamProbe />)
-  try {
-    const socket = lastSocket()
-    await act(async () => socket.open())
-    expect(probe.text("live")).toBe("true")
-    await act(async () => socket.close())
-    expect(probe.text("live")).toBe("false")
-    const before = FakeSocket.sockets.length
-    await flush(1100)
-    expect(FakeSocket.sockets.length).toBe(before + 1)
-    const reconnected = lastSocket()
-    await act(async () => reconnected.open())
-    expect(probe.text("live")).toBe("true")
-    clock += 91_000
-    await act(async () => {
-      window.dispatchEvent(new Event("online"))
-    })
-    expect(reconnected.closed).toBe(true)
-    expect(probe.text("live")).toBe("false")
-    const recovered = lastSocket()
-    expect(recovered).not.toBe(reconnected)
-    await act(async () => recovered.open())
-    expect(probe.text("live")).toBe("true")
-  } finally {
-    await probe.unmount()
-    Date.now = originalNow
-    globalThis.WebSocket = originalSocket
-  }
-})
 
 function lastSocket(): FakeSocket {
   const socket = FakeSocket.sockets.at(-1)
@@ -184,20 +158,137 @@ function ReconnectProbe({ enabled }: { enabled: boolean }) {
   )
 }
 
-test("reconnects counts re-connections only: the first connect of a mount is not one", async () => {
-  const originalSocket = globalThis.WebSocket
-  ;(globalThis as any).WebSocket = FakeSocket
-  FakeSocket.sockets = []
-  const container = document.createElement("div")
-  document.body.appendChild(container)
-  let root: Root | null = null
-  await act(async () => {
+describe("shared event stream", () => {
+  let originalSocket: typeof WebSocket
+  let container: HTMLDivElement
+  let root: Root
+  beforeEach(() => {
+    jest.useFakeTimers()
+    originalSocket = globalThis.WebSocket
+    globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket
+    FakeSocket.sockets = []
+    container = document.createElement("div")
+    document.body.appendChild(container)
     root = createRoot(container)
-    root.render(<ReconnectProbe enabled />)
   })
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+    globalThis.WebSocket = originalSocket
+    jest.useRealTimers()
+  })
+  const render = (node: React.ReactNode) => act(async () => root.render(node))
+  const advance = (ms: number) =>
+    act(async () => {
+      jest.advanceTimersByTime(ms)
+    })
   const text = (id: string) =>
     container.querySelector(`[data-testid="${id}"]`)?.textContent
-  try {
+
+  test("wake retires a silent socket, notifies subscribers and replays an unacknowledged draft", async () => {
+    await render(
+      <StrictMode>
+        <StreamProbe />
+        <StreamProbe />
+      </StrictMode>,
+    )
+    const drafts = new ThreadDraftSyncClient("user", { storage: null })
+    const events: string[] = []
+    const unsubscribe = subscribeEventSocket({
+      onClose: () => events.push("close"),
+      onOpen: () => events.push("open"),
+    })
+    drafts.start()
+    try {
+      const first = lastSocket()
+      await act(async () => first.open())
+      expect(text("live")).toBe("true")
+      drafts.upsertLocal("d_pending", { text: "first" }, { immediate: true })
+      expect(first.sent.at(-1)?.type).toBe("drafts.upsert")
+      drafts.upsertLocal("d_pending", { text: "latest" }, { immediate: true })
+      const lateClose = first.onclose
+      const lateMessage = first.onmessage
+      await advance(91_000)
+      await act(async () => {
+        window.dispatchEvent(new Event("online"))
+      })
+      expect(first.closed).toBe(true)
+      expect(text("live")).toBe("false")
+      const recovered = lastSocket()
+      expect(recovered).not.toBe(first)
+      await act(async () => recovered.open())
+      expect(recovered.sent).toMatchObject([
+        {
+          type: "drafts.sync",
+          properties: {
+            mutations: [{ draft: { id: "d_pending", text: "latest" } }],
+          },
+        },
+      ])
+      await act(async () => {
+        lateClose?.()
+        lateMessage?.({ data: JSON.stringify({ type: "drafts.reset" }) })
+      })
+      expect(drafts.get("d_pending")?.text).toBe("latest")
+      expect(text("live")).toBe("true")
+      await render(
+        <StrictMode>
+          <StreamProbe />
+        </StrictMode>,
+      )
+      expect(recovered.closed).toBe(false)
+      expect(events).toEqual(["open", "close", "open"])
+      await render(null)
+      expect(recovered.closed).toBe(true)
+      expect(events).toEqual(["open", "close", "open", "close"])
+      await advance(120_000)
+      expect(lastSocket()).toBe(recovered)
+    } finally {
+      unsubscribe()
+      drafts.stop()
+    }
+  })
+
+  test("a synchronous socket failure retries only while mounted", async () => {
+    let attempts = 0
+    globalThis.WebSocket = class {
+      constructor() {
+        attempts++
+        throw new Error("WebSocket unavailable")
+      }
+    } as unknown as typeof WebSocket
+    await render(<StreamProbe />)
+    expect(text("live")).toBe("false")
+    await advance(3000)
+    expect(attempts).toBe(3)
+    await render(null)
+    await advance(120_000)
+    expect(attempts).toBe(3)
+  })
+
+  test("watchdog respects backoff through ten minutes of failed connections, online retries immediately", async () => {
+    await render(<StreamProbe />)
+    await advance(2000)
+    // Fail each attempt, starting two seconds off the watchdog tick.
+    for (let second = 0; second < 600; second++) {
+      const socket = lastSocket()
+      if (!socket.closed) socket.close()
+      jest.advanceTimersByTime(1000)
+    }
+    // Initial connection, 1/2/4/8/16-second retries, then every 30 seconds.
+    expect(FakeSocket.sockets).toHaveLength(24)
+    window.dispatchEvent(new Event("online"))
+    expect(FakeSocket.sockets).toHaveLength(25)
+    await advance(30_000)
+    expect(FakeSocket.sockets).toHaveLength(25)
+    lastSocket().close()
+    await render(null)
+    await advance(120_000)
+    expect(FakeSocket.sockets).toHaveLength(25)
+  })
+
+  test("reconnects counts re-connections only: the first connect of a mount is not one", async () => {
+    await render(<ReconnectProbe enabled />)
     const first = lastSocket()
     expect(text("live")).toBe("false")
     await act(async () => first.open())
@@ -206,8 +297,10 @@ test("reconnects counts re-connections only: the first connect of a mount is not
 
     // A drop and a recovery is one re-connection.
     await act(async () => first.close())
+    expect(text("live")).toBe("false")
     expect(text("reconnects")).toBe("0")
-    await flush(1100)
+    await advance(1000)
+    expect(FakeSocket.sockets).toHaveLength(2)
     const second = lastSocket()
     expect(second).not.toBe(first)
     await act(async () => second.open())
@@ -215,9 +308,9 @@ test("reconnects counts re-connections only: the first connect of a mount is not
 
     // Disabled (desktop asleep) and enabled again: the stream was live
     // before, but this is that consumer's first connection since.
-    await act(async () => root?.render(<ReconnectProbe enabled={false} />))
+    await render(<ReconnectProbe enabled={false} />)
     expect(text("live")).toBe("false")
-    await act(async () => root?.render(<ReconnectProbe enabled />))
+    await render(<ReconnectProbe enabled />)
     const third = lastSocket()
     expect(third).not.toBe(second)
     await act(async () => third.open())
@@ -225,15 +318,11 @@ test("reconnects counts re-connections only: the first connect of a mount is not
     expect(text("reconnects")).toBe("1")
 
     await act(async () => third.close())
-    await flush(1100)
+    await advance(1000)
     const fourth = lastSocket()
     await act(async () => fourth.open())
     expect(text("reconnects")).toBe("2")
-  } finally {
-    await act(async () => root?.unmount())
-    container.remove()
-    globalThis.WebSocket = originalSocket
-  }
+  })
 })
 
 /** Script every element's clientWidth and the ResizeObserver. Restores. */

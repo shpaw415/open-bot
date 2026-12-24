@@ -145,11 +145,9 @@ type StreamInstance = {
   notify: (live: boolean) => void
 }
 
-// One shared /api/events socket per tab, refcounted across consumers
-// (Workspace while running, AgentNotices always) instead of one socket each.
+// The first enabled consumer opens /api/events and the last one closes it.
 const streamInstances = new Set<StreamInstance>()
 const stream = {
-  consumers: 0,
   socket: null as WebSocket | null,
   timer: null as ReturnType<typeof setTimeout> | null,
   attempt: 0,
@@ -163,14 +161,9 @@ const stream = {
 // The hub pings every 30 seconds. A mobile suspend/network change can
 // leave a socket OPEN forever without firing close; retire that socket.
 function streamRecover() {
-  if (!stream.consumers || document.hidden) return
+  if (!streamInstances.size || document.hidden) return
   if (stream.socket && Date.now() - stream.lastFrame > 90_000) {
-    const stale = stream.socket
-    stream.socket = null
-    stream.connected = false
-    stream.upstream = false
-    streamSetLive(false)
-    stale.close()
+    streamRetire()?.close()
   }
   if (!stream.socket) {
     if (stream.timer) clearTimeout(stream.timer)
@@ -187,21 +180,37 @@ function streamSetLive(live: boolean) {
   }
 }
 
+type SocketEvent = { type: string; properties: Record<string, unknown> }
 type SocketLifecycle = {
   onOpen?: () => void
   onClose?: () => void
-  onUiEvent?: (event: { type: string; properties: Record<string, unknown> }) => void
-  onDraftEvent?: (event: {
-    type: string
-    properties: Record<string, unknown>
-  }) => void
+  onUiEvent?: (event: SocketEvent) => void
+  onDraftEvent?: (event: SocketEvent) => void
 }
 
 const socketSubscribers = new Set<SocketLifecycle>()
 
+// Drafts must release in-flight requests and renderers must revoke sharing
+// before any replacement opens, even when the browser never reports close.
+function streamRetire() {
+  const socket = stream.socket
+  if (!socket) return
+  stream.socket = null
+  socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null
+  stream.connected = false
+  stream.upstream = false
+  streamSetLive(false)
+  for (const sub of [...socketSubscribers]) {
+    try {
+      sub.onClose?.()
+    } catch {}
+  }
+  return socket
+}
+
 export function subscribeEventSocket(handlers: SocketLifecycle): () => void {
   socketSubscribers.add(handlers)
-  if (stream.connected && stream.socket?.readyState === WebSocket.OPEN) {
+  if (isEventSocketOpen()) {
     try {
       handlers.onOpen?.()
     } catch {}
@@ -230,7 +239,7 @@ export function getEventSocketBufferedAmount(): number {
 }
 
 export function isEventSocketOpen(): boolean {
-  return Boolean(stream.connected && stream.socket?.readyState === WebSocket.OPEN)
+  return stream.connected && stream.socket?.readyState === WebSocket.OPEN
 }
 
 function streamDispatch(raw: string) {
@@ -300,11 +309,27 @@ function streamDispatch(raw: string) {
   }
 }
 
+function streamRetry() {
+  if (!streamInstances.size || stream.socket || stream.timer) return
+  stream.timer = setTimeout(
+    streamConnect,
+    Math.min(1000 * 2 ** stream.attempt, 30_000),
+  )
+  stream.attempt += 1
+}
+
 function streamConnect() {
   stream.timer = null
-  if (!stream.consumers || stream.socket) return
+  if (!streamInstances.size || stream.socket) return
   const protocol = location.protocol === "https:" ? "wss" : "ws"
-  const socket = new WebSocket(`${protocol}://${location.host}/api/events`)
+  let socket: WebSocket
+  try {
+    socket = new WebSocket(`${protocol}://${location.host}/api/events`)
+  } catch {
+    // A synchronous failure must still let the hook register its cleanup.
+    streamRetry()
+    return
+  }
   stream.socket = socket
   stream.lastFrame = Date.now()
   socket.onopen = () => {
@@ -328,49 +353,34 @@ function streamConnect() {
   }
   socket.onclose = () => {
     if (stream.socket !== socket) return
-    stream.socket = null
-    stream.connected = false
-    stream.upstream = false
-    streamSetLive(false)
-    for (const sub of [...socketSubscribers]) {
-      try {
-        sub.onClose?.()
-      } catch {}
-    }
-    if (stream.consumers === 0) return
-    stream.timer = setTimeout(
-      streamConnect,
-      Math.min(1000 * 2 ** stream.attempt, 30_000),
-    )
-    stream.attempt += 1
+    streamRetire()
+    streamRetry()
   }
 }
 
-function streamAttach() {
-  stream.consumers += 1
-  if (stream.consumers > 1) return
+function streamAttach(instance: StreamInstance) {
+  streamInstances.add(instance)
+  if (streamInstances.size > 1) return
   stream.attempt = 0
   streamConnect()
-  stream.watchdog = setInterval(streamRecover, 15_000)
+  // Only an actual wake or network change should bypass reconnect backoff.
+  stream.watchdog = setInterval(() => {
+    if (!stream.timer) streamRecover()
+  }, 15_000)
   window.addEventListener("online", streamRecover)
   document.addEventListener("visibilitychange", streamRecover)
 }
 
-function streamDetach() {
-  stream.consumers -= 1
-  if (stream.consumers > 0) return
+function streamDetach(instance: StreamInstance) {
+  streamInstances.delete(instance)
+  if (streamInstances.size) return
   if (stream.timer) clearTimeout(stream.timer)
   if (stream.watchdog) clearInterval(stream.watchdog)
   stream.watchdog = null
   window.removeEventListener("online", streamRecover)
   document.removeEventListener("visibilitychange", streamRecover)
   stream.timer = null
-  const socket = stream.socket
-  stream.socket = null
-  stream.connected = false
-  stream.upstream = false
-  streamSetLive(false)
-  socket?.close()
+  streamRetire()?.close()
 }
 
 export function useEventStream(enabled: boolean): EventStream {
@@ -396,13 +406,11 @@ export function useEventStream(enabled: boolean): EventStream {
       self.notify(false)
       return
     }
-    streamInstances.add(self)
-    streamAttach()
+    streamAttach(self)
     self.notify(stream.live)
     return () => {
       self.liveBefore = false
-      streamInstances.delete(self)
-      streamDetach()
+      streamDetach(self)
     }
   }, [enabled, self])
 
