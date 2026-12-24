@@ -1,5 +1,4 @@
 const locks = new Map<string, Promise<unknown>>()
-const active = new Map<string, number>()
 
 function lockKey(userId: string, sessionId: string): string {
   return `${userId}\0${sessionId}`
@@ -22,21 +21,27 @@ export async function withSessionSendLock<T>(
   const next = new Promise<void>((resolve) => {
     release = resolve
   })
-  const tail = prev ? prev.then(() => next, () => next) : next
+  const tail = prev
+    ? prev.then(
+        () => next,
+        () => next,
+      )
+    : next
   locks.set(key, tail)
   if (prev) await prev.catch(() => {})
-  active.set(key, (active.get(key) ?? 0) + 1)
   try {
     return await fn()
   } finally {
-    const count = (active.get(key) ?? 1) - 1
-    if (count <= 0) active.delete(key)
-    else active.set(key, count)
     release()
     if (locks.get(key) === tail) locks.delete(key)
   }
 }
 
-export function isSessionSendLocked(userId: string, sessionId: string): boolean {
-  return (active.get(lockKey(userId, sessionId)) ?? 0) > 0
+export function isSessionSendLocked(
+  userId: string,
+  sessionId: string,
+): boolean {
+  // Include the handoff between two queued sends. The tail stays in the
+  // map until the last holder releases it, even when a callback rejects.
+  return locks.has(lockKey(userId, sessionId))
 }

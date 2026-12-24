@@ -73,6 +73,7 @@ const pageAnswer: () => Response | Promise<Response> = () =>
   })
 mock.module("./shell", () => ({
   ...shellModule,
+  docker: async () => "ob-oc-u1 running",
   sh: async (args: string[]) => {
     shCalls.push(args)
     return shResponder(args)
@@ -883,10 +884,29 @@ describe("always-on page servers", () => {
     expect(pageStateFor("u1", "lazy-pro")).toBeNull()
   })
 
+  test("the supervisor only loads plugin manifests for running desktops", async () => {
+    reset()
+    const loaded: string[] = []
+    const db = {
+      enabledPluginUsers: () => [
+        ...Array.from({ length: 1000 }, (_, i) => ({ userId: `sleeping${i}` })),
+        { userId: "u1" },
+      ],
+      installedPlugins: (id: string) => {
+        loaded.push(id)
+        return []
+      },
+    } as never
+    const hub = { emit() {} } as never
+    startPluginPageSupervisor(db, hub)
+    await sweepPageServers(hub)
+    expect(loaded).toEqual(["u1"])
+  })
+
   test("the supervisor keeps always-on servers up and never wakes a desktop for them", async () => {
     reset()
     const db = {
-      activeDesktops: () => [{ userId: "u1" }],
+      enabledPluginUsers: () => [{ userId: "u1" }],
       installedPlugins: (userId: string) =>
         userId === "u1"
           ? [row({ alwaysOn: true }, "portal-pro"), row({}, "lazy-pro")]
@@ -927,7 +947,7 @@ describe("always-on page servers", () => {
     healthAnswer = () => Promise.reject(new Error("connection refused"))
     const portal = row({ alwaysOn: true, startTimeoutSeconds: 1 })
     const db = {
-      activeDesktops: () => [{ userId: "u1" }],
+      enabledPluginUsers: () => [{ userId: "u1" }],
       installedPlugins: () => [portal],
     } as never
     const hub = { emit() {} } as never
@@ -1261,7 +1281,7 @@ describe("page-server review findings", () => {
     reset()
     healthAnswer = () => Promise.reject(new Error("connection refused"))
     const db = {
-      activeDesktops: () => [{ userId: "u1" }],
+      enabledPluginUsers: () => [{ userId: "u1" }],
       installedPlugins: () => [row({ alwaysOn: true }, "portal-pro")],
     } as never
     startPluginPageSupervisor(db, hub)
@@ -1279,7 +1299,7 @@ describe("page-server review findings", () => {
     reset()
     await ensurePluginPageServer("u1", row({ alwaysOn: true }, "portal-pro"))
     const db = {
-      activeDesktops: () => [{ userId: "u1" }],
+      enabledPluginUsers: () => [{ userId: "u1" }],
       installedPlugins: () => [row({ alwaysOn: true }, "portal-pro")],
     } as never
     // Asleep: nothing answers on the desktop any more.

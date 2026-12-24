@@ -15,6 +15,7 @@ import {
 } from "./cli-bridge/subscription-usage"
 import { desktopPhase, fetchDesktopSubscriptionUsage } from "./docker"
 import type { EventHub } from "./events"
+import { backgroundInventory, monitorInterval } from "./maintenance"
 import {
   getFreshOpenAiAccess,
   openaiOauthBrokerActive,
@@ -124,7 +125,11 @@ export function evaluateWindowAlerts(
   latches: StoredLatches,
   now = Date.now(),
   threshold = LOW_REMAINING_THRESHOLD,
-): { notices: SubscriptionAlertNotice[]; nextLatches: StoredLatches; changed: boolean } {
+): {
+  notices: SubscriptionAlertNotice[]
+  nextLatches: StoredLatches
+  changed: boolean
+} {
   const nextLatches: StoredLatches = { ...latches }
   const notices: SubscriptionAlertNotice[] = []
   let changed = false
@@ -163,7 +168,10 @@ export function evaluateWindowAlerts(
           observedAt: snapshot.observedAt,
         })
       }
-    } else if (existing && win.remainingPercent > RECOVERY_REMAINING_THRESHOLD) {
+    } else if (
+      existing &&
+      win.remainingPercent > RECOVERY_REMAINING_THRESHOLD
+    ) {
       delete nextLatches[key]
       changed = true
     } else if (
@@ -193,10 +201,7 @@ function emitNoticeToUsers(
   }
 }
 
-function emitUsageChanged(
-  hub: EventHub | undefined,
-  userIds: string[],
-): void {
+function emitUsageChanged(hub: EventHub | undefined, userIds: string[]): void {
   if (!hub) return
   for (const userId of userIds) {
     hub.emit(userId, { type: "subscription.usage.changed" })
@@ -405,8 +410,7 @@ function applyStaleness(
   now: number,
 ): SubscriptionUsageSnapshot {
   const aged = now - snapshot.observedAt > STALE_AFTER_MS
-  const stale =
-    snapshot.scope === "personal" ? !desktopRunning || aged : aged
+  const stale = snapshot.scope === "personal" ? !desktopRunning || aged : aged
   return { ...snapshot, stale }
 }
 
@@ -553,46 +557,44 @@ function buildUsageResponse(
 
 // ---- Background Monitor ----------------------------------------------------
 
-const desktopLastActivePoll = new Map<string, number>()
-
 export function startSubscriptionUsageMonitor(
   db: Db,
   hub?: EventHub,
   intervalMs = MONITOR_INTERVAL_MS,
 ) {
-  return setInterval(() => {
-    void (async () => {
-      try {
-        const now = Date.now()
-        // 1. Poll shared Team OpenAI OAuth broker if active and stale.
-        if (openaiOauthBrokerActive(db)) {
-          const team = readTeamSubscriptionUsage(db, now)
-          const newest = team[0]?.observedAt ?? 0
-          if (now - newest >= DESKTOP_ACTIVE_POLL_TTL_MS) {
-            await refreshTeamOpenAiUsage(db, hub, { force: false })
-          }
-        }
-        // 2. Sync running desktops' passive cli-bridge cache (never wakes
-        // sleeping desktops). Trigger a throttled active poll only every 10m.
-        const active = db.activeDesktops(0)
-        for (const row of active) {
-          const userId = row.userId as string
-          if ((await desktopPhase(userId).catch(() => "sleeping")) !== "running")
-            continue
-          const lastPoll = desktopLastActivePoll.get(userId) ?? 0
-          const shouldPoll = now - lastPoll >= DESKTOP_ACTIVE_POLL_TTL_MS
-          if (shouldPoll) desktopLastActivePoll.set(userId, now)
-          const live = await fetchDesktopSubscriptionUsage(
-            userId,
-            shouldPoll,
-          ).catch(() => null)
-          if (live?.length) {
-            recordPersonalSubscriptionSnapshots(db, userId, live, hub, now)
-          }
-        }
-      } catch {
-        // monitoring is best-effort
+  const desktopLastActivePoll = new Map<string, number>()
+  return monitorInterval(async () => {
+    const now = Date.now()
+    // 1. Poll shared Team OpenAI OAuth broker if active and stale.
+    if (openaiOauthBrokerActive(db)) {
+      const team = readTeamSubscriptionUsage(db, now)
+      const newest = team[0]?.observedAt ?? 0
+      if (now - newest >= DESKTOP_ACTIVE_POLL_TTL_MS) {
+        await refreshTeamOpenAiUsage(db, hub, { force: false })
       }
-    })()
+    }
+    // 2. Sync running desktops' passive cli-bridge cache (never wakes
+    // sleeping desktops). Trigger a throttled active poll only every 10m.
+    const active = new Set(db.activeDesktops(0).map((row) => row.userId))
+    for (const id of desktopLastActivePoll.keys()) {
+      if (!active.has(id)) desktopLastActivePoll.delete(id)
+    }
+    if (!active.size) return
+    const state = await backgroundInventory()
+    for (const userId of active) {
+      if (state(userId) !== "running") continue
+      if ((await desktopPhase(userId).catch(() => "sleeping")) !== "running")
+        continue
+      const lastPoll = desktopLastActivePoll.get(userId) ?? 0
+      const shouldPoll = now - lastPoll >= DESKTOP_ACTIVE_POLL_TTL_MS
+      if (shouldPoll) desktopLastActivePoll.set(userId, now)
+      const live = await fetchDesktopSubscriptionUsage(
+        userId,
+        shouldPoll,
+      ).catch(() => null)
+      if (live?.length) {
+        recordPersonalSubscriptionSnapshots(db, userId, live, hub, now)
+      }
+    }
   }, intervalMs)
 }

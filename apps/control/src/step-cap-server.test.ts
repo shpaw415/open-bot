@@ -33,6 +33,7 @@ const prompts: Record<string, unknown>[] = []
 const nudges: Record<string, unknown>[] = []
 // Sessions the daemon reports busy with a tool that hung an hour ago.
 let stuckSessions: string[] = []
+const stuckStart = Date.now() - 3_600_000
 // Transcripts with message ids and times, for the split route; a session
 // without one answers the stuck fixture.
 const transcripts: Record<string, unknown[]> = {}
@@ -71,7 +72,7 @@ const upstream = Bun.serve({
                 type: "tool",
                 state: {
                   status: "running",
-                  time: { start: Date.now() - 3_600_000 },
+                  time: { start: stuckStart },
                   input: { command: "sleep 9999" },
                 },
               },
