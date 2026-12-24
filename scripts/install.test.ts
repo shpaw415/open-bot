@@ -376,8 +376,12 @@ EOS
     expect(pkg.scripts.images).toBe("bun scripts/build-images.ts")
 
     const dockerfile = readFileSync(join(root, "deploy/Dockerfile"), "utf8")
-    expect(dockerfile).toContain("amd64) docker_arch=x86_64")
-    expect(dockerfile).toContain("arm64) docker_arch=aarch64")
+    expect(dockerfile).toContain("arch=$(dpkg --print-architecture)")
+    expect(dockerfile).toContain("amd64|arm64) ;;")
+    expect(dockerfile).toContain(
+      '*) echo "unsupported architecture: $arch" >&2; exit 1 ;;',
+    )
+    expect(dockerfile).not.toContain("--platform=linux/amd64")
 
     const crlf =
       "---\r\nname: demo\r\ndescription: >\r\n  Handles Windows\r\n  CRLF line endings.\r\n---\r\nBody\r\n"
