@@ -6602,7 +6602,7 @@ async function api(
       const threadBusy = async () => {
         if (!queueIfBusy) return null
         if (
-          db.threadQueue(user.id, promptedId).length > 0 ||
+          db.threadQueueHeadId(user.id, promptedId) !== null ||
           (await sessionBusy({ base, headers: auth }, promptedId)) === true
         ) {
           return json(

@@ -1831,6 +1831,45 @@ describe("plugin store", () => {
 })
 
 describe("thread message queue", () => {
+  test("an acknowledgement removes only the submitted version, even after promotion", () => {
+    const db = openDatabase(":memory:")
+    try {
+      const message = {
+        id: "first",
+        userId: "u",
+        sessionId: "s",
+        text: "first",
+        files: "[]",
+        createdAt: 1,
+      }
+      const first = db.enqueueThreadMessage(message)
+      db.enqueueThreadMessage({ ...message, id: "second", text: "second" })
+      db.enqueueThreadMessage({
+        ...message,
+        id: "notice",
+        meta: '{"kind":"notice"}',
+      })
+      expect(db.threadQueueHeadId("other", "s")).toBeNull()
+      expect(db.threadQueueAdmission("u", "other").size).toBe(0)
+      expect(db.threadQueueAdmission("u", "s")).toMatchObject({
+        size: 2,
+        tail: { id: "second" },
+      })
+      expect(
+        db.threadQueue("u", "s", { internalOnly: true }).map((row) => row.id),
+      ).toEqual(["notice"])
+      db.promoteThreadQueueItem("u", "second")
+      db.updateThreadQueueItem("u", "first", { text: "edited", files: "[]" })
+      db.acknowledgeThreadQueueItem(first)
+      expect(db.threadQueueItem("u", "first")?.text).toBe("edited")
+      db.acknowledgeThreadQueueItem({ ...first, text: "edited" })
+      expect(db.threadQueueItem("u", "first")).toBeNull()
+      expect(db.threadQueueHeadId("u", "s")).toBe("second")
+    } finally {
+      db.close()
+    }
+  })
+
   test("orders by enqueue, promotes to head, edits, deletes, clears", () => {
     const db = openDatabase(
       join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),

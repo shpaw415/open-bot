@@ -61,7 +61,9 @@ export function enqueueDelegationMessage(
   if (meta?.kind === "delegation" || meta?.kind === "holder") {
     const subjects = subjectsOf(db, userId, meta)
     if (subjects.size > 0 || (meta.kind === "delegation" && meta.councilId)) {
-      for (const row of db.threadQueue(userId, sessionId)) {
+      for (const row of db.threadQueue(userId, sessionId, {
+        internalOnly: true,
+      })) {
         const parsed = parseQueueMeta(row.meta)
         if (!parsed) continue
         const matchesInterim =
@@ -118,8 +120,10 @@ export function queuedMetaExists(
   sessionId: string,
   match: (meta: QueueMeta) => boolean,
 ): boolean {
-  return db.threadQueue(userId, sessionId).some((row) => {
-    const parsed = parseQueueMeta(row.meta)
-    return parsed !== null && match(parsed)
-  })
+  return db
+    .threadQueue(userId, sessionId, { internalOnly: true })
+    .some((row) => {
+      const parsed = parseQueueMeta(row.meta)
+      return parsed !== null && match(parsed)
+    })
 }

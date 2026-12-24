@@ -9,6 +9,7 @@ import {
 import { basicOpencodeAuth, clearModelVariants } from "./effort"
 import { names } from "./env"
 import type { EventHub } from "./events"
+import { backgroundInventory, singleFlight } from "./maintenance"
 import {
   catalogCommands,
   modelFields,
@@ -77,16 +78,6 @@ export function parseServedCatalog(body: unknown): ServedCatalog | null {
   return available.size ? { connected: [...available], models, metadata } : null
 }
 
-/** `opencode models` stdout (one "provider/model" ref per line) as refs. */
-export function parseCliModels(stdout: string): string[] {
-  const refs: string[] = []
-  for (const line of stdout.split("\n")) {
-    const ref = line.trim()
-    if (ref !== "" && ref.includes("/") && !/\s/.test(ref)) refs.push(ref)
-  }
-  return refs
-}
-
 function sortedRefs(models: Iterable<string>): string[] {
   return [...new Set(models)].sort()
 }
@@ -102,7 +93,7 @@ function providerOf(ref: string): string {
 }
 
 /** Refs limited to the given providers (both sides compare the same scope). */
-export function comparableCatalog(
+function comparableCatalog(
   models: Iterable<string>,
   providers: Iterable<string>,
 ): Set<string> {
@@ -112,7 +103,7 @@ export function comparableCatalog(
   return out
 }
 
-export function catalogsEqual(a: Set<string>, b: Set<string>): boolean {
+function catalogsEqual(a: Set<string>, b: Set<string>): boolean {
   if (a.size !== b.size) return false
   for (const ref of a) if (!b.has(ref)) return false
   return true
@@ -136,9 +127,13 @@ async function servedCatalog(
     const base = await endpoint(userId, "opencode", 4096)
     const response = await fetch(`${base}/provider`, {
       headers: basicOpencodeAuth(desktop.opencodePassword),
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     })
-    if (!response.ok) return null
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {})
+      return null
+    }
     return parseServedCatalog(await response.json())
   } catch {
     return null
@@ -146,18 +141,25 @@ async function servedCatalog(
 }
 
 export type ModelRefreshDeps = {
+  inventory?: typeof backgroundInventory
   running: (userId: string) => Promise<boolean>
   served: (userId: string, desktop: Desktop) => Promise<ServedCatalog | null>
-  prepare?: (userId: string, providers: string[]) => Promise<void | Set<string>>
+  prepare?: (
+    userId: string,
+    providers: string[],
+    current: () => boolean,
+  ) => Promise<Set<string>>
   probe: (
     userId: string,
     providerId: string,
+    current: () => boolean,
   ) => Promise<string[] | Probe | null>
   restart: (
     userId: string,
     desktop: Desktop,
     db: Db,
-    hub?: EventHub,
+    hub: EventHub | undefined,
+    current: () => boolean,
   ) => Promise<void>
   pending: (userId: string) => Promise<unknown> | undefined
   sleep: (ms: number) => Promise<void>
@@ -165,11 +167,12 @@ export type ModelRefreshDeps = {
 }
 
 const realDeps: ModelRefreshDeps = {
+  inventory: backgroundInventory,
   running: (userId) => isRunning(names(userId).opencode),
   served: servedCatalog,
   ...catalogCommands(opencodeExec),
-  restart: (userId, desktop, db, hub) =>
-    restartOpencode(userId, { db, desktop, hub }),
+  restart: (userId, desktop, db, hub, current) =>
+    restartOpencode(userId, { db, desktop, hub, current }),
   pending: (userId) => pendingRestart(userId),
   sleep: (ms) => Bun.sleep(ms),
   now: () => Date.now(),
@@ -208,7 +211,7 @@ export function chatModelDeprecated(
   status?: string,
 ) {
   if (provider === workerProvider) {
-    const override = badgeOverrides.get(userId)?.get(provider + "/" + model)
+    const override = badgeOverrides.get(userId)?.get(`${provider}/${model}`)
     if (override !== undefined) return override
   }
   return status === "deprecated"
@@ -270,6 +273,7 @@ async function confirmModelRefresh(
   desktop: Desktop,
   attempts: Map<string, Attempt>,
   deps: ModelRefreshDeps,
+  current: () => boolean,
 ): Promise<boolean> {
   if (confirming.has(userId)) return false
   confirming.add(userId)
@@ -280,7 +284,9 @@ async function confirmModelRefresh(
     if (pending) await pending.catch(() => {})
     const deadline = deps.now() + CONFIRM_TIMEOUT_MS
     for (;;) {
+      if (!current()) return false
       const served = await deps.served(userId, desktop).catch(() => null)
+      if (!current()) return false
       if (served) reconcile(userId, served, hub)
       if ([...attempts.keys()].every((id) => !restartedFor.get(userId)?.has(id)))
         return true
@@ -306,6 +312,7 @@ export async function refreshUserModelCatalog(
   deps: ModelRefreshDeps = realDeps,
 ): Promise<ModelRefreshResult> {
   const empty = { added: [] as string[], removed: [] as string[] }
+  const skipped = { status: "skipped" as const, ...empty }
   const desktop = db.desktop(userId)
   if (
     !desktop ||
@@ -313,16 +320,34 @@ export async function refreshUserModelCatalog(
     confirming.has(userId) ||
     deps.pending(userId)
   )
-    return { status: "skipped", ...empty }
+    return skipped
+  // Discovery and the subsequent drain can outlive an account disable or
+  // desktop token rotation. Discard this desktop's results in either case.
+  let superseded = false
+  const current = () => {
+    if (superseded) return false
+    if (
+      db.userById(userId)?.disabled === false &&
+      db.desktop(userId)?.opencodePassword === desktop.opencodePassword
+    )
+      return true
+    superseded = true
+    restartedFor.delete(userId)
+    badgeOverrides.delete(userId)
+    return false
+  }
   checking.add(userId)
   try {
-    if (!(await deps.running(userId))) return { status: "skipped", ...empty }
+    if (!(await deps.running(userId)) || !current()) return skipped
     const served = await deps.served(userId, desktop)
+    if (!current()) return skipped
     if (!served) return { status: "unavailable", ...empty }
 
     reconcile(userId, served, hub)
-    const unavailable = await deps.prepare?.(userId, served.connected)
+    const unavailable = await deps
+      .prepare?.(userId, served.connected, current)
       .catch(() => new Set(served.connected))
+    if (!current()) return skipped
     const guards = restartedFor.get(userId) ?? new Map<string, Attempt>()
     const attempts = new Map<string, Attempt>()
     const fields: Metadata = new Map()
@@ -332,7 +357,10 @@ export async function refreshUserModelCatalog(
     if (!connected.has(workerProvider)) badgeOverrides.delete(userId)
     for (const providerId of connected) {
       if (unavailable?.has(providerId)) continue
-      const result = await deps.probe(userId, providerId).catch(() => null)
+      const result = await deps
+        .probe(userId, providerId, current)
+        .catch(() => null)
+      if (!current()) return skipped
       if (!result) continue
       const models = Array.isArray(result) ? result : result.refs
       if (
@@ -412,17 +440,18 @@ export async function refreshUserModelCatalog(
 
     const diff = catalogDiff(servedComparable, probed)
     if (!attempts.size) return { status: "suppressed", ...diff }
-    if (!(await deps.running(userId)) || deps.pending(userId))
-      return { status: "skipped", ...empty }
+    if (!(await deps.running(userId)) || !current() || deps.pending(userId))
+      return skipped
     for (const [id, attempt] of attempts) guards.set(id, attempt)
     restartedFor.set(userId, guards)
 
     clearModelVariants(userId)
     console.log(
-      `model catalog changed for user ${userId} (+${diff.added.length}/-${diff.removed.length}: ${[...diff.added, ...diff.removed.map((ref) => `-${ref}`)].slice(0, 8).join(", ")}${diff.added.length + diff.removed.length > 8 ? ", …" : ""}); restarting OpenCode`,
+      `model catalog changed (+${diff.added.length}/-${diff.removed.length}), restarting OpenCode`,
     )
     try {
-      await deps.restart(userId, desktop, db, hub)
+      await deps.restart(userId, desktop, db, hub, current)
+      if (!current()) return skipped
     } catch (error) {
       // Back off from the failure without spending a convergence attempt.
       for (const attempt of attempts.values())
@@ -439,6 +468,7 @@ export async function refreshUserModelCatalog(
       desktop,
       attempts,
       deps,
+      current,
     ).catch(() => false)
     // The sweeper never awaits confirmation (a deferred restart can wait
     // out a long turn); a later sweep reconciles missed confirmations.
@@ -448,34 +478,48 @@ export async function refreshUserModelCatalog(
   }
 }
 
-export async function sweepModelCatalogs(
+export function createModelCatalogSweep(
   db: Db,
   hub?: EventHub,
   deps: ModelRefreshDeps = realDeps,
 ) {
-  for (const user of db.listUsers()) {
-    if (user.disabled) continue
-    try {
-      await refreshUserModelCatalog(db, hub, user.id, deps)
-    } catch {
-      // desktop may be restarting
+  // The first sweep and the interval must share the whole pass. Per-user
+  // guards alone let a slow pass duplicate all the other desktops' probes.
+  return singleFlight(async () => {
+    const enabled = new Set(
+      db
+        .listUsers()
+        .filter((user) => !user.disabled)
+        .map((user) => user.id),
+    )
+    // Keep retry budgets for sleeping desktops, drop departed owners.
+    for (const cache of [restartedFor, badgeOverrides])
+      for (const id of cache.keys()) if (!enabled.has(id)) cache.delete(id)
+    if (!enabled.size) return
+    const state = await deps.inventory?.().catch(() => null)
+    for (const id of enabled) {
+      if (state && state(id) !== "running") continue
+      try {
+        await refreshUserModelCatalog(db, hub, id, deps)
+      } catch {
+        // desktop may be restarting
+      }
     }
-  }
+  })
 }
 
 export function startModelCatalogRefresh(db: Db, hub?: EventHub) {
   // A first pass shortly after boot heals desktops that were already
   // stale when the control plane (re)started, instead of waiting out
   // the first interval.
-  const first = setTimeout(
-    () => void sweepModelCatalogs(db, hub),
-    FIRST_SWEEP_MS,
-  )
+  const sweep = createModelCatalogSweep(db, hub)
+  const run = () =>
+    void sweep().catch(() => {
+      console.warn("[model-refresh] background refresh interrupted")
+    })
+  const first = setTimeout(run, FIRST_SWEEP_MS)
   first.unref?.()
-  const timer = setInterval(
-    () => void sweepModelCatalogs(db, hub),
-    MODEL_REFRESH_SWEEP_MS,
-  )
+  const timer = setInterval(run, MODEL_REFRESH_SWEEP_MS)
   timer.unref?.()
   return timer
 }

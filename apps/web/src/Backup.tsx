@@ -41,7 +41,10 @@ type BackupSummary = {
   warnings?: string[]
   users: BackupUser[]
 }
-type RemoteBackupSummary = BackupSummary & { presentLocally: boolean }
+type RemoteListing = {
+  backups: (BackupSummary & { presentLocally: boolean })[]
+  unavailable?: number
+}
 type BackupStatusBody = {
   running: boolean
   lastRunAt: number | null
@@ -979,9 +982,7 @@ export function Backup({ me }: { me: Me }) {
   const [resetOpen, setResetOpen] = useState(false)
   const [notice, setNotice] = useState("")
   const [activeOps, setActiveOps] = useState<string[]>([])
-  const [remoteBackups, setRemoteBackups] = useState<
-    RemoteBackupSummary[] | null
-  >(null)
+  const [remote, setRemote] = useState<RemoteListing | null>(null)
   const [remoteBusy, setRemoteBusy] = useState(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const activeOpsRef = useRef<string[]>([])
@@ -1115,11 +1116,9 @@ export function Backup({ me }: { me: Me }) {
     setError("")
     setRemoteBusy(true)
     try {
-      const res = await api<{ backups: RemoteBackupSummary[] }>(
-        "/api/backup/remote",
-      )
-      setRemoteBackups(res.backups)
+      setRemote(await api<RemoteListing>("/api/backup/remote"))
     } catch (caught) {
+      setRemote(null)
       setError(
         caught instanceof Error ? caught.message : "failed to list bucket",
       )
@@ -1348,12 +1347,18 @@ export function Backup({ me }: { me: Me }) {
                 {remoteBusy ? "Loading bucket…" : "List bucket backups"}
               </Button>
             </div>
-            {remoteBackups && remoteBackups.length === 0 ? (
+            {remote?.unavailable ? (
+              <Alert severity="warning">
+                Couldn’t read {remote.unavailable} backup
+                {remote.unavailable === 1 ? " manifest" : " manifests"}. Check
+                the bucket and try again.
+              </Alert>
+            ) : remote?.backups.length === 0 ? (
               <Typography variant="body2" color="textSecondary">
                 No remote backups found in bucket.
               </Typography>
             ) : null}
-            {remoteBackups?.map((item) => (
+            {remote?.backups.map((item) => (
               <Paper key={item.id} variant="outlined" sx={{ p: 1.25 }}>
                 <Stack
                   direction={mobile ? "column" : "row"}

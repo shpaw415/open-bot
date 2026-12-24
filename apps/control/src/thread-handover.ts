@@ -154,7 +154,7 @@ function moveQueuedWakes(
   )
   let moved = 0
   for (const donor of donors) {
-    for (const row of db.threadQueue(userId, donor)) {
+    for (const row of db.threadQueue(userId, donor, { internalOnly: true })) {
       const meta = parseQueueMeta(row.meta)
       if (!meta) continue
       const follows =

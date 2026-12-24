@@ -341,8 +341,11 @@ export async function handleBackupApi(
     if (!config.bucket)
       return json({ error: "no remote bucket configured" }, 400)
     try {
-      const backups = await listRemoteBackups(config.bucket)
-      return json({ backups })
+      let unavailable = 0
+      const backups = await listRemoteBackups(config.bucket, (count) => {
+        unavailable = count
+      })
+      return json({ backups, ...(unavailable ? { unavailable } : {}) })
     } catch (error) {
       return json(
         {

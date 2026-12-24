@@ -2509,21 +2509,26 @@ async function opencodeServing(userId: string, desktop: Desktop | null) {
       headers: {
         authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
       },
+      redirect: "error",
       signal: AbortSignal.timeout(5_000),
     })
+    void response.body?.cancel().catch(() => {})
     return response.ok
   } catch {
     return false
   }
 }
 
-// In-flight deferred restarts per user, so concurrent requests coalesce into
-// one poll-and-kill cycle. Production never awaits these; tests do.
-const deferredRestarts = new Map<string, Promise<void>>()
+// Concurrent callers share one drain per user. Confirmation watchers can
+// wait for it without blocking the caller that requested the restart.
+const deferredRestarts = new Map<
+  string,
+  { run: Promise<void>; guard: { current: () => boolean } }
+>()
 
 /** The pending deferred restart for a user, if one is scheduled. */
 export function pendingRestart(userId: string) {
-  return deferredRestarts.get(userId)
+  return deferredRestarts.get(userId)?.run
 }
 
 function runDeferredRestart(
@@ -2533,10 +2538,12 @@ function runDeferredRestart(
   hub: EventHub | undefined,
   deadline: number,
   pollMs: number,
+  current: () => boolean,
 ) {
   return (async () => {
     let announced = false
     while (await busy(userId)) {
+      if (!current()) return
       if (!announced) {
         announced = true
         hub?.emit(userId, {
@@ -2556,8 +2563,10 @@ function runDeferredRestart(
         break
       }
       await Bun.sleep(pollMs)
+      if (!current()) return
     }
-    if (await serving(userId)) await killOpencode(userId)
+    if (current() && (await serving(userId)) && current())
+      await killOpencode(userId)
   })()
 }
 
@@ -2580,15 +2589,29 @@ export async function restartOpencode(
     pollMs?: number
     busy?: (id: string) => Promise<boolean>
     serving?: (id: string) => Promise<boolean>
+    /** Recheck a conditional restart after asynchronous probes and drains. */
+    current?: () => boolean
   } = {},
 ) {
   const maxWaitMs = opts.force ? 0 : (opts.maxWaitMs ?? RESTART_DRAIN_MAX_MS)
   const desktop = opts.desktop ?? opts.db?.desktop(userId) ?? null
   const busy = opts.busy ?? ((id: string) => desktopBusy(id, desktop))
   const serving = opts.serving ?? ((id: string) => opencodeServing(id, desktop))
-  if (maxWaitMs > 0 && desktop && (await busy(userId))) {
+  if (opts.current && !opts.current()) return
+  const defer = maxWaitMs > 0 && desktop && (await busy(userId))
+  if (opts.current && !opts.current()) return
+  if (defer) {
     const existing = deferredRestarts.get(userId)
-    if (existing) return
+    if (existing?.guard.current()) {
+      // A conditional catalog check cannot cancel a separate configuration
+      // change that joined the same drain.
+      if (!opts.current) existing.guard.current = () => true
+      return
+    }
+    // A replaced desktop needs new probes. Stop its previous poller even
+    // if a busy or serving request has yet to return.
+    if (existing) existing.guard.current = () => false
+    const guard = { current: opts.current ?? (() => true) }
     const run = runDeferredRestart(
       userId,
       busy,
@@ -2596,11 +2619,12 @@ export async function restartOpencode(
       opts.hub,
       Date.now() + maxWaitMs,
       opts.pollMs ?? RESTART_DRAIN_POLL_MS,
+      () => guard.current(),
     )
-    deferredRestarts.set(userId, run)
+    deferredRestarts.set(userId, { run, guard })
     run
       .finally(() => {
-        if (deferredRestarts.get(userId) === run)
+        if (deferredRestarts.get(userId)?.run === run)
           deferredRestarts.delete(userId)
       })
       .catch(() => {})

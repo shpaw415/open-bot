@@ -117,6 +117,9 @@ function fakeDb() {
     councilById: (id: string, userId: string) =>
       councils.find((row) => row.id === id && row.userId === userId) ?? null,
     // Queue surface the wake provenance reads/writes (#238/#239/#255).
+    threadQueueHeadId: (userId: string, sessionId: string) =>
+      queue.find((row) => row.userId === userId && row.sessionId === sessionId)
+        ?.id ?? null,
     threadQueue: (userId: string, sessionId: string) =>
       queue.filter(
         (row) => row.userId === userId && row.sessionId === sessionId,

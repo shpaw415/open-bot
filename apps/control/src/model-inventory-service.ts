@@ -193,6 +193,10 @@ function persist(db: Db, key: string, snapshot: Snapshot) {
   }
 }
 
+// A settings or access change cancels this projection only. It is not an
+// upstream failure and must not put the shared credential into cooldown.
+class SupersededInventory extends Error {}
+
 class InventoryCache {
   pages: PagePool = new Map()
   good = new Map<string, Snapshot>()
@@ -249,17 +253,20 @@ class InventoryCache {
         return result
       })
       .catch((cause) => {
+        if (cause instanceof SupersededInventory) return empty("failed")
         const code = classifyFailure(cause)
+        // An explicit authorization refusal invalidates the exact credential
+        // even if the requester or the active credential has since changed.
+        const refused = code === "unauthorized" || code === "forbidden"
+        if (refused) {
+          this.good.delete(key)
+          if (restore(db, key, input)) db.setSetting(slot(key), "")
+        }
+        if (!current()) return empty("failed")
         this.retryAfter.set(key, Date.now() + cooldown)
         this.lastError.set(key, code)
         logFailure(input, code, cause)
-        // readPage reports only the HTTP status, never provider response text.
-        if (code === "unauthorized" || code === "forbidden") {
-          this.good.delete(key)
-          if (restore(db, key, input)) db.setSetting(slot(key), "")
-          return empty("failed", code)
-        }
-        return fallback(code)
+        return refused ? empty("failed", code) : fallback(code)
       })
     this.pending.set(key, task)
     try {
@@ -279,7 +286,10 @@ class InventoryCache {
     const models = await fetchInventory(input, AbortSignal.timeout(15_000), {
       pool: this.pages,
       previous: previous?.models,
-      scope: key.split(":")[0]!,
+      scope: key.slice(0, key.indexOf(":")),
+      checkCurrent() {
+        if (!current()) throw new SupersededInventory()
+      },
     })
     if (!models) return empty("builtin")
     if (!validModels(models, input)) throw Error("Unsafe inventory")
@@ -317,8 +327,8 @@ function context(
 ) {
   const resolved = inventorySource(db, userId, scope, kind, provider)
   if (!resolved?.apiKey) return
-  const { source, hasVaultKey, ...credentials } = resolved
-  const input = { kind, provider, ...credentials }
+  const { source, apiKey, accountId, baseUrl } = resolved
+  const input = { kind, provider, apiKey, accountId, baseUrl }
   const owner = scope === "team" ? "team" : userId
   const group = sha256(
     JSON.stringify([
@@ -326,11 +336,11 @@ function context(
       scope,
       owner,
       source,
-      credentials.apiKey,
-      credentials.accountId,
+      apiKey,
+      accountId,
     ]),
   )
-  const key = group + ":" + sha256(JSON.stringify([group, input]))
+  const key = `${group}:${sha256(JSON.stringify([group, input]))}`
   let cache = caches.get(db)
   if (!cache) {
     cache = new InventoryCache()
