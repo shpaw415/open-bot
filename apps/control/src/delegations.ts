@@ -8,6 +8,7 @@ import {
   councilResumeLine,
   reviewForCouncil,
 } from "./plugin-review-state"
+import { reviewCompaction, reviewReplayFailure } from "./review-compaction"
 import { isSessionSendLocked } from "./session-send-lock"
 import {
   fetchSessionStatusMap,
@@ -544,7 +545,10 @@ export async function recoverCouncilCompletions(
       )
       if (
         row.councilId?.startsWith("plugin-review:") &&
-        reviewPending(tail, row.subjectSessionId, row.createdAt) === "stalled"
+        (reviewPending(tail, row.subjectSessionId, row.createdAt) ===
+          "stalled" ||
+          reviewCompaction(tail, row.subjectSessionId) === "interrupted" ||
+          reviewReplayFailure(tail, row.subjectSessionId))
       )
         continue
       const at = lastAssistantCompletedAt(tail)

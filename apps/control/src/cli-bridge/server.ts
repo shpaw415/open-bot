@@ -68,7 +68,7 @@ import {
   threadUsage,
   usageChunk,
 } from "./providers"
-import { reviewStep } from "./review"
+import { ReviewReplayError, reviewStep } from "./review"
 import {
   SessionAuthError,
   type SessionBlock,
@@ -1521,7 +1521,8 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
             body,
             env,
             AbortSignal.any([req.signal, AbortSignal.timeout(10 * 60_000)]),
-          ).catch(() => {
+          ).catch((error) => {
+            if (error instanceof ReviewReplayError) throw error
             // CLI errors can include the review prompt, source and credentials.
             throw new Error(
               `${route.provider.label} isolated review failed. Check sign-in and update the desktop image before resuming.`,
@@ -1537,14 +1538,13 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
               delta.tool_calls ? "tool_calls" : "stop",
             ),
           )
-          if (includeUsage)
-            send(
-              usageChunk(
-                id,
-                modelId,
-                threadUsage(body.messages, JSON.stringify(delta)),
-              ),
-            )
+          // This estimate describes a fresh CLI replay, not a resumable
+          // OpenCode context. Sending the optional usage frame triggers
+          // automatic compaction during reads or even after the verdict.
+          trace.reviewUsageEstimate = threadUsage(
+            body.messages,
+            JSON.stringify(delta),
+          )
           finish(true, undefined, trace)
           return
         }
