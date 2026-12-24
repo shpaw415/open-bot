@@ -1,6 +1,12 @@
 import { Database } from "bun:sqlite"
 import { expect, spyOn, test } from "bun:test"
-import { copyFileSync, symlinkSync } from "node:fs"
+import {
+  copyFileSync,
+  existsSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import * as wake from "../desktop-wake"
 import * as docker from "../docker"
@@ -17,6 +23,28 @@ const enabled = { OPEN_BOT_WORKERS: "1", OPEN_BOT_WORKER_IMAGE: image }
 const identity = { owner: user, origin, proxyIp: "127.0.0.1" }
 const linux = test.if(process.platform === "linux" && process.arch === "x64")
 const dockerTest = test.if(process.env.TEST_WORKER_DOCKER === "1")
+
+linux(
+  "standby hold blocks enabled and disabled boot even with a damaged marker",
+  async () => {
+    const h = setup()
+    const hold = join(h.dir, ".standby-hold")
+    try {
+      writeFileSync(hold, "")
+      expect(() => workerSupervisor(h.dir, enabled)).toThrow(
+        "Standby is held offline",
+      )
+      rmSync(hold)
+      symlinkSync("missing", hold)
+      expect(() => workerSupervisor(h.dir, {})).toThrow(
+        "Standby is held offline",
+      )
+      expect(existsSync(join(h.dir, ".worker-instance.lock"))).toBeFalse()
+    } finally {
+      await h.close()
+    }
+  },
+)
 
 linux(
   "fresh disabled control holds ownership before restore without touching Docker",

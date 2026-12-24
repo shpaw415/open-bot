@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## One-time standby handoff
+
+See [Stage 6g](docs/ovhcloud-scaling-plan.md#one-time-standby-handoff). Use a separate restricted transfer key and operator approvals. Preserve the durable witness entry after uncertain outcomes. Never remove the startup hold or grant service access during receipt. Ship matching control with the hold check before the receiver. Keep witness, control and DB helpers together. Run Stage 6f and the pinned Worker supervisor tests. No migration or image change.
+
 ## Cold standby drill
 
 See [Stage 6f](docs/ovhcloud-scaling-plan.md#cold-standby-drill). Keep provider credentials on the independent witness and restrict SSH to the read-only challenge. Use disposable scratch, verify the controller lease and keep physical isolation throughout. Only operators supply recovery objectives and verified cutoffs. Never start services or authorize promotion from a drill. Run the documented SSH, fence, disconnected recovery and type checks. Ship matching operator scripts with control and DB helpers. No migration or image change.

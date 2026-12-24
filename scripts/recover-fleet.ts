@@ -269,15 +269,28 @@ async function restoreTree(dir: string, inputs: Inputs) {
 
 // A drill uses a private scratch parent instead of a publish destination.
 // Run the probe before the last source checks and discard the entire tree.
-type Drill = {
+type Standby = {
   archiveSha256: string
-  run(work: string, dir: string, createdAt: number): Promise<void>
-}
+} & (
+  | {
+      mode: "drill"
+      run(work: string, dir: string, createdAt: number): Promise<void>
+    }
+  | {
+      mode: "handoff"
+      prepare(dir: string): () => void
+      transfer(scanMs: number): Promise<() => void>
+    }
+)
 
-export async function recoverFleet(args: string[], drill?: Drill) {
+export async function recoverFleet(args: string[], standby?: Standby) {
   const reconcile = args[0] === "--reconcile"
-  const inputs = recoveryInputs(reconcile ? args.slice(3) : args, !!drill)
-  if (drill) check(reconcile && drill.archiveSha256 === inputs.receipt.sha256)
+  const inputs = recoveryInputs(
+    reconcile ? args.slice(3) : args,
+    standby?.mode === "drill",
+  )
+  if (standby)
+    check(reconcile && standby.archiveSha256 === inputs.receipt.sha256)
   const { archive, key, receipt, parent, target, recheck } = inputs
   const latest = reconcile
     ? reconciliation(
@@ -298,6 +311,7 @@ export async function recoverFleet(args: string[], drill?: Drill) {
       check(checkpoint)
       await latest.compare(work, dir, checkpoint)
     }
+    const held = standby?.mode === "handoff" ? standby.prepare(dir) : undefined
     const expected = privateDirectory(dir)
     check(
       Bun.spawnSync(["/usr/bin/sync", "-f", dir], {
@@ -306,10 +320,24 @@ export async function recoverFleet(args: string[], drill?: Drill) {
         stderr: "ignore",
       }).exitCode === 0,
     )
-    await drill?.run(work, dir, createdAt)
+    if (standby?.mode === "drill") await standby.run(work, dir, createdAt)
+    const scanStart = performance.now()
     latest?.current()
     recheck()
-    if (drill) return { ...recovered, status: "rehearsed", reconciled: true }
+    if (standby?.mode === "drill")
+      return { ...recovered, status: "rehearsed", reconciled: true }
+    if (standby?.mode === "handoff") {
+      // Avoid spending the one-way transfer on a known conflict. Validate
+      // everything again after SSH and before the no-replace rename.
+      check(!lstatSync(target, { throwIfNoEntry: false }))
+      held?.()
+      const current = await standby.transfer(performance.now() - scanStart)
+      latest?.current()
+      recheck()
+      check(privateDirectory(dir) === expected)
+      held?.()
+      current()
+    }
     // GNU mv -n can return success for an existing destination. Check the
     // directory identity too, and never merge into a competing restore.
     const move = Bun.spawnSync(["/usr/bin/mv", "-nT", "--", dir, target], {
@@ -323,7 +351,7 @@ export async function recoverFleet(args: string[], drill?: Drill) {
       ...recovered,
       bytes: receipt.bytes,
       sha256: receipt.sha256,
-      status: "offline",
+      status: standby?.mode === "handoff" ? "held" : "offline",
       ...(latest ? { reconciled: true } : {}),
     }
   })
