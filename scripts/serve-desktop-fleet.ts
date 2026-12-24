@@ -42,9 +42,13 @@ function claim(directory: string, kind: "turn" | "screen", ids: string[]) {
         closeSync(fd)
       }
     }
-    fsyncSync(dir)
   } finally {
-    closeSync(dir)
+    // A collision later in the batch still spends every earlier ID.
+    try {
+      fsyncSync(dir)
+    } finally {
+      closeSync(dir)
+    }
   }
 }
 
@@ -53,9 +57,15 @@ export async function serveDesktopFleet(
   assets?: FleetAssets,
   {
     chat,
+    workspace,
     viewer,
     apps,
-  }: { chat?: boolean; viewer?: string; apps?: boolean } = {},
+  }: {
+    chat?: boolean
+    workspace?: boolean
+    viewer?: string
+    apps?: boolean
+  } = {},
 ) {
   if (args.length !== 3) throw new Error("Invalid desktop gateway input")
   const [database, path, approvals] = args
@@ -83,9 +93,11 @@ export async function serveDesktopFleet(
       assets,
       {
         apps,
-        claimTurns: chat
-          ? (ids) => claim(dirname(database), "turn", ids)
-          : undefined,
+        workspace,
+        claimTurns:
+          chat || workspace
+            ? (ids) => claim(dirname(database), "turn", ids)
+            : undefined,
         viewer:
           viewer === undefined
             ? undefined
@@ -106,8 +118,9 @@ export async function serveDesktopFleet(
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2)
+    const workspace = args[0] === "--workspace"
     const chat = args[0] === "--chat"
-    const desktop = args[0] === "--desktop"
+    const desktop = workspace || args[0] === "--desktop"
     const dashboard = chat || desktop || args[0] === "--dashboard"
     if (dashboard) args.shift()
     const viewer = desktop ? args.shift() : undefined
@@ -116,7 +129,7 @@ if (import.meta.main) {
     const gateway = await serveDesktopFleet(
       args,
       dashboard ? await dashboardAssets() : undefined,
-      { chat, viewer, apps },
+      { workspace, chat, viewer, apps },
     )
     const stop = () => void gateway.close()
     process.once("SIGINT", stop)

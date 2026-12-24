@@ -21,26 +21,31 @@ import {
   startNode,
 } from "./ssh-test-support"
 
-for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
+const cases = {
+  api: "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
+  dashboard:
+    "the dashboard keeps two browser sessions on their approved desktops and clears a switched login",
+  chat: "one approved turn per login reaches only the assigned desktop",
+  desktop:
+    "interactive Linux desktops render and accept input only for their assigned login",
+  apps: "installed reports stay sandboxed on their assigned desktops",
+  workspace:
+    "one workspace serves a held screen and an independent approved chat concurrently",
+}
+
+for (const [mode, description] of Object.entries(cases)) {
+  const viewerMode = mode === "desktop" || mode === "workspace"
   test.skipIf(
     process.env.TEST_NODE_DOCKER !== "1" ||
-      (mode === "desktop" &&
+      (viewerMode &&
         (!process.env.TEST_NODE_SCREEN_IMAGE ||
           !process.env.TEST_NODE_AGENT_IMAGE)) ||
       (mode !== "api" && process.env.TEST_FLEET_BROWSER !== "1"),
   )(
-    mode === "apps"
-      ? "installed reports stay sandboxed on their assigned desktops"
-      : mode === "desktop"
-        ? "interactive Linux desktops render and accept input only for their assigned login"
-        : mode === "chat"
-          ? "one approved turn per login reaches only the assigned desktop"
-          : mode === "dashboard"
-            ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
-            : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
+    description,
     async () => {
       const browser = mode !== "api"
-      const apps = mode === "apps" || mode === "desktop"
+      const apps = mode === "apps" || viewerMode
       const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
       const database = join(dir, "control.sqlite")
       const path = join(dir, "nodes.json")
@@ -49,7 +54,7 @@ for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
       const hosts: NodeFixture[] = []
       try {
         const viewer = join(dir, "viewer")
-        if (mode === "desktop") {
+        if (viewerMode) {
           const image = process.env.TEST_NODE_SCREEN_IMAGE ?? ""
           if (!/^sha256:[a-f0-9]{64}$/.test(image))
             throw Error("Use a pinned screen image ID")
@@ -69,10 +74,15 @@ for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
         const approvals = []
         for (const row of [placement, second]) {
           const { owner } = row
-          const login = account(db, owner)
+          // Cover node setup and the 85-second exercise on a busy Docker host.
+          const login = account(db, owner, owner, 120_000)
           personalMemory(db, owner, `fixture-root${owner}`, `fixture${owner}`)
           const socket = join(dir, owner)
-          if (mode === "desktop") {
+          const withScreen =
+            mode === "desktop" || (mode === "workspace" && owner === "alice")
+          const withTurn =
+            mode === "chat" || (mode === "workspace" && owner === "bob")
+          if (withScreen) {
             mkdirSync(socket)
             chmodSync(socket, 0o1777)
             db.upsertThreadScreen({
@@ -87,12 +97,11 @@ for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
             row,
             browser ? `dashboard:${owner}` : owner,
             undefined,
-            mode === "desktop" ? socket : undefined,
+            withScreen ? socket : undefined,
           )
           hosts.push(host)
           const entry = desktopEntry(row, host)
-          const withApp =
-            mode === "apps" || (mode === "desktop" && owner === "alice")
+          const withApp = mode === "apps" || (viewerMode && owner === "alice")
           if (withApp)
             Object.assign(entry.grants[0].services, {
               page: join(host.dir, "page"),
@@ -113,7 +122,7 @@ for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
                   },
                 }
               : {}),
-            ...(mode === "desktop"
+            ...(withScreen
               ? {
                   screen: {
                     id: crypto.randomUUID().replaceAll("-", ""),
@@ -122,7 +131,7 @@ for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
                   },
                 }
               : {}),
-            ...(mode === "chat"
+            ...(withTurn
               ? {
                   turn: {
                     id: crypto.randomUUID().replaceAll("-", ""),
@@ -190,7 +199,7 @@ for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
             "--no-env-file",
             cli,
             ...(browser ? [mode === "apps" ? "--dashboard" : `--${mode}`] : []),
-            ...(mode === "desktop" ? [viewer] : []),
+            ...(viewerMode ? [viewer] : []),
             ...(apps ? ["--apps"] : []),
             database,
             path,
@@ -339,3 +348,4 @@ for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
     },
     85000,
   )
+}

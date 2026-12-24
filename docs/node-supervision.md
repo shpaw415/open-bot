@@ -466,7 +466,7 @@ TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 a
 
 ## Assigned Linux desktop
 
-Stage 7d adds a separate `--desktop` mode to the [assigned desktop dashboard](#assigned-desktop-dashboard). This grants **interactive keyboard and pointer control**, including any actions available inside that desktop. Use only disposable personal accounts and isolated profiles on a trusted loopback host. Keep secrets, sign-in, sandbox and Team work out of this exercise. Use the same preflight, inventory, login and file protections as the dashboard. Chat submission stays disabled. The other gateway modes reject screen grants.
+Stage 7d adds a separate `--desktop` mode to the [assigned desktop dashboard](#assigned-desktop-dashboard). This grants **interactive keyboard and pointer control**, including any actions available inside that desktop. Use only disposable personal accounts and isolated profiles on a trusted loopback host. Keep secrets, sign-in, sandbox and Team work out of this exercise. Use the same preflight, inventory, login and file protections as the dashboard. Chat submission stays disabled. Only the separate [fleet workspace](#fleet-workspace) also accepts screen grants.
 
 1. Follow the [assigned screen pilot](#assigned-screen-pilot) to prepare a trusted controller-side copy of the patched noVNC tree from a reviewed, pinned computer image. Use an absolute canonical directory under private, trusted parents. Keep `vnc.html`, `core` and `vendor` owned by the operator or root without group or other write access, links or special files. Only JavaScript modules under `core` and `vendor` are served from the startup snapshot. Never source these from a running desktop.
 2. Independently verify the remote thread token, exclusive user hold, display and matching control row. For each such login add a `screen` object like the one below to its [approval](#desktop-read-gateway). Include at least one. Leave read-only entries unchanged. Generate a new ID with `openssl rand -hex 16` for each continuous hold and set that login’s `expiresAt` within five minutes. Keep the original database directory private and writable on persistent local storage. Keep every empty `.fleet-screen-ID` reservation even if startup fails. Never reuse approvals after restart, recovery or migration.
@@ -490,7 +490,7 @@ TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_I
 
 ## Assigned app reports
 
-Stage 7e adds an optional **App** tab to the [personal dashboard](#assigned-desktop-dashboard). It displays one reviewed static report from an installed private plugin on the assigned running desktop. The default API command rejects app access. Add `--apps` after `--dashboard`, `--chat` or `--desktop /srv/pilot/novnc`. All requirements and reservations for those modes still apply. The report carries no authority to send messages, control a screen or invoke a Worker.
+Stage 7e adds an optional **App** tab to the [personal dashboard](#assigned-desktop-dashboard). It displays one reviewed static report from an installed private plugin on the assigned running desktop. The default API command rejects app access. Add `--apps` after `--dashboard`, `--chat`, `--desktop /srv/pilot/novnc` or `--workspace /srv/pilot/novnc`. All requirements and reservations for those modes still apply. The report carries no authority to send messages, control a screen or invoke a Worker.
 
 1. Follow the [assigned plugin page pilot](#assigned-plugin-page-pilot) to prepare and review the private root page, server and separate restricted `page` key on port 4740. Add that key’s absolute path to the assignment’s `services.page` in the inventory. Keep the server read-only and the reviewed HTML self-contained, without scripts, navigation, sensitive data or external dependencies.
 2. Add the following `app` object to each participating [login approval](#desktop-read-gateway). Include at least one. Use the exact enabled installation ID, current frame revision, root app tab and lowercase SHA-256 of the reviewed HTML bytes. Set that login’s expiry within five minutes of launch. Leave other logins without an app grant.
@@ -517,6 +517,27 @@ Ship matching web, control and operator sources. No migration, image or producti
 ```sh
 bun --no-env-file test apps/control/src/nodes/{coordinator,read-gateway,preview,routes}.test.ts
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
+```
+
+## Fleet workspace
+
+Stage 7i lets different users work through one private [dashboard](#assigned-desktop-dashboard) at the same time. Use the same isolated loopback controller, preflight, disposable personal accounts, trusted profiles and private files. Keep the existing single-mode commands for fleets that need only one type of access.
+
+1. Prepare the [login approvals](#desktop-read-gateway) for the running desktops. Include at least one [chat approval](#assigned-desktop-chat) and one [interactive screen approval](#assigned-linux-desktop) on different accounts. Follow both guides, including the five-minute limits, exact reviewed text, exclusive screen hold and pinned viewer files. A desktop user can type directly into applications. To avoid competing writers, each owner may have only one login and at most one of these two grants, even on different threads.
+2. Additional logins can read conversations and search personal OpenViking memory. For optional [installed app reports](#assigned-app-reports), add the reviewed app fields and place `--apps` immediately after the viewer path. Reports remain sandboxed and independent of chat and screen permissions.
+3. Run the following command. Open the printed loopback port in a separate approved browser profile for each login. Check that only the expected profile has **Desktop** and only the approved chat user has **Send once** on the selected thread.
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --workspace /srv/pilot/novnc /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/workspace-approvals.json
+```
+
+The gateway validates all grants before reserving screen and turn IDs. Keep both sets of receipt files even after partial startup. A lost screen binding retires that login. Replacing the inventory or approval file withdraws the entire listener. Stop the gateway and confirm exit before releasing any screen hold. For rollback reconcile uncertain sends, keep all reservations and restart a single mode with fresh approvals.
+
+Ship matching control, operator and web sources. No migration, image or production startup change. Run the Stage 7e checks with Bun 1.5.0 and the following tests with Chrome, Playwright and the reviewed images. Confirm the workspace case executed. It uses two SSH endpoints on one Docker host, a held Linux display, a sandboxed report and a simulated chat service. Repeat on separate physical hosts before rollout.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/read-gateway.test.ts
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
 ```
 
 ## Assigned order gateway

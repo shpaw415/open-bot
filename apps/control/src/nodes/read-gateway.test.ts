@@ -11,9 +11,10 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabaseReader } from "@open-bot/db"
+import { fleetViewer } from "../../../../scripts/fleet-viewer"
 import { serveDesktopFleet } from "../../../../scripts/serve-desktop-fleet"
 import { account, personalMemory } from "./event-test-support"
-import { fixture } from "./fixture.test-support"
+import { fixture, fleetFixture } from "./fixture.test-support"
 import { installPage } from "./page-test-support"
 import { binding } from "./protocol"
 import { desktopReadGateway } from "./read-gateway"
@@ -443,6 +444,251 @@ test("database aliases cannot reopen a reserved turn or bypass a hold", async ()
   }
 })
 
+function writeViewer(root: string) {
+  mkdirSync(join(root, "core"), { recursive: true, mode: 0o700 })
+  mkdirSync(join(root, "vendor"), { mode: 0o700 })
+  writeFileSync(join(root, "vnc.html"), "unused", { mode: 0o600 })
+  writeFileSync(join(root, "core/rfb.js"), "trusted", { mode: 0o600 })
+}
+
+function workspaceFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "ob-workspace-"))
+  const args = ["control.sqlite", "fleet.json", "access.json"].map((file) =>
+    join(dir, file),
+  )
+  const { db, store, request, placement, second, close } = fleetFixture(args[0])
+  const viewer = join(dir, "viewer")
+  const save = (index: number, value: unknown) =>
+    writeFileSync(args[index], JSON.stringify(value), { mode: 0o600 })
+  const start = () =>
+    serveDesktopFleet(args, assets, { workspace: true, viewer })
+  function cleanup() {
+    close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  try {
+    writeViewer(viewer)
+    store.register({
+      ...request,
+      id: "third",
+      kinds: ["desktop"],
+      volumeSlots: 3,
+    })
+    store.quota("desktop", 3, 1)
+    const third = store.reserve(
+      {
+        ...request,
+        owner: "carol",
+        workload: "carol",
+        generation: "wake3",
+        pinnedNode: "third",
+        volumes: ["home3", "local3", "viking3"],
+      },
+      ["third"],
+    )
+    const rows = [placement, second, third.placement]
+    save(
+      1,
+      rows.map(({ node, owner, generation }, index) => ({
+        node,
+        user: "node",
+        address: "127.0.0.1",
+        port: 2222 + index,
+        knownHosts: `/keys/${node}/known`,
+        grants: [
+          {
+            owner,
+            generation,
+            digest: binding(rows[index]),
+            lifecycle: `/keys/${node}/supervisor`,
+            services: {
+              chat: `/keys/${node}/chat`,
+              memory: `/keys/${node}/memory`,
+              screen: `/keys/${node}/screen`,
+            },
+          },
+        ],
+      })),
+    )
+    const [alice, bob, reader] = rows.map((row) => {
+      const login = account(db, row.owner)
+      personalMemory(db, row.owner)
+      store.started(row.node, row.generation)
+      return {
+        digest: binding(row),
+        revision: row.revision,
+        tokenHash: login.sessionTokenHash,
+        expiresAt: login.sessionExpiresAt,
+      }
+    })
+    const screen = { id: "a".repeat(32), thread: "ses_screen", display: 2 }
+    const hold = {
+      userId: "alice",
+      sessionId: screen.thread,
+      display: 2,
+      rfbPort: 5902,
+      lastActiveAt: Date.now(),
+    }
+    db.upsertThreadScreen(hold)
+    const desktop = { ...alice, screen }
+    const chat = { ...bob, turn: reviewed }
+    return {
+      db,
+      dir,
+      args,
+      viewer,
+      start,
+      save,
+      cleanup,
+      screen,
+      hold,
+      desktop,
+      chat,
+      reader,
+      alice,
+      bob,
+    }
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+}
+
+test("workspace keeps grants exclusive and spends both kinds of receipt only after validation", async () => {
+  const {
+    db,
+    dir,
+    args,
+    viewer,
+    start,
+    save,
+    cleanup,
+    screen,
+    hold,
+    desktop,
+    chat,
+    alice,
+    bob,
+  } = workspaceFixture()
+  try {
+    for (const approvals of [
+      [desktop, bob],
+      [alice, chat],
+      [{ ...desktop, turn: reviewed }, bob],
+      [desktop, { ...alice, turn: reviewed }],
+      [desktop, { ...chat, turn: { ...reviewed, modelID: "" } }],
+    ]) {
+      save(2, approvals)
+      await expect(start()).rejects.toThrow()
+    }
+    // Simulate loss of the exclusive hold during the final durable write.
+    let claimed = false
+    await expect(
+      desktopReadGateway(
+        db,
+        await Bun.file(args[1]).json(),
+        [desktop, chat],
+        () => true,
+        assets,
+        {
+          workspace: true,
+          viewer: { files: fleetViewer(viewer), claim() {} },
+          claimTurns() {
+            claimed = true
+            db.upsertThreadScreen({ ...hold, display: 3, rfbPort: 5903 })
+          },
+        },
+      ),
+    ).rejects.toThrow()
+    expect(claimed).toBeTrue()
+    db.upsertThreadScreen(hold)
+    save(2, [desktop, chat])
+    await expect(
+      serveDesktopFleet(args, assets, { chat: true, viewer }),
+    ).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, undefined, { workspace: true, viewer }),
+    ).rejects.toThrow()
+    expect(existsSync(join(dir, `.fleet-screen-${screen.id}`))).toBeFalse()
+    expect(existsSync(join(dir, `.fleet-turn-${reviewed.id}`))).toBeFalse()
+    const gateway = await start()
+    await gateway.close()
+    expect(existsSync(join(dir, `.fleet-screen-${screen.id}`))).toBeTrue()
+    expect(existsSync(join(dir, `.fleet-turn-${reviewed.id}`))).toBeTrue()
+    save(2, [desktop])
+    await expect(serveDesktopFleet(args, assets, { viewer })).rejects.toThrow()
+    save(2, [chat])
+    await expect(
+      serveDesktopFleet(args, assets, { chat: true }),
+    ).rejects.toThrow()
+    // A spent turn can interrupt startup after the independent screen claim.
+    // The new screen receipt must survive that failure too.
+    const fresh = { ...alice, screen: { ...screen, id: "b".repeat(32) } }
+    save(2, [fresh, chat])
+    await expect(start()).rejects.toThrow()
+    expect(existsSync(join(dir, `.fleet-screen-${fresh.screen.id}`))).toBeTrue()
+    save(2, [fresh])
+    await expect(serveDesktopFleet(args, assets, { viewer })).rejects.toThrow()
+  } finally {
+    cleanup()
+  }
+})
+
+test("read-only workspace access survives retirement of the screen and chat logins", async () => {
+  const { db, start, save, cleanup, desktop, chat, reader, hold } =
+    workspaceFixture()
+  try {
+    save(2, [desktop, chat, reader])
+    const gateway = await start()
+    try {
+      const origin = `http://127.0.0.1:${gateway.port}`
+      const get = (owner: string) =>
+        fetch(origin, {
+          headers: {
+            cookie: `ob_session=${owner}`,
+            "sec-fetch-site": "none",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
+        })
+      const html = await (await get("carol")).text()
+      expect(html).not.toMatch(/name="ob-(turn|screen)"/)
+      const key = html.match(/name="ob-fleet" content="([^"]+)"/)?.[1]
+      if (!key) throw new Error("Missing reader key")
+      const post = (path: string) =>
+        fetch(origin + path, {
+          method: "POST",
+          headers: {
+            cookie: "ob_session=carol",
+            origin,
+            "sec-fetch-site": "same-origin",
+            "x-ob-fleet": key,
+            "x-ob-thread": reviewed.thread,
+            "content-type": "application/json",
+          },
+        })
+      expect((await post("/fleet/session")).status).toBe(204)
+      expect((await post("/fleet/send")).status).toBe(403)
+      expect((await post("/fleet/screen")).status).toBe(403)
+      expect((await get("alice")).status).toBe(200)
+      db.upsertThreadScreen({ ...hold, display: 3, rfbPort: 5903 })
+      expect((await get("alice")).status).toBe(403)
+      db.upsertThreadScreen(hold)
+      expect((await get("alice")).status).toBe(403)
+      expect(await (await get("bob")).text()).toContain('name="ob-turn"')
+      db.setDisabled("bob", true)
+      expect((await get("bob")).status).toBe(403)
+      db.setDisabled("bob", false)
+      expect((await get("bob")).status).toBe(403)
+      expect((await post("/fleet/session")).status).toBe(204)
+    } finally {
+      await gateway.close()
+    }
+  } finally {
+    cleanup()
+  }
+})
+
 test("interactive access requires a trusted viewer and a fresh, matching exclusive hold", async () => {
   const { db, args, approval, save, cleanup } = setup()
   const root = join(args[0], "..", "viewer")
@@ -450,10 +696,7 @@ test("interactive access requires a trusted viewer and a fresh, matching exclusi
   const screen = { id: "a".repeat(32), thread: "ses_demo", display: 2 }
   const start = () => serveDesktopFleet(args, assets, { viewer: root })
   try {
-    mkdirSync(join(root, "core"), { recursive: true, mode: 0o700 })
-    mkdirSync(join(root, "vendor"), { mode: 0o700 })
-    writeFileSync(join(root, "vnc.html"), "unused", { mode: 0o600 })
-    writeFileSync(script, "trusted", { mode: 0o600 })
+    writeViewer(root)
     await expect(start()).rejects.toThrow()
     save([{ ...approval, screen }])
     await expect(start()).rejects.toThrow()

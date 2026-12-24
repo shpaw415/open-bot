@@ -6,7 +6,7 @@ import type { desktopCoordinator } from "./coordinator"
 import { desktopHistory } from "./history"
 import { installPage, pageBody } from "./page-test-support"
 
-export function account(db: Db, id: string, token = id) {
+export function account(db: Db, id: string, token = id, lifetimeMs = 60_000) {
   if (!db.userById(id))
     db.createUser({
       id,
@@ -22,7 +22,7 @@ export function account(db: Db, id: string, token = id) {
     id: token,
     userId: id,
     tokenHash: sha256(token),
-    expiresAt: Date.now() + 60000,
+    expiresAt: Date.now() + lifetimeMs,
   }
   db.createSession(session)
   return {

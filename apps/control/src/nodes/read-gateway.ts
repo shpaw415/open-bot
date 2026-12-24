@@ -41,9 +41,11 @@ export async function desktopReadGateway(
   assets?: FleetAssets,
   {
     claimTurns,
+    workspace = false,
     viewer,
     apps,
   }: {
+    workspace?: boolean
     claimTurns?: (ids: string[]) => void
     viewer?: {
       files: ReadonlyMap<string, Uint8Array>
@@ -60,7 +62,10 @@ export async function desktopReadGateway(
     approvals.length > grants.size
   )
     throw unavailable()
-  if (((claimTurns || viewer || apps) && !assets) || (viewer && claimTurns))
+  if (
+    ((claimTurns || viewer || apps) && !assets) ||
+    workspace !== Boolean(viewer && claimTurns)
+  )
     throw unavailable()
   const reports = new Map<string, PageInstallation & { sha256: string }>()
   const screens = new Map<
@@ -99,6 +104,9 @@ export async function desktopReadGateway(
     const withTurn = claimTurns && approval && Object.hasOwn(approval, "turn")
     const withScreen = viewer && approval && Object.hasOwn(approval, "screen")
     const withApp = apps && approval && Object.hasOwn(approval, "app")
+    // An interactive desktop is a potential second writer. Keep the prompt
+    // pilot exclusive to a different owner, even across different threads.
+    if (withTurn && withScreen) throw unavailable()
     fields(approval, [
       "digest",
       "revision",
@@ -289,13 +297,15 @@ export async function desktopReadGateway(
     }
   }
   const screen = history.screen
-  if (viewer && screen) {
-    const ids = new Set<string>()
+  const screenIds = new Set<string>()
+  if (viewer) {
+    if (!screen || !screens.size) throw unavailable()
     for (const [owner, approval] of screens) {
       const generation = generationFor(owner)
       const login = access.get(owner)
-      if (!generation || !login || ids.has(approval.id)) throw unavailable()
-      ids.add(approval.id)
+      if (!generation || !login || screenIds.has(approval.id))
+        throw unavailable()
+      screenIds.add(approval.id)
       screen.approve({
         owner,
         generation,
@@ -307,8 +317,6 @@ export async function desktopReadGateway(
         holdId: () => (current() ? approval.id : null),
       })
     }
-    if (!ids.size) throw unavailable()
-    viewer.claim([...ids])
   }
   // Losing a bound installation or exclusive hold retires that login,
   // including while the user is viewing another tab.
@@ -318,14 +326,20 @@ export async function desktopReadGateway(
     access.delete(owner)
     return false
   }
+  const turnIds = new Set<string>()
   if (claimTurns) {
-    const ids = new Set<string>()
+    if (!turns.size) throw unavailable()
     for (const [owner, turn] of turns) {
       const generation = generationFor(owner)
       const login = access.get(owner)
-      if (!generation || !login || !history.approveTextHash || ids.has(turn.id))
+      if (
+        !generation ||
+        !login ||
+        !history.approveTextHash ||
+        turnIds.has(turn.id)
+      )
         throw unavailable()
-      ids.add(turn.id)
+      turnIds.add(turn.id)
       history.approveTextHash({
         ...turn,
         owner,
@@ -333,9 +347,15 @@ export async function desktopReadGateway(
         tokenHash: login.tokenHash,
       })
     }
-    if (!ids.size) throw unavailable()
-    // Reserve before listening. A crash or a lost reply cannot rearm a turn.
-    claimTurns([...ids])
+  }
+  // Validate every grant before spending any IDs. Keep receipts even if
+  // another claim fails or the listener never opens.
+  viewer?.claim([...screenIds])
+  claimTurns?.([...turnIds])
+  // Durable writes can outlast a login or an exclusive screen hold.
+  if (viewer || claimTurns) {
+    for (const owner of access.keys())
+      if (!activeLogin(owner)) throw unavailable()
   }
   const live = fleetEvents(
     history.hub,
@@ -385,6 +405,7 @@ export async function desktopReadGateway(
       if (req.headers.has("upgrade") || url.pathname.startsWith("/desktop/")) {
         if (
           !screen ||
+          !screens.has(login.userId) ||
           req.method !== "GET" ||
           (!req.headers.has("upgrade") &&
             (req.headers.get("sec-fetch-site") !== "same-origin" ||
@@ -420,7 +441,9 @@ export async function desktopReadGateway(
             req,
             url,
             origin,
-            history.pendingPrompt?.(login.userId),
+            turns.has(login.userId)
+              ? history.pendingPrompt?.(login.userId)
+              : undefined,
             screens.get(login.userId)?.thread,
             reports.get(login.userId),
           )

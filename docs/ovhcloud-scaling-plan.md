@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7i · One dashboard for different login permissions.** The private [fleet workspace](node-supervision.md#fleet-workspace) serves approved chat and interactive Linux desktop users concurrently. Each user keeps a separate assignment, permissions, personal memory and optional app report. General chat, interactive plugins, automatic screen management, Team access through this dashboard, production Worker release and testing on separate physical hosts remain open.
+
 **Stage 7h · Worker placement during desktop startup.** [The scheduler](#worker-placement-during-desktop-startup) now separates new Worker calls and desktop starts when a suitable alternative exists. The private order gateway keeps its approved destinations.
 
 **Stage 7g · HTTPS orders during startup.** The [gateway startup check](node-supervision.md#order-gateway-startup-check) runs the private Worker API through TLS and SSH while a separate desktop starts on the same Docker host. It records delivery times and checks for duplicate execution. Live multi-host load and release validation remain open.
