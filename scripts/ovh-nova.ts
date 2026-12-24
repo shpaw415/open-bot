@@ -105,7 +105,10 @@ function approved(pool: NovaPool, text: string) {
   return config
 }
 
-async function readJson(response: Response) {
+export async function readJson(
+  response: Response,
+  numberSource?: (source: string) => unknown,
+) {
   const limit = 512 * 1024
   requireValid(
     response.body &&
@@ -133,11 +136,18 @@ async function readJson(response: Response) {
   // JSON.parse collapses duplicate keys, including escaped aliases. In
   // valid JSON each colon outside a string must survive as one object key.
   let keys = 0
-  const parsed = JSON.parse(text, (_, value: unknown) => {
-    if (value && typeof value === "object" && !Array.isArray(value))
-      keys += Object.keys(value).length
-    return value
-  })
+  const parsed = JSON.parse(
+    text,
+    (_, value: unknown, context?: { source?: string }) => {
+      if (numberSource && typeof value === "number") {
+        requireValid(context?.source)
+        return numberSource(context.source)
+      }
+      if (value && typeof value === "object" && !Array.isArray(value))
+        keys += Object.keys(value).length
+      return value
+    },
+  )
   for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|:/g))
     if (token === ":") keys--
   requireValid(keys === 0)

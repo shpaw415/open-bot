@@ -3,13 +3,19 @@ import { unavailable } from "../apps/control/src/nodes/protocol"
 import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
 import { instanceStamp } from "./ovh-node-probe"
 import type { NovaProof } from "./ovh-nova"
+import { projectUsage, type UsageConfig } from "./ovh-usage"
 import { manualTargets, probe } from "./register-scaling-nodes"
 import { freshnessMs } from "./scaling-demand"
 import { type Hosts, serviceScheduler } from "./scaling-scheduler"
 import type { SpendEvidence } from "./scaling-spend"
 
 type Args = Parameters<typeof serviceScheduler>[0]
-type Inventory = { plan: string; inventory: string; reserveMiB: number }
+type Inventory = {
+  plan: string
+  inventory: string
+  reserveMiB: number
+  usage?: UsageConfig
+}
 type Activity = {
   current: () => boolean
   // Always sample idle state after the last SSH response.
@@ -107,7 +113,7 @@ async function collect(
 // A failed sample pauses the scheduler before Nova can observe or mutate.
 export function monitoredScalingPilot(
   db: Args[0],
-  { plan, inventory, reserveMiB }: Inventory,
+  { plan, inventory, reserveMiB, usage }: Inventory,
   config: Args[2],
   bootstrap: NovaBootstrap,
   waits: Args[4],
@@ -119,10 +125,13 @@ export function monitoredScalingPilot(
       reserveMiB > 0 &&
       reserveMiB <= 0x7fffffff,
   )
+  const pool = structuredClone(config)
+  const billing =
+    usage === undefined ? undefined : projectUsage(pool.project, usage)
   const fleet = manualTargets(plan, inventory, "telemetry", bootstrap)
   const boot = prepareBootstrap(fleet.text, bootstrap, exchange)
   const scheduler = serviceScheduler(
-    [db, fleet.text, config, bootstrap, waits, send, exchange],
+    [db, fleet.text, pool, bootstrap, waits, send, exchange],
     [
       ...fleet.targets.map(({ grant, peer }) => ({
         ...peer,
@@ -149,6 +158,15 @@ export function monitoredScalingPilot(
   ) {
     const proof = structuredClone(input)
     const { current, idle } = activity
+    let withdrawn = false
+    function mayReadUsage(credential?: string) {
+      try {
+        if (current() !== true || !fleet.current()) withdrawn = true
+      } catch {
+        withdrawn = true
+      }
+      return !withdrawn && (credential === undefined || credential !== token)
+    }
     return scheduler.tick(
       async (stop) => {
         try {
@@ -157,7 +175,6 @@ export function monitoredScalingPilot(
             stop,
             AbortSignal.timeout(freshnessMs),
           ])
-          let withdrawn = false
           function active() {
             if (
               withdrawn ||
@@ -251,6 +268,9 @@ export function monitoredScalingPilot(
       token,
       spend,
       proof,
+      billing
+        ? (signal, evidence) => billing(signal, evidence, mayReadUsage)
+        : undefined,
     )
   }
   return { ...scheduler, tick }

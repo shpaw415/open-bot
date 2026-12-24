@@ -7,6 +7,7 @@ import {
   type PlacementRequest,
 } from "../packages/db/src/placement"
 import type { NovaProof } from "./ovh-nova"
+import type { projectUsage } from "./ovh-usage"
 import { completeGroup, type ManualMemory, maxRequests } from "./scale-fleet"
 import { freshnessMs, type QueueSnapshot } from "./scaling-demand"
 import { scalingPilot } from "./scaling-pilot"
@@ -362,6 +363,7 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
     token: string,
     spend?: SpendEvidence,
     proof?: NovaProof,
+    usage?: ReturnType<typeof projectUsage>,
   ) {
     requireCurrent(!paused && !busy)
     busy = true
@@ -377,13 +379,38 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
         proof = structuredClone(proof)
         collecting = new AbortController()
         try {
+          if (usage && spending && spend) {
+            const bill = await usage(collecting.signal, spend)
+            requireCurrent(!paused && !collecting.signal.aborted)
+            if (!bill) spend = undefined
+            else {
+              // Apply only upward corrections to the independently priced
+              // snapshot. Neither read may renew the other's deadline.
+              const control = spend.fixed.control
+              // Other fixed lines may share the same zero-valued object.
+              spend.fixed.control = {
+                ...control,
+                accruedMicros: Math.max(control.accruedMicros, bill.control),
+              }
+              spend.computeMicros = Math.max(spend.computeMicros, bill.pool)
+              const original = spending
+              spending = {
+                evidence: spend,
+                until: Math.min(original.until, bill.until),
+                fresh: () => original.fresh() && bill.fresh(),
+              }
+            }
+          }
           hosts = await source(collecting.signal)
           requireCurrent(!paused && !collecting.signal.aborted)
         } catch (error) {
           pause()
           throw error
         }
-      } else hosts = source
+      } else {
+        requireCurrent(!usage)
+        hosts = source
+      }
       prune()
       const { observedAt, current, telemetryCurrent } = hosts
       const until = observedAt + freshnessMs

@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5p · Project usage.** The [optional billing check](#project-usage) raises spending estimates using both OVHcloud project totals. The operator still supplies current rates and full independent estimates, verifies activity outside Docker and proves detachment. Live billing and multi-host acceptance remain open.
+
 **Stage 5o · Verified scale-in.** The [monitored controller](#verified-scale-in) checks Docker activity and placement history before draining a managed VM. It repeats the probe before deletion. Independent proof of storage detachment and activity outside Docker, automated billing and physical acceptance remain open.
 
 **Stage 5n · Scheduled service grants.** The [monitored queue](#scheduled-service-grants) can now reserve one Open Bot API Worker call or sandbox using a fresh host observation and independent approval. The rollout still needs billing collection, activity and provider evidence, and physical acceptance.
@@ -490,6 +492,26 @@ TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test
 bun --no-env-file test --timeout 60000 scripts/scale-fleet.test.ts packages/db/src
 bun run typecheck
 ```
+
+## Project usage
+
+For the [monitored pilot](#live-host-memory), add `usage` to the object containing `plan`, `inventory` and `reserveMiB` when constructing the controller. Omission retains the isolated operator-only workflow. Require the check on any deployment that uses provider totals. Keep billing credentials on control and out of the plan, inventory, Terraform state, SSH commands, dashboard and logs.
+
+```ts
+const usage = {
+  account: "ca" as const,
+  controlProject,
+  maxAgeSeconds: 3600,
+  token: () => credentials.currentUsageToken(),
+}
+```
+
+1. Choose the [account endpoint](https://developers.ca.ovhcloud.com/conventions/) (`ca`, `eu` or `us`) independently of the VM region. Verify both dedicated projects in the same account. Supply the control project ID from the approved deployment. The pool ID comes from the Nova configuration. The [client](../scripts/ovh-usage.ts) uses a separate [bearer token](https://developers.ca.ovhcloud.com/authentication/) with only [current usage](https://developers.ca.ovhcloud.com/reference/public-cloud/project-management/usage/) access on those projects. Check IAM scope independently. Keep the synchronous token callback local and rotate credentials outside the scheduler. The controller checks the operator lease and private files before reading the token and before each request. It refuses to send the current Nova token as a billing credential. Leave the test transport unset.
+2. Continue supplying full [spending evidence](#spending-controls) on every tick, including unreported charges and the all-in regional quote. Each project total is a lower bound. Control raises accrued control costs and the entire pool raises accrued compute, including any non-compute charges there. The controller preserves every other line and forecast. Overlapping storage or network charges can therefore freeze purchases early. Reconcile discrepancies before resuming. Never subtract expected credits, lower the independent estimate to compensate or rely on delayed usage to cover recent activity.
+3. Set `maxAgeSeconds` from measured reporting lag and risk tolerance, between 1 and 86400. The example allows one hour. The independent reading still expires within 60 seconds. Both provider responses must use the plan currency and cover the UTC month from its start through their last update. The pilot accepts UTC timestamps with up to millisecond precision, rounds positive fractions up to millionths and caps each JSON body at 512 KiB. The earlier deadline applies through purchase dispatch. No reading survives a month change.
+4. The controller reads both totals together before SSH with a five-second timeout when it has valid operator evidence. Budget freezes leave existing placements and verified removal available. On missing costs, verify account access, billing period, reporting lag and clock before retrying with fresh evidence. Never replay an uncertain purchase. Keep emergency pause and [inventory recovery](#inventory-and-recovery) available. Changing billing policy requires pausing, reconciling outstanding operations and rebuilding the controller.
+
+Ship the controller scripts together. No migration, image refresh or production activation. On rollback pause purchases and keep the journal and independent spending checks. Run the Stage 5o suites plus `bun --no-env-file test scripts/ovh-usage.test.ts` and the Nova suite separately with Bun 1.5.0. Both provider APIs are simulated. Confirm actual reporting intervals, period boundaries, quote and invoices independently before live use.
 
 ## Delivery sequence
 
