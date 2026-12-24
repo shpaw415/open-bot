@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## OVHcloud Nova pilot
+
+See [Stage 5d](docs/ovhcloud-scaling-plan.md#ovhcloud-nova-pilot). Keep the adapter isolated. Require a dedicated single-VM project, physical baseline verification, an exclusive writer and independent readiness, detach and terminal evidence. Never retry uncertain mutations or use live credentials in tests. Run the Nova, scaling, registration, DB and workspace type checks. Ship operator scripts together. Keep migration 0065 on rollback. No image, schema or production routing change.
+
 ## One-machine scaling pilot
 
 See [Stage 5c](docs/ovhcloud-scaling-plan.md#one-machine-scaling-pilot). Keep provisioning outside placement transactions. Never replay uncertain create or delete operations. Preserve all holds until independently reconciled and keep manual hosts and retained data outside deletion authority. Run the DB, scaling, desktop placement and workspace type checks. Ship DB and pilot scripts together with migration 0065. Stop the pilot on rollback and retain the table, trigger and retired identities. No image or production routing change.

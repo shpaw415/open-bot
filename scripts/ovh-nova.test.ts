@@ -1,0 +1,441 @@
+import { Database } from "bun:sqlite"
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { desktopPlacement } from "../apps/control/src/desktop-placement"
+import { openDatabase } from "../packages/db/src"
+import { placementStore } from "../packages/db/src/placement"
+import { type NovaPool, ovhFleet } from "./ovh-nova"
+import { previewScalingPlan } from "./scaling-plan"
+
+const pool: NovaPool = {
+  deployment: "approved",
+  project: "a".repeat(32),
+  user: "b".repeat(32),
+  region: "GRA11",
+  flavor: "example-small",
+  flavorId: crypto.randomUUID(),
+  image: crypto.randomUUID(),
+  port: crypto.randomUUID(),
+  key: "approved-node",
+}
+const base = `https://compute.gra11.cloud.ovh.net/v2.1/${pool.project}/servers`
+const identity = "https://auth.cloud.ovh.net/v3/auth/tokens?nocatalog"
+const list = `${base}/detail?limit=2`
+const secret = "test-token-without-authority"
+const cleanup: (() => void)[] = []
+afterEach(() => {
+  for (const fn of cleanup.splice(0).reverse()) fn()
+})
+
+function required<T>(value: T | null) {
+  if (!value) throw Error("Missing lifecycle")
+  return value
+}
+
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), "ob-nova-"))
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, "db.sqlite")
+  openDatabase(path).close()
+  const db = new Database(path)
+  cleanup.push(() => db.close())
+  const raw = JSON.parse(
+    readFileSync(
+      join(import.meta.dir, "../deploy/scaling.example.json"),
+      "utf8",
+    ),
+  )
+  raw.region = pool.region
+  for (const m of [...raw.manual, raw.pool]) {
+    m.capacity.cpuMillis = 4000
+    m.capacity.memoryMiB = 8192
+    m.capacity.kinds = ["desktop"]
+    m.capacity.volumeSlots = 3
+  }
+  const text = JSON.stringify(raw)
+  const store = placementStore(db)
+  const healthyManual = ["local", "second"]
+  for (const m of previewScalingPlan(text).manual) store.register(m)
+  store.quota("desktop", 10, 2)
+  const desktop = (userId: string) =>
+    desktopPlacement(
+      { userId, cpuCores: null, memoryMb: null },
+      {
+        home: `${userId}-home`,
+        usrLocal: `${userId}-usr`,
+        personalMemory: `${userId}-mem`,
+        region: pool.region,
+        pinnedNode: null,
+        diskMiB: 512,
+      },
+      `${userId}-wake`,
+    )
+  for (const id of ["first", "second"])
+    store.reserve(desktop(id), healthyManual)
+  const calls: { url: string; init: BunFetchRequestInit; locked: boolean }[] =
+    []
+  const machine = crypto.randomUUID()
+  const server: Record<string, unknown> = {
+    id: machine,
+    status: "ACTIVE",
+    tenant_id: pool.project,
+    user_id: pool.user,
+    key_name: pool.key,
+    flavor: { id: pool.flavorId },
+    image: { id: pool.image },
+    "OS-EXT-STS:task_state": null,
+    "os-extended-volumes:volumes_attached": [],
+  }
+  const cloud = {
+    current: true,
+    loseCreateReply: false,
+    servers: [] as unknown[],
+    token: {
+      project: { id: pool.project },
+      user: { id: pool.user },
+      expires_at: "2099-01-01T00:00:00Z",
+    },
+    ports: [{ port_id: pool.port, port_state: "ACTIVE" }],
+    intercept: (
+      _url: string,
+      _init: BunFetchRequestInit,
+    ): Response | undefined => undefined,
+  }
+  async function send(url: string, init: BunFetchRequestInit) {
+    calls.push({ url, init, locked: db.inTransaction })
+    const override = cloud.intercept(url, init)
+    if (override) return override
+    if (url === identity) return Response.json({ token: cloud.token })
+    if (url === list) return Response.json({ servers: cloud.servers })
+    if (url === base && init.method === "POST") {
+      const { name, metadata } = JSON.parse(String(init.body)).server
+      Object.assign(server, { name, metadata })
+      cloud.servers = [server]
+      if (cloud.loseCreateReply) throw Error(secret)
+      return Response.json({ server: { id: machine } }, { status: 202 })
+    }
+    if (url === `${base}/${machine}/os-interface`)
+      return Response.json({ interfaceAttachments: cloud.ports })
+    if (url === `${base}/${machine}` && init.method === "DELETE") {
+      cloud.servers = []
+      return new Response(null, { status: 204 })
+    }
+    throw Error("Unexpected request")
+  }
+  const open = (config = pool) => ovhFleet(db, text, config, send)
+  const fleet = open()
+  const queued = {
+    healthyManual,
+    current: () => cloud.current,
+    demand: { kind: "queued" as const, request: desktop("alice") },
+  }
+  const idle = { ...queued, demand: { kind: "idle" as const, idleMs: 300000 } }
+  function proof(state: "verified" | "deleted" | "detached") {
+    const { node, policy } = required(fleet.status())
+    return { state, node, policy, machine }
+  }
+  async function drain() {
+    expect(await fleet.reconcile(queued, secret)).toBe("create")
+    expect(await fleet.reconcile(queued, secret, proof("verified"))).toBe(
+      "ready",
+    )
+    expect(await fleet.reconcile(idle, secret, proof("verified"))).toBe(
+      "draining",
+    )
+  }
+  const writes = () => calls.filter((c) => c.init.method !== "GET")
+  return {
+    open,
+    fleet,
+    queued,
+    idle,
+    cloud,
+    server,
+    machine,
+    proof,
+    drain,
+    writes,
+    calls,
+  }
+}
+
+test("one private server, independent readiness, drain and terminal proof across restarts", async () => {
+  const {
+    fleet,
+    open,
+    cloud,
+    queued,
+    idle,
+    machine,
+    server,
+    proof,
+    calls,
+    writes,
+  } = setup()
+  expect(await fleet.reconcile(queued, secret)).toBe("create")
+  expect(fleet.status()).toMatchObject({ phase: "starting", machine })
+  const { node, policy } = required(fleet.status())
+  expect(calls.map((c) => c.url)).toEqual([identity, list, list, base])
+  expect(JSON.parse(String(writes()[0].init.body))).toEqual({
+    server: {
+      name: node,
+      metadata: {
+        open_bot_role: "pool",
+        open_bot_deployment: pool.deployment,
+        open_bot_node: node,
+        open_bot_policy: policy,
+      },
+      imageRef: pool.image,
+      flavorRef: pool.flavorId,
+      key_name: pool.key,
+      networks: [{ port: pool.port }],
+      min_count: 1,
+      max_count: 1,
+    },
+  })
+  server.status = "BUILD"
+  expect(await open().reconcile(queued, secret, proof("verified"))).toBe(
+    "starting",
+  )
+  server.status = "ACTIVE"
+  expect(await fleet.reconcile(queued, secret)).toBe("starting")
+  expect(await fleet.reconcile(queued, secret, proof("verified"))).toBe("ready")
+  expect(await fleet.reconcile(idle, secret, proof("verified"))).toBe(
+    "draining",
+  )
+  expect(await fleet.reconcile(idle, secret)).toBe("draining")
+  expect(await fleet.reconcile(idle, secret, proof("detached"))).toBe("delete")
+  expect(cloud.servers).toHaveLength(0)
+  expect(await open().reconcile(idle, secret)).toBe("unknown")
+  expect(await open().reconcile(idle, secret, proof("deleted"))).toBe("removed")
+  expect(writes().map((c) => [c.init.method, c.url])).toEqual([
+    ["POST", base],
+    ["DELETE", `${base}/${machine}`],
+  ])
+  for (const { url, init, locked } of calls) {
+    expect(locked).toBeFalse()
+    expect(init).toMatchObject({
+      redirect: "error",
+      proxy: false,
+      verbose: false,
+      decompress: false,
+      keepalive: false,
+      tls: { rejectUnauthorized: true },
+    })
+    expect(init.signal).toBeInstanceOf(AbortSignal)
+    const headers = new Headers(init.headers)
+    expect(headers.get("X-Auth-Token")).toBe(secret)
+    expect(headers.get("X-Subject-Token")).toBe(
+      url === identity ? secret : null,
+    )
+    expect(headers.get("X-OpenStack-Nova-API-Version")).toBe(
+      url === identity ? null : "2.1",
+    )
+  }
+})
+
+test("reject endpoint injection, extra settings, wrong scope and expired credentials before Nova", async () => {
+  const { open, fleet, cloud, queued, calls } = setup()
+  for (const patch of [
+    { region: "GRA11.evil" },
+    { project: "../" },
+    { user: "" },
+    { port: "" },
+    { image: "latest" },
+    { key: "a b" },
+    { flavor: "other" },
+    { flavorId: "../" },
+    { extra: "option" },
+  ])
+    expect(() => open({ ...pool, ...patch })).toThrow()
+  expect(await fleet.reconcile(queued, "bad\nheader")).toBe("unknown")
+  expect(calls).toHaveLength(0)
+  const original = cloud.token
+  for (const patch of [
+    { user: { id: pool.project } },
+    { project: { id: pool.user } },
+    { expires_at: "2000-01-01T00:00:00Z" },
+    { expires_at: "invalid" },
+    { expires_at: "2099" },
+    { expires_at: "2099-02-31T00:00:00Z" },
+    { expires_at: "2099-02-01T24:00:00Z" },
+  ]) {
+    cloud.token = { ...original, ...patch }
+    expect(await fleet.reconcile(queued, secret)).toBe("unknown")
+  }
+  expect(calls.map((c) => c.url)).toEqual(Array(7).fill(identity))
+  expect(fleet.status()).toBeNull()
+})
+
+test("partial, malformed, oversized, redirected or foreign inventories never authorize creation", async () => {
+  const { fleet, queued, cloud, writes } = setup()
+  const json = { headers: { "Content-Type": "application/json" } }
+  for (const response of [
+    Response.json({ servers: [{}] }),
+    Response.json({ servers: [{}, {}] }),
+    Response.json({
+      servers: [],
+      servers_links: [{ rel: "next", href: "https://example.org" }],
+    }),
+    Response.json({ servers: null }),
+    Response.json({}),
+    Response.json({ servers: [] }, { status: 206 }),
+    new Response(null, {
+      status: 302,
+      headers: { location: "https://example.org" },
+    }),
+    new Response('{"serv\\u0065rs":[{}],"servers":[]}', json),
+    new Response('{"servers":[]'),
+    new Response('{"servers":[]}', {
+      headers: { ...json.headers, "content-encoding": "gzip" },
+    }),
+    Response.json({ servers: [], noise: "a".repeat(512 * 1024) }),
+  ]) {
+    cloud.intercept = (url) => (url === list ? response : undefined)
+    expect(await fleet.reconcile(queued, secret)).toBe("unknown")
+  }
+  expect(writes()).toHaveLength(0)
+  expect(fleet.status()).toBeNull()
+})
+
+test("changed inventory or withdrawal after intent blocks dispatch, uncertain creation never retries", async () => {
+  for (const mode of ["withdraw", "occupied", "timeout", "quota"]) {
+    const { fleet, open, queued, cloud, writes } = setup()
+    let count = 0
+    cloud.intercept = (url) => {
+      if (url === list && ++count === 2) {
+        if (mode === "withdraw") cloud.current = false
+        if (mode === "occupied") return Response.json({ servers: [{}] })
+      }
+      if (url === base) {
+        if (mode === "quota")
+          return Response.json({ error: secret }, { status: 403 })
+        throw Error(secret)
+      }
+    }
+    await expect(fleet.reconcile(queued, secret)).rejects.toThrow(
+      /^OVHcloud creation unresolved$/,
+    )
+    cloud.current = true
+    const { node, policy } = required(fleet.status())
+    expect(await open().reconcile(queued, secret)).toBe("unknown")
+    expect(
+      await open().reconcile(queued, secret, {
+        node,
+        policy,
+        state: "never-created",
+      }),
+    ).toBe("removed")
+    expect(writes()).toHaveLength(["quota", "timeout"].includes(mode) ? 1 : 0)
+  }
+})
+
+test("changes in policy, server identity, proof and port cannot admit or delete another machine", async () => {
+  const { fleet, open, cloud, queued, server, proof, writes } = setup()
+  expect(await fleet.reconcile(queued, secret)).toBe("create")
+  for (const patch of [
+    { image: crypto.randomUUID() },
+    { port: crypto.randomUUID() },
+    { deployment: "new" },
+    { project: pool.user },
+  ])
+    await expect(
+      open({ ...pool, ...patch }).reconcile(queued, secret),
+    ).rejects.toThrow("stale")
+  const verified = proof("verified")
+  for (const patch of [
+    { policy: "wrong" },
+    { node: "wrong" },
+    { machine: crypto.randomUUID() },
+  ])
+    expect(
+      await fleet.reconcile(queued, secret, { ...verified, ...patch }),
+    ).toBe("starting")
+  for (const key of [
+    "id",
+    "name",
+    "tenant_id",
+    "user_id",
+    "flavor",
+    "image",
+    "key_name",
+    "metadata",
+    "status",
+    "OS-EXT-STS:task_state",
+    "os-extended-volumes:volumes_attached",
+  ]) {
+    const value = server[key]
+    server[key] = "wrong"
+    expect(await fleet.reconcile(queued, secret, verified)).toBe("unknown")
+    server[key] = value
+  }
+  cloud.ports.push({ ...cloud.ports[0] })
+  expect(await fleet.reconcile(queued, secret, verified)).toBe("unknown")
+  expect(fleet.status()?.phase).toBe("starting")
+  expect(writes()).toHaveLength(1)
+})
+
+test("retain detached holds on reattachment, last moment port changes or lost DELETE response", async () => {
+  for (const mode of ["volume", "port", "timeout"]) {
+    const { drain, cloud, fleet, idle, server, proof, writes, open } = setup()
+    await drain()
+    const key = "os-extended-volumes:volumes_attached"
+    server[key] = [{ id: "retained" }]
+    expect(await fleet.reconcile(idle, secret, proof("detached"))).toBe(
+      "unknown",
+    )
+    server[key] = []
+    let count = 0
+    cloud.intercept = (url, init) => {
+      if (url === list && ++count === 2) {
+        if (mode === "volume") server[key] = [{ id: "retained" }]
+        if (mode === "port") cloud.ports[0].port_id = crypto.randomUUID()
+      }
+      if (init.method === "DELETE") throw Error(secret)
+      return undefined
+    }
+    await expect(
+      fleet.reconcile(idle, secret, proof("detached")),
+    ).rejects.toThrow(/^OVHcloud removal unresolved$/)
+    expect(fleet.status()?.phase).toBe("deleting")
+    if (mode !== "timeout")
+      expect(await open().reconcile(idle, secret, proof("detached"))).toBe(
+        "unknown",
+      )
+    server[key] = []
+    cloud.ports[0].port_id = pool.port
+    expect(await open().reconcile(idle, secret, proof("detached"))).toBe(
+      "deleting",
+    )
+    expect(writes()).toHaveLength(mode === "timeout" ? 2 : 1)
+    expect(fleet.status()?.phase).toBe("deleting")
+  }
+})
+
+test("recover an accepted POST after a lost reply and admit only an empty, independently verified host", async () => {
+  const { open, queued, cloud, fleet, server, machine, proof, writes } = setup()
+  cloud.loseCreateReply = true
+  cloud.token.expires_at = "2099-01-01T00:00:00.123456Z"
+  await expect(fleet.reconcile(queued, secret)).rejects.toThrow(
+    /^OVHcloud creation unresolved$/,
+  )
+  expect(fleet.status()).toMatchObject({ phase: "starting", machine: null })
+  const resumed = open()
+  expect(await resumed.reconcile(queued, secret)).toBe("starting")
+  expect(resumed.status()).toMatchObject({ phase: "starting", machine })
+  const key = "os-extended-volumes:volumes_attached"
+  for (const disks of [[null], [{ id: crypto.randomUUID() }]]) {
+    server[key] = disks
+    expect(await resumed.reconcile(queued, secret, proof("verified"))).toBe(
+      "unknown",
+    )
+    expect(resumed.status()?.phase).toBe("starting")
+  }
+  server[key] = []
+  expect(await resumed.reconcile(queued, secret, proof("verified"))).toBe(
+    "ready",
+  )
+  expect(writes()).toHaveLength(1)
+})
