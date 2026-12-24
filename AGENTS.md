@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Assigned desktop dashboard
+
+See [Stage 7a](docs/node-supervision.md#assigned-desktop-dashboard). Keep browser access explicit, loopback-only and bound to one approved login and running placement. Preserve exact Origin for data, passive history and personal memory only. A standby hold blocks both gateway modes. Run the Stage 1r suites and the two-session Chrome check with Bun 1.5.0. Ship matching operator, web, control and DB sources. No migration, image or production startup change.
+
 ## OpenViking recovery
 
 See [Stage 6k](docs/ovhcloud-scaling-plan.md#openviking-recovery). Keep the reference offline and run only a separate, verified memory copy through an authenticated private relay. Require the old and new credential checks and the record after restart. Never retry uncertain key changes or recreate a user. Ship matching recovery tools and control helpers together. Run the Stage 6j suites and pinned personal and managed OpenViking checks. No migration, image change or service activation.

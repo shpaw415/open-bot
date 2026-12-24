@@ -13,6 +13,8 @@ import time
 
 
 label = sys.argv[2] if len(sys.argv) > 2 else ""
+dashboard = label.startswith("dashboard:")
+label = label.removeprefix("dashboard:")
 owner = label or "alice"
 password = "fixture" + label
 authorization = "Basic " + base64.b64encode(("opencode:" + password).encode()).decode()
@@ -61,6 +63,13 @@ class Service(http.server.BaseHTTPRequestHandler):
                     {"info": {"id": "m2", "role": "assistant", "sessionID": "ses_demo"},
                      "parts": [{"type": "tool", "state": {"output": "x" * 100000}}]},
                 ]
+                if dashboard:
+                    data[0]["parts"][0]["text"] = "hello " + owner
+                    data[:0] = [
+                        {"info": {"id": f"old-{i}", "role": "user", "sessionID": "ses_demo"},
+                         "parts": [{"type": "text", "text": f"{owner} <b>{i}</b>"}]}
+                        for i in range(49)
+                    ]
                 if label == "scheduled":
                     data[0]["info"]["time"] = {"created": 1}
                     data[1]["info"]["time"] = {"created": 2, "completed": 3}

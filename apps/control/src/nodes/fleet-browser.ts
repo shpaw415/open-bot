@@ -1,0 +1,85 @@
+export type FleetAssets = { script: string; style: string }
+
+function page(body: string, type: string) {
+  return new Response(body, {
+    headers: {
+      "content-type": `${type}; charset=utf-8`,
+      "cache-control": "no-store",
+      "content-security-policy":
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "cross-origin-resource-policy": "same-origin",
+      "cross-origin-opener-policy": "same-origin",
+    },
+  })
+}
+
+// Top-level navigation and subresources can omit Origin. Only a same-origin
+// POST bound to the login that received the page may request private data.
+export function fleetBrowser(
+  assets: FleetAssets,
+  key: string,
+  req: Request,
+  url: URL,
+  origin: string,
+): Response | { request: Request; target: URL } | null {
+  const headers = req.headers
+  const site = headers.get("sec-fetch-site")
+  if (url.search || (headers.has("origin") && headers.get("origin") !== origin))
+    return null
+  if (req.method === "GET") {
+    if (
+      url.pathname === "/" &&
+      (site === "none" || site === "same-origin") &&
+      headers.get("sec-fetch-mode") === "navigate" &&
+      headers.get("sec-fetch-dest") === "document"
+    )
+      return page(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="ob-fleet" content="${key}"><title>Open Bot</title>
+<link rel="stylesheet" href="/fleet.css"><script defer src="/fleet.js"></script>
+</head><body><div id="root"></div></body></html>`,
+        "text/html",
+      )
+    if (site !== "same-origin") return null
+    if (url.pathname === "/fleet.js")
+      return page(assets.script, "text/javascript")
+    if (url.pathname === "/fleet.css") return page(assets.style, "text/css")
+    return null
+  }
+  if (
+    req.method !== "POST" ||
+    site !== "same-origin" ||
+    headers.get("origin") !== origin ||
+    headers.get("x-ob-fleet") !== key
+  )
+    return null
+  if (url.pathname === "/fleet/session")
+    return new Response(null, {
+      status: 204,
+      headers: { "cache-control": "no-store" },
+    })
+  if (url.pathname === "/fleet/memory")
+    return { request: req, target: new URL("/api/companion/context", origin) }
+
+  const target = new URL("/api/opencode/session", origin)
+  if (url.pathname === "/fleet/messages") {
+    const thread = headers.get("x-ob-thread") ?? ""
+    if (!/^ses_[\w-]{1,128}$/.test(thread)) return null
+    target.pathname += `/${thread}/message`
+    target.searchParams.set("limit", "50")
+    const cursor = headers.get("x-ob-before")
+    if (cursor !== null) {
+      try {
+        const before = decodeURIComponent(cursor)
+        if (!before.trim() || before.length > 256) return null
+        target.searchParams.set("before", before)
+      } catch {
+        return null
+      }
+    }
+  } else if (url.pathname !== "/fleet/conversations") return null
+  return { request: new Request(target, { signal: req.signal }), target }
+}

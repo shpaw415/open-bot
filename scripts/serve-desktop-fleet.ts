@@ -1,3 +1,6 @@
+import { lstatSync } from "node:fs"
+import { dirname, join } from "node:path"
+import type { FleetAssets } from "../apps/control/src/nodes/fleet-browser"
 import {
   fleetFiles,
   operatorFile,
@@ -5,7 +8,21 @@ import {
 import { desktopReadGateway } from "../apps/control/src/nodes/read-gateway"
 import { openDatabaseReader } from "../packages/db/src/index"
 
-export function serveDesktopFleet(args: string[]) {
+async function dashboardAssets(): Promise<FleetAssets> {
+  const build = await Bun.build({
+    entrypoints: [join(import.meta.dir, "../apps/web/src/fleet/main.tsx")],
+    target: "browser",
+    minify: true,
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+  })
+  const script = build.outputs.find((file) => file.path.endsWith(".js"))
+  const style = build.outputs.find((file) => file.path.endsWith(".css"))
+  if (!build.success || !script || !style || build.outputs.length !== 2)
+    throw new Error("Dashboard build failed")
+  return { script: await script.text(), style: await style.text() }
+}
+
+export function serveDesktopFleet(args: string[], assets?: FleetAssets) {
   if (args.length !== 3) throw new Error("Invalid desktop gateway input")
   const [database, path, approvals] = args
   const fleet = fleetFiles(database, path)
@@ -16,7 +33,13 @@ export function serveDesktopFleet(args: string[]) {
       db,
       fleet.nodes,
       access.value,
-      () => fleet.current() && access.current(),
+      () =>
+        fleet.current() &&
+        access.current() &&
+        !lstatSync(join(dirname(database), ".standby-hold"), {
+          throwIfNoEntry: false,
+        }),
+      assets,
     )
     const closed = gateway.closed.finally(() => db.close())
     return { port: gateway.port, close: gateway.close, closed }
@@ -28,7 +51,13 @@ export function serveDesktopFleet(args: string[]) {
 
 if (import.meta.main) {
   try {
-    const gateway = serveDesktopFleet(process.argv.slice(2))
+    const args = process.argv.slice(2)
+    const dashboard = args[0] === "--dashboard"
+    if (dashboard) args.shift()
+    const gateway = serveDesktopFleet(
+      args,
+      dashboard ? await dashboardAssets() : undefined,
+    )
     const stop = () => void gateway.close()
     process.once("SIGINT", stop)
     process.once("SIGTERM", stop)

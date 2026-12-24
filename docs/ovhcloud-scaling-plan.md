@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7a · Assigned desktop dashboard.** Two approved logins can [read conversations and search personal memory](node-supervision.md#assigned-desktop-dashboard) on one loopback origin. The Chrome check uses two SSH endpoints on one host. Interactive desktop access, chat, Team and app integration through the shared dashboard and live multi-host acceptance remain open.
+
 **Stage 6k · OpenViking recovery.** The [memory command](#openviking-recovery) rotates the personal user key on an isolated working copy and checks that personal and managed Team records survive with the new credentials. External memory, runtime deployment and live acceptance remain separate.
 
 **Stage 6j · Node storage recovery.** The [offline restore command](#node-storage-recovery) stages and verifies one node’s assigned volumes under the startup hold. Runtime configuration, external credential rotation and live acceptance remain open.

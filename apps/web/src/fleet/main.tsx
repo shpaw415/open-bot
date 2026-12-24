@@ -1,0 +1,350 @@
+import { useEffect, useState } from "react"
+import { createRoot } from "react-dom/client"
+import "./fleet.css"
+
+const french = navigator.language.startsWith("fr")
+const t = (en: string, fr: string) => (french ? fr : en)
+document.documentElement.lang = french ? "fr" : "en"
+const key =
+  document.querySelector<HTMLMetaElement>('meta[name="ob-fleet"]')?.content ??
+  ""
+const host = document.getElementById("root") ?? document.body
+const root = createRoot(host)
+const lifetime = new AbortController()
+
+// Never let a tab silently follow a login change on the loopback host.
+function retire() {
+  if (lifetime.signal.aborted) return
+  lifetime.abort()
+  clearTimeout(timer)
+  root.unmount()
+  document.body.hidden = false
+  host.textContent = t(
+    "Access ended. Reopen the dashboard with an approved login.",
+    "Accès terminé. Rouvrez le tableau de bord avec une session autorisée.",
+  )
+}
+
+type Read =
+  | { path: "conversations" }
+  | { path: "messages"; id: string; before?: string }
+  | { path: "memory"; query: string }
+async function request(read: Read | { path: "session" }, signal: AbortSignal) {
+  const headers = new Headers({ "x-ob-fleet": key })
+  let body: string | undefined
+  if (read.path === "messages") {
+    headers.set("x-ob-thread", read.id)
+    if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
+  } else if (read.path === "memory") {
+    headers.set("content-type", "application/json")
+    body = JSON.stringify({
+      name: "memory_recall",
+      args: { query: read.query },
+    })
+  }
+  const response = await fetch(`/fleet/${read.path}`, {
+    method: "POST",
+    headers,
+    body,
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.any([lifetime.signal, signal]),
+  })
+  if (response.status === 401 || response.status === 403) retire()
+  if (!response.ok) throw new Error()
+  return response
+}
+
+let period = 0
+let timer: number | undefined
+
+function visibilityChanged() {
+  if (lifetime.signal.aborted) return
+  clearTimeout(timer)
+  document.body.hidden = true
+  period++
+  if (!document.hidden) void checkLogin(period)
+}
+
+async function checkLogin(visible: number) {
+  try {
+    const response = await request(
+      { path: "session" },
+      AbortSignal.timeout(4000),
+    )
+    if (lifetime.signal.aborted || visible !== period) return
+    if (response.status !== 204) return retire()
+    document.body.hidden = false
+    timer = window.setTimeout(() => checkLogin(visible), 2000)
+  } catch {
+    if (visible === period) retire()
+  }
+}
+
+// Each mounted result owns one immutable request. A new selection or page
+// unmounts it and cancels any pending read before showing the next result.
+function Result<T>({
+  read,
+  children,
+}: {
+  read: Read
+  children: (data: T) => React.ReactNode
+}) {
+  const [input, retry] = useState(read)
+  const [data, setData] = useState<T | null>()
+  useEffect(() => {
+    const controller = new AbortController()
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(35000),
+    ])
+    request(input, signal)
+      .then((r) => r.json())
+      .then((value) => {
+        if (!controller.signal.aborted) setData(value as T)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setData(null)
+      })
+    return () => controller.abort()
+  }, [input])
+  if (data === undefined) return <output>{t("Loading…", "Chargement…")}</output>
+  if (data === null)
+    return (
+      <p role="alert">
+        {t("Read failed.", "Lecture impossible.")}{" "}
+        <button
+          type="button"
+          onClick={() => {
+            setData(undefined)
+            retry({ ...input })
+          }}
+        >
+          {t("Retry", "Réessayer")}
+        </button>
+      </p>
+    )
+  return children(data)
+}
+
+type Thread = { id: string; title?: string }
+type Message = {
+  info: { id: string; role: string }
+  parts: {
+    type: string
+    text?: string
+    synthetic?: boolean
+    ignored?: boolean
+  }[]
+}
+type Page = { messages: Message[]; nextBefore: string | null }
+const title = (thread: Thread) =>
+  thread.title?.trim() || t("Untitled", "Sans titre")
+
+function Conversation({ thread }: { thread: Thread }) {
+  const [pages, setPages] = useState<string[]>([])
+  const before = pages.at(-1)
+  return (
+    <section>
+      <h2>{title(thread)}</h2>
+      {before && (
+        <nav>
+          <button type="button" onClick={() => setPages(pages.slice(0, -1))}>
+            {t("Newer →", "Suivants →")}
+          </button>
+          {pages.length > 1 && (
+            <button type="button" onClick={() => setPages([])}>
+              {t("Latest", "Les plus récents")}
+            </button>
+          )}
+        </nav>
+      )}
+      <Result<Page>
+        key={pages.length}
+        read={{ path: "messages", id: thread.id, before }}
+      >
+        {({ messages, nextBefore }) => (
+          <>
+            <nav>
+              {nextBefore && (
+                <button
+                  type="button"
+                  onClick={() => setPages([...pages, nextBefore])}
+                >
+                  {t("← Older", "← Précédents")}
+                </button>
+              )}
+            </nav>
+            <div className="log">
+              {!messages.length && (
+                <p>{t("No messages yet.", "Aucun message.")}</p>
+              )}
+              {messages.map(({ info, parts }) => (
+                <article key={info.id}>
+                  <strong>
+                    {info.role === "user" ? t("You", "Vous") : "Open Bot"}
+                  </strong>
+                  <p>
+                    {parts
+                      .filter(
+                        (part) =>
+                          part.type === "text" &&
+                          !part.synthetic &&
+                          !part.ignored,
+                      )
+                      .map((part) => part.text)
+                      .join("\n") ||
+                      t("No displayable text", "Aucun texte à afficher")}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </>
+        )}
+      </Result>
+    </section>
+  )
+}
+
+function History({ threads }: { threads: Thread[] }) {
+  const [selected, select] = useState<Thread>()
+  const [filter, setFilter] = useState("")
+  const label = t("Filter conversations", "Filtrer les conversations")
+  const visible = threads.filter((row) =>
+    title(row).toLowerCase().includes(filter.trim().toLowerCase()),
+  )
+  return (
+    <main>
+      <aside>
+        <input
+          type="search"
+          spellCheck={false}
+          autoComplete="off"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          aria-label={label}
+          placeholder={label}
+        />
+        <div className="threads">
+          {!visible.length && (
+            <p>{t("No conversations", "Aucune conversation")}</p>
+          )}
+          {visible.map((row) => (
+            <button
+              type="button"
+              key={row.id}
+              aria-pressed={selected?.id === row.id}
+              onClick={() => select(row)}
+            >
+              {title(row)}
+            </button>
+          ))}
+        </div>
+      </aside>
+      {selected ? (
+        <Conversation key={selected.id} thread={selected} />
+      ) : (
+        <section>
+          <h2>{t("Choose a conversation", "Choisissez une conversation")}</h2>
+        </section>
+      )}
+    </main>
+  )
+}
+
+function Memory() {
+  const [query, setQuery] = useState("")
+  const [search, setSearch] = useState("")
+  const label = t("Search your memories", "Rechercher dans vos souvenirs")
+  return (
+    <section>
+      <h2>{t("Personal memory", "Mémoire personnelle")}</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          setSearch(query.trim())
+        }}
+      >
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            setSearch("")
+          }}
+          aria-label={label}
+          placeholder={label}
+          maxLength={400}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button type="submit" disabled={!query.trim()}>
+          {t("Search", "Rechercher")}
+        </button>
+      </form>
+      {search && (
+        <Result<{ memories: { uri: string; text: string }[] }>
+          key={search}
+          read={{ path: "memory", query: search }}
+        >
+          {({ memories }) => (
+            <div className="log">
+              {!memories.length && <p>{t("No matches.", "Aucun résultat.")}</p>}
+              {memories.map((hit) => (
+                <article key={hit.uri}>
+                  <strong>{hit.uri.split("/").at(-1)}</strong>
+                  <p>{hit.text}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </Result>
+      )}
+    </section>
+  )
+}
+
+function Dashboard() {
+  const [revision, refresh] = useState(0)
+  const [memory, showMemory] = useState(false)
+  return (
+    <>
+      <header>
+        <h1>
+          Open Bot <small>{t("Read only", "Lecture seule")}</small>
+        </h1>
+        <nav>
+          <button
+            type="button"
+            aria-pressed={!memory}
+            onClick={() => showMemory(false)}
+          >
+            Conversations
+          </button>
+          <button
+            type="button"
+            aria-pressed={memory}
+            onClick={() => showMemory(true)}
+          >
+            OpenViking
+          </button>
+        </nav>
+        <button type="button" onClick={() => refresh(revision + 1)}>
+          {t("Refresh", "Actualiser")}
+        </button>
+      </header>
+      {memory ? (
+        <Memory key={revision} />
+      ) : (
+        <Result<Thread[]> key={revision} read={{ path: "conversations" }}>
+          {(threads) => <History threads={threads} />}
+        </Result>
+      )}
+    </>
+  )
+}
+
+window.addEventListener("pagehide", retire)
+root.render(<Dashboard />)
+document.addEventListener("visibilitychange", visibilityChanged)
+visibilityChanged()

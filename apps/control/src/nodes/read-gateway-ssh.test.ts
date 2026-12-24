@@ -12,100 +12,141 @@ import {
   startNode,
 } from "./ssh-test-support"
 
-test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
-  "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
-  async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
-    const database = join(dir, "control.sqlite")
-    const path = join(dir, "nodes.json")
-    const access = join(dir, "access.json")
-    const { db, store, placement, second, close } = fleetFixture(database)
-    const hosts: NodeFixture[] = []
-    try {
-      const nodes = []
-      const approvals = []
-      for (const row of [placement, second]) {
-        const { owner } = row
-        const login = account(db, owner)
-        personalMemory(db, owner, `fixture-root${owner}`, `fixture${owner}`)
-        const host = await startNode(row, owner)
-        hosts.push(host)
-        nodes.push(desktopEntry(row, host))
-        approvals.push({
-          digest: binding(row),
-          revision: row.revision,
-          tokenHash: login.sessionTokenHash,
-          expiresAt: login.sessionExpiresAt,
-        })
-        store.started(row.node, row.generation)
-        docker("start", host.memory, host.agent, host.screen)
-      }
-      account(db, "alice", "other")
-      const before = store.active()
-      writeFileSync(path, JSON.stringify(nodes), { mode: 0o600 })
-      writeFileSync(access, JSON.stringify(approvals), { mode: 0o600 })
-      const cli = join(
-        import.meta.dir,
-        "../../../../scripts/serve-desktop-fleet.ts",
-      )
-      const child = Bun.spawn(
-        [process.execPath, "--no-env-file", cli, database, path, access],
-        {
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: 35000,
-        },
-      )
+for (const browser of [false, true])
+  test.skipIf(
+    process.env.TEST_NODE_DOCKER !== "1" ||
+      (browser && process.env.TEST_FLEET_BROWSER !== "1"),
+  )(
+    browser
+      ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
+      : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
+      const database = join(dir, "control.sqlite")
+      const path = join(dir, "nodes.json")
+      const access = join(dir, "access.json")
+      const { db, store, placement, second, close } = fleetFixture(database)
+      const hosts: NodeFixture[] = []
       try {
-        const reader = child.stdout.getReader()
-        const output = new TextDecoder().decode((await reader.read()).value)
-        expect(output).toMatch(/^\{"port":\d+\}\n$/)
-        const origin = `http://127.0.0.1:${JSON.parse(output).port}`
-        const headers = (owner: string) => ({
-          origin,
-          cookie: `ob_session=${owner}`,
-          "content-type": "application/json",
-        })
-        const history = (owner: string) =>
-          fetch(`${origin}/api/opencode/session`, { headers: headers(owner) })
-        async function verify(owner: string) {
-          expect(await (await history(owner)).json()).toEqual([
-            { id: "ses_demo", title: owner },
-          ])
-          const response = await fetch(`${origin}/api/companion/context`, {
-            method: "POST",
-            headers: headers(owner),
-            body: JSON.stringify({
-              name: "memory_recall",
-              args: { query: "salut 🌍" },
-            }),
+        const nodes = []
+        const approvals = []
+        for (const row of [placement, second]) {
+          const { owner } = row
+          const login = account(db, owner)
+          personalMemory(db, owner, `fixture-root${owner}`, `fixture${owner}`)
+          const host = await startNode(
+            row,
+            browser ? `dashboard:${owner}` : owner,
+          )
+          hosts.push(host)
+          nodes.push(desktopEntry(row, host))
+          approvals.push({
+            digest: binding(row),
+            revision: row.revision,
+            tokenHash: login.sessionTokenHash,
+            expiresAt: login.sessionExpiresAt,
           })
-          expect(await response.json()).toEqual({
-            ok: true,
-            memories: [
-              { uri: "viking://user/agent/memories/greeting.md", text: owner },
-            ],
-          })
+          store.started(row.node, row.generation)
+          docker("start", host.memory, host.agent, host.screen)
         }
-        await Promise.all([verify("alice"), verify("bob")])
-        expect((await history("other")).status).toBe(403)
-        db.deleteSession("alice")
-        expect((await history("alice")).status).toBe(401)
-        await verify("bob")
-        writeFileSync(path, "[]")
-        expect(await child.exited).toBe(0)
-        expect((await reader.read()).done).toBe(true)
-        expect(await new Response(child.stderr).text()).toBe("")
-        expect(store.active()).toEqual(before)
+        account(db, "alice", "other")
+        const before = store.active()
+        writeFileSync(path, JSON.stringify(nodes), { mode: 0o600 })
+        writeFileSync(access, JSON.stringify(approvals), { mode: 0o600 })
+        const cli = join(
+          import.meta.dir,
+          "../../../../scripts/serve-desktop-fleet.ts",
+        )
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            "--no-env-file",
+            cli,
+            ...(browser ? ["--dashboard"] : []),
+            database,
+            path,
+            access,
+          ],
+          {
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 35000,
+          },
+        )
+        try {
+          const reader = child.stdout.getReader()
+          const output = new TextDecoder().decode((await reader.read()).value)
+          expect(output).toMatch(/^\{"port":\d+\}\n$/)
+          const origin = `http://127.0.0.1:${JSON.parse(output).port}`
+          if (browser) {
+            const check = Bun.spawn(
+              [
+                "node",
+                join(
+                  import.meta.dir,
+                  "../../../../scripts/verify-fleet-browser.cjs",
+                ),
+                origin,
+              ],
+              {
+                stdout: "inherit",
+                stderr: "inherit",
+                timeout: 30000,
+              },
+            )
+            expect(await check.exited).toBe(0)
+          } else {
+            const headers = (owner: string) => ({
+              origin,
+              cookie: `ob_session=${owner}`,
+              "content-type": "application/json",
+            })
+            const history = (owner: string) =>
+              fetch(`${origin}/api/opencode/session`, {
+                headers: headers(owner),
+              })
+            async function verify(owner: string) {
+              expect(await (await history(owner)).json()).toEqual([
+                { id: "ses_demo", title: owner },
+              ])
+              const response = await fetch(`${origin}/api/companion/context`, {
+                method: "POST",
+                headers: headers(owner),
+                body: JSON.stringify({
+                  name: "memory_recall",
+                  args: { query: "salut 🌍" },
+                }),
+              })
+              expect(await response.json()).toEqual({
+                ok: true,
+                memories: [
+                  {
+                    uri: "viking://user/agent/memories/greeting.md",
+                    text: owner,
+                  },
+                ],
+              })
+            }
+            await Promise.all([verify("alice"), verify("bob")])
+            expect((await history("other")).status).toBe(403)
+            db.deleteSession("alice")
+            expect((await history("alice")).status).toBe(401)
+            await verify("bob")
+          }
+          writeFileSync(path, "[]")
+          expect(await child.exited).toBe(0)
+          expect((await reader.read()).done).toBe(true)
+          expect(await new Response(child.stderr).text()).toBe("")
+          expect(store.active()).toEqual(before)
+        } finally {
+          if (child.exitCode === null) child.kill()
+          await child.exited
+        }
       } finally {
-        if (child.exitCode === null) child.kill()
-        await child.exited
+        close()
+        rmSync(dir, { recursive: true, force: true })
+        await Promise.all(hosts.map((host) => host.close()))
       }
-    } finally {
-      close()
-      rmSync(dir, { recursive: true, force: true })
-      await Promise.all(hosts.map((host) => host.close()))
-    }
-  },
-  60000,
-)
+    },
+    60000,
+  )
