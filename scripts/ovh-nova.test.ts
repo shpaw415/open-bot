@@ -25,7 +25,7 @@ import { openDatabase } from "../packages/db/src"
 import { placementStore } from "../packages/db/src/placement"
 import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
 import { instanceStamp } from "./ovh-node-probe"
-import { type NovaPool, ovhFleet } from "./ovh-nova"
+import { type NovaPool, type NovaProof, ovhFleet } from "./ovh-nova"
 import { demandSampler } from "./scaling-demand"
 import { scalingPilot } from "./scaling-pilot"
 import { previewScalingPlan } from "./scaling-plan"
@@ -1692,6 +1692,7 @@ function monitored(live?: { peer: Peer; image: string }) {
   writeFileSync(inventory, JSON.stringify(entries), { mode: 0o600 })
   const telemetry = {
     memory: [9000, 9000, 9000],
+    activity: "empty",
     alter: async (_index: number, line: string, _signal?: AbortSignal) => line,
     requests: [] as string[],
   }
@@ -1716,7 +1717,7 @@ function monitored(live?: { peer: Peer; image: string }) {
         const daemon = "def"[index].repeat(64)
         const stamp =
           index === 2
-            ? ` ${instanceStamp(request.split(" ")[2], f.machine)}`
+            ? ` ${telemetry.activity} ${instanceStamp(request.split(" ")[2], f.machine)}`
             : ""
         return telemetry.alter(
           index,
@@ -2399,4 +2400,255 @@ test("service ticket expiry during final inventory fences only its own purchase"
     }
     expect(reads).toBe(2)
   }
+})
+
+async function idlePool() {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const f = monitored()
+  const { controller: c, request, lease, tick, proof, db, activity } = f
+  const ticket = c.enqueue(request, lease)
+  expect(await tick()).toBe("create")
+  expect(await tick(true)).toBe("ready")
+  ticket.cancel()
+  const verified = proof("verified")
+  const { node } = verified
+  const idle = { ...activity, idle: () => ({ node, epoch: 1 }) }
+  const observe = (evidence?: NovaProof) =>
+    c.tick(idle, secret, reading(c.spendScope()), evidence)
+  function at(seconds: number) {
+    clock.mockReturnValue(1000 + 1000 * seconds)
+    return observe(verified)
+  }
+  async function interval(start: number) {
+    for (let i = start; i < start + 300; i += 10)
+      expect(await at(i)).toBe("keep")
+  }
+  function transient() {
+    const generation = crypto.randomUUID()
+    db.placement.reserve({ ...request, generation }, [node])
+    db.placement.stop(node, generation)
+    db.placement.removed(node, generation)
+  }
+  return { ...f, node, at, interval, transient, observe }
+}
+
+test("scale-in restarts idle after completed assignments and cancelled moves between observations", async () => {
+  const { db, node, interval, at, transient } = await idlePool()
+  expect(() => db.scaling.idleMark(node)).toThrow()
+  await interval(0)
+  transient()
+  await interval(300)
+  db.placement.stop("local", "first-wake")
+  db.placement.stopped("local", "first-wake")
+  const move = {
+    node: "local",
+    generation: "transfer",
+    source: "first-wake",
+    revision: 0,
+    owner: "first",
+    destination: node,
+    home: "first-home",
+    usrLocal: "first-usr",
+    personalMemory: "first-mem",
+  }
+  db.placement.reserveMove(move, [node])
+  db.placement.cancelMove({ ...move, destinationUnused: true })
+  await interval(600)
+  expect(await at(900)).toBe("draining")
+})
+
+test("scale-in rechecks placement history under the drain lock after Nova inventory", async () => {
+  const { cloud, transient, interval, at, controller: c } = await idlePool()
+  await interval(0)
+  let race = true
+  cloud.intercept = (url) => {
+    if (race && url === list) {
+      race = false
+      transient()
+    }
+    return undefined
+  }
+  expect(await at(300)).toBe("keep")
+  expect(race).toBeFalse()
+  expect(c.status()?.phase).toBe("ready")
+  await interval(310)
+  expect(await at(610)).toBe("draining")
+})
+
+test("scale-in needs continuous verified inventory, empty Docker and no retained owner", async () => {
+  const {
+    telemetry,
+    cloud,
+    server,
+    db,
+    node,
+    request,
+    interval,
+    at,
+    observe,
+    proof,
+    writes,
+  } = await idlePool()
+  db.placement.reserve(request, [node])
+  db.placement.stop(node, request.generation)
+  db.placement.stopped(node, request.generation)
+  await interval(0)
+  db.placement.removed(node, request.generation)
+  await interval(300)
+  telemetry.activity = "busy"
+  expect(await at(600)).toBe("keep")
+  telemetry.activity = "empty"
+  await interval(610)
+  server.status = "BUILD"
+  expect(await at(910)).toBe("keep")
+  server.status = "ACTIVE"
+  await interval(920)
+  cloud.servers = []
+  expect(await at(1220)).toBe("unknown")
+  cloud.servers = [server]
+  await interval(1230)
+  expect(await at(1530)).toBe("draining")
+  const before = telemetry.requests.length
+  expect(await observe(proof("detached"))).toBe("delete")
+  const probes = telemetry.requests
+    .slice(before)
+    .filter((req) => req.startsWith("ob-activity-v1 "))
+  expect(new Set(probes).size).toBe(2)
+  expect(await observe(proof("deleted"))).toBe("removed")
+  expect(writes().map((w) => w.init.method)).toEqual(["POST", "DELETE"])
+})
+
+test("scale-in refuses missing or invalid vacancy and prevents deletion after a busy report", async () => {
+  const {
+    telemetry,
+    controller: c,
+    proof,
+    interval,
+    at,
+    observe,
+    writes,
+    calls,
+    request,
+  } = await idlePool()
+  await interval(0)
+  expect(await at(300)).toBe("draining")
+  const before = calls.length
+  for (const activity of ["busy", "", "EMPTY", "unknown", "empty extra"]) {
+    telemetry.activity = activity
+    await expect(observe(proof("detached"))).rejects.toThrow("unavailable")
+    expect(c.admin.view().paused).toBeTrue()
+    expect(c.status()?.phase).toBe("draining")
+    expect(calls.length).toBe(before)
+    c.resume()
+  }
+  telemetry.activity = "empty"
+  const enteredAt = performance.now()
+  const pending = c.enqueue(request, {
+    enteredAt,
+    deadline: enteredAt + 60000,
+    current: () => true,
+  })
+  let challenges = 0
+  telemetry.alter = async (i, line) =>
+    i === 2 && ++challenges === 2 ? line.replace(" empty ", " busy ") : line
+  await expect(observe(proof("detached"))).rejects.toThrow("removal unresolved")
+  expect(challenges).toBe(2)
+  expect(c.status()?.phase).toBe("deleting")
+  expect(c.admin.view().paused).toBeTrue()
+  await expect(observe()).rejects.toThrow()
+  c.resume()
+  expect(() => pending.block(null)).toThrow()
+  expect(await observe()).toBe("deleting")
+  expect(writes().map((w) => w.init.method)).toEqual(["POST"])
+})
+
+test("scale-in keeps a drained VM when independent activity evidence goes missing or changes", async () => {
+  const {
+    interval,
+    at,
+    controller: c,
+    proof,
+    activity,
+    node,
+    writes,
+  } = await idlePool()
+  await interval(0)
+  expect(await at(300)).toBe("draining")
+  const release = (idle: () => { node: string; epoch: number } | null) =>
+    c.tick(
+      { ...activity, idle },
+      secret,
+      reading(c.spendScope()),
+      proof("detached"),
+    )
+  for (const value of [
+    null,
+    { node: "local", epoch: 1 },
+    { node, epoch: -1 },
+  ]) {
+    await expect(release(() => value)).rejects.toThrow("unavailable")
+    expect(c.status()?.phase).toBe("draining")
+    c.resume()
+  }
+  let epoch = 0
+  await expect(release(() => ({ node, epoch: ++epoch }))).rejects.toThrow(
+    "removal unresolved",
+  )
+  expect(epoch).toBe(2)
+  expect(writes().map((w) => w.init.method)).toEqual(["POST"])
+})
+
+test("scale-in emergency pause interrupts the last SSH sweep before deletion", async () => {
+  const {
+    telemetry,
+    controller: c,
+    interval,
+    at,
+    proof,
+    observe,
+    writes,
+  } = await idlePool()
+  await interval(0)
+  expect(await at(300)).toBe("draining")
+  let count = 0
+  let interrupted = false
+  telemetry.alter = async (i, line, signal) => {
+    if (i === 2 && ++count === 2) {
+      c.admin.pause()
+      interrupted = signal?.aborted === true
+    }
+    return line
+  }
+  await expect(observe(proof("detached"))).rejects.toThrow("removal unresolved")
+  expect(interrupted).toBeTrue()
+  expect(c.admin.view().paused).toBeTrue()
+  expect(writes().map((w) => w.init.method)).toEqual(["POST"])
+})
+
+test("scale-in rechecks provider attachments after the last SSH response", async () => {
+  const {
+    telemetry,
+    controller: c,
+    interval,
+    at,
+    proof,
+    observe,
+    writes,
+    server,
+  } = await idlePool()
+  await interval(0)
+  expect(await at(300)).toBe("draining")
+  let count = 0
+  telemetry.alter = async (i, line) => {
+    if (i === 2 && ++count === 2)
+      server["os-extended-volumes:volumes_attached"] = [
+        { id: crypto.randomUUID() },
+      ]
+    return line
+  }
+  await expect(observe(proof("detached"))).rejects.toThrow("removal unresolved")
+  expect(count).toBe(2)
+  expect(c.status()?.phase).toBe("deleting")
+  expect(writes().map((w) => w.init.method)).toEqual(["POST"])
 })

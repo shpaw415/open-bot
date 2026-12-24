@@ -115,8 +115,9 @@ export function scalingPilot(
     token: string,
     spend?: SpendEvidence,
     proof?: NovaProof,
-    checks?: Pick<ScaleSample, "onVerified" | "eligible"> & {
+    checks?: Pick<ScaleSample, "onVerified" | "eligible" | "canDrain"> & {
       telemetryCurrent?: () => boolean
+      verifyRemoval?: () => Promise<void>
       spending?: ReturnType<typeof fleet.snapshotSpend>
     },
   ) {
@@ -169,7 +170,9 @@ export function scalingPilot(
           onCapacity: tracked.created,
           onVerified: checks?.onVerified,
           eligible: checks?.eligible,
+          canDrain: checks?.canDrain,
           telemetryCurrent: checks?.telemetryCurrent,
+          verifyRemoval: checks?.verifyRemoval,
         },
         token,
         proof,

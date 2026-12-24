@@ -32,6 +32,7 @@ type Job = Admission & {
 export type Hosts = Omit<QueueSnapshot, "pending"> & {
   // File identity checks only outside SQLite transactions.
   telemetryCurrent?: () => boolean
+  verifyRemoval?: () => Promise<void>
   // Independent host measurement for the exact machine in verified proof.
   managed?: ManualMemory & { machine: string }
 }
@@ -69,6 +70,7 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
   let version = 0
   let idleEpoch = 0
   let idleSource: number | undefined
+  let priorMark: ReturnType<typeof db.scaling.idleMark> = null
   let offer:
     | {
         manual: ManualMemory[]
@@ -380,8 +382,6 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
         } catch (error) {
           pause()
           throw error
-        } finally {
-          collecting = undefined
         }
       } else hosts = source
       prune()
@@ -398,8 +398,24 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
             managed.availableMiB >= 0,
         )
       const stamp = version
-      const queue = db.scaling.atomic(() => pending(manual, until))
-      const idle = jobs.size === 0 ? hosts.idle : null
+      let idle = jobs.size === 0 ? hosts.idle : null
+      const { queue, mark } = db.scaling.atomic(() => {
+        const row = pilot.status()
+        const mark =
+          idle &&
+          row?.phase === "ready" &&
+          idle.node === row.node &&
+          proof?.state === "verified" &&
+          proof.node === row.node &&
+          proof.machine === row.machine &&
+          proof.policy === row.policy
+            ? db.scaling.idleMark(row.node)
+            : null
+        if (row && row.phase !== "removed" && !mark) idle = null
+        return { queue: pending(manual, until), mark }
+      })
+      if (!isDeepStrictEqual(mark, priorMark)) idleEpoch++
+      priorMark = mark
       if (idle) {
         requireCurrent(Number.isSafeInteger(idle.epoch) && idle.epoch >= 0)
         if (idle.epoch !== idleSource) idleEpoch++
@@ -441,7 +457,11 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
         proof,
         {
           telemetryCurrent,
+          verifyRemoval: hosts.verifyRemoval,
           spending,
+          canDrain(node) {
+            return !!mark && isDeepStrictEqual(mark, db.scaling.idleMark(node))
+          },
           onVerified(node) {
             verified = node
           },
@@ -453,6 +473,8 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
           },
         },
       )
+      // A missing or ambiguous provider observation breaks continuity.
+      if (mark && verified !== mark.node) idleEpoch++
       if (telemetryCurrent && telemetryCurrent() !== true)
         throw new PlacementError("stale")
       if (valid() && action !== "unknown" && action !== "unreconciled") {
@@ -476,6 +498,7 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
       for (const job of jobs.values()) job.since = undefined
       throw error
     } finally {
+      collecting = undefined
       busy = false
     }
   }

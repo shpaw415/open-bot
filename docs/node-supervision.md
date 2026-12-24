@@ -1019,6 +1019,8 @@ The [startup check](../scripts/assigned-worker-overlap.ts) starts a separate dis
 
 ## Manual fleet registration
 
+[Verified scale-in](ovhcloud-scaling-plan.md#verified-scale-in) uses the managed VM probe to check for Docker resources before drain and deletion. Manual hosts continue to use the memory challenge and remain outside the deletion path.
+
 Stage 5b connects the [setup preview](ovhcloud-scaling-plan.md#preview-capacity-and-cost) to an **empty, offline pilot placement registry**. Use one trusted Linux controller and 1–32 independently administered Linux amd64 machines in the planned region. Follow the [host prerequisites](#run-the-verification), install the reviewed checkout and dependencies on each host and use Bun 1.5.0. Keep provider credentials off nodes. This checks initial readiness and records capacity. It starts no workloads and makes no cloud calls.
 
 1. Copy the plan outside the checkout, replace sample quotes and size each manual node after reserving host overhead. Confirm real attachment limits and storage, region, private connectivity, image provenance, spare capacity and clock synchronization independently. All scenarios must be below budget. The optional pool is excluded from registration.

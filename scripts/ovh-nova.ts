@@ -155,6 +155,7 @@ function nova(
   signal: AbortSignal,
   canCreate: (previous?: ReturnType<typeof journal.latest>) => boolean,
   telemetryCurrent?: () => boolean,
+  verifyRemoval?: () => Promise<void>,
 ): FleetAdapter {
   const base = `https://compute.${pool.region.toLowerCase()}.cloud.ovh.net/v2.1/${pool.project}/servers`
   function pending(target: Target, machine: string | null) {
@@ -384,6 +385,11 @@ function nova(
     },
     async remove(target) {
       try {
+        if (verifyRemoval) {
+          requireValid(current() === true)
+          await verifyRemoval()
+        }
+        // Recheck attachments, ownership and port after the last SSH sweep.
         const observed = await inventory(target)
         requireValid(
           observed.state === "detached" && observed.machine === target.machine,
@@ -422,6 +428,7 @@ export function ovhFleet(
       spend?: SpendEvidence
       spendCurrent?: () => boolean
       telemetryCurrent?: () => boolean
+      verifyRemoval?: () => Promise<void>
     },
     token: string,
     proof?: NovaProof,
@@ -443,11 +450,13 @@ export function ovhFleet(
       (row) =>
         (!spendCurrent || spendCurrent() === true) && approval.canCreate(row),
       sample.telemetryCurrent,
+      sample.verifyRemoval,
     )
     return scaleFleet(db, text, deployment, provider).reconcile({
       onCapacity: sample.onCapacity,
       onVerified: sample.onVerified,
       eligible: sample.eligible,
+      canDrain: sample.canDrain,
       demand: sample.demand,
       healthyManual: sample.healthyManual,
       current: authorized,

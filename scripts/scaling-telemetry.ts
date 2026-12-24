@@ -24,6 +24,11 @@ function ensure(condition: unknown): asserts condition {
   if (!condition) throw unavailable()
 }
 
+function challenge(target: Target, nonce: string) {
+  const command = target.machine ? "ob-activity-v1" : "ob-memory-v1"
+  return `${command} ${target.grant.digest} ${nonce}`
+}
+
 function reading(
   target: Target,
   nonce: string,
@@ -31,18 +36,19 @@ function reading(
   reserveMiB: number,
 ) {
   const { grant, machine } = target
-  const prefix = `ob-memory-v1 ${grant.digest} ${nonce} `
+  const prefix = `${challenge(target, nonce)} `
   ensure(line.startsWith(prefix) && line.length <= 384)
   const match =
-    /^([a-f0-9]{64}) ([a-f0-9]{64}) (0|[1-9][0-9]{0,9})(?: ([a-f0-9]{64}))?\n$/.exec(
+    /^([a-f0-9]{64}) ([a-f0-9]{64}) (0|[1-9][0-9]{0,9})(?: (empty|busy) ([a-f0-9]{64}))?\n$/.exec(
       line.slice(prefix.length),
     )
   ensure(
-    match && match[4] === (machine ? instanceStamp(nonce, machine) : undefined),
+    match && match[5] === (machine ? instanceStamp(nonce, machine) : undefined),
   )
   const raw = Number(match[3])
   ensure(raw <= 0x7fffffff)
   return {
+    empty: match[4] === "empty",
     host: match[1],
     daemon: match[2],
     availableMiB: Math.min(
@@ -66,6 +72,7 @@ async function collect(
   const daemons = new Set<string>()
   const manual: Hosts["manual"] = []
   let managed: Hosts["managed"]
+  let vacant = false
   for (let i = 0; i < targets.length; i += 4) {
     ensure(valid())
     const batch = targets.slice(i, i + 4)
@@ -73,7 +80,7 @@ async function collect(
       batch.map(async (target) => {
         const reply = await exchange(
           target.options,
-          `ob-memory-v1 ${target.grant.digest} ${nonce}`,
+          challenge(target, nonce),
           signal,
         )
         return { target, ...reading(target, nonce, reply, reserveMiB) }
@@ -87,12 +94,13 @@ async function collect(
       hosts.add(host)
       daemons.add(daemon)
       const id = target.grant.id
-      if (target.machine)
+      if (target.machine) {
         managed = { id, machine: target.machine, availableMiB }
-      else manual.push({ id, availableMiB })
+        vacant = result.value.empty
+      } else manual.push({ id, availableMiB })
     }
   }
-  return { manual, managed }
+  return { manual, managed, vacant }
 }
 
 // No ambient inventory, automatic timer or provider credentials on the nodes.
@@ -163,11 +171,14 @@ export function monitoredScalingPilot(
           ensure(active() && fleet.current())
           const targets: Target[] = [...fleet.targets]
           let pin: (() => boolean) | undefined
-          if (proof?.state === "verified") {
+          const detached = proof?.state === "detached"
+          if (proof?.state === "verified" || detached) {
             const row = scheduler.status()
             ensure(
               row &&
-                (row.phase === "starting" || row.phase === "ready") &&
+                (detached
+                  ? row.phase === "draining"
+                  : row.phase === "starting" || row.phase === "ready") &&
                 row.node === proof.node &&
                 row.policy === proof.policy &&
                 (row.machine === null || row.machine === proof.machine) &&
@@ -188,21 +199,50 @@ export function monitoredScalingPilot(
             }
             return !withdrawn
           }
-          const sample = await collect(
-            targets,
-            reserveMiB,
-            exchange,
-            signal,
-            () => active() && telemetryCurrent(),
-          )
+          const sweep = () =>
+            collect(
+              targets,
+              reserveMiB,
+              exchange,
+              signal,
+              () => active() && telemetryCurrent(),
+            )
+          const sample = await sweep()
           const observation = structuredClone(idle())
           ensure(active() && telemetryCurrent())
+          if (detached)
+            ensure(
+              sample.vacant &&
+                observation?.node === proof.node &&
+                Number.isSafeInteger(observation.epoch) &&
+                observation.epoch >= 0,
+            )
           return {
-            ...sample,
+            manual: sample.manual,
+            managed: detached ? undefined : sample.managed,
             observedAt,
             current: active,
             telemetryCurrent,
-            idle: observation,
+            verifyRemoval: detached
+              ? async () => {
+                  // Repeat the entire challenge before Nova's final inventory.
+                  // Keep the original deadline and the manual-host alias check.
+                  try {
+                    ensure((await sweep()).vacant)
+                    const confirmed = idle()
+                    ensure(
+                      confirmed?.node === proof.node &&
+                        confirmed.epoch === observation?.epoch &&
+                        active() &&
+                        telemetryCurrent(),
+                    )
+                  } catch {
+                    scheduler.admin.pause()
+                    throw unavailable()
+                  }
+                }
+              : undefined,
+            idle: sample.managed && !sample.vacant ? null : observation,
           }
         } catch {
           throw unavailable()
