@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6k · OpenViking recovery.** The [memory command](#openviking-recovery) rotates the personal user key on an isolated working copy and checks that personal and managed Team records survive with the new credentials. External memory, runtime deployment and live acceptance remain separate.
+
 **Stage 6j · Node storage recovery.** The [offline restore command](#node-storage-recovery) stages and verifies one node’s assigned volumes under the startup hold. Runtime configuration, external credential rotation and live acceptance remain open.
 
 **Stage 6i · Recovery credential rotation.** [Maintenance promotion](#recovery-credential-rotation) now rotates local controller credentials and pauses plugins atomically with scheduled jobs. Host configuration, external credential rotation and live acceptance remain open.
@@ -854,6 +856,50 @@ The second argument is the original backup approval. Its old export path is repl
 Use a fresh plan with `action` set to `verify-node` and the same destination identity for the second command. It checks the published copy without repairing it. Require `verified` and the expected volume count before detaching. Verification uses a local rsync checksum dry run with metadata and independent hard link checks. It grants no runtime authority. Repeat with distinct storage for each remaining node. Keep all copies isolated pending host configuration, credential reconciliation and fresh grants.
 
 Failure exits with code 2. An interrupted or expired operation may leave private scratch data or a published directory. Quarantine the destination and inspect it offline. Never merge, overwrite or start it. Keep the source held and preserve incident evidence. Ship the promotion and storage tools together. No migration or image change. Run the Stage 6i suites plus `bun --no-env-file test --timeout 60000 scripts/restore-node-storage.test.ts`. Local fixtures simulate provider identity and use real Linux filesystem operations. Separately test physical disk attachment and recovery on isolated hosts.
+
+## OpenViking recovery
+
+After [node storage recovery](#node-storage-recovery), run [recover-viking](../scripts/recover-viking.ts) on the held standby. Use the staged tree as an offline reference. Only a separate working copy of the approved memory volume may run, on an isolated recovery host. This command does not start OpenViking or grant traffic.
+
+### Prepare the recovery host
+
+1. Before capture, write a unique non-secret random marker to each personal index at `viking://user/agent/memories/preferences/ob-recovery.md`. For managed Team memory, use `viking://resources/ob-recovery.md` inside the company account and each approved active project account. Give each account a distinct marker. Record the SHA-256 of the exact UTF-8 string returned by the content read API, including any newline. Keep it and the embedding configuration independently. Escrow the prior root separately from the backup and record its fingerprint. A missing marker or prior key requires operator investigation.
+2. Preserve the physical fence, startup hold and paused services. Verify the node under Stage 6j. Keep the verified disk offline and attached to the standby while checking memory. Make a separate encrypted working copy of just the matching volume. Check its contents, ownership, links, ACLs, attributes and vector metadata against the reference. Verify the pinned OpenViking image, isolation and embedding configuration independently. Keep all other writers, desktops and ingress off.
+3. Start only this private copy with fresh configuration under the rotated root from the promoted controller. Use the desktop’s personal root with API key authentication or the managed Team root with trusted authentication. Provision secrets through a protected channel. Never reuse an old container configuration. Do not bootstrap users, rebuild the index or connect to an external service. Keep the prior root and the controller database off the recovery host’s disk.
+4. Use a dedicated authenticated relay to the exact instance, such as an SSH local Unix socket forward to the isolated server with an independently pinned host key. Verify the host, volume and server identity out of band before sending credentials. The command checks the local socket identity. It cannot attest to the remote mount, image or relay destination. Disable request logging and other clients. Use a new operator-owned socket inside an operator-only `0700` directory, with a canonical absolute path shorter than 108 bytes.
+
+### Rotate and verify
+
+Use fresh Stage 6j `verify-node` approval for the node holding the memory volume. Its time window covers the entire command, including repeat filesystem checks and up to seven requests of eight seconds each. Personal rotation requires at least 24 seconds of approval time after the final pre-write scan. Keep the four inputs private, canonical, operator-owned, single-link and outside the reference, control and working trees. Use mode `0400` or `0600`. Supply the prior 64-character lowercase hex root in a separate file with an optional final newline. Keep both roots out of shell arguments, reports and logs.
+
+```sh
+stat -c '%d:%i' -- /run/ob-private/viking.sock
+sha256sum /secure/verify-node.json
+bun --no-env-file scripts/recover-viking.ts /secure/verify-node.json /secure/original-inventory.json /secure/memory.json /secure/prior-root
+```
+
+The memory approval is a JSON object with exactly these fields.
+
+| Field | Approved value |
+| --- | --- |
+| `action` | `rotate-personal`, `verify-personal`, `verify-company` or `verify-managed` |
+| `scope` | Personal owner ID, `company` for company verification or managed project ID |
+| `verifySha256` | SHA-256 of the exact verify-node file bytes |
+| `previousSha256` | SHA-256 of the prior root string without newline |
+| `markerSha256` | SHA-256 of the previously read record |
+| `socket`, `socketId` | Private relay path and device/inode string from stat |
+| `embedding` | Exact `provider`, `model` and numeric `dimension` from the approved index |
+
+The command holds the controller lease and rechecks both trees and approvals. It checks the active account with the new root and requires rejection of the former root. Personal rotation requires the old scoped user to read the expected record and the new scoped key to be rejected first. Only then can it request one seeded regeneration for the existing desktop user. It checks the returned key, rejection of the old user and the record under the new key. Managed verification reads the record as the existing trusted account administrator and checks rejection of the old root. It never changes membership or keys. Retained inactive volumes and external memory are outside this procedure.
+
+Require `rotated` for the initial personal pass. Restart only the working copy, renew the relay and approvals, then require `verified` from `verify-personal`. For managed Teams run `verify-company` before and after restart, even with no active projects. Also run `verify-managed` for each approved active project before and after restart. Separately verify semantic search, gateway permissions and member revocation before release. Exit 2 includes uncertain writes. Keep all copies isolated, preserve the original and investigate. Never automatically repeat regeneration or remove and recreate a user. Use read-only verification to investigate a lost reply.
+
+Ship the recovery commands and matching control helpers together. No migration, normal startup or image change. Run the Stage 6j checks, personal storage and Team SSH suites, plus all three real recovery cases with a reviewed local image. The tests use internal Docker networks, synthetic records, a local model fixture and simulated cloud identity. They do not establish multi-host or live provider acceptance.
+
+```sh
+TEST_NODE_VIKING=1 TEST_NODE_VIKING_IMAGE="$REVIEWED_VIKING_IMAGE_ID" \
+  bun --no-env-file test --timeout 180000 scripts/recover-viking.test.ts
+```
 
 ## Delivery sequence
 

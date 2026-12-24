@@ -57,7 +57,7 @@ function unique<T>(items: T[], key: (item: T) => string) {
   return map
 }
 
-function memoryMode(raw?: string) {
+export function memoryMode(raw?: string) {
   if (raw === undefined) return "personal"
   const settings = parseOperatorJson(Buffer.from(raw)) as {
     mode: string
@@ -72,7 +72,7 @@ function memoryMode(raw?: string) {
   return shared.deployment
 }
 
-const sharedVolume = "ob-viking-team"
+export const sharedVolume = "ob-viking-team"
 function requiredVolumes(rows: FleetRows, approval: Approval) {
   const claims = unique(approval.nodes, (n) => n.id)
   const lifecycle = unique(rows.pool, (n) => n.node)

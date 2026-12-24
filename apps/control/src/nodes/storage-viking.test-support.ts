@@ -119,7 +119,7 @@ export async function withSharedViking(
 
 type Boot = (dir: string, run: (url: string) => Promise<void>) => Promise<void>
 
-async function withVikingFixture(
+export async function withVikingFixture(
   desktop: Parameters<typeof vikingConfig>[0],
   configPath: string,
   shared: boolean,

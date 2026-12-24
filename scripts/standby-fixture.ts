@@ -4,6 +4,7 @@ import {
   appendFileSync,
   copyFileSync,
   linkSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -20,12 +21,17 @@ import { captureFleet } from "./capture-fleet"
 import { drillStandby } from "./drill-standby"
 import { binding } from "./fence-controller"
 import { capture, cleanup } from "./fleet-fixture"
+import { handoffStandby } from "./handoff-standby"
+import { privateDirectory } from "./offline-storage"
+import { promoteStandby } from "./promote-standby"
+import { restoreNodeStorage } from "./restore-node-storage"
 import { observation } from "./standby-witness"
 
 export async function standbyFixture(
   transfer = false,
   fault = "",
   mode: "managed" | "personal" = "managed",
+  seed?: (f: ReturnType<typeof capture>) => Promise<void>,
 ) {
   const f = capture(mode)
   const target = join(f.scratch, "received")
@@ -57,6 +63,7 @@ export async function standbyFixture(
     linkSync(join(home, "marker"), join(home, "second"))
     symlinkSync("../alice-tools/marker", join(home, "pointer"))
   }
+  await seed?.(f)
   const now = Date.now()
   const receipt = await captureFleet(f.args)
   const host = mkdtempSync(join(homedir(), ".standby-test-"))
@@ -236,5 +243,58 @@ export async function standbyFixture(
     receiveArgs,
     target,
     prefix,
+  }
+}
+
+export async function storageFixture(
+  mode: "personal" | "managed" = "managed",
+  seed?: Parameters<typeof standbyFixture>[3],
+) {
+  const f = await standbyFixture(true, "", mode, seed)
+  f.receive()
+  await handoffStandby(
+    f.receiveArgs,
+    async (_, r) => `${observation(r, "transferred")}\n`,
+    f.id,
+  )
+  async function promote() {
+    f.receive({
+      action: "promote-and-rotate",
+      witness: { ...f.plan.witness, identity: join(f.host, "promote") },
+    })
+    await promoteStandby(
+      [f.file],
+      async (_, r) => `${observation(r, "maintenance")}\n`,
+      f.id,
+    )
+  }
+  const destination = join(f.dir, "disk")
+  mkdirSync(destination, { mode: 0o700 })
+  const path = join(f.dir, "node")
+  const plan = {
+    action: "stage-node",
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + 120000,
+    target: f.target,
+    handoff: f.plan.handoff,
+    node: "a",
+    destination,
+    directoryId: privateDirectory(destination),
+  }
+  function run(changes: Record<string, unknown> = {}, id = f.id) {
+    writeFileSync(path, JSON.stringify({ ...plan, ...changes }), {
+      mode: 0o600,
+    })
+    return restoreNodeStorage([path, f.path], id)
+  }
+  return {
+    ...f,
+    plan,
+    promote,
+    destination,
+    run,
+    nodePath: path,
+    control: join(f.target, "control"),
+    output: join(destination, "a"),
   }
 }

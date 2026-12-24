@@ -99,14 +99,15 @@ function authorize(path: string, approval: string, localId: typeof machine) {
   const root = privateDirectory(target)
   check(localId() === a.standby)
   let last = start
-  function current() {
+  function current(reserveMs = 0) {
     const now = Date.now()
     check(
       independent(path) &&
         independent(approval) &&
         input.current() &&
         now >= last &&
-        Math.max(now, start + performance.now() - mono) < expiresAt &&
+        Math.max(now, start + performance.now() - mono) + reserveMs <
+          expiresAt &&
         privateDirectory(dirname(target)) === parent &&
         privateDirectory(target) === root &&
         privateDirectory(destination) === directoryId &&
@@ -173,11 +174,25 @@ function verify(source: string, dir: string) {
   return { digest: before, volumes: names.length }
 }
 
-export async function restoreNodeStorage(args: string[], localId = machine) {
+export type VerifiedNode = {
+  database: string
+  inventory: Omit<Approval, "root">
+  node: string
+  output: string
+  current: (reserveMs?: number) => void
+  verify: () => void
+}
+
+export async function restoreNodeStorage(
+  args: string[],
+  localId = machine,
+  inspect?: (verified: VerifiedNode) => Promise<() => void>,
+) {
   check(process.platform === "linux" && args.length === 2)
   const [path, approval] = args
   const { plan, pin, current } = authorize(path, approval, localId)
   const { target, node, destination, directoryId, action } = plan
+  check(!inspect || action === "verify-node")
   const root = join(target, "volumes")
   const control = join(target, "control")
   const database = join(control, "open-bot.sqlite")
@@ -214,23 +229,45 @@ export async function restoreNodeStorage(args: string[], localId = machine) {
     privateDirectory(source)
     check(readdirSync(source).length > 0)
 
-    function stable() {
+    const dbFile = canonical(database)
+    function held(reserveMs = 0) {
+      const file = canonical(database)
       check(
-        standbyTree(target) === tree &&
+        identity(file) === identity(dbFile) &&
+          file.ctimeNs === dbFile.ctimeNs &&
           marker.current() &&
           inventory.current() &&
           identity(canonical(lock)) === identity(lease.stat),
       )
-      current()
+      current(reserveMs)
+    }
+    function stable() {
+      check(standbyTree(target) === tree)
+      held()
     }
     stable()
     if (action === "verify-node") {
       check(isDeepStrictEqual(readdirSync(destination), [node]))
       const { volumes, digest } = verify(source, output)
-      stable()
-      check(standbyTree(output) === digest)
-      check(isDeepStrictEqual(readdirSync(destination), [node]))
-      current()
+      function verified() {
+        stable()
+        check(standbyTree(output) === digest)
+        check(isDeepStrictEqual(readdirSync(destination), [node]))
+        held()
+      }
+      verified()
+      if (inspect) {
+        const checkInputs = await inspect({
+          database,
+          inventory: approved,
+          node,
+          output,
+          current: held,
+          verify: verified,
+        })
+        verified()
+        checkInputs()
+      }
       return { ok: true, status: "verified", volumes } as const
     }
     check(readdirSync(destination).length === 0)
