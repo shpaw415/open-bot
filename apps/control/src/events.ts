@@ -71,7 +71,8 @@ export function createSseParser(
   delta?: (event: HubEvent) => void,
   maxFrame = Infinity,
 ) {
-  let buffer = ""
+  let partial = ""
+  let suffix = ""
   const handle = (raw: string) => {
     const data = raw
       .split(/\r?\n/)
@@ -94,28 +95,37 @@ export function createSseParser(
   }
   return {
     push(chunk: string) {
-      buffer += chunk
-      for (;;) {
-        const crlf = buffer.indexOf("\r\n\r\n")
-        const lf = buffer.indexOf("\n\n")
-        if (crlf === -1 && lf === -1) {
-          // An incomplete separator is not part of the record. A frame at
-          // the limit must parse identically across network chunk boundaries.
-          if (buffer.length > maxFrame) {
-            const suffix = ["\r\n\r", "\r\n", "\n", "\r"].find((part) =>
-              buffer.endsWith(part),
-            )
-            if (buffer.length - (suffix?.length ?? 0) > maxFrame)
-              throw Error("Event frame too large")
-          }
-          return
-        }
-        const useCrlf = crlf !== -1 && (lf === -1 || crlf < lf)
-        const raw = useCrlf ? buffer.slice(0, crlf) : buffer.slice(0, lf)
-        buffer = useCrlf ? buffer.slice(crlf + 4) : buffer.slice(lf + 2)
-        if (raw.length > maxFrame) throw Error("Event frame too large")
+      // Only an unfinished separator can span chunks. Never rescan the
+      // accumulated frame, or search the rest of a batch twice per event.
+      const input = suffix + chunk
+      const separator = /\r\n\r\n|\n\n/g
+      let start = 0
+      for (
+        let match = separator.exec(input);
+        match;
+        match = separator.exec(input)
+      ) {
+        if (partial.length + match.index - start > maxFrame)
+          throw Error("Event frame too large")
+        const raw = partial + input.slice(start, match.index)
+        partial = ""
+        start = separator.lastIndex
         handle(raw)
       }
+      const rest = input.slice(start)
+      suffix = rest.endsWith("\r\n\r")
+        ? "\r\n\r"
+        : rest.endsWith("\r\n")
+          ? "\r\n"
+          : rest.endsWith("\n")
+            ? "\n"
+            : rest.endsWith("\r")
+              ? "\r"
+              : ""
+      // A partial separator does not count towards the record size.
+      const size = rest.length - suffix.length
+      if (partial.length + size > maxFrame) throw Error("Event frame too large")
+      partial += rest.slice(0, size)
     },
   }
 }
@@ -129,13 +139,12 @@ type Pump = {
   abort: AbortController
   attempts: number
   up: boolean
-  started: boolean
   /** True once every dashboard socket left: the pump keeps running so
    * observers (plugin hooks, media capture) still see desktop events. */
   background: boolean
   retry: ReturnType<typeof setTimeout> | null
   wakeRetry: (() => void) | null
-  ping: ReturnType<typeof setInterval>
+  ping: ReturnType<typeof setInterval> | null
 }
 
 /**
@@ -189,32 +198,37 @@ export class EventHub {
     return false
   }
 
+  private createPump(userId: string, background: boolean): Pump {
+    const pump: Pump = {
+      harness: new HarnessSteps(),
+      sockets: new Set(),
+      presence: new Map(),
+      abort: new AbortController(),
+      attempts: 0,
+      up: false,
+      background,
+      keepAlive: background,
+      retry: null,
+      wakeRetry: null,
+      ping: null,
+    }
+    this.users.set(userId, pump)
+    return pump
+  }
+
   attach(ws: HubSocket, userId: string) {
     if (!this.allowed(userId, ws)) return
-    let pump = this.users.get(userId)
-    if (!pump) {
-      const created: Pump = {
-        harness: new HarnessSteps(),
-        sockets: new Set(),
-        presence: new Map(),
-        abort: new AbortController(),
-        attempts: 0,
-        up: false,
-        started: false,
-        background: false,
-        retry: null,
-        wakeRetry: null,
-        ping: setInterval(() => {
-          if (created.sockets.size > 0) this.deliver(userId, { type: "ping" })
-        }, PING_MS),
-      }
-      pump = created
-      this.users.set(userId, pump)
-    } else {
+    const existing = this.users.get(userId)
+    const pump = existing ?? this.createPump(userId, false)
+    if (existing) {
       pump.background = false
       pump.attempts = 0
       this.nudge(pump)
     }
+    pump.ping ??= setInterval(
+      () => this.deliver(userId, { type: "ping" }),
+      PING_MS,
+    )
     pump.sockets.add(ws)
     try {
       ws.send(
@@ -225,10 +239,7 @@ export class EventHub {
     } catch {
       // socket already closed; its close handler detaches it
     }
-    if (!pump.started) {
-      pump.started = true
-      void this.stream(userId, pump)
-    }
+    if (!existing) void this.stream(userId, pump)
   }
 
   detach(ws: HubSocket) {
@@ -236,6 +247,8 @@ export class EventHub {
       if (!pump.sockets.delete(ws)) continue
       pump.presence.delete(ws)
       if (pump.sockets.size === 0) {
+        if (pump.ping) clearInterval(pump.ping)
+        pump.ping = null
         if (this.socketPolicy?.foregroundOnly && !pump.keepAlive) {
           this.stopPump(userId, pump)
           this.busyTracker.clearUser(userId)
@@ -319,13 +332,14 @@ export class EventHub {
 
   private deliver(userId: string, event: HubEvent) {
     const pump = this.users.get(userId)
-    if (!pump) return
+    if (!pump?.sockets.size) return
     // Socket payloads only — observers (plugin hooks, media capture) already
     // saw the raw event above and keep full content.
     this.broadcast(userId, pump, trimDashboardEvent(event))
   }
 
   private broadcast(userId: string, pump: Pump, event: HubEvent) {
+    if (!pump.sockets.size) return
     const frame = JSON.stringify(event)
     for (const ws of [...pump.sockets]) {
       try {
@@ -347,25 +361,23 @@ export class EventHub {
       this.nudge(existing)
       return
     }
-    const created: Pump = {
-      harness: new HarnessSteps(),
-      sockets: new Set(),
-      presence: new Map(),
-      abort: new AbortController(),
-      attempts: 0,
-      up: false,
-      started: false,
-      background: true,
-      keepAlive: true,
-      retry: null,
-      wakeRetry: null,
-      ping: setInterval(() => {
-        if (created.sockets.size > 0) this.deliver(userId, { type: "ping" })
-      }, PING_MS),
+    void this.stream(userId, this.createPump(userId, true))
+  }
+
+  /** Reconcile local observers at startup and after external desktop starts.
+   * Never interrupt a connection, an in-flight lookup, or a dashboard. */
+  reconcileBackground(userId: string, running: boolean): boolean {
+    const pump = this.users.get(userId)
+    if (!running) {
+      if (pump?.retry && !pump.sockets.size) {
+        this.stopPump(userId, pump)
+        this.busyTracker.clearUser(userId)
+      }
+      return false
     }
-    this.users.set(userId, created)
-    created.started = true
-    void this.stream(userId, created)
+    if (pump?.keepAlive) return false
+    this.ensurePump(userId)
+    return true
   }
 
   /** Full teardown (user deleted / desktop removed): stops the pump. */
@@ -386,7 +398,7 @@ export class EventHub {
 
   private stopPump(userId: string, pump: Pump) {
     this.users.delete(userId)
-    clearInterval(pump.ping)
+    if (pump.ping) clearInterval(pump.ping)
     pump.abort.abort()
     this.nudge(pump)
   }

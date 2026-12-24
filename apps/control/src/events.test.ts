@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { HubEvent, HubSocket } from "./events"
 import { createSseParser, EventHub, forwardable } from "./events"
+import { SessionBusyTracker } from "./session-busy"
 
 function captureSocket(): { socket: HubSocket; frames: string[] } {
   const frames: string[] = []
@@ -74,6 +75,34 @@ describe("sse parser", () => {
     expect(out.map((event) => event.type)).toEqual(["message.part.updated"])
   })
 
+  test("mixed separators, multiline data and deltas survive arbitrary chunk boundaries", () => {
+    const stream = [
+      'data: {"type":"session.idle"}\n\n',
+      'data: {"type":"message.part.delta",\r\ndata: "properties":"é😀"}\r\n\r\n',
+      'data: {"type":"file.edited"}\n\n',
+    ].join("")
+    for (let size = 1; size <= stream.length; size++) {
+      const out: HubEvent[] = []
+      const add = (event: HubEvent) => out.push(event)
+      const parser = createSseParser(add, add, 64)
+      for (let at = 0; at < stream.length; at += size)
+        parser.push(stream.slice(at, at + size))
+      expect(out).toEqual([
+        { type: "session.idle" },
+        { type: "message.part.delta", properties: "é😀" },
+        { type: "file.edited" },
+      ])
+    }
+  })
+
+  test("a partial separator counts toward the limit as soon as it turns into data", () => {
+    for (const suffix of ["\r", "\n", "\r\n", "\r\n\r"]) {
+      const parser = createSseParser(() => {}, undefined, 4)
+      parser.push(`abcd${suffix}`)
+      expect(() => parser.push("e")).toThrow("Event frame too large")
+    }
+  })
+
   test("forwardable whitelist", () => {
     expect(forwardable("message.updated")).toBe(true)
     expect(forwardable("server.connected")).toBe(false)
@@ -87,6 +116,85 @@ describe("sse parser", () => {
 })
 
 describe("event hub", () => {
+  test("inventory discovers live accounts once and retires only disconnected idle pumps", async () => {
+    const calls: string[] = []
+    const pending = Promise.withResolvers<null>()
+    const busy = new SessionBusyTracker()
+    const hub = new EventHub(
+      async (id) => {
+        calls.push(id)
+        return pending.promise
+      },
+      undefined,
+      undefined,
+      busy,
+    )
+    try {
+      for (let i = 0; i < 1000; i++) hub.reconcileBackground(`idle${i}`, false)
+      expect(hub.reconcileBackground("awake", true)).toBe(true)
+      expect(hub.reconcileBackground("awake", true)).toBe(false)
+      expect(calls).toEqual(["awake"])
+      busy.markBusy("awake", "turn", 1)
+      hub.reconcileBackground("awake", false)
+      expect(hub.harnessSteps("awake")).toBeDefined()
+      expect(busy.getSince("awake", "turn")).toBe(1)
+      pending.resolve(null)
+      await Bun.sleep(0)
+      hub.reconcileBackground("awake", false)
+      expect(hub.harnessSteps("awake")).toBeUndefined()
+      expect(busy.getSince("awake", "turn")).toBeUndefined()
+      const { socket, frames } = captureSocket()
+      hub.attach(socket, "awake")
+      busy.markBusy("awake", "turn", 2019)
+      await Bun.sleep(0)
+      hub.reconcileBackground("awake", false)
+      expect(busy.getSince("awake", "turn")).toBe(2019)
+      hub.emit("awake", { type: "cron.changed" })
+      expect(parsed(frames)).toContainEqual({ type: "cron.changed" })
+      expect(hub.reconcileBackground("awake", true)).toBe(true)
+      expect(hub.reconcileBackground("awake", true)).toBe(false)
+    } finally {
+      pending.resolve(null)
+      hub.forget("awake")
+    }
+  })
+
+  test("a background observer sees emitted objects without serializing them for absent sockets", () => {
+    const observed: HubEvent[] = []
+    let serialized = 0
+    const hub = new EventHub(
+      async () => null,
+      undefined,
+      undefined,
+      undefined,
+      (_, event) => observed.push(event),
+    )
+    try {
+      hub.ensurePump("user")
+      const event = {
+        type: "cron.changed",
+        properties: {
+          toJSON() {
+            serialized++
+            return {}
+          },
+        },
+      }
+      hub.emit("user", event)
+      expect(observed[0]).toBe(event)
+      expect(serialized).toBe(0)
+      const client = captureSocket()
+      hub.attach(client.socket, "user")
+      hub.emit("user", event)
+      hub.detach(client.socket)
+      hub.emit("user", event)
+      expect(serialized).toBe(1)
+      expect(observed).toHaveLength(3)
+    } finally {
+      hub.forget("user")
+    }
+  })
+
   test("streams forwarded events and lifecycle frames to attached sockets", async () => {
     const upstream = Bun.serve({
       port: 0,

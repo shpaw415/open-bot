@@ -43,7 +43,7 @@ import { sessionBusyTracker } from "./session-busy"
 import { refreshPacks } from './pack-sync'
 import { setFileWatchSink } from "./file-watch"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
-import { accountSweep, desktopInventory } from "./maintenance"
+import { accountSweep, backgroundInventory } from "./maintenance"
 import { startModelCatalogRefresh } from "./model-refresh"
 import { startInventoryRefresh } from "./model-inventory-refresh"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
@@ -309,12 +309,17 @@ onDesktopUp(async (userId) => {
     )
   })
 })
-// Background pumps for already-running desktops so plugin hooks, media
-// capture, and other event observers work with no dashboard attached.
-for (const row of db.activeDesktops(0)) {
-  hub.ensurePump(row.userId)
-  scheduleBriefRecovery(row.userId)
+// Discover running desktops after a restart without a pump and a recovery
+// timer per sleeping account. The minute sweep retries failed inventories
+// and picks up external starts. Normal wakes use onDesktopReady immediately.
+function syncDesktopObservers(state: Awaited<ReturnType<typeof backgroundInventory>>) {
+  for (const { userId } of db.activeDesktops(0)) {
+    const running = state(userId) === "running"
+    if (currentStart(userId)) continue
+    if (hub.reconcileBackground(userId, running)) scheduleBriefRecovery(userId)
+  }
 }
+void backgroundInventory().then(syncDesktopObservers).catch(console.error)
 // Page-server lifecycle: the lazy idle sweep and the always-on supervisor,
 // which also adopts the servers a control-plane restart left running.
 startPluginPageSupervisor(db, hub)
@@ -397,7 +402,8 @@ setInterval(() => {
   if (sweepingDesktops) return
   sweepingDesktops = true
   void (async () => {
-    const state = await desktopInventory()
+    const state = await backgroundInventory()
+    syncDesktopObservers(state)
     const running = db.enabledPluginUsers().filter(({ userId }) => state(userId) === "running")
     void checkPlugins(running).catch(console.error)
     const cutoff = Date.now() - idleMinutes * 60 * 1000
