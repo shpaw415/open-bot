@@ -34,6 +34,11 @@ describe(".dockerignore", () => {
       "config/ai.ts",
       "deploy/.env",
       "deploy/hosting",
+      "**/.terraform",
+      "**/*.tfstate*",
+      "**/*.tfvars",
+      "**/*.tfvars.json",
+      "**/*.tfplan",
     ]) {
       expect(index(pattern)).toBeGreaterThan(-1)
     }
