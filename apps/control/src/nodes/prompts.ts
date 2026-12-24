@@ -72,6 +72,18 @@ export function nativePromptModel({ providerID, modelID }: Model) {
   )
 }
 
+export function nativePromptTarget({
+  thread,
+  providerID,
+  modelID,
+}: Model & { thread: string }) {
+  return (
+    typeof thread === "string" &&
+    /^ses_[\w-]{1,128}$/.test(thread) &&
+    nativePromptModel({ providerID, modelID })
+  )
+}
+
 export function plainPromptText(text: string) {
   return (
     !!text.trim() &&
@@ -179,7 +191,6 @@ export function promptPilot(
     if (
       typeof textHash !== "string" ||
       !/^[a-f0-9]{64}$/.test(textHash) ||
-      typeof thread !== "string" ||
       !placement ||
       placement.owner !== owner ||
       placement.desired !== "running" ||
@@ -187,8 +198,7 @@ export function promptPilot(
       login.userId !== owner ||
       login.expiresAt <= Date.now() ||
       generationFor(owner) !== generation ||
-      !/^ses_[\w-]{1,128}$/.test(thread) ||
-      !nativePromptModel({ providerID, modelID })
+      !nativePromptTarget({ thread, providerID, modelID })
     )
       throw unavailable()
     const grant: Approval = {

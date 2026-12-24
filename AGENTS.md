@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## First-message review on assigned desktops
+
+See [Stage 7t](docs/node-supervision.md#first-message-review). Only an explicit `reviewFirst` destination with `--chat --review` may request a first draft without a prior submission receipt. Reserve its ID before listening. Never register a prompt before the operator approves the exact text and claims a new ID. Require a separate user send. Keep the existing deadline and receipt requirement for all eight follow-ups. Run Stage 7q checks including the two-profile browser exercise. Ship control, dashboard and operator sources together. No migration, image or production startup change.
+
 ## Installed React apps on assigned desktops
 
 See [Stage 7s](docs/node-supervision.md#installed-react-apps). Require an explicit React approval matching the installed runtime, HTML, server and revision. Keep the existing builder catalog, interactive launch, frame isolation and read-only page route. Run Stage 7r checks, the plugin builder and React suites and the two-profile React exercise. Ship matching control and operator sources. No migration, image, compiler or production startup change.

@@ -484,7 +484,7 @@ Keep all accepted follow-up files unchanged until the process exits. Losing one 
 
 ## Live chat review
 
-Stage 7q lets a user request operator approval of a text follow-up directly from the [personal chat dashboard](#assigned-desktop-chat). This isolated mode is for disposable accounts and synthetic messages. Preserve the original exact first-turn review, pinned placement, thread, native model, private directory, five-minute deadline and all reservation files. Only use a trusted private terminal with recording and logging disabled. Both the operator and anyone who can read the terminal scrollback will see the draft. Keep secrets out of drafts.
+Stage 7q lets a user request operator approval of a text follow-up directly from the [personal chat dashboard](#assigned-desktop-chat). This isolated mode is for disposable accounts and synthetic messages. Use a preapproved first message unless [first-message review](#first-message-review) is explicitly enabled. Preserve the pinned placement, thread, native model, private directory, five-minute deadline and all reservation files. Only use a trusted private terminal with recording and logging disabled. Both the operator and anyone who can read the terminal scrollback will see the draft. Keep secrets out of drafts.
 
 1. Add `"liveReview": true` alongside `turn` on every chat login in the approval file. Leave read-only entries unchanged. Run the command below with terminal input and standard error attached. Keep `--followups` and `--workspace` off. No signal or follow-up file can authorize another turn in this mode.
 2. After **Send once** succeeds, check the reply and confirm the assigned conversation is idle. In the same tab write a plain draft up to 1 KiB in UTF-8 and choose **Request review**. This shares the text with the operator. Only the tab with the previous submission receipt can propose the next message. A lost submission acknowledgement ends the chain. The terminal accepts one request at a time across all logins.
@@ -496,6 +496,28 @@ bun --no-env-file scripts/serve-desktop-fleet.ts --chat --review /srv/pilot/cont
 ```
 
 Ship control, web and operator sources together. No migration, image or production startup change. For rollback stop the gateway, close the private terminal, withdraw the approvals, keep all receipts and restart with fresh approvals without live review. Run the Stage 7j checks plus `bun --no-env-file test apps/control/src/nodes/fleet-review.test.ts`. Confirm the live review case ran with two Chrome profiles, a pseudo-terminal and SSH. It uses simulated chat services on a single Docker host. Repeat on separate hosts before acceptance.
+
+## First-message review
+
+Stage 7t lets a user compose the first message in the dashboard. Follow [live chat review](#live-chat-review) with `--chat --review`, a disposable personal login and a private terminal. Keep `"liveReview": true` on the login. For a text-only first draft replace the `textHash` field inside `turn` with `"reviewFirst": true`. Use a fresh ID, the approved existing ordinary thread and the exact native model. Omit attachments. Other logins may still use a preapproved first message.
+
+```json
+{
+  "id": "REPLACE_WITH_32_RANDOM_HEX_DIGITS",
+  "thread": "ses_demo",
+  "providerID": "REPLACE_WITH_PROVIDER",
+  "modelID": "REPLACE_WITH_MODEL",
+  "reviewFirst": true
+}
+```
+
+The gateway reserves this starting ID before it listens. The initial key allows only a review request for this destination. Select the conversation, check the model and choose **Request review** to share the draft with the operator. The same 1 KiB, 30-second review and private terminal rules apply. A declined draft can be revised. Approval of the exact text consumes a separate fresh ID and replaces the draft key. Check the approved message and choose **Send once**. The approval itself sends nothing to the desktop. Each of up to eight subsequent reviews requires the previous submission receipt and current key. All steps share the original five-minute login window. On an unknown result stop and reconcile with the operator. Keep every reservation, including the initial one.
+
+Ship control, dashboard and operator sources together. No migration, image or production startup change. For rollback stop the listener, withdraw approvals, reconcile any outstanding send and restore preapproved first messages with fresh IDs. Run the Stage 7q suites and `bun run typecheck`. With the same Chrome, Playwright and pinned images, confirm the live review test runs. It covers a browser-composed first message and a separate login with a preapproved message through SSH on one Docker host. The chat services are simulated.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="${REVIEWED_AGENT_IMAGE_ID:?}" TEST_NODE_SCREEN_IMAGE="${REVIEWED_COMPUTER_IMAGE_ID:?}" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts -t "live operator review"
+```
 
 ## Fleet chat attachments
 

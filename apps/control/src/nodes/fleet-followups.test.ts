@@ -177,3 +177,44 @@ test("a login keeps prior approvals live and cannot grow beyond eight follow-ups
   live = false
   expect(chain.current()).toBeFalse()
 })
+
+test("a first draft cannot submit or bypass receipts for any of the eight follow-ups", () => {
+  const { id, thread, providerID, modelID } = turn
+  const claimed = new Set([id])
+  const approved: FleetTurn[] = []
+  const chain = fleetFollowups(
+    { id, thread, providerID, modelID, reviewFirst: true },
+    login,
+    ([value]) => claimed.add(value),
+    (value) => approved.push(value),
+  )
+  const first = chain.key()
+  expect(() => chain.submitted(first)).toThrow()
+  expect(chain.canReview(first, "")).toBe(false)
+  expect(chain.canReview(first, "forged")).toBe(false)
+  expect(chain.canReview("different", null)).toBe(false)
+  let proof: string | null = null
+  for (let index = 0; index < 9; index++) {
+    const key = chain.key()
+    expect(chain.canReview(key, proof)).toBe(true)
+    const nextKey = chain.review(key, proof, turn.textHash, () => true)
+    expect(nextKey).not.toBe(key)
+    expect(chain.canReview(first, null)).toBe(false)
+    expect(chain.canReview(nextKey, null)).toBe(false)
+    expect(() => chain.submitted(key)).toThrow()
+    proof = chain.submitted(nextKey)
+    expect(chain.canReview(nextKey, null)).toBe(false)
+  }
+  expect(chain.canReview(chain.key(), proof)).toBe(false)
+  expect(claimed.size).toBe(10)
+  expect(approved).toHaveLength(9)
+  for (const value of approved) {
+    expect(value).toMatchObject({
+      thread,
+      providerID,
+      modelID,
+      textHash: turn.textHash,
+    })
+    expect(value).not.toHaveProperty("reviewFirst")
+  }
+})

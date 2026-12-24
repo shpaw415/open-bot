@@ -11,6 +11,14 @@ export type FleetTurn = {
   attachments?: Attachment[]
 }
 
+// A first draft binds a destination only. It cannot be registered as a prompt.
+export type FleetStart =
+  | FleetTurn
+  | (Omit<FleetTurn, "textHash" | "attachments"> & {
+      reviewFirst: true
+      attachments?: never
+    })
+
 // Both initial and subsequent approvals must name every file explicitly.
 // Check the inventory and manifest before reserving any turn ID.
 export function validateFleetTurn(
@@ -51,7 +59,7 @@ type Login = {
 // One chain per approved login. The browser sees a fresh random send key,
 // never the operator's reservation IDs, text digest or login credentials.
 export function fleetFollowups(
-  original: FleetTurn,
+  original: FleetStart,
   login: Login,
   claim: (ids: string[]) => void,
   approve: (turn: FleetTurn) => void,
@@ -62,7 +70,9 @@ export function fleetFollowups(
   let receipt: string | undefined
   let confirmed = false
   let count = 0
-  const limit = 8
+  const startsWithDraft = "reviewFirst" in original
+  const limit = startsWithDraft ? 9 : 8
+  const awaitingFirst = () => startsWithDraft && count === 0
   const witnesses: (() => boolean)[] = []
   const current = () => witnesses.every((check) => check())
   function advance(
@@ -83,14 +93,16 @@ export function fleetFollowups(
     confirmed = false
   }
   function canReview(sentKey: string | null, proof: string | null) {
-    return !!receipt && receipt === proof && sentKey === key && count < limit
+    if (sentKey !== key || count >= limit) return false
+    // Only the initial, unsendable draft key can be used without a receipt.
+    return awaitingFirst() ? proof === null : !!receipt && receipt === proof
   }
   return {
     current,
     canReview,
     review(
       sentKey: string,
-      proof: string,
+      proof: string | null,
       textHash: string,
       timely: () => boolean,
     ) {
@@ -112,7 +124,7 @@ export function fleetFollowups(
     // A 204 from the remote desktop is only half the exchange. A lost
     // response to the browser must not unlock a later operator approval.
     submitted(sentKey: string) {
-      if (sentKey !== key || receipt) throw unavailable()
+      if (awaitingFirst() || sentKey !== key || receipt) throw unavailable()
       receipt = crypto.randomUUID()
       return receipt
     },

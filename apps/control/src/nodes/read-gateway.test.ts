@@ -4,6 +4,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1163,6 +1164,165 @@ test("React frames require the exact known builder, installed receipt and curren
       pageInstallationActive(db, "alice", { ...plain, reactUi: receipt }),
     ).toBe(false)
     expect(pageInstallationActive(db, "alice", plain)).toBe(false)
+  } finally {
+    cleanup()
+  }
+})
+
+async function draftBrowser(port: number | undefined) {
+  if (!port) throw new Error("Missing gateway port")
+  const { thread, providerID, modelID, id } = reviewed
+  const origin = `http://127.0.0.1:${port}`
+  const cookie = "ob_session=alice"
+  const html = await (
+    await fetch(origin, {
+      headers: {
+        cookie,
+        "sec-fetch-site": "none",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+      },
+    })
+  ).text()
+  const key = html.match(/name="ob-fleet" content="([^"]+)"/)?.[1] ?? ""
+  const meta = JSON.parse(
+    decodeURIComponent(
+      html.match(/name="ob-turn" content="([^"]+)"/)?.[1] ?? "",
+    ),
+  )
+  const first = meta.turnKey
+  expect(meta).toEqual({
+    turnKey: first,
+    thread,
+    providerID,
+    modelID,
+    liveReview: true,
+    reviewFirst: true,
+  })
+  expect(html).not.toContain(id)
+  const post = (
+    path: string,
+    turnKey = first,
+    extra: Record<string, string> = {},
+  ) =>
+    fetch(`${origin}/fleet/${path}`, {
+      method: "POST",
+      headers: {
+        origin,
+        cookie,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+        "x-ob-thread": thread,
+        "x-ob-fleet": key,
+        "x-ob-turn": turnKey,
+        ...extra,
+      },
+      body: JSON.stringify(
+        path === "review"
+          ? { text: "Hello" }
+          : { parts: [{ type: "text", text: "Different" }] },
+      ),
+    })
+  return { post, first }
+}
+
+test("a live first draft is text-only, cannot send and rotates its key only after review", async () => {
+  const { args, approval, save, cleanup } = setup()
+  const { id, thread, providerID, modelID } = reviewed
+  const turn = { id, thread, providerID, modelID, reviewFirst: true }
+  const login = { ...approval, liveReview: true, turn }
+  const decisions: string[] = []
+  const review = async (input: { text: string }) => {
+    decisions.push(input.text)
+    return decisions.length > 1
+  }
+  const start = () => serveDesktopFleet(args, assets, { chat: true, review })
+  try {
+    for (const change of [
+      { reviewFirst: false },
+      { reviewFirst: 1 },
+      { textHash: reviewed.textHash },
+      { attachments: [] },
+      { thread: "ses_a/message" },
+      { modelID: null },
+      { providerID: "" },
+      { id: "bad" },
+    ]) {
+      save([{ ...login, turn: { ...turn, ...change } }])
+      await expect(start()).rejects.toThrow()
+    }
+    save([{ ...approval, turn }])
+    await expect(start()).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, assets, { chat: true }),
+    ).rejects.toThrow()
+    save([login])
+    const gateway = await start()
+    try {
+      const { post, first } = await draftBrowser(gateway.port)
+      expect((await post("send")).status).toBe(409)
+      expect(
+        (await post("review", first, { "x-ob-receipt": "fake" })).status,
+      ).toBe(409)
+      expect(
+        (await post("review", first, { cookie: "ob_session=other" })).status,
+      ).toBe(403)
+      expect((await post("review", "wrong")).status).toBe(409)
+      expect(decisions).toBeEmpty()
+      expect((await post("review")).status).toBe(409)
+      expect((await post("send")).status).toBe(409)
+      const accepted = await post("review")
+      expect(accepted.status).toBe(204)
+      const next = accepted.headers.get("x-ob-turn") ?? ""
+      expect(next).toBeTruthy()
+      expect(next).not.toBe(first)
+      expect((await post("send")).status).toBe(409)
+      expect((await post("review")).status).toBe(409)
+      expect((await post("review", next)).status).toBe(409)
+      expect((await post("send", next)).status).toBe(400)
+      expect(decisions).toEqual(["Hello", "Hello"])
+    } finally {
+      await gateway.close()
+    }
+    await expect(start()).rejects.toThrow()
+  } finally {
+    cleanup()
+  }
+})
+
+test("changing the thread persona during first review retires the login without a send grant", async () => {
+  const { db, args, approval, save, cleanup } = setup()
+  const { id, thread, providerID, modelID } = reviewed
+  const turn = { id, thread, providerID, modelID, reviewFirst: true }
+  save([{ ...approval, liveReview: true, turn }])
+  let reviewedOnce = false
+  const options = {
+    chat: true,
+    review: async () => {
+      db.setThreadPersona("alice", thread, "assistant")
+      reviewedOnce = true
+      return true
+    },
+  }
+  try {
+    const gateway = await serveDesktopFleet(args, assets, options)
+    try {
+      const { post } = await draftBrowser(gateway.port)
+      const result = await post("review")
+      expect(reviewedOnce).toBeTrue()
+      expect(result.status).toBe(409)
+      expect(result.headers.has("x-ob-turn")).toBeFalse()
+      db.clearThreadPersona("alice", thread)
+      await gateway.closed
+      expect(
+        readdirSync(join(args[0], "..")).filter((name) =>
+          name.startsWith(".fleet-turn-"),
+        ),
+      ).toEqual([`.fleet-turn-${id}`])
+    } finally {
+      await gateway.close()
+    }
+    await expect(serveDesktopFleet(args, assets, options)).rejects.toThrow()
   } finally {
     cleanup()
   }

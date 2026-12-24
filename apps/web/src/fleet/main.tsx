@@ -85,6 +85,7 @@ type TurnOptions = {
   turnKey?: string
   fileCount?: number
   liveReview?: boolean
+  reviewFirst?: boolean
 }
 async function request(
   read:
@@ -335,8 +336,8 @@ const turn:
 // Never pass a write to Result, which can retry on remount.
 function useTurn() {
   const [state, setState] = useState<
-    "ready" | "invalid" | "pending" | "submitted" | "unknown"
-  >("ready")
+    "draft" | "ready" | "invalid" | "pending" | "submitted" | "unknown"
+  >(turn?.reviewFirst ? "draft" : "ready")
   const [{ turnKey, fileCount = 0 }, setOptions] = useState<TurnOptions>(
     turn ?? {},
   )
@@ -350,8 +351,7 @@ function useTurn() {
     if (
       !turn?.liveReview ||
       !turnKey ||
-      !receipt ||
-      state !== "submitted" ||
+      (state !== "draft" && !(state === "submitted" && receipt)) ||
       reviewing.current
     )
       return
@@ -405,6 +405,7 @@ function useTurn() {
   async function send(text: string, files: JoinedFile[]) {
     if (
       !turn ||
+      state === "draft" ||
       locked.current ||
       files.length !== fileCount ||
       (!files.length && !text.trim())
@@ -595,6 +596,15 @@ function Composer({ reload }: { reload: () => void }) {
   const [text, setText] = useState(action?.approvedText ?? "")
   const [files, setFiles] = useState<JoinedFile[]>([])
   if (!turn || !action) return null
+  if (action.state === "draft")
+    return (
+      <div className="composer">
+        <p>
+          {turn.providerID} / {turn.modelID}
+        </p>
+        <LiveDraft action={action} />
+      </div>
+    )
   if (action.state === "pending")
     return <output>{t("Sending…", "Envoi…")}</output>
   if (action.state === "submitted" && turn.liveReview && receipt)
