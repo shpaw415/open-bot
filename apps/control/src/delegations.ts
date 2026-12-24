@@ -11,6 +11,7 @@ import {
 import { isSessionSendLocked } from "./session-send-lock"
 import {
   fetchSessionStatusMap,
+  reviewPending,
   type SessionStatusMap,
   sessionObservation,
 } from "./session-state"
@@ -504,7 +505,8 @@ export async function recoverMissingBriefs(
 }
 
 // A missed idle event leaves no queue row for the normal drain to retry.
-// Only recover confirmed final replies, never an idle gap between tools.
+// Recover confirmed replies. A plugin review that has exhausted startup
+// grace can also wake its coordinator for recovery, never as an approval.
 export async function recoverCouncilCompletions(
   db: Db,
   userId: string,
@@ -540,6 +542,11 @@ export async function recoverCouncilCompletions(
         ctx.headers,
         `/session/${encodeURIComponent(row.subjectSessionId)}/message?limit=${TAIL_MESSAGES}`,
       )
+      if (
+        row.councilId?.startsWith("plugin-review:") &&
+        reviewPending(tail, row.createdAt) === "stalled"
+      )
+        continue
       const at = lastAssistantCompletedAt(tail)
       if (
         !at ||
@@ -887,6 +894,7 @@ export function stopSourceFor(
 }
 
 type WatchRow = {
+  createdAt?: number
   id: string
   kind: DelegationKind
   creatorSessionId: string
@@ -905,7 +913,9 @@ async function deliver(
   hub?: EventHub,
 ): Promise<void> {
   const idleProofs = new Map<string, Promise<boolean>>()
-  const knownIdle = (sessionId: string) => {
+  const knownIdle = (row: WatchRow) => {
+    const sessionId = row.subjectSessionId
+    const review = row.councilId?.startsWith("plugin-review:")
     if (
       awaitingReview(db, userId, sessionId) ||
       isSessionSendLocked(userId, sessionId)
@@ -914,12 +924,17 @@ async function deliver(
     let proof = idleProofs.get(sessionId)
     if (!proof) {
       proof = (async () => {
-        if (status[sessionId]) return status[sessionId].type === "idle"
+        if (status[sessionId] && (!review || status[sessionId].type !== "idle"))
+          return status[sessionId].type === "idle"
         const messages = await fetchJson<unknown>(
           ctx.base,
           ctx.headers,
           `/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
         )
+        if (review) {
+          const pending = reviewPending(messages, row.createdAt)
+          return pending === null || pending === "stalled"
+        }
         return sessionObservation(status, sessionId, messages).running === false
       })()
       idleProofs.set(sessionId, proof)
@@ -957,9 +972,7 @@ async function deliver(
       // this cycle must not re-arm a duplicate wake later. Pending rows are
       // included — they are the deferred delivery itself.
       rows2Wake = siblings.filter((row) => row.wokenAt === null)
-      const idleFlags = await Promise.all(
-        siblings.map((row) => knownIdle(row.subjectSessionId)),
-      )
+      const idleFlags = await Promise.all(siblings.map(knownIdle))
       const idleRows = siblings.filter((_, index) => idleFlags[index] === true)
       if (!idleFlags.every(Boolean)) {
         // A member that asked the user is told now, while its siblings
@@ -1001,9 +1014,7 @@ async function deliver(
       if (held) continue
     } else {
       rows2Wake = group.rows
-      const idleFlags = await Promise.all(
-        group.rows.map((row) => knownIdle(row.subjectSessionId)),
-      )
+      const idleFlags = await Promise.all(group.rows.map(knownIdle))
       if (!idleFlags.every(Boolean)) continue
       // A teammate waiting for the user's answer has not finished either.
       const held = await waitingWake(
@@ -1036,6 +1047,7 @@ type SubjectSummary = {
   end: TurnEnd
   completedAt: number | null
   activityAt?: number | null
+  pendingReview?: ReturnType<typeof reviewPending>
 }
 
 // Subject titles + last-reply tails for the wake text: the coordinator gets
@@ -1044,6 +1056,7 @@ type SubjectSummary = {
 async function subjectSummaries(
   ctx: { base: string; headers: Record<string, string> },
   subjects: string[],
+  watches: WatchRow[],
 ): Promise<Map<string, SubjectSummary>> {
   const sessions = await fetchJson<{ id?: unknown; title?: unknown }[]>(
     ctx.base,
@@ -1070,6 +1083,10 @@ async function subjectSummaries(
         reply: lastAssistantText(messages),
         end: lastTurnEnd(messages),
         completedAt: lastAssistantCompletedAt(messages),
+        pendingReview: reviewPending(
+          messages,
+          watches.find((w) => w.subjectSessionId === id)?.createdAt,
+        ),
         activityAt: lastActivityAt(messages),
       })
     }),
@@ -1090,18 +1107,16 @@ async function queueCreator(
   rowsToWake: WatchRow[],
   hub?: EventHub,
 ): Promise<void> {
-  const subjects = [
-    ...new Set(
-      (group.kind === "council" && group.councilId
-        ? councilWatches(db, userId, group.councilId)
-        : rowsToWake
-      ).map((row) => row.subjectSessionId),
-    ),
-  ]
+  const watches =
+    group.kind === "council" && group.councilId
+      ? councilWatches(db, userId, group.councilId)
+      : rowsToWake
+  const subjects = [...new Set(watches.map((row) => row.subjectSessionId))]
   const genSnapshot = new Map(
     subjects.map((id) => [id, subjectBusyGen.get(`${userId}\0${id}`) ?? 0]),
   )
-  const summaries = await subjectSummaries(ctx, subjects)
+  const summaries = await subjectSummaries(ctx, subjects, watches)
+  const liveStatus = await fetchSessionStatusMap(ctx.base, ctx.headers)
   // Another idle handler may have delivered while we were reading, a sibling
   // may have opened a review or been re-prompted. Recheck before writing.
   if (
@@ -1118,12 +1133,28 @@ async function queueCreator(
     )
   )
     return
-  const liveStatus = await fetchSessionStatusMap(ctx.base, ctx.headers)
   if (
     !liveStatus ||
     subjects.some((id) => liveStatus[id] && liveStatus[id].type !== "idle")
   )
     return
+  if (group.councilId?.startsWith("plugin-review:")) {
+    // Resume can replace a reviewer without removing the old watch. Never
+    // attach the new roster's fingerprint to a predecessor's wake.
+    const current = councilWatches(db, userId, group.councilId)
+    if (
+      current.length !== watches.length ||
+      current.some((r) => !watches.some((w) => w.id === r.id)) ||
+      rowsToWake.some((r) => !current.some((w) => w.id === r.id))
+    )
+      return
+    // Leave the watch armed for periodic recovery if the only idle event
+    // arrived while OpenCode was still committing the final stop.
+    for (const id of subjects) {
+      const state = summaries.get(id)?.pendingReview
+      if (state === "unknown" || state === "starting") return
+    }
+  }
   // Nor is a council whose member waits for the user's answer: its rows
   // stay unwoken, so the finish the answer leads to still wakes.
   if (subjects.some((id) => waitingQuestion(db, userId, id) !== null)) return
@@ -1477,7 +1508,19 @@ export function wakeText(
       ? ""
       : ` Member finish time${finishes.length === 1 ? "" : "s"}: ${finishes.map((at) => new Date(at).toISOString()).join(", ")}.`
   if (resume) {
-    const header = `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval.`
+    const unverified = subjects.filter((id) => {
+      const summary = summaries.get(id)
+      return (
+        !summary ||
+        summary.pendingReview ||
+        summary.end.state !== "done" ||
+        summary.completedAt === null
+      )
+    })
+    const headline = unverified.length
+      ? `Review completion unverified for ${unverified.join(", ")}.`
+      : `All ${count} members finished their work.`
+    const header = `[council: ${name}] ${headline} ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval.`
     // Resume reruns every unapproved role, including a stopped one.
     if (stopped.length)
       return `${header} Possibly stopped mid-work (their last turn did not end cleanly): the security watchdog stopped ${stopped.join(", ")}. Read the watchdog skill and ob-thread council status ${name}. Run ob-plugin council finish DIR before closing. Never re-prompt a reviewer or retry a watchdog stop.`

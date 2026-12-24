@@ -149,6 +149,16 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
       category: "utilities",
       version: "beta-1",
       tags: [],
+      dashboard: {
+        tabs: [
+          {
+            id: "site",
+            title: "Test",
+            kind: "iframe",
+            url: "https://example.com/",
+          },
+        ],
+      },
     }),
   )
   writeFileSync(`${path}/DIRECTIVE.md`, "directive-marker")
@@ -165,6 +175,9 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
     config.provider[id].options.apiKey = "fixture"
   writeFileSync(`${configDir}/opencode.json`, JSON.stringify(config))
   let retryDirective = true
+  let requestChanges = false
+  const blocker =
+    "high: layout: example.ts, missing label, inaccessible, add a label"
   const calls: { claude: boolean; body: string; tools: unknown }[] = []
   const models = Bun.serve({
     hostname: "127.0.0.1",
@@ -184,12 +197,15 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
         retryDirective = false
         return fixtureResponse(claude, "invalid report")
       }
+      const reject =
+        requestChanges &&
+        body.includes("Independent read-only UI/UX source review")
       const reply = body.includes("source-marker")
         ? {
-            verdict: "approve",
+            verdict: reject ? "changes-requested" : "approve",
             checked: ["example.ts"],
             recommendations: [],
-            blockers: [],
+            blockers: reject ? [blocker] : [],
             unverified: [],
           }
         : { reads: [{ filePath: `${path}/example.ts` }] }
@@ -289,6 +305,10 @@ requires_openai_auth = true
         path,
         from,
       })
+      assert.deepEqual(
+        start.members.map((m) => m.role),
+        ["Security", "Good practices", "UI/UX", "Directive"],
+      )
       async function waitForMembers(members: { sessionId: string }[]) {
         for (let i = 0; i < 200; i++) {
           const status = await call("/session/status")
@@ -296,6 +316,19 @@ requires_openai_auth = true
           await Bun.sleep(200)
         }
         throw new Error("Review did not finish")
+      }
+      async function verifyStops(
+        members: { sessionId: string }[],
+        reports: { messageId?: string }[],
+      ) {
+        for (const { sessionId } of members) {
+          const rows = await call(`/session/${sessionId}/message`)
+          const final = rows.at(-1).info
+          assert.equal(final.role, "assistant")
+          assert.equal(final.finish, "stop")
+          assert.equal(typeof final.time.completed, "number")
+          assert.ok(final.id && reports.some((r) => r.messageId === final.id))
+        }
       }
       await waitForMembers(start.members)
       if (providerId === "codex") {
@@ -309,9 +342,10 @@ requires_openai_auth = true
       }
       const finished = await pluginCouncil(db, user, { action: "finish", path })
       assert.ok(finished.approvedAt)
-      assert.equal(finished.diagnostics.length, 3)
+      assert.equal(finished.diagnostics.length, 4)
+      await verifyStops(finished.members, finished.diagnostics)
       const retries = providerId === "codex" ? 1 : 0
-      assert.equal(calls.length, 6 + 2 * retries)
+      assert.equal(calls.length, 8 + 2 * retries)
       assert.ok(calls.every((c) => c.claude === (providerId === "claude-code")))
       for (const c of calls) {
         assert.deepEqual(c.tools, [])
@@ -325,13 +359,54 @@ requires_openai_auth = true
       )
       assert.equal(
         calls.filter((c) => c.body.includes("source-marker")).length,
-        3 + retries,
+        4 + retries,
       )
       calls.length = 0
       db.deleteCouncil(start.councilId, user.id)
       assert.ok(
         (await pluginCouncil(db, user, { action: "check", path })).approved,
       )
+      if (providerId === "codex") {
+        requestChanges = true
+        const mixed = await pluginCouncil(db, user, {
+          action: "start",
+          path,
+          from,
+        })
+        await waitForMembers(mixed.members)
+        await assert.rejects(
+          pluginCouncil(db, user, { action: "finish", path }),
+          {
+            status: 409,
+            code: "review_incomplete",
+          },
+        )
+        const shown = await pluginCouncil(db, user, { action: "show", path })
+        assert.equal(shown.approvedAt, null)
+        await verifyStops(mixed.members, shown.reports)
+        const ui = shown.reports.find((r) => r.role === "UI/UX")
+        assert.equal(ui.status, "changes_requested")
+        assert.deepEqual(ui.blockers, [blocker])
+        db.deleteCouncil(mixed.councilId, user.id)
+        const history = await pluginCouncil(db, user, {
+          action: "history",
+          path,
+        })
+        assert.deepEqual(
+          history.rounds
+            .at(-1)
+            .reports.find((r) => r.messageId === ui.messageId).blockers,
+          [blocker],
+        )
+        await assert.rejects(
+          pluginCouncil(db, user, { action: "check", path }),
+          {
+            code: "plugin_review_required",
+          },
+        )
+        requestChanges = false
+        calls.length = 0
+      }
       console.log(providerId, "verified")
     }
   } finally {

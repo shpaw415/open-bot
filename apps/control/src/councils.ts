@@ -631,6 +631,7 @@ async function closeCouncil(
   // busy and never permission to delete. --force is an explicit caller choice.
   if (!force) {
     const statusMap = await fetchSessionStatusMap(base, headers)
+    const resume = councilResumeCommand(db, user.id, council.id)
     const blocked = (
       await Promise.all(
         rows.map(async (row) => {
@@ -666,6 +667,7 @@ async function closeCouncil(
             row.sessionId,
             messages,
             row.briefAt ?? row.createdAt,
+            resume,
           )
           return observed.running === false
             ? null

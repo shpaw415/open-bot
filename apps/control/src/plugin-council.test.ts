@@ -988,6 +988,11 @@ test("#378 buildSkillReviewBundle decodes long inline skills and paginates lines
   ).toBe(true)
 })
 
+type ReviewReads = {
+  status?: () => unknown
+  messages?: (id: string, rows: ReturnType<typeof transcript>) => unknown
+}
+
 async function withReview(
   run: (fixture: {
     db: ReturnType<typeof openDatabase>
@@ -998,6 +1003,8 @@ async function withReview(
     prompts: Map<string, string>
     verdicts: Map<string, unknown>
     neverStarted: Set<string>
+    dir: string
+    upstreamReads: ReviewReads
   }) => Promise<void>,
 ) {
   const home = mkdtempSync(join(tmpdir(), "ob-review-recover-"))
@@ -1018,6 +1025,7 @@ async function withReview(
   const prompts = new Map<string, string>()
   const verdicts = new Map<string, unknown>()
   const neverStarted = new Set<string>()
+  const upstreamReads: ReviewReads = {}
   let created = 0
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -1027,7 +1035,8 @@ async function withReview(
       if (route === "/provider") return Response.json({ all: [] })
       if (route === "/session/ses_parent")
         return Response.json({ id: "ses_parent", title: "Creator" })
-      if (route === "/session/status") return Response.json({})
+      if (route === "/session/status")
+        return Response.json(upstreamReads.status ? upstreamReads.status() : {})
       if (route === "/session" && req.method === "GET") return Response.json([])
       if (route === "/session") return Response.json({ id: `ses_${++created}` })
       const id = route.split("/")[2] ?? ""
@@ -1039,10 +1048,17 @@ async function withReview(
       }
       if (route.endsWith("/message") && neverStarted.has(id))
         return Response.json([])
-      if (route.endsWith("/message"))
-        return Response.json(
-          transcript(prompts.get(id) ?? "", verdicts.get(id) ?? report),
+      if (route.endsWith("/message")) {
+        const rows = transcript(
+          prompts.get(id) ?? "",
+          verdicts.get(id) ?? report,
         )
+        return Response.json(
+          upstreamReads.messages
+            ? await upstreamReads.messages(id, rows)
+            : rows,
+        )
+      }
       return new Response(null, { status: 404 })
     },
   })
@@ -1078,13 +1094,188 @@ async function withReview(
       path,
       from: "ses_parent",
     })) as { councilId: string; members: { role: string; sessionId: string }[] }
-    await run({ db, started, prompts, verdicts, neverStarted })
+    await run({
+      db,
+      started,
+      prompts,
+      verdicts,
+      neverStarted,
+      upstreamReads,
+      dir,
+    })
   } finally {
     for (const spy of spies) spy.mockRestore()
     upstream.stop(true)
     rmSync(home, { recursive: true, force: true })
   }
 }
+
+function pendingReview(created = Date.now() - 121_000) {
+  return { role: "assistant", id: "msg_final", time: { created } }
+}
+
+for (const action of ["finish", "resume"]) {
+  test(`#576 ${action} reconciles a visible report before replacing a reviewer`, async () => {
+    await withReview(async ({ db, started, prompts, upstreamReads }) => {
+      let reads = 0
+      const reviewer = started.members[0]?.sessionId
+      upstreamReads.messages = (id, rows) => {
+        if (id !== reviewer) return rows
+        const info = pendingReview()
+        return [
+          ...rows.slice(0, -1),
+          {
+            ...rows.at(-1),
+            info:
+              ++reads === 1
+                ? info
+                : {
+                    ...info,
+                    finish: "stop",
+                    time: { ...info.time, completed: Date.now() },
+                  },
+          },
+        ]
+      }
+      const result = await pluginCouncil(db, user, { action, path })
+      expect(result).toMatchObject({ approvedAt: expect.any(Number) })
+      expect(prompts.size).toBe(started.members.length)
+      expect(reads).toBe(2)
+    })
+  })
+}
+
+test("#576 two simultaneous resumes do not dispatch competing replacements", async () => {
+  await withReview(async ({ db, started, prompts, upstreamReads }) => {
+    const reading = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    upstreamReads.messages = async (id, rows) => {
+      if (id !== started.members[0]?.sessionId) return rows
+      reading.resolve()
+      await release.promise
+      return [...rows.slice(0, -1), { ...rows.at(-1), info: pendingReview() }]
+    }
+    const first = pluginCouncil(db, user, { action: "resume", path })
+    await reading.promise
+    try {
+      await expect(
+        pluginCouncil(db, user, { action: "resume", path }),
+      ).rejects.toMatchObject({ code: "review_in_progress" })
+    } finally {
+      release.resolve()
+    }
+    expect(await first).toMatchObject({ resumedRoles: ["Security"] })
+    expect(prompts.size).toBe(started.members.length + 1)
+  })
+})
+
+for (const change of ["roster", "revision", "close", "prompt", "busy"]) {
+  test(`#576 reconciliation refuses stale evidence after a change (${change})`, async () => {
+    await withReview(async ({ db, started, upstreamReads, dir, prompts }) => {
+      let reads = 0
+      const member = started.members[0]
+      if (!member) throw new Error("missing reviewer")
+      upstreamReads.messages = (id, rows) => {
+        if (id !== member.sessionId) return rows
+        if (++reads === 1)
+          return [
+            ...rows.slice(0, -1),
+            { ...rows.at(-1), info: pendingReview() },
+          ]
+        if (change === "revision")
+          writeFileSync(join(dir, "changed.ts"), "// changed")
+        if (change === "roster") db.clearCouncilMember(user.id, id)
+        if (change === "close") db.deleteCouncil(started.councilId, user.id)
+        if (change === "prompt") return transcript("different prompt")
+        if (change === "busy")
+          upstreamReads.status = () => ({ [id]: { type: "busy" } })
+        return rows
+      }
+      const action = change === "busy" ? "resume" : "finish"
+      await expect(
+        pluginCouncil(db, user, { action, path }),
+      ).rejects.toMatchObject({
+        code:
+          change === "prompt" || change === "busy"
+            ? "review_incomplete"
+            : "plugin_review_required",
+      })
+      expect(reads).toBe(2)
+      expect(prompts.size).toBe(started.members.length)
+      expect(
+        await pluginCouncil(db, user, { action: "show", path }),
+      ).toMatchObject({ approvedAt: null })
+    })
+  })
+}
+
+test("#576 an incomplete review cannot produce a completion wake or approval", async () => {
+  await withReview(async ({ db, started, prompts, upstreamReads }) => {
+    const reviewer = started.members[0]?.sessionId
+    upstreamReads.messages = (id, rows) => {
+      if (id !== reviewer) return rows
+      return [
+        ...rows.slice(0, -1),
+        {
+          info: pendingReview(),
+          parts: [
+            ...(rows.at(-1)?.parts ?? []),
+            { type: "step-finish", reason: "stop" },
+          ],
+        },
+      ]
+    }
+    await handleDelegationIdle(db, user.id, reviewer)
+    await handleDelegationIdle(db, user.id, reviewer)
+    const queue = db.threadQueue(user.id, "ses_parent")
+    expect(queue).toHaveLength(1)
+    expect(queue[0]?.text).toContain("Review completion unverified")
+    expect(queue[0]?.text).not.toContain("finished their work")
+    await expect(
+      pluginCouncil(db, user, { action: "finish", path }),
+    ).rejects.toThrow("session_stalled")
+    expect(
+      await pluginCouncil(db, user, { action: "resume", path }),
+    ).toMatchObject({
+      resumedRoles: ["Security"],
+    })
+    expect(prompts.size).toBe(started.members.length + 1)
+  })
+})
+
+test("#576 resume refuses active, unverified and settling reviewers", async () => {
+  await withReview(async ({ db, started, prompts, upstreamReads }) => {
+    const reviewer = started.members[0]?.sessionId
+    if (!reviewer) throw new Error("missing reviewer")
+    const refuse = async () => {
+      await expect(
+        pluginCouncil(db, user, { action: "resume", path }),
+      ).rejects.toMatchObject({ code: "review_incomplete" })
+      expect(prompts.size).toBe(started.members.length)
+    }
+    upstreamReads.status = () => ({ [reviewer]: { type: "busy" } })
+    await refuse()
+    upstreamReads.status = () => null
+    await refuse()
+    upstreamReads.status = () => ({ [reviewer]: { type: "idle" } })
+    upstreamReads.messages = () => null
+    await refuse()
+    for (const partial of [
+      {},
+      { finish: "stop" },
+      { time: { created: Date.now(), completed: Date.now() } },
+    ]) {
+      upstreamReads.messages = (_, rows) => [
+        ...rows.slice(0, -1),
+        {
+          ...rows.at(-1),
+          info: { ...pendingReview(Date.now()), ...partial },
+        },
+      ]
+      await refuse()
+    }
+  })
+}, 10000)
 
 test("interactive reviews follow a supported creator, respect locked teams and skip retired models", async () => {
   await withReview(async ({ db }) => {
@@ -1130,7 +1321,7 @@ test("interactive reviews follow a supported creator, respect locked teams and s
 })
 
 test("a missing isolated route refuses resume before dispatch, and a mismatched reviewer cannot approve", async () => {
-  await withReview(async ({ db, started, prompts, neverStarted }) => {
+  await withReview(async ({ db, started, prompts }) => {
     const { sessionId } = started.members[0]
     db.setThreadModel({
       userId: user.id,
@@ -1142,7 +1333,6 @@ test("a missing isolated route refuses resume before dispatch, and a mismatched 
     await expect(
       pluginCouncil(db, user, { action: "finish", path }),
     ).rejects.toThrow("model_mismatch")
-    neverStarted.add(sessionId)
     db.setThreadModel({
       userId: user.id,
       sessionId: "ses_parent",

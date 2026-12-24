@@ -39,7 +39,11 @@ A scoped session failure never retries through a less restrictive transport. The
 
 Start a council from a creator chat using Codex, Claude Code or a native OpenCode model. Control checks the creator thread, desktop selection and Team chat in that order. A locked Team member uses only Team chat. Muse and Antigravity remain ineligible. The daily guard keeps its native reviewer and text-only fallback. The marketplace runs its own review on publish.
 
-Control sends each CLI reviewer to a dedicated model ID hidden from the chat picker. It checks the desktop catalog before creating sessions. A missing route requires an updated desktop or a different model. There is no retry through ordinary CLI chat. After a failed attempt, wait for idle, resolve the sign-in or version problem and run `ob-plugin council resume DIR` without editing the checkout.
+Control sends each CLI reviewer to a dedicated model ID hidden from the chat picker. It checks the desktop catalog before creating sessions. A missing route requires an updated desktop or a different model. There is no retry through ordinary CLI chat. After a sign-in or version failure, wait for idle and resolve the problem before retrying.
+
+A visible JSON report can arrive before OpenCode records the final stop and completion time. Run `ob-plugin council finish DIR` before closing, including when a reviewer requests changes. Control rechecks incomplete transcripts twice while the reviewer is quiet. A “Review completion unverified” notice means at least one reviewer still lacks a clean ending. Check `ob-thread council status NAME` and run `finish` again. If the status is unavailable, restore the desktop connection first.
+
+Use `ob-plugin council show DIR` for verdicts and blockers. A recorded rejection keeps approval blocked. For a confirmed stall or invalid report, use `ob-plugin council resume DIR` on the unchanged revision after all reviewers stop. This preserves approvals and reruns unapproved roles. Never post a second prompt to a reviewer or retry a watchdog stop.
 
 OpenCode reads the checklist, manifest, applicable directive and decoded skill index under the council’s read-only permissions. Each step sends the brief and read history to a fresh CLI process. This uses the selected subscription and can repeat input tokens for large checkouts. The CLI can return a report or request up to twelve more reads. Only OpenCode performs those reads. Control checks the recorded model, prompt, completed reads and final JSON against the same revision before approval.
 
@@ -53,6 +57,10 @@ Run the suites in separate processes because some desktop and UI tests install p
 bun test images/opencode/tool-guards.test.ts
 bun scripts/verify-harness-transfer.ts
 bun scripts/verify-plugin-cli-reviews.ts
+bun test apps/control/src/session-state.test.ts
+bun test apps/control/src/delegations.test.ts
+bun test apps/control/src/councils.test.ts
+bun test apps/control/src/council-receipt-contract.test.ts
 bun test apps/control/src/plugin-council.test.ts
 bun test apps/control/src/plugin-guard.test.ts
 TEST_CODEX_OFFLINE=1 bun test apps/control/src/cli-bridge
@@ -67,7 +75,7 @@ bun run --cwd apps/web build
 
 The transfer check uses the local `open-bot-opencode:local` Docker image with external networking disabled. It runs the real OpenCode server with the checkout’s bridge and plugin, local provider fixtures, all 20 ordered provider switches, a bridge restart and compaction.
 
-The plugin review check runs the installed Codex and Claude Code executables against local model fixtures in a Docker container with external networking disabled. Set `TEST_DESKTOP_IMAGE` to test a specific local desktop build. It checks the model requests for disabled tools, requires source reads and a closed approval, and retries one invalid Directive report. A signed-in check also needs an account on each subscription.
+The plugin review check runs the installed Codex and Claude Code executables against local model fixtures in a Docker container with external networking disabled. Set `TEST_DESKTOP_IMAGE` to test a specific local desktop build. It checks all four roles for persisted stop markers, completion times and receipt message IDs. It verifies isolation, source reads and closed approval, retries one invalid Directive report, and checks that a Codex rejection survives closure without authorizing the revision. A signed-in check also needs an account on each subscription.
 
 The optional Codex check uses a temporary home and local test servers. It needs the Codex binary. For a signed-in smoke test, start a conversation with a restricted persona, run two tools, reload while one is running and check that each call has one step. Change the persona instructions and effort, then disable all skills and servers. Verify the next turn uses the new settings. Repeat on each provider.
 

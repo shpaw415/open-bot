@@ -131,6 +131,12 @@ describe("control-plane ↔ web receipt contract", () => {
       tone: "warning",
     })
 
+    const completed = {
+      title: "Reviewer",
+      reply: "",
+      end: { state: "done" as const, detail: "" },
+      completedAt: EMITTED,
+    }
     const pluginReview = wakeText(
       db,
       "u1",
@@ -141,7 +147,7 @@ describe("control-plane ↔ web receipt contract", () => {
         creator: "ses_parent",
       },
       ["ses_1", "ses_2", "ses_3"],
-      new Map(),
+      new Map(["ses_1", "ses_2", "ses_3"].map((id) => [id, completed])),
       EMITTED,
     )
     expect(isInternalPrompt(pluginReview)).toBe(true)
@@ -151,8 +157,37 @@ describe("control-plane ↔ web receipt contract", () => {
       tone: "success",
     })
 
+    for (const partial of [
+      { ...completed, completedAt: null },
+      { ...completed, end: { state: "unknown" as const, detail: "" } },
+    ]) {
+      const text = wakeText(
+        db,
+        "u1",
+        {
+          kind: "council",
+          councilId: "plugin-review:abc-123",
+          rows: [],
+          creator: "ses_parent",
+        },
+        ["ses_1", "ses_2"],
+        new Map<string, typeof completed | typeof partial>([
+          ["ses_1", completed],
+          ["ses_2", partial],
+        ]),
+        EMITTED,
+      )
+      expect(isInternalPrompt(text)).toBe(true)
+      expect(text).toContain("Review completion unverified for ses_2.")
+      expect(parseCouncilReceipt(text, "en")?.label).toBe(
+        "Review completion unverified",
+      )
+      expect(parseCouncilReceipt(text, "fr")?.tone).toBe("warning")
+      expect(parseCouncilReceipt(`${text} User text`, "en")).toBeNull()
+    }
+
     const stopped = wakeText(
-      Object.assign(db, {
+      Object.assign({}, db, {
         latestStoppedWatchdogFinding: () => ({
           id: "finding",
           title: "Stopped",
@@ -195,7 +230,7 @@ describe("control-plane ↔ web receipt contract", () => {
         creator: "ses_parent",
       },
       ["ses_1"],
-      new Map(),
+      new Map([["ses_1", completed]]),
       EMITTED,
     )
     expect(isInternalPrompt(fallbackId)).toBe(true)
