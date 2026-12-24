@@ -1,9 +1,14 @@
-import { openDatabase } from "@open-bot/db"
+import { type Db, openDatabase } from "@open-bot/db"
 import { desktopPlacement } from "../desktop-placement"
 
 export function fixture(path = ":memory:") {
   const db = openDatabase(path)
   const store = db.placement
+  const { request, placement } = reserveDesktop(store)
+  return { db, store, request, placement, close: () => db.close() }
+}
+
+export function reserveDesktop(store: Db["placement"]) {
   store.register({
     id: "node",
     region: "east",
@@ -28,7 +33,7 @@ export function fixture(path = ":memory:") {
     "wake1",
   )
   const { placement } = store.reserve(request, ["node"])
-  return { db, store, request, placement, close: () => db.close() }
+  return { request, placement }
 }
 
 export function fleetFixture(path = ":memory:") {

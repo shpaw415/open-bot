@@ -24,6 +24,7 @@ import { roomGateway } from "./room-gateway"
 // The trusted TLS proxy must replace forwarded headers and retain the Host.
 export type WorkerPilot = {
   assignedOrders?: AssignedOrders
+  checkOrder?: (input: unknown) => void
   assignedRooms?: AssignedRooms
   objects?: true
   sockets?: true
@@ -252,11 +253,12 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
         ({ plugin, revision }) =>
           service.placement({ user: owner, plugin, revision })?.id,
       )
+      const input = await json(req)
       const ingressCheck = () => {
+        pilot.checkOrder?.(input)
         if (!eligible(db.userById(owner))) throw unavailable()
         pinned()
       }
-      const input = await json(req)
       const eventId = req.headers.get("x-open-bot-event-id") ?? ""
       // The bearer is only a host verifier. Refuse accidental copies in
       // user-controlled fields, even when encoded with JSON escapes.
@@ -301,5 +303,5 @@ export function workerHttp(db: Db, hub: EventHub, pilot: WorkerPilot) {
     audit.record(args[1].pathname === "/api/worker-pilot", () =>
       handle(...args),
     )
-  return Object.assign(http, { rooms })
+  return Object.assign(http, { rooms, settled: broker.settled })
 }

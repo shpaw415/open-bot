@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Assigned Worker order gateway
+
+See [Stage 7f](docs/node-supervision.md#assigned-order-gateway). Use one isolated controller, one approved event and separate Stage 4c keys. Keep the TLS proxy private and the upstream on loopback. Recheck approval on receipt reads. Remove the proxy route before closing the gateway and await settlement before closing storage. Run the gateway exercise, Stage 4c tests, TLS isolation test and type checks. Ship control and operator sources together. No migration, image or production startup change.
+
 ## Installed app reports on assigned desktops
 
 See [Stage 7e](docs/node-supervision.md#assigned-app-reports). Require an explicit `--apps` option and one approved private static app tab per participating login. Keep the page key separate. Probe running services without lifecycle operations and verify the installation, frame revision and exact document before display. Keep scripts, bridges, device access, public routes and Worker APIs out of the frame. Run the Stage 1o and 7d checks and the two-profile app exercise. Ship matching operator, web and control sources. No migration, image or production startup change.

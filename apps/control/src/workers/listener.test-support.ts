@@ -216,6 +216,8 @@ export function harness(
     expect(calls).toEqual(spies.map(() => 0))
   }
   return {
+    hub: hub as never,
+    stopSetup: () => server.stop(true),
     assignedOrders,
     assignedRooms,
     audit,

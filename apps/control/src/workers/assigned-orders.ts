@@ -209,6 +209,7 @@ export function assignedOrderPilot(db: Db, service: Service, owner: string) {
     return {
       grants: structuredClone({ intake: hops[0].grant, ledger: hops[1].grant }),
       arm,
+      checkBinding,
     }
   }
 

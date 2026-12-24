@@ -301,6 +301,11 @@ export function workerBroker(
   }
   return {
     isDraining,
+    // After the listener has stopped admission, include work whose caller
+    // already disconnected while waiting for a queued SQLite operation.
+    async settled() {
+      await Promise.all([...pending].map((job) => job.done.promise))
+    },
     // Fence admission to either end of the chain. Existing deliveries can
     // finish both hops and settle their ledger writes, even on caller abort.
     async drain(
