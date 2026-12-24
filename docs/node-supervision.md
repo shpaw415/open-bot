@@ -519,6 +519,35 @@ bun --no-env-file test apps/control/src/nodes/{coordinator,read-gateway,preview,
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
 ```
 
+## Assigned order gateway
+
+Stage 7f gives an Open Bot application its own private HTTPS order endpoint during desktop sleep. This [controller module](../apps/control/src/workers/order-gateway.ts) accepts one exact synthetic event and its retries. It serves neither dashboard sessions nor management commands. The normal server and Worker [release hold](../images/worker/README.md#limited-rollout-and-release-decision) are unchanged.
+
+1. Follow [assigned order broker](#assigned-order-broker) steps 1–3 through credential rotation, service binding and target selection. Keep one trusted admin and one controller holding the database lease. Close the setup listener and settle its requests. Use the same live database, event hub and deployment service. Only the gateway should reserve and serve this pair.
+2. Supply the private HTTPS origin without a trailing slash. Keep the grant files, locks and keys separate. Independently review and provision both returned grants as in step 4 before calling `listen` once.
+
+```ts
+const gateway = reserveOrderGateway(
+  db, hub, { service, owner, origin },
+  { user: owner, consumer, eventId: "event-1", input: { id: "sample", amount: 2 } },
+  { intake: intakeTarget, ledger: ledgerTarget },
+)
+// After both nodes confirm their reviewed digests
+const port = gateway.listen({ intake: intakeHash, ledger: ledgerHash }, current)
+```
+
+3. Route only `POST /worker-hooks/v1/<owner>/<consumer-plugin>/orders` through the [trusted TLS proxy](../images/worker/README.md#authenticated-order-pilot) to `127.0.0.1` on the returned port. Isolate loopback from untrusted clients. Preserve Host, overwrite `X-Original-URI` and `X-Forwarded-Proto`, and disable request logging. Send the reviewed JSON with `Content-Type: application/json`, `X-Open-Bot-Event-Id: event-1` and the intake credential in `X-Open-Bot-Worker-Secret`. Keep cookies and other authorization headers out.
+4. Keep `current()` synchronous and permanently false after withdrawal. The gateway checks authority during delivery and receipt reads and samples it every 250 ms while idle. The first observed loss, exception or grant expiry closes admission permanently. The port stays bound until teardown. A changed body is refused even on retry. A lost response can still mean a committed order.
+5. On success, failure or rollback, withdraw approval, remove the proxy route and await `gateway.close()` before shutting down the deployment service or storage. Follow Stage 4c recovery for both reservations even if the listener never started. No migration, production startup or image change.
+
+Run the [gateway exercise](../apps/control/src/nodes/order-gateway.test.ts) on the disposable Stage 4c host with the reviewed `TEST_WORKER_IMAGE`, cached `python:3-alpine`, Nginx and OpenSSL. Repeat the Stage 4c checks. The TLS test uses separate SSH listeners on one Docker host, checks concurrent retries against a single receipt and compares start times for the stopped desktop fixtures. Live multi-host acceptance remains open.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 bun --no-env-file test --timeout 60000 apps/control/src/nodes/order-gateway.test.ts
+TEST_WORKER_ISOLATION=1 bun --no-env-file test --timeout 60000 scripts/worker-isolation.test.ts
+bun run typecheck
+```
+
 ## Cold desktop handoff
 
 Stage 2a adds a durable reservation and an atomic change of placement to the [trusted scheduler API](../packages/db/src/placement.ts). Only the controller can call it. The database records what the operator verified. It cannot unmount a volume, prove physical exclusion or call a cloud provider. Use one active scheduler and independently verified, disposable pilot workloads. Keep the source machine available for recovery until validation succeeds.
