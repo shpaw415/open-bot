@@ -270,10 +270,6 @@ export function scheduleDeferredPost(
   message: string,
   atMs: number,
 ): { job: CronJob; replaced: boolean } {
-  // No await between the read and the insert: two concurrent requests
-  // cannot both find the slot empty.
-  const previous = db.postJobsForTarget(userId, sessionId)
-  for (const job of previous) db.deleteCronJob(job.id, userId)
   const job: CronJob = {
     id: crypto.randomUUID(),
     userId,
@@ -298,8 +294,13 @@ export function scheduleDeferredPost(
     script: null,
     targetSessionId: sessionId,
   }
-  db.createCronJob(job)
-  return { job, replaced: previous.length > 0 }
+  // A failed replacement must preserve the original job and its notices.
+  // Take the write lock before reading the slot, including across processes.
+  return db.atomic(() => {
+    const replaced = db.deleteCronJobsForTarget(userId, sessionId) > 0
+    db.createCronJob(job)
+    return { job, replaced }
+  })
 }
 
 export type DeferredPostView = {

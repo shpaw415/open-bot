@@ -1201,10 +1201,7 @@ function unclaimedTime(next: number | null) {
   >`CASE WHEN ${cronJobs.claimedDueAt} >= ${next} THEN ${cronJobs.nextRunAt} ELSE ${next} END`
 }
 
-function mapCronJob(
-  row: typeof cronJobs.$inferSelect | undefined,
-): CronJob | null {
-  if (!row) return null
+function mapCronJob(row: typeof cronJobs.$inferSelect): CronJob {
   const kind =
     row.kind === "cron" || row.kind === "every" || row.kind === "at"
       ? row.kind
@@ -3271,15 +3268,24 @@ function databaseClient(sqlite: Database, path: string) {
         .get() ?? null) as SandboxThreadRow | null
     },
     liveSandboxes(userId?: string): SandboxThreadRow[] {
-      const query = orm.select().from(sandboxThreads)
-      const rows = (
-        userId
-          ? query.where(eq(sandboxThreads.userId, userId))
-          : query.where(sql`1 = 1`)
-      ).all() as SandboxThreadRow[]
-      return rows.filter(
-        (row) => row.state === "starting" || row.state === "running",
-      )
+      const live = inArray(sandboxThreads.state, ["starting", "running"])
+      // The instance sweep can scan the narrow (user_id, state) index
+      // and only read profile snapshots for matching rowids.
+      const filter =
+        userId === undefined
+          ? inArray(
+              sql`rowid`,
+              orm
+                .select({ rowid: sql<number>`rowid` })
+                .from(sandboxThreads)
+                .where(live),
+            )
+          : and(eq(sandboxThreads.userId, userId), live)
+      return orm
+        .select()
+        .from(sandboxThreads)
+        .where(filter)
+        .all() as SandboxThreadRow[]
     },
     updateSandboxThread(
       id: string,
@@ -4600,16 +4606,14 @@ function databaseClient(sqlite: Database, path: string) {
         .orderBy(cronJobs.createdAt)
         .all()
         .map(mapCronJob)
-        .filter((job): job is CronJob => job !== null)
     },
     cronJobById(id: string, userId: string) {
-      return mapCronJob(
-        orm
-          .select()
-          .from(cronJobs)
-          .where(and(eq(cronJobs.id, id), eq(cronJobs.userId, userId)))
-          .get(),
-      )
+      const row = orm
+        .select()
+        .from(cronJobs)
+        .where(and(eq(cronJobs.id, id), eq(cronJobs.userId, userId)))
+        .get()
+      return row ? mapCronJob(row) : null
     },
     dueCronJobs(now: number) {
       return orm
@@ -4630,7 +4634,6 @@ function databaseClient(sqlite: Database, path: string) {
         .orderBy(cronJobs.nextRunAt)
         .all()
         .map(mapCronJob)
-        .filter((job): job is CronJob => job !== null)
     },
     userIdByLlmToken(token: string) {
       const row = orm
@@ -4824,10 +4827,19 @@ function databaseClient(sqlite: Database, path: string) {
      * carry `targetSessionId`; a hand-built row without one targets nothing.
      */
     postJobsForTarget(userId: string, targetSessionId: string) {
-      return this.cronJobs(userId).filter(
-        (job) =>
-          job.runKind === "post" && job.targetSessionId === targetSessionId,
-      )
+      return orm
+        .select()
+        .from(cronJobs)
+        .where(
+          and(
+            eq(cronJobs.userId, userId),
+            eq(cronJobs.targetSessionId, targetSessionId),
+            eq(cronJobs.runKind, "post"),
+          ),
+        )
+        .orderBy(cronJobs.createdAt)
+        .all()
+        .map(mapCronJob)
     },
     /** Removes every deferred post targeting one session (the member was
      * deleted, or a newer `--at` replaces it). Returns how many went. */
@@ -6016,11 +6028,6 @@ function databaseClient(sqlite: Database, path: string) {
         .limit(limit)
         .all()
         .map(asMediaItem)
-    },
-    cronJobsByPlugin(userId: string, pluginId: string) {
-      return this.cronJobs(userId).filter((job) =>
-        job.name.startsWith(`plugin:${pluginId}:`),
-      )
     },
     listUsers() {
       return orm

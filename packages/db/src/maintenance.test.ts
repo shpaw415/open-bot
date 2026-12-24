@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { join } from "node:path"
 import { openDatabase } from "./index"
 import { applyMigrations } from "./migrate"
@@ -38,6 +38,28 @@ test("recurring reads use covering predicates and recent titles require no sort"
         "SELECT DISTINCT user_id FROM delegation_watches WHERE woken_at IS NULL AND pending=0",
       ),
     ).toContain("delegation_watches_recovery")
+
+    // Check the SQL Drizzle actually emits so filtering in JS cannot
+    // accidentally restore full history reads.
+    const db = openDatabase(":memory:")
+    const prepared = spyOn(Database.prototype, "prepare")
+    try {
+      db.postJobsForTarget("a", "t")
+      db.liveSandboxes("a")
+      db.liveSandboxes()
+      const [post, scoped, sweep] = prepared.mock.calls.map(([query]) => query)
+      expect(plan(post)).toContain(
+        "cron_user_target (user_id=? AND target_session_id=?)",
+      )
+      expect(plan(scoped)).toContain(
+        "sandbox_threads_user (user_id=? AND state=?)",
+      )
+      expect(plan(sweep)).toContain("COVERING INDEX sandbox_threads_user")
+      expect(plan(sweep)).toContain("INTEGER PRIMARY KEY (rowid=?)")
+    } finally {
+      prepared.mockRestore()
+      db.close()
+    }
   } finally {
     sql.close()
   }
@@ -72,6 +94,49 @@ test("sweeps select only outstanding watches and enabled plugin owners", () => {
     }
     expect(db.delegationRecoveryUsers()).toEqual([{ userId: "owed" }])
     expect(db.enabledPluginUsers()).toEqual([{ userId: "owed" }])
+  } finally {
+    db.close()
+  }
+})
+
+test("the sandbox sweep keeps only live states and an explicit scope never widens", () => {
+  const db = openDatabase(":memory:")
+  try {
+    for (const [userId, state] of [
+      ["b", "starting"],
+      ["a", "destroyed"],
+      ["a", "running"],
+      ["b", "error"],
+      ["a", "starting"],
+    ] as const) {
+      const id = `${userId}-${state}`
+      db.createSandboxThread({
+        id,
+        userId,
+        state,
+        sessionId: state === "starting" ? null : id,
+        profileId: null,
+        profile: "{}",
+        container: id,
+        network: id,
+        tokenHash: id,
+        createdAt: 1,
+        expiresAt: 2, // Expired live rows still need cleanup by the sweep.
+        lastActiveAt: 1,
+      })
+    }
+    expect(db.liveSandboxes().map((row) => row.id)).toEqual([
+      "b-starting",
+      "a-running",
+      "a-starting",
+    ])
+    expect(db.liveSandboxes("a").map((row) => row.id)).toEqual([
+      "a-running",
+      "a-starting",
+    ])
+    expect(db.liveSandboxes("b").map((row) => row.id)).toEqual(["b-starting"])
+    expect(db.liveSandboxes("")).toEqual([])
+    expect(db.liveSandboxes("unknown")).toEqual([])
   } finally {
     db.close()
   }

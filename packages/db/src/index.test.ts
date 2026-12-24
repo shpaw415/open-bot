@@ -1096,11 +1096,26 @@ describe("cron store", () => {
 
     // Replacing or deleting a member clears its slot and nothing else.
     db.createCronJob(post("p2", "a", 9000))
-    db.createCronJob(cron({ id: "keep", userId: "a" }))
-    expect(db.deleteCronJobsForTarget("a", "ses_x")).toBe(1)
+    db.createCronJob({
+      ...post("older", "a", 9500),
+      createdAt: 900,
+      enabled: false,
+      nextRunAt: null,
+    })
+    db.createCronJob({ ...post("other", "a", 9000), targetSessionId: "ses_y" })
+    db.createCronJob({ ...post("keep", "a", 9000), runKind: "prompt" })
+    db.createCronJob(post("theirs", "b", 9000))
+    expect(db.postJobsForTarget("a", "ses_x").map((job) => job.id)).toEqual([
+      "older",
+      "p2",
+    ])
+    expect(db.postJobsForTarget("", "ses_x")).toEqual([])
+    expect(db.deleteCronJobsForTarget("a", "ses_x")).toBe(2)
     expect(db.postJobsForTarget("a", "ses_x")).toEqual([])
     expect(db.cronJobById("keep", "a")).not.toBeNull()
-    expect(db.deleteCronJobsForTarget("b", "ses_x")).toBe(0)
+    expect(db.postJobsForTarget("a", "ses_y")).toHaveLength(1)
+    expect(db.postJobsForTarget("b", "ses_x")).toHaveLength(1)
+    expect(db.deleteCronJobsForTarget("b", "ses_y")).toBe(0)
   })
 
   test("maps llm tokens to user ids and cleans up on delete", () => {
