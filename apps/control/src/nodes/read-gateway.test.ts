@@ -329,6 +329,30 @@ const reviewed = {
 }
 const assets = { script: "", style: "" }
 
+test("live review needs both the chat operator and explicit per-login approval", async () => {
+  const { args, approval, save, cleanup } = setup()
+  const review = async () => true
+  const chat = { chat: true, review }
+  try {
+    for (const changes of [{}, { liveReview: false }, { liveReview: 1 }]) {
+      save([{ ...approval, turn: reviewed, ...changes }])
+      await expect(serveDesktopFleet(args, assets, chat)).rejects.toThrow()
+    }
+    save([{ ...approval, turn: reviewed, liveReview: true }])
+    for (const options of [
+      { review },
+      { chat: true },
+      { ...chat, followups: true },
+    ])
+      await expect(serveDesktopFleet(args, assets, options)).rejects.toThrow()
+    const gateway = await serveDesktopFleet(args, assets, chat)
+    await gateway.close()
+    await gateway.closed
+  } finally {
+    cleanup()
+  }
+})
+
 test("chat needs a distinct reviewed text grant and never broadens a read gateway", async () => {
   const { args, approval, save, cleanup } = setup()
   const chat = () => serveDesktopFleet(args, assets, { chat: true })

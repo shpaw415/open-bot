@@ -7,6 +7,7 @@ import {
 } from "node:fs"
 import { dirname, join } from "node:path"
 import type { FleetAssets } from "../apps/control/src/nodes/fleet-browser"
+import type { ReviewDraft } from "../apps/control/src/nodes/fleet-review"
 import {
   fleetFiles,
   operatorFile,
@@ -15,6 +16,7 @@ import { desktopReadGateway } from "../apps/control/src/nodes/read-gateway"
 import { teamDashboard } from "../apps/control/src/nodes/team-dashboard"
 import type { TeamNotes } from "../apps/control/src/nodes/team-memory"
 import { openDatabaseReader } from "../packages/db/src/index"
+import { terminalReview } from "./fleet-review"
 import { fleetViewer } from "./fleet-viewer"
 
 async function dashboardAssets(): Promise<FleetAssets> {
@@ -68,6 +70,7 @@ export async function serveDesktopFleet(
   {
     monitorHolds,
     chat,
+    review,
     followups,
     workspace,
     viewer,
@@ -75,6 +78,7 @@ export async function serveDesktopFleet(
   }: {
     monitorHolds?: boolean
     chat?: boolean
+    review?: ReviewDraft
     followups?: boolean
     workspace?: boolean
     viewer?: string
@@ -108,6 +112,7 @@ export async function serveDesktopFleet(
       {
         monitorHolds,
         apps,
+        review,
         followups,
         workspace,
         claimTurns:
@@ -138,6 +143,7 @@ export async function serveDesktopFleet(
 }
 
 if (import.meta.main) {
+  let terminal: ReturnType<typeof terminalReview> | undefined
   try {
     const args = process.argv.slice(2)
     const workspace = args[0] === "--workspace"
@@ -150,14 +156,29 @@ if (import.meta.main) {
     if (monitorHolds) args.shift()
     const followups = (chat || workspace) && args[0] === "--followups"
     if (followups) args.shift()
+    const stopReview = new AbortController()
+    if (chat && args[0] === "--review") {
+      args.shift()
+      terminal = terminalReview(() => stopReview.abort())
+    }
     const apps = dashboard && args[0] === "--apps"
     if (apps) args.shift()
     const gateway = await serveDesktopFleet(
       args,
       dashboard ? await dashboardAssets() : undefined,
-      { workspace, chat, viewer, apps, monitorHolds, followups },
+      {
+        workspace,
+        chat,
+        viewer,
+        apps,
+        monitorHolds,
+        followups,
+        review: terminal?.review,
+      },
     )
     const stop = () => void gateway.close()
+    if (stopReview.signal.aborted) stop()
+    else stopReview.signal.addEventListener("abort", stop, { once: true })
     if (followups) process.on("SIGUSR2", gateway.extend)
     process.once("SIGHUP", stop)
     process.once("SIGINT", stop)
@@ -168,5 +189,7 @@ if (import.meta.main) {
   } catch {
     console.error("Desktop read gateway unavailable")
     process.exitCode = 1
+  } finally {
+    terminal?.close()
   }
 }

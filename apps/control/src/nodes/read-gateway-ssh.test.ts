@@ -4,7 +4,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -45,6 +47,8 @@ function attachments(owner: string) {
 }
 
 const cases = {
+  review:
+    "live operator review binds follow-ups to exact text on a confirmed login",
   api: "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
   followups:
     "operator follow-ups stay on the original login and require a confirmed send",
@@ -107,6 +111,7 @@ for (const [mode, description] of Object.entries(cases)) {
             mode === "desktop" || (mode === "workspace" && owner === "alice")
           const withTurn =
             mode === "chat" ||
+            mode === "review" ||
             mode === "followups" ||
             (mode === "workspace" && owner === "bob")
           if (withScreen) {
@@ -122,8 +127,8 @@ for (const [mode, description] of Object.entries(cases)) {
           }
           const host = await startNode(
             row,
-            mode === "followups"
-              ? `followups:${owner}`
+            mode === "followups" || mode === "review"
+              ? `${mode}:${owner}`
               : browser
                 ? `dashboard:${owner}`
                 : owner,
@@ -170,6 +175,7 @@ for (const [mode, description] of Object.entries(cases)) {
                   },
                 }
               : {}),
+            ...(mode === "review" ? { liveReview: true } : {}),
             ...(withTurn
               ? {
                   turn: {
@@ -266,16 +272,46 @@ for (const [mode, description] of Object.entries(cases)) {
           import.meta.dir,
           "../../../../scripts/serve-desktop-fleet.ts",
         )
+        const ready = Promise.withResolvers<string>()
+        let transcript = ""
+        let decisions = 0
+        const terminal =
+          mode === "review"
+            ? new Bun.Terminal({
+                data(tty, bytes) {
+                  transcript += new TextDecoder()
+                    .decode(bytes)
+                    .replaceAll("\r", "")
+                  const port = transcript.match(/^\{"port":\d+\}\n/)
+                  if (port) ready.resolve(port[0])
+                  const commands = [
+                    ...transcript.matchAll(/type (approve [a-f0-9]{12})\n/g),
+                  ]
+                  const decision = commands[decisions]
+                  if (decision) {
+                    decisions++
+                    tty.write(
+                      decisions === 1 ? "decline\n" : `${decision[1]}\n`,
+                    )
+                  }
+                },
+                exit() {
+                  ready.resolve("")
+                },
+              })
+            : undefined
         const child = Bun.spawn(
           [
             process.execPath,
             "--no-env-file",
             cli,
-            ...(mode === "followups"
-              ? ["--chat", "--followups"]
-              : browser
-                ? [mode === "apps" ? "--dashboard" : `--${mode}`]
-                : []),
+            ...(mode === "review"
+              ? ["--chat", "--review"]
+              : mode === "followups"
+                ? ["--chat", "--followups"]
+                : browser
+                  ? [mode === "apps" ? "--dashboard" : `--${mode}`]
+                  : []),
             ...(viewerMode ? [viewer, "--monitor-holds"] : []),
             ...(apps ? ["--apps"] : []),
             database,
@@ -285,12 +321,15 @@ for (const [mode, description] of Object.entries(cases)) {
           {
             stdout: "pipe",
             stderr: "pipe",
+            terminal,
             timeout: 70000,
           },
         )
         try {
-          const reader = child.stdout.getReader()
-          const output = new TextDecoder().decode((await reader.read()).value)
+          const reader = child.stdout?.getReader()
+          const output = terminal
+            ? await ready.promise
+            : new TextDecoder().decode((await reader.read()).value)
           expect(output).toMatch(/^\{"port":\d+\}\n$/)
           const origin = `http://127.0.0.1:${JSON.parse(output).port}`
           if (browser) {
@@ -508,10 +547,30 @@ for (const [mode, description] of Object.entries(cases)) {
           }
           writeFileSync(path, "[]")
           expect(await child.exited).toBe(0)
-          expect((await reader.read()).done).toBe(true)
-          expect(await new Response(child.stderr).text()).toBe("")
+          if (terminal) {
+            const receipts = readdirSync(dir).filter((name) =>
+              name.startsWith(".fleet-turn-"),
+            )
+            expect(receipts).toHaveLength(3)
+            for (const name of receipts) {
+              expect(name).toMatch(/^\.fleet-turn-[a-f0-9]{32}$/)
+              expect(statSync(join(dir, name)).size).toBe(0)
+            }
+            for (const { turn } of approvals)
+              expect(receipts).toContain(`.fleet-turn-${turn?.id}`)
+            expect(decisions).toBe(2)
+            expect(transcript).toContain('"owner":"alice"')
+            expect(transcript).not.toContain('"owner":"bob"')
+            expect(transcript).toContain("Merci")
+            for (const approval of approvals)
+              expect(transcript).not.toContain(approval.tokenHash)
+          } else {
+            expect((await reader.read()).done).toBe(true)
+            expect(await new Response(child.stderr).text()).toBe("")
+          }
           expect(store.active()).toEqual(before)
         } finally {
+          terminal?.close()
           if (child.exitCode === null) child.kill()
           await child.exited
         }

@@ -59,6 +59,7 @@ export function fleetBrowser(
     providerID: string
     modelID: string
     turnKey?: string
+    liveReview?: boolean
     fileCount?: number
   } | null,
   screen?: string | null,
@@ -101,6 +102,7 @@ ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn
       status: 204,
       headers: { "cache-control": "no-store" },
     })
+  if (url.pathname === "/fleet/review") return { request: req, target: url }
   if (app && url.pathname === "/fleet/app")
     return { request: req, target: new URL("/api/pages/frame", origin) }
   if (screen && url.pathname === "/fleet/screen")
