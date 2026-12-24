@@ -27,6 +27,9 @@ export type FleetAdapter = {
   // Trusted observations only. Unknown inventory, unverified ownership or
   // multiple matching machines must never become an empty pool.
   observe: (target: Target | null) => Promise<Observation>
+  // Last synchronous provider check before acquiring the SQLite lock.
+  // File identity checks belong here, outside the in-memory sample fence.
+  beforeCommit?: () => boolean
   create: (target: Target) => Promise<void>
   remove: (machine: Machine) => Promise<void>
 }
@@ -241,6 +244,11 @@ export function scaleFleet(
         previous && previous.phase !== "removed" ? target(previous) : null,
       ),
     )
+    if (
+      sqlite.inTransaction ||
+      (provider.beforeCommit && provider.beforeCommit() !== true)
+    )
+      throw stale()
     const decision = journal.atomic(() => {
       if (current() !== true) throw stale()
       const result = decide(previous, observation, sample)

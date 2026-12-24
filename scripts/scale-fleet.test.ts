@@ -303,6 +303,12 @@ test("an inbound desktop move prevents a seemingly empty node from draining", as
 test("provider calls require an independent commit even if a transaction opens during inspection", async () => {
   const f = setup()
   f.fill()
+  let preflights = 0
+  f.provider.beforeCommit = () => {
+    expect(f.db.inTransaction).toBeFalse()
+    preflights++
+    return true
+  }
   f.db.exec("BEGIN")
   await expect(f.reconcile(sample())).rejects.toThrow("stale")
   f.db.exec("ROLLBACK")
@@ -314,6 +320,7 @@ test("provider calls require an independent commit even if a transaction opens d
   f.db.exec("ROLLBACK")
   expect(f.status()).toBeNull()
   expect(f.creates).toEqual([])
+  expect(preflights).toBe(0)
   const peer = f.open()
   f.provider.observe = async () => ({ state: "empty" })
   f.provider.create = async (t) => {
@@ -322,6 +329,7 @@ test("provider calls require an independent commit even if a transaction opens d
     f.creates.push(t)
   }
   expect(await f.reconcile(sample())).toBe("create")
+  expect(preflights).toBe(1)
   expect(f.creates).toHaveLength(1)
 })
 

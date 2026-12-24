@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5f · Replacement node bootstrap.** The [first-boot configuration](#replacement-node-bootstrap) installs the restricted probe and image grant on a prepared VM. Admission checks SSH, instance identity and inventory before scheduling. Image preparation, live fleet verification, automatic sampling, service activation and billing remain open.
+
 **Stage 5e · Retained resources.** The [Terraform pilot](#retained-ovhcloud-infrastructure) defines the control host, storage, backup destination and private ports across two projects. Tests use mocked plans. Existing private networks and reviewed images are prerequisites. Node bootstrap, live deployment, service activation, backup transfers and billing integration remain open.
 
 **Stage 5d · OVHcloud VM lifecycle.** The [Nova pilot](#ovhcloud-nova-pilot) can reconcile one private VM under an approved operator sample. Tests simulate Keystone and Nova over a real SQLite journal. Live two-host verification, infrastructure deployment, automated evidence collection, billing, upgrades and routing remain open.
@@ -196,7 +198,7 @@ The [operator library](../scripts/ovh-nova.ts) connects the [one-machine control
 
 ### Operator contract
 
-Construct `ovhFleet(db, planText, config)` on a dedicated pilot connection under Bun 1.5.0. Follow the [test fixture](../scripts/ovh-nova.test.ts) for the exact shape. Set a stable `deployment` label, 32-character lowercase hexadecimal `project` and `user` IDs, matching plan `region` and `flavor`, key pair name `key`, and lowercase UUIDs for `flavorId`, `image` and `port`. The policy digest includes these settings. Preserve them for the entire lifecycle. A different token for the same scope can be used each time.
+For new machines use [the Stage 5f bootstrap](#replacement-node-bootstrap) and construct `ovhFleet(db, planText, config, bootstrap)` on a dedicated pilot connection under Bun 1.5.0. Follow the [test fixture](../scripts/ovh-nova.test.ts) for the exact shape. Set a stable `deployment` label, 32-character lowercase hexadecimal `project` and `user` IDs, matching plan `region` and `flavor`, key pair name `key`, and lowercase UUIDs for `flavorId`, `image` and `port`. The policy digest includes these settings. Preserve them for the entire lifecycle. A different token for the same scope can be used each time.
 
 Call `reconcile(sample, token, proof?)` with a fresh Stage 5c sample. A trusted operator must keep `current()` valid only while the exclusive lease, project visibility, health, identity, independent proof, quota, cost and other approvals remain valid. Revoke it on any doubt. This interface assumes a trusted caller. Never accept proofs or configuration from an app, guest or dashboard request.
 
@@ -248,6 +250,45 @@ terraform plan -var-file=/secure/fleet.tfvars -var=role=control -var=cloud=ob-co
 Review every action, authenticated project, existing resource, route and cost before applying the exact saved plan with `terraform apply control.tfplan`. For the separate pool directory repeat with role `pool`, profile `ob-pool` and filename `pool.tfplan`. Verify `terraform output -json control` against the actual instance, attached disk and backup destination. Pin the host key from an independent console. Keep services disabled until the disk is identified by volume ID, mounted safely and tested for recovery. Use `terraform output -json nova_pool` in the pool directory as input to independent review of the Stage 5d configuration. A plan or output grants no deployment authority.
 
 For rollback stop the controller and fence the writer. Inspect both states and the lifecycle journal, reconcile any pending VM, preserve the disk, backup container, ports, identity binding and state backups. The state binding also blocks changing the controller image or size in place. Investigate drift offline. Keep the resource definitions and [destruction guards](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy) in place. They cannot protect resources removed from configuration or changed outside Terraform. Never destroy or replace a retained resource as part of scale-in. No schema, image build or production routing change.
+
+## Replacement node bootstrap
+
+Stage 5f connects the [Nova pilot](#ovhcloud-nova-pilot) to [first boot](../scripts/ovh-bootstrap.ts) and the [restricted host probe](../scripts/ovh-node-probe.ts). Use only after completing the independent Stage 5c–5e prerequisites. The pilot still needs a trusted operator, a verified host key and a fresh proof. Neither the dashboard nor normal startup can provision a machine.
+
+### Prepare the approved node image
+
+- Use a clean Linux amd64 image with [cloud-init](https://cloudinit.readthedocs.io/en/latest/reference/modules.html), OpenStack config drive support, OpenSSH, a local Docker engine, Bun 1.5.0 at `/usr/local/bin/bun` and a reviewed read-only checkout with its installed dependencies at `/opt/open-bot`. Preload the exact approved Docker images. Remove prior cloud-init instance state, machine and Docker identities, host keys, login keys, credentials and workloads before capturing the image. Require unique identities on first boot. Start no Open Bot services.
+- Prepare the dedicated `ob-probe` Linux user and group with a usable shell, no interactive access, no user-controlled startup files and access to inspect the local Docker engine. Treat this account as a host administrator. Require public-key authentication and the sole authorized key file `/etc/ssh/authorized_keys/ob-probe` for this account. Disable alternate key sources, user environment overrides, user RC files, forwarding, TTYs, passwords, keyboard-interactive and root login. Keep the home directory, checkout, executable paths and parent directories of both generated files under trusted control. Precreate `/etc/ssh/authorized_keys` and `/etc/open-bot` as root-owned, non-writable by the probe user and traversable by it.
+- The [Nova create request](https://docs.openstack.org/api-ref/compute/#create-server) requests a config drive and supplies base64 cloud-config. The configuration regenerates an Ed25519 SSH host key, disables metadata key import and writes a private capacity grant and a public key restricted to one read-only command late in boot. Keep the Nova key pair separate. Check that the image and vendor agents cannot import extra keys or start a shell. The private controller keys and cloud credentials stay off the config drive.
+
+### Approval and admission
+
+Pass the following fourth argument to `ovhFleet(db, planText, config, bootstrap)` alongside the Stage 5e `nova_pool` configuration. The [fixture](../scripts/ovh-nova.test.ts) exercises a desktop. This example shows the shape for a Worker and sandbox pool. Replace all placeholders.
+
+```json
+{
+  "address": "10.10.0.20",
+  "probeKey": "ssh-ed25519 REPLACE_WITH_PUBLIC_KEY_BLOB",
+  "identity": "/srv/open-bot/pool/probe-key",
+  "knownHosts": "/srv/open-bot/pool/known-hosts",
+  "images": {
+    "worker": "REPLACE_WITH_WORKER_IMAGE_ID",
+    "sandbox": "REPLACE_WITH_SANDBOX_IMAGE_ID"
+  }
+}
+```
+
+1. Match `address` to the reserved private IPv4 address. Use a separate unencrypted Ed25519 probe key, with no comment or options in `probeKey`. Keep its private key and host pin in private directories under absolute paths. Use regular operator-owned files with mode 0400 or 0600. Follow the [manual role rules](node-supervision.md#manual-fleet-registration) for all image IDs. Each desktop requires agent, screen and personal OpenViking images. Use the reviewed Worker image for Open Bot API handlers. The private probe key must match before creating a VM. The controller checks its file identity again before sending the request. A missing key does not block removal of an already drained machine.
+2. Preserve the bootstrap settings and exact software revision until the operation ends. The policy includes the address and generated configuration template. After creation, verify the new VM and SSH host key independently through a trusted console. Replace the previous pin with exactly one line containing the literal address, `ssh-ed25519` and the public host key blob separated by spaces. Never learn a key from first contact. Keep the SSH server on port 22.
+3. Supply the independent Stage 5d `verified` proof. Initial admission verifies the sole port address, completed cloud-init status, Nova instance UUID, host capacity and image IDs with a fresh SSH challenge. The controller checks inventory again after the probe and checks both SSH files immediately before acquiring the database lock. Keep them immutable through admission. The transaction uses the in-memory authorization and deadline only. The provider and SSH share a 15-second deadline. Missing or stale evidence holds admission. Reconcile with a fresh sample. Never replay a creation request. Check host uniqueness against the baseline separately.
+4. The three-argument Stage 5d constructor can reconcile a legacy operation only. It cannot start a new VM. Finish previous operations with their original configuration before upgrading. Roll back by stopping the pilot, fencing the writer, retaining the database and reconciling existing VMs with the matching adapter. Revoke the probe key on retirement. Ship controller scripts and the reviewed node image together. No schema, application image or production routing change.
+
+Run the following after the Stage 5d checks on the disposable Linux Docker host used for [manual registration](node-supervision.md#manual-fleet-registration). Supply the reviewed Worker image ID and install cloud-init for schema validation. The test uses real SSH and Docker on one host with synthetic cloud-init status and instance metadata. It does not boot an OVHcloud VM.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-bootstrap.test.ts scripts/register-scaling-nodes.test.ts
+bun run typecheck
+```
 
 ## Delivery sequence
 
