@@ -25,7 +25,7 @@ import { canonical, check, identity, privateDirectory } from "./offline-storage"
 import { label } from "./scaling-plan"
 
 type Approval = {
-  action: "bind" | "stop-and-lock" | "check" | "transfer" | "promote"
+  action: "bind" | "stop-and-lock" | "check" | "transfer" | "promote-and-rotate"
   issuedAt: number
   expiresAt: number
   deployment: string
@@ -137,7 +137,7 @@ function journal(dir: string, prefix: string, write: boolean) {
     // Either operation can be skipped if the machine is already stopped
     // or locked. A torn record must never be interpreted as a new handoff.
     check(
-      /^(?:stop\n)?(?:lock\n)?(?:sealed\n(?:transferred [a-f0-9]{64}(?:\n| [a-f0-9]{64}\n(?:maintenance\n)?))?)?$/.test(
+      /^(?:stop\n)?(?:lock\n)?(?:sealed\n(?:transferred [a-f0-9]{64}(?:\n| [a-f0-9]{64}\n(?:maintenance(?:-v2)?\n)?))?)?$/.test(
         history,
       ),
     )
@@ -154,11 +154,11 @@ function journal(dir: string, prefix: string, write: boolean) {
         | "lock"
         | "sealed"
         | `transferred ${string}`
-        | "maintenance",
+        | "maintenance-v2",
     ) {
       stable()
       check(write)
-      if (candidate) check(mark === "maintenance")
+      if (candidate) check(mark === "maintenance-v2")
       else if (available)
         check(/^transferred [a-f0-9]{64} [a-f0-9]{64}$/.test(mark))
       else
@@ -285,7 +285,11 @@ export function destinationPin(prefix: string, target: string) {
     .digest("hex")
 }
 
-type Transition = { action: "transfer" | "promote"; pin: string; tree: string }
+type Transition = {
+  action: "transfer" | "promote-and-rotate"
+  pin: string
+  tree: string
+}
 
 function transferBinding(input: unknown, { action, pin }: Transition) {
   const { target, ...approval } = input as Approval & { target: string }
@@ -347,8 +351,8 @@ async function run(args: string[], send: Transport, transfer?: Transition) {
     current()
     if (transfer) {
       check(!operation)
-      if (transfer.action === "promote") {
-        log.append("maintenance")
+      if (transfer.action === "promote-and-rotate") {
+        log.append("maintenance-v2")
         current()
         return { ok: true, state: "maintenance" } as const
       }

@@ -8,6 +8,7 @@ import { canonical, check, identity, privateDirectory } from "./offline-storage"
 import { requireSettled } from "./reconcile-fleet"
 import { requirePaused } from "./recover-fleet"
 import { probe } from "./register-scaling-nodes"
+import { rotateStandbyAuthority } from "./standby-authority"
 import { standbyPlan } from "./standby-plan"
 import { machine } from "./standby-ssh"
 import { standbyTree } from "./standby-tree"
@@ -20,7 +21,7 @@ export async function promoteStandby(
   check(process.platform === "linux" && args.length === 1)
   const { target, pin, host, client, current, commit } = standbyPlan(
     args[0],
-    "promote",
+    "promote-and-rotate",
     exchange,
     localId,
   )
@@ -67,7 +68,7 @@ export async function promoteStandby(
     const db = new Database(database, { readwrite: true, create: false })
     try {
       check(db.query("PRAGMA journal_mode").values()[0]?.[0] === "delete")
-      db.exec("PRAGMA synchronous=EXTRA")
+      db.exec("PRAGMA synchronous=EXTRA; PRAGMA secure_delete=ON")
       const key = `standby-maintenance:${pin}`
       const pausedJobs = db
         .transaction(() => {
@@ -86,9 +87,20 @@ export async function promoteStandby(
           const paused = db.run(
             "UPDATE cron_jobs SET enabled=0 WHERE enabled<>0",
           ).changes
-          db.run(
-            "INSERT INTO app_settings(key,value,updated_at) VALUES (?,?,?)",
-            [key, tree, Date.now()],
+          rotateStandbyAuthority(db)
+          check(
+            db.run(
+              "INSERT INTO app_settings(key,value,updated_at) VALUES (?,?,?)",
+              [key, tree, Date.now()],
+            ).changes === 1,
+          )
+          check(
+            db
+              .query("SELECT 1 FROM app_settings WHERE key=? AND value=?")
+              .get(key, tree),
+          )
+          check(
+            !db.query("SELECT 1 FROM cron_jobs WHERE enabled<>0 LIMIT 1").get(),
           )
           eligible()
           return paused

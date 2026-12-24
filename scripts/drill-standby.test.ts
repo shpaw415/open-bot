@@ -34,7 +34,7 @@ afterEach(() => {
   for (const close of cleanup.splice(0).reverse()) close()
 })
 
-async function fixture(transfer = false, abortInsert = false) {
+async function fixture(transfer = false, fault = "") {
   const f = capture("managed")
   const target = join(f.scratch, "received")
   if (transfer) {
@@ -43,9 +43,17 @@ async function fixture(transfer = false, abortInsert = false) {
         INSERT INTO sessions VALUES('s','alice','login',7777777777777);
         INSERT INTO thread_relay_grants VALUES('g','alice','target','token',1,1,7777777777777,NULL,NULL);
         INSERT INTO thread_relay_grants VALUES('old','bob','target','old',0,1,7777777777777,10,5);`)
-    if (abortInsert)
+    if (fault === "insert")
       db.exec(`CREATE TRIGGER fail_maintenance BEFORE INSERT ON app_settings
       WHEN NEW.key GLOB 'standby-maintenance:*' BEGIN SELECT RAISE(ABORT, 'stop'); END`)
+    if (fault === "ignore-generation" || fault === "ignore-marker") {
+      const pattern =
+        fault === "ignore-generation"
+          ? "managed_service_generation"
+          : "standby-maintenance:*"
+      db.exec(`CREATE TRIGGER ignore_write BEFORE INSERT ON app_settings
+        WHEN NEW.key GLOB '${pattern}' BEGIN SELECT RAISE(IGNORE); END`)
+    }
     db.close()
   }
   const now = Date.now()
@@ -312,7 +320,7 @@ test("bad timeline, wrong instance, credentials and policy cannot pass", async (
   const f = await fixture()
   const p = f.plan
   for (const changes of [
-    { action: "promote" },
+    { action: "promote-and-rotate" },
     { protectedThrough: 0 },
     { protectedThrough: p.interruptedAt + 1 },
     { interruptedAt: p.expiresAt },
@@ -458,19 +466,25 @@ test.skipIf(process.env.TEST_STANDBY_SSH !== "1")(
       expect(readdirSync(f.scratch)).toEqual(["received"])
 
       const promote = () => promoteStandby([f.file], undefined, f.id)
+      f.receive({
+        action: "promote",
+        witness: { ...peer, identity: join(f.host, "promote") },
+      })
+      await expect(promote()).rejects.toThrow()
+      f.receive({ witness: peer })
       await expect(promote()).rejects.toThrow()
       writeFileSync(
         join(f.host, "check"),
         JSON.stringify({
           ...f.plan.handoff,
-          action: "promote",
+          action: "promote-and-rotate",
           target: f.target,
         }),
       )
-      f.receive({ action: "promote", witness: peer })
+      f.receive({ action: "promote-and-rotate", witness: peer })
       await expect(promote()).rejects.toThrow()
       f.receive({
-        action: "promote",
+        action: "promote-and-rotate",
         witness: { ...peer, identity: join(f.host, "promote") },
       })
       const lease = lockSidecar(join(control, ".worker-instance.lock"))
@@ -485,7 +499,7 @@ test.skipIf(process.env.TEST_STANDBY_SSH !== "1")(
         pausedJobs: 1,
       })
       expect(readFileSync(join(f.host, "controller.fence"), "utf8")).toEndWith(
-        "maintenance\n",
+        "maintenance-v2\n",
       )
       expect(() => workerSupervisor(control, {})).toThrow(
         "Standby is held offline",
@@ -494,6 +508,13 @@ test.skipIf(process.env.TEST_STANDBY_SSH !== "1")(
         readonly: true,
       })
       try {
+        expect(
+          promoted
+            .query(
+              "SELECT 1 FROM desktops WHERE llm_token='private' OR opencode_password='private' OR viking_key='private'",
+            )
+            .get(),
+        ).toBeNull()
         expect(
           promoted
             .query("SELECT enabled,claimed_due_at,next_run_at FROM cron_jobs")
@@ -624,7 +645,7 @@ test("promotion keeps the startup hold and jobs intact on lost acknowledgement, 
       f.id,
     )
     f.receive({
-      action: "promote",
+      action: "promote-and-rotate",
       witness: { ...f.plan.witness, identity: join(f.host, "promote") },
     })
     const control = join(f.target, "control")
@@ -692,7 +713,7 @@ test("promotion must use the transfer witness and a different client key", async
       },
       f.id,
     )
-  f.receive({ action: "promote" })
+  f.receive({ action: "promote-and-rotate" })
   await expect(run()).rejects.toThrow()
   const alternate = readFileSync(join(f.host, "key.pub"), "utf8")
     .split(" ")
@@ -700,7 +721,7 @@ test("promotion must use the transfer witness and a different client key", async
     .join(" ")
   writeFileSync(f.plan.witness.knownHosts, `127.0.0.1 ${alternate}\n`)
   f.receive({
-    action: "promote",
+    action: "promote-and-rotate",
     witness: { ...f.plan.witness, identity: join(f.host, "promote") },
   })
   await expect(run()).rejects.toThrow()
@@ -708,8 +729,14 @@ test("promotion must use the transfer witness and a different client key", async
 })
 
 test("maintenance changes are atomic on insert failure, expiry before commit and expiry after commit", async () => {
-  for (const fault of ["insert", "expiry", "after"]) {
-    const f = await fixture(true, fault === "insert")
+  for (const fault of [
+    "insert",
+    "ignore-generation",
+    "ignore-marker",
+    "expiry",
+    "after",
+  ]) {
+    const f = await fixture(true, fault)
     f.receive()
     await handoffStandby(
       f.receiveArgs,
@@ -717,7 +744,7 @@ test("maintenance changes are atomic on insert failure, expiry before commit and
       f.id,
     )
     f.receive({
-      action: "promote",
+      action: "promote-and-rotate",
       witness: { ...f.plan.witness, identity: join(f.host, "promote") },
     })
     const path = join(f.target, "control/open-bot.sqlite")
@@ -745,10 +772,21 @@ test("maintenance changes are atomic on insert failure, expiry before commit and
       clock.mockRestore()
     }
     expect(contacted).toBe(true)
-    if (fault !== "insert") expect(written).toBe(true)
+    if (fault === "expiry" || fault === "after") expect(written).toBe(true)
     const db = new Database(path, { readonly: true })
     try {
       const committed = fault === "after"
+      expect(
+        db.query("SELECT 1 FROM desktops WHERE llm_token='private'").values(),
+      ).toHaveLength(committed ? 0 : 2)
+      expect(
+        db
+          .query(
+            "SELECT 1 FROM app_settings WHERE key='managed_service_generation'",
+          )
+          .values(),
+      ).toHaveLength(committed ? 1 : 0)
+      expect(f.db.desktop("alice")?.llmToken).toBe("private")
       expect(
         db
           .query("SELECT enabled,claimed_due_at,next_run_at FROM cron_jobs")

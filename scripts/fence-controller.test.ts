@@ -527,11 +527,20 @@ test("one fresh sealed transfer across concurrent requests and lost replies, wit
   const promote = (digest = tree) =>
     promotionReply(
       paths,
-      `ob-promote-v1 ${pin} ${digest} ${"c".repeat(64)}`,
+      `ob-promote-v2 ${pin} ${digest} ${"c".repeat(64)}`,
       f.send,
     )
   await expect(promote()).rejects.toThrow()
   f.save({ action: "promote", target })
+  await expect(promote()).rejects.toThrow()
+  f.save({ action: "promote-and-rotate", target })
+  await expect(
+    promotionReply(
+      paths,
+      `ob-promote-v1 ${pin} ${tree} ${"c".repeat(64)}`,
+      f.send,
+    ),
+  ).rejects.toThrow()
   await expect(promote("c".repeat(64))).rejects.toThrow()
   await expect(receive()).rejects.toThrow()
   f.shutdown(false)
@@ -539,13 +548,20 @@ test("one fresh sealed transfer across concurrent requests and lost replies, wit
   f.shutdown(true)
   const attempts = await Promise.allSettled([promote(), promote()])
   expect(attempts.filter((r) => r.status === "fulfilled")).toHaveLength(1)
-  expect(readFileSync(f.file, "utf8")).toEndWith("maintenance\n")
+  expect(readFileSync(f.file, "utf8")).toEndWith("maintenance-v2\n")
   await expect(promote()).rejects.toThrow()
   expect(await f.verify()).toEqual(stopped)
   expect(f.posts()).toHaveLength(0)
+  writeFileSync(
+    f.file,
+    `${prefix}sealed\ntransferred ${pin} ${tree}\nmaintenance\n`,
+  )
+  expect(await f.verify()).toEqual(stopped)
+  f.save({ action: "promote-and-rotate", target })
+  await expect(promote()).rejects.toThrow()
   writeFileSync(f.file, `${prefix}sealed\ntransferred ${pin}\n`)
   expect(await f.verify()).toEqual(stopped)
-  f.save({ action: "promote", target })
+  f.save({ action: "promote-and-rotate", target })
   await expect(promote()).rejects.toThrow()
   writeFileSync(f.file, `${prefix}sealed\ntransferred ${pin}`)
   await expect(f.verify()).rejects.toThrow()

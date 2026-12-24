@@ -11,11 +11,11 @@ export async function promotionReply(
   send: Transport = fetch,
 ) {
   const match =
-    /^ob-promote-v1 ([a-f0-9]{64}) ([a-f0-9]{64}) [a-f0-9]{64}$/.exec(request)
+    /^ob-promote-v2 ([a-f0-9]{64}) ([a-f0-9]{64}) [a-f0-9]{64}$/.exec(request)
   check(match)
   await transitionOnce(
     args,
-    { action: "promote", pin: match[1], tree: match[2] },
+    { action: "promote-and-rotate", pin: match[1], tree: match[2] },
     send,
   )
   return observation(request, "maintenance")

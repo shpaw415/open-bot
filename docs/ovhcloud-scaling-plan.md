@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6i · Recovery credential rotation.** [Maintenance promotion](#recovery-credential-rotation) now rotates local controller credentials and pauses plugins atomically with scheduled jobs. Host configuration, external credential rotation and live acceptance remain open.
+
 **Stage 6h · Standby maintenance promotion.** The [promotion command](#standby-maintenance-promotion) takes database ownership under an independent witness and pauses scheduled work. Ordinary service startup and live acceptance remain closed.
 
 **Stage 6g · One-time standby handoff.** The [receiver](#one-time-standby-handoff) prepares a held standby after a single durable witness transfer. Service activation and live recovery remain open.
@@ -798,17 +800,17 @@ On exit 2, lost contact or interruption assume the transfer may have committed a
 
 ## Standby maintenance promotion
 
-The [promotion command](../scripts/promote-standby.ts) makes the transferred database the sole maintenance copy for recovery work. The original controller stays physically isolated and locked. The standby keeps its startup hold, takes the same Linux lock as ordinary control for the duration of the command and pauses scheduled jobs in its first transaction. It opens no listener, starts no background services and grants no node access.
+The [promotion command](../scripts/promote-standby.ts) makes the transferred database the sole maintenance copy for recovery work. The original controller stays physically isolated and locked. The standby keeps its startup hold, takes the same Linux lock as ordinary control for the duration of the command and pauses scheduled jobs and [rotates local credentials](#recovery-credential-rotation) in its first transaction. It opens no listener, starts no background services and grants no node access.
 
 1. Upgrade both ends **before transfer**. The v2 transfer records a digest of the reconciled tree's Linux file identities, sizes, metadata timestamps and ancestor mount IDs on the independent witness. It creates an empty controller lock file and records the witness host and transfer key fingerprints in the hold before sealing the tree. The promotion command requires the same host key and a different client key. The digest detects local changes under the exclusive storage assumptions above. It cannot establish the integrity of an untrusted host. Use a local filesystem with nanosecond change times. Keep the same mounts, host, destination and files untouched through promotion. A remount, reboot or copy can invalidate the digest. Legacy transfers remain available for fencing checks only. Never retrofit a digest into the journal.
 2. Require a confirmed successful v2 handoff. After an uncertain outcome follow the incident procedure above. Recheck physical isolation and the absence of other writers, inspect the old disk and node exports independently and keep all service units disabled. Disable the transfer key. Do not remove `control/.standby-hold`.
-3. On the witness use a third dedicated key restricted to the [promotion command](../scripts/promotion-witness.ts). Supply a new private approval with the same fields as the transfer approval, `action` set to `promote`, the same exact `target` and a fresh validity window of at most five minutes. Keep cloud credentials on the witness. It checks the recorded destination and tree, repeats the current provider checks, then commits `maintenance` once before replying.
+3. On the witness use a third dedicated key restricted to the [promotion command](../scripts/promotion-witness.ts). Supply a new private approval with the same fields as the transfer approval, `action` set to `promote-and-rotate`, the same exact `target` and a fresh validity window of at most five minutes. Keep cloud credentials on the witness. It checks the recorded destination and tree, repeats the current provider checks, then commits `maintenance-v2` once before replying.
 
 ```text
 restrict,command="cd /opt/open-bot && exec /usr/local/bin/bun --no-env-file scripts/promotion-witness.ts /secure/witness/west /secure/authorize-promotion.json /run/private/control.token" ssh-ed25519 REPLACE_WITH_PROMOTION_PUBLIC_KEY
 ```
 
-4. Independently issue a new private standby plan with the same fields as the receive plan. Set `action` to `promote`, use the new promotion key and preserve the original binding, destination and witness host key. Start within five minutes of issue. Allow time for both filesystem scans, SSH, database checks and commit. Provision the witness approval close to the request for large fleets.
+4. Independently issue a new private standby plan with the same fields as the receive plan. Set `action` to `promote-and-rotate`, use the new promotion key and preserve the original binding, destination and witness host key. Start within five minutes of issue. Allow time for both filesystem scans, SSH, database checks and commit. Provision the witness approval close to the request for large fleets.
 
 ```sh
 bun --no-env-file scripts/promote-standby.ts /secure/promote.json
@@ -817,6 +819,19 @@ bun --no-env-file scripts/promote-standby.ts /secure/promote.json
 Exit 0 reports `status: maintenance` and the number of newly paused jobs. The database records the transferred tree digest under `standby-maintenance:<destination pin>` alongside the job changes. Preserve occurrence claims and receipts. Review overdue jobs individually before any future reactivation. Workers and sites stay paused, nodes stay drained and previous sessions and relay grants remain unusable. The command releases the local lease on exit. Keep the independent fence and startup hold even after success. Live service activation requires separate credential rotation, new grants, verified node routing and release checks.
 
 Disable the promotion key after the attempt. On exit 2, lost contact or interruption assume either or both commits may exist. Freeze both sides, preserve the journal and all database files including sidecars, then independently inspect the witness and database. Never retry an uncertain promotion, edit the journal, roll back to the prior writer or start services automatically. Ship the receiver, both witness commands, promotion tool and matching controller together. No migration or image change. Run the Stage 6g suites including loopback SSH and disconnected recovery. Provider tests use simulated responses.
+
+## Recovery credential rotation
+
+Review these changes before authorizing [maintenance promotion](#standby-maintenance-promotion). Both operators must now approve `promote-and-rotate`. The restricted SSH request is `ob-promote-v2`. Old approvals and requests cannot authorize this operation. The witness records `maintenance-v2` before acknowledging it. An older `maintenance` entry stays consumed and does not establish that credentials were rotated. Keep an already promoted copy isolated and review it separately. Never replay promotion to upgrade it.
+
+The [rotation](../scripts/standby-authority.ts) runs in the same SQLite transaction as the job pause and maintenance record. A failed transaction rolls back all three. An uncertain reply or commit still requires the incident procedure above.
+
+- Each desktop gets a new LLM token, OpenCode password and personal OpenViking root. Any stored managed Team OpenViking root changes too. The managed AI broker uses a fresh local generation for memory, navigation and watchdog tokens. The upstream pairing stays intact. Ordinary installations retain their current credentials.
+- Sandbox threads become retired records on this copy. Their session links prevent fallback to ordinary desktop routing. Remove or isolate the original containers independently.
+- All installed plugins are disabled. Frame revisions and existing webhook secrets change. A protected webhook stays protected. Public hooks stay offline while their plugin is disabled. Review public access and redistribute new secrets privately before enabling anything. AI connector and plugin service grants require fresh approval. Unused invitations expire. Account passwords, second factors, project membership, Team Pack configuration, installation receipts and external provider settings stay intact.
+- The transaction changes only the controller database. It cannot change credentials in original containers, retained files, external OpenViking, provider accounts, SSH or the vault. Keep the startup hold and physical isolation. Before serving users, rebuild runtime configuration from the new database, reconcile personal OpenViking user keys and verify old keys fail. Recheck managed Team access, rotate external credentials independently and issue fresh node grants. Review Team Pack synchronization and plugin boot files before allowing any desktop wake.
+
+Ship both promotion tools and matching control together. No migration or image change. Never start an older controller against the recovered database. It would ignore the new managed service generation. Run the Stage 6h checks plus `bun --no-env-file test scripts/standby-authority.test.ts`. Run the managed services, managed AI, sandbox, plugin webhook, plugin service, AI gateway, Viking user, Team Viking, plugin apply and desktop frame suites separately. Keep the pinned Docker and live provider acceptance steps separate.
 
 ## Delivery sequence
 
