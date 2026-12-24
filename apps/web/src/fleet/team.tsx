@@ -1,6 +1,11 @@
 import { useRef, useState } from "react"
 
-export type Project = { id: string; slug: string; readOnly: boolean }
+export type Project = {
+  id: string
+  slug: string
+  readOnly: boolean
+  discover?: boolean
+}
 export type NoteRequest =
   | { path: "read"; id: string; name: string }
   | { path: "create"; id: string; name: string; text: string }
@@ -8,14 +13,20 @@ export type NoteRequest =
 type Props = {
   projects: Project[]
   t: (en: string, fr: string) => string
+  discover: (id: string, query: string) => Promise<string[]>
   submit: (note: NoteRequest) => Promise<string>
 }
 
-export function TeamProjects({ projects, t, submit }: Props) {
+export function TeamProjects({ projects, t, submit, discover }: Props) {
   const [project, select] = useState(projects[0])
   const [name, setName] = useState("")
   const [text, setText] = useState("")
-  const [reading, show] = useState<string>()
+  const [reading, show] = useState<{ name: string; text: string }>()
+  const [query, setQuery] = useState("")
+  const [matches, setMatches] = useState<string[]>()
+  const invalidQuery =
+    new TextEncoder().encode(query.trim()).length > 256 ||
+    /[\p{Cc}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(query.trim())
   const [status, setStatus] = useState("")
   const [uncertain, setUncertain] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
@@ -30,8 +41,25 @@ export function TeamProjects({ projects, t, submit }: Props) {
     show(undefined)
     setStatus("")
   }
-  async function run(create: boolean) {
-    if (lock.current || !valid || (create && blocked)) return
+  async function find() {
+    if (!project.discover || lock.current || invalidQuery) return
+    lock.current = true
+    setBusy(true)
+    setMatches(undefined)
+    show(undefined)
+    setStatus(t("Working…", "En cours…"))
+    try {
+      setMatches(await discover(project.id, query.trim()))
+      setStatus("")
+    } catch {
+      setStatus(t("Notes unavailable.", "Notes indisponibles."))
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
+  async function run(create: boolean, selected?: string) {
+    if (lock.current || (!selected && !valid) || (create && blocked)) return
     lock.current = true
     setBusy(true)
     show(undefined)
@@ -42,13 +70,14 @@ export function TeamProjects({ projects, t, submit }: Props) {
       const result = await submit(
         create
           ? { path: "create", id, name, text }
-          : { path: "read", id, name },
+          : { path: "read", id, name: selected ?? name },
       )
       if (create) {
+        setMatches(undefined)
         setText("")
         setStatus(t("Note created.", "Note créée."))
       } else {
-        show(result)
+        show({ name: selected ?? name, text: result })
         setStatus("")
       }
     } catch {
@@ -80,6 +109,8 @@ export function TeamProjects({ projects, t, submit }: Props) {
                 clear()
                 setName("")
                 setText("")
+                setQuery("")
+                setMatches(undefined)
                 select(item)
               }}
             >
@@ -94,6 +125,62 @@ export function TeamProjects({ projects, t, submit }: Props) {
               ? t("Read only", "Lecture seule")
               : t("Read and create notes", "Lire et créer des notes")}
           </p>
+          {project.discover && (
+            <form
+              className="note-search"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void find()
+              }}
+            >
+              <input
+                type="search"
+                aria-label={t("Search notes", "Rechercher des notes")}
+                placeholder={t(
+                  "Search this project’s notes",
+                  "Rechercher dans les notes du projet",
+                )}
+                disabled={busy}
+                value={query}
+                autoComplete="off"
+                onChange={(e) => {
+                  clear()
+                  setQuery(e.target.value)
+                  setMatches(undefined)
+                }}
+              />
+              <button type="submit" disabled={busy || invalidQuery}>
+                {query.trim()
+                  ? t("Search", "Rechercher")
+                  : t("Browse notes", "Parcourir les notes")}
+              </button>
+            </form>
+          )}
+          {invalidQuery && (
+            <p role="alert">
+              {t(
+                "Use a single line of up to 256 bytes.",
+                "Utilisez une seule ligne de 256 octets maximum.",
+              )}
+            </p>
+          )}
+          {matches &&
+            (matches.length ? (
+              <div className="note-results">
+                {matches.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void run(false, item)}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <output>{t("No notes found.", "Aucune note trouvée.")}</output>
+            ))}
           <label>
             {t("Note name", "Nom de la note")}
             <input
@@ -138,7 +225,8 @@ export function TeamProjects({ projects, t, submit }: Props) {
           )}
           {reading !== undefined && (
             <article>
-              <p>{reading}</p>
+              <strong>{reading.name}</strong>
+              <p>{reading.text}</p>
             </article>
           )}
           {!project.readOnly && (

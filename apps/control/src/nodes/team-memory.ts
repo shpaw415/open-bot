@@ -5,7 +5,14 @@ import type { Db } from "@open-bot/db"
 import { PROJECT_VOLUME_PREFIX } from "../../../../packages/team-projects"
 import { readBoundedBytes } from "../body-limit"
 import { getTeamConfig } from "../team"
-import { buildPrincipal, gatewayRead, gatewayWrite } from "../viking-gateway"
+import {
+  buildPrincipal,
+  type GatewayContext,
+  gatewayLs,
+  gatewayRead,
+  gatewaySearch,
+  gatewayWrite,
+} from "../viking-gateway"
 import { projectAccountId, projectVirtualRoot } from "../viking-projects"
 import {
   SHARED_VIKING_ROOT_KEY_SETTING,
@@ -23,6 +30,11 @@ type DashboardBinding = {
   owner: string
   sessionTokenHash: string
   projects: () => { id: string; slug: string; readOnly: boolean }[]
+  discover?: (
+    id: string,
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<string[]>
   perform: (
     id: string,
     name: string,
@@ -60,10 +72,21 @@ function checkController(db: Db) {
 }
 
 export type MemoryApproval = {
+  discoverNotes?: boolean
   sessionTokenHash: string
   // Control owns the approved service identity. Nothing here goes over SSH.
   upstream: () => SharedVikingUpstream | null
   ready: (notes: TeamNotes) => void | Promise<void>
+}
+
+function approvedService(approval: MemoryApproval) {
+  try {
+    const service = structuredClone(approval.upstream())
+    if (service) return service
+  } catch {
+    // Keep service configuration and credentials out of operator errors.
+  }
+  throw unavailable()
 }
 
 // This pilot only accepts the trusted gateway on an independently reviewed
@@ -76,18 +99,12 @@ export function teamNotes(
   signal: AbortSignal,
 ): TeamNotes {
   const { sessionTokenHash } = approval
-  let upstream: SharedVikingUpstream | null
-  try {
-    upstream = structuredClone(approval.upstream())
-  } catch {
-    throw unavailable()
-  }
+  const upstream = approvedService(approval)
   const session = db.sessionByHash(sessionTokenHash)
   if (
     !session ||
     session.userId !== row.owner ||
     session.expiresAt <= Date.now() ||
-    !upstream ||
     !upstream.rootKey ||
     !["external", "managed"].includes(upstream.deployment) ||
     upstream.authMode !== "trusted" ||
@@ -149,29 +166,15 @@ export function teamNotes(
     return { user, principal, projects }
   }
 
-  const note = async (
+  async function projectRequest<T>(
     projectId: string,
-    name: string,
     operation: AbortSignal | null,
-    content?: string,
-  ) => {
+    send: (ctx: GatewayContext, root: string, readOnly: boolean) => Promise<T>,
+  ) {
     try {
       const mount = mounts.find((p) => p.projectId === projectId)
-      if (
-        !mount ||
-        typeof name !== "string" ||
-        !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name) ||
-        (content !== undefined &&
-          (mount.readOnly ||
-            typeof content !== "string" ||
-            !content.trim() ||
-            /\p{Surrogate}/u.test(content) ||
-            Buffer.byteLength(content) > 8192 ||
-            content.includes(upstream.rootKey)))
-      )
-        throw unavailable()
+      if (!mount) throw unavailable()
       const slug = mount.volume.slice(PROJECT_VOLUME_PREFIX.length)
-      const uri = `${projectVirtualRoot(slug)}/ob-team-note-${name}.md`
       const end = performance.now() + 15000
       const deadline = AbortSignal.any([
         signal,
@@ -214,19 +217,56 @@ export function teamNotes(
         { preconnect: fetch.preconnect },
       )
       const ctx = { db, ...current(), upstream, fetchImpl, publicBaseUrl: "" }
-      const result =
+      const result = await send(ctx, projectVirtualRoot(slug), mount.readOnly)
+      current()
+      return result
+    } catch {
+      throw unavailable()
+    }
+  }
+  function unwrap(result: { status: number; body: unknown }) {
+    const body = result.body as { status?: unknown; result?: unknown } | null
+    if (
+      result.status !== 200 ||
+      body?.status !== "ok" ||
+      !Object.hasOwn(body, "status") ||
+      !Object.hasOwn(body, "result")
+    )
+      throw unavailable()
+    return body.result
+  }
+
+  const note = async (
+    projectId: string,
+    name: string,
+    operation: AbortSignal | null,
+    content?: string,
+  ) => {
+    return projectRequest(projectId, operation, async (ctx, root, readOnly) => {
+      if (
+        typeof name !== "string" ||
+        !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name) ||
+        (content !== undefined &&
+          (readOnly ||
+            typeof content !== "string" ||
+            !content.trim() ||
+            /\p{Surrogate}/u.test(content) ||
+            Buffer.byteLength(content) > 8192 ||
+            content.includes(upstream.rootKey)))
+      )
+        throw unavailable()
+      const uri = `${root}/ob-team-note-${name}.md`
+      const value = unwrap(
         content === undefined
           ? await gatewayRead(ctx, uri)
           : await gatewayWrite(ctx, uri, {
               content,
               mode: "create",
               wait: true,
-            })
-      current()
-      const body = result.body as { status?: unknown; result?: unknown } | null
-      if (result.status !== 200 || body?.status !== "ok") throw unavailable()
+            }),
+      )
       if (content !== undefined) {
-        const receipt = body.result
+        const receipt = value
         if (
           !receipt ||
           typeof receipt !== "object" ||
@@ -238,16 +278,73 @@ export function teamNotes(
         return ""
       }
       if (
-        typeof body.result !== "string" ||
-        /\p{Surrogate}/u.test(body.result) ||
-        Buffer.byteLength(body.result) > 8192 ||
-        body.result.includes(upstream.rootKey)
+        typeof value !== "string" ||
+        /\p{Surrogate}/u.test(value) ||
+        Buffer.byteLength(value) > 8192 ||
+        value.includes(upstream.rootKey)
       )
         throw unavailable()
-      return body.result
-    } catch {
-      throw unavailable()
-    }
+      return value
+    })
+  }
+
+  function discover(projectId: string, query: string, operation: AbortSignal) {
+    return projectRequest(projectId, operation, async (ctx, root) => {
+      if (
+        typeof query !== "string" ||
+        query.trim() !== query ||
+        Buffer.byteLength(query) > 256 ||
+        /[\p{Cc}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(query) ||
+        query.includes(upstream.rootKey)
+      )
+        throw unavailable()
+      const result = unwrap(
+        query
+          ? await gatewaySearch(ctx, "/api/v1/search/find", {
+              query,
+              target_uri: root,
+              limit: 32,
+            })
+          : await gatewayLs(ctx, root, new URLSearchParams({ limit: "100" })),
+      )
+      let entries = result
+      if (query) {
+        if (
+          !result ||
+          typeof result !== "object" ||
+          !Object.hasOwn(result, "resources") ||
+          !("resources" in result)
+        )
+          throw unavailable()
+        entries = result.resources
+      }
+      if (!Array.isArray(entries)) throw unavailable()
+      // Only project-root note names reach the browser. Never relay an
+      // upstream URI, abstract, unrelated file, skill or personal memory.
+      const names = new Set<string>()
+      const prefix = `${root}/ob-team-note-`
+      for (const entry of entries) {
+        if (
+          !entry ||
+          typeof entry !== "object" ||
+          !Object.hasOwn(entry, "uri") ||
+          typeof entry.uri !== "string" ||
+          !entry.uri.startsWith(prefix) ||
+          (entry.context_type !== undefined &&
+            entry.context_type !== "resource") ||
+          (query && entry.level !== undefined && entry.level !== 2) ||
+          entry.isDir ||
+          entry.is_dir
+        )
+          continue
+        const match = /^([a-z0-9][a-z0-9_-]{0,62})\.md$/.exec(
+          entry.uri.slice(prefix.length),
+        )
+        if (match && !match[1].includes(upstream.rootKey)) names.add(match[1])
+        if (names.size === 32) break
+      }
+      return query ? [...names] : [...names].sort()
+    })
   }
   const notes: TeamNotes = {
     read: (projectId, name) => note(projectId, name, null),
@@ -265,6 +362,7 @@ export function teamNotes(
       sessionTokenHash,
       projects: () => authorize(true).projects,
       perform: note,
+      ...(approval.discoverNotes === true ? { discover } : {}),
     }),
   })
   return notes

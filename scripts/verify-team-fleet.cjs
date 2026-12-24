@@ -100,13 +100,40 @@ async function check(origin) {
       return [res.status, (await res.text()).length]
     })
     assert.deepEqual(denied, [403, 0])
+    await writer.getByRole("button", { name: "Browse notes" }).click()
+    await writer.getByRole("button", { name: "handoff", exact: true }).waitFor()
+    assert.equal(
+      await writer.getByRole("button", { name: "brief", exact: true }).count(),
+      0,
+    )
     await writer.getByRole("button", { name: /^test-/ }).click()
+    assert.equal(await writer.locator(".note-results").count(), 0)
     assert.equal(await writer.locator("article").count(), 0)
     await name.fill("handoff")
+    const search = viewer.getByLabel("Search notes")
+    for (const invalid of ["🌍".repeat(65), "a\u2028b", "a\u2029b"]) {
+      await search.fill(invalid)
+      assert.equal(
+        await viewer
+          .getByRole("button", { name: "Search", exact: true })
+          .isDisabled(),
+        true,
+      )
+    }
+    await search.fill("")
+    await viewer.getByRole("button", { name: "Browse notes" }).click()
+    await viewer.getByRole("button", { name: "handoff", exact: true }).click()
+    await viewer.locator("article").getByText(message).waitFor()
+    await search.fill("Shared")
+    await search.press("Enter")
+    await viewer.getByRole("button", { name: "handoff", exact: true }).click()
+    await viewer.locator("article").getByText(message).waitFor()
+    assert.equal(await viewer.locator("article b").count(), 0)
     await read(viewer)
     process.stdout.write("revoke\n")
     await viewer.getByText(/Access ended/).waitFor()
     assert.equal(await viewer.locator("article").count(), 0)
+    assert.equal(await viewer.locator(".note-results").count(), 0)
     await read(writer)
     await writer.getByText(/Creation unconfirmed/).waitFor()
     assert.match(

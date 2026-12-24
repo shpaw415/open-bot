@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7n · Team note discovery.** [Approved Team members](node-supervision.md#team-note-discovery) can browse and search shared OpenViking notes in a mounted project without knowing the name in advance. This uses the supervised Team dashboard. Personal and Team desktop integration, interactive plugins, general chat, automatic screen management, live multi-host trials and production Worker release remain open.
+
 **Stage 7m · Desktop host separation.** Run the [multi-node preflight](node-supervision.md#desktop-host-separation) on the exact desktop inventory before the two-user trial. It rejects duplicate Linux or Docker identities across named nodes. The local SSH exercise verifies rejection on one host. Separate OVHcloud VMs, end-to-end workloads, general chat, interactive plugins, automatic screen management, Team desktop access and production Worker release still need validation or implementation.
 
 **Stage 7l · Team project dashboard.** [Supervised Team logins](node-supervision.md#team-project-dashboard) share an isolated OpenViking notes dashboard. Editors can create notes and viewers can read them on currently mounted projects. Team chat, screen and app access, general personal chat, interactive plugins, automatic screen management, production Worker release and testing on separate physical hosts remain open.

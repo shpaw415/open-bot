@@ -79,6 +79,7 @@ async function request(
     | Read
     | Send
     | NoteRequest
+    | { path: "notes"; id: string; query: string }
     | { path: "screen"; id: string }
     | { path: "session"; view?: string },
   signal: AbortSignal,
@@ -99,6 +100,9 @@ async function request(
       name: read.name,
       ...(read.path === "create" ? { text: read.text } : {}),
     })
+  } else if (read.path === "notes") {
+    headers.set("content-type", "application/json")
+    body = JSON.stringify({ id: read.id, query: read.query })
   } else if (read.path === "app") {
     headers.set("content-type", "application/json")
     body = decodeURIComponent(read.binding)
@@ -970,6 +974,13 @@ function Dashboard() {
 }
 
 window.addEventListener("pagehide", retire)
+async function discoverNotes(id: string, query: string) {
+  const response = await request(
+    { path: "notes", id, query },
+    AbortSignal.timeout(22000),
+  )
+  return (await response.json()).names as string[]
+}
 async function submitNote(note: NoteRequest) {
   // Only one request runs at a time. A later receipt cannot resolve an earlier lost write.
   const earlier = unconfirmed
@@ -986,7 +997,12 @@ root.render(
   team ? (
     <Result<Project[]> read={{ path: "projects" }}>
       {(projects) => (
-        <TeamProjects projects={projects} t={t} submit={submitNote} />
+        <TeamProjects
+          projects={projects}
+          t={t}
+          submit={submitNote}
+          discover={discoverNotes}
+        />
       )}
     </Result>
   ) : (

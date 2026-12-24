@@ -232,3 +232,19 @@ article p {
   display: block;
   margin-top: 0.4rem;
 }
+
+.team-notes .note-search,
+.team-notes .note-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.note-search input {
+  flex: 1 1 15rem;
+  min-width: 0;
+  margin-top: 0;
+}
+.note-results button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
