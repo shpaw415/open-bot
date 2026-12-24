@@ -217,6 +217,7 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
         peer,
         inventory: () => inventory,
         memory: upstream && {
+          discoverNotes: true,
           sessionTokenHash: sha256(assignment.owner),
           upstream: () => upstream,
           ready: async (access: TeamNotes) => {

@@ -97,9 +97,16 @@ export function teamDashboard(
       }
       if (!fleetPost(req, origin, login.key)) return empty(403)
       if (url.pathname === "/fleet/projects")
-        return Response.json(projects, { headers })
+        return Response.json(
+          login.binding.discover
+            ? projects.map((project) => ({ ...project, discover: true }))
+            : projects,
+          { headers },
+        )
       const create = url.pathname === "/fleet/create"
-      if (!create && url.pathname !== "/fleet/read") return empty(404)
+      const discover = url.pathname === "/fleet/notes"
+      if (!create && !discover && url.pathname !== "/fleet/read")
+        return empty(404)
       if (req.headers.get("content-type") !== "application/json")
         return empty(400)
       if (login.busy) return empty(409)
@@ -114,11 +121,29 @@ export function teamDashboard(
         const body = parseOperatorJson(
           await readBoundedBytes(req, 65536, undefined, undefined, operation),
         ) as Record<string, unknown>
-        fields(body, create ? ["id", "name", "text"] : ["id", "name"])
+        fields(
+          body,
+          discover
+            ? ["id", "query"]
+            : create
+              ? ["id", "name", "text"]
+              : ["id", "name"],
+        )
         const { id, name, text } = body
         const project = current(login)?.find((project) => project.id === id)
         if (!project || (create && project.readOnly) || operation.aborted)
           return empty(403)
+        if (discover) {
+          if (!login.binding.discover) return empty(403)
+          if (typeof body.query !== "string") return empty(400)
+          const names = await login.binding.discover(
+            project.id,
+            body.query,
+            operation,
+          )
+          if (!current(login) || operation.aborted) return empty(403)
+          return Response.json({ names }, { headers })
+        }
         if (
           typeof name !== "string" ||
           !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name)

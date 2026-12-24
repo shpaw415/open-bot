@@ -27,6 +27,7 @@ afterEach(() => {
 function fixture(
   deployment: "external" | "managed" = "external",
   path = ":memory:",
+  discoverNotes = false,
 ) {
   const db = openDatabase(path)
   cleanup.push(() => db.close())
@@ -36,7 +37,7 @@ function fixture(
     live: true,
     calls: [] as Request[],
     bootstrap: () => {},
-    respond: (): Response | Promise<Response> =>
+    respond: (_req: Request): Response | Promise<Response> =>
       Response.json({ status: "ok", result: "approved" }),
   }
   const server = Bun.serve({
@@ -50,7 +51,7 @@ function fixture(
         state.bootstrap()
         return Response.json({ status: "ok" })
       }
-      return state.respond()
+      return state.respond(req)
     },
   })
   cleanup.push(() => server.stop(true))
@@ -127,7 +128,7 @@ function fixture(
     teamNotes(
       db,
       row,
-      { sessionTokenHash: hash, upstream, ready: () => {} },
+      { sessionTokenHash: hash, upstream, ready: () => {}, discoverNotes },
       () => state.live,
       controller.signal,
     )
@@ -260,8 +261,8 @@ test("bound replies, refuse redirects and require an exact creation receipt", as
 })
 
 const assets = { script: "fixture", style: "" }
-async function dashboardFixture(path?: string) {
-  const f = fixture("external", path)
+async function dashboardFixture(path?: string, discoverNotes = false) {
+  const f = fixture("external", path, discoverNotes)
   const listener = teamDashboard([f.notes], assets, f.controller.signal)
   cleanup.push(() => {
     void listener.close()
@@ -337,6 +338,7 @@ test("Team dashboard grants cannot be duplicated or redirected and expose only m
   expect(await (await post("projects")).json()).toEqual([
     { id: "design", slug: "alpha", readOnly: false },
   ])
+  expect((await post("notes", { id: "design", query: "" })).status).toBe(403)
   const target = { id: "design", name: "brief" }
   for (const input of [
     { ...target, name: "../other" },
@@ -351,6 +353,119 @@ test("Team dashboard grants cannot be duplicated or redirected and expose only m
   expect(await read.json()).toEqual({ text: "approved" })
   await listener.close()
   expect(() => teamDashboard([notes], assets, controller.signal)).toThrow()
+})
+
+test("Team note discovery limits every query to the selected project and returns only note names", async () => {
+  const { state, post, service } = await dashboardFixture(undefined, true)
+  expect(await (await post("projects")).json()).toEqual([
+    { id: "design", slug: "alpha", readOnly: false, discover: true },
+  ])
+  const target = { id: "design", query: "" }
+  for (const bad of [
+    { id: "other", query: "" },
+    { id: "design" },
+    { ...target, uri: "viking://resources" },
+    { ...target, query: null },
+    ...[
+      " leading",
+      "a\nb",
+      "a\u2028b",
+      "a\u2029b",
+      "\ud800",
+      "🌍".repeat(65),
+      service.rootKey,
+    ].map((query) => ({ ...target, query })),
+  ])
+    expect((await post("notes", bad)).ok).toBeFalse()
+  expect(state.calls).toHaveLength(0)
+  const hit = (name: string) => ({
+    uri: `viking://resources/ob-team-note-${name}.md`,
+    abstract: service.rootKey,
+  })
+  const rows = [
+    hit("z"),
+    hit("a"),
+    hit("a"),
+    hit("nested/path"),
+    hit(""),
+    hit("x".repeat(64)),
+    hit(service.rootKey),
+    { ...hit("folder"), isDir: true },
+    { ...hit("other-folder"), is_dir: true },
+    { ...hit("misplaced"), context_type: "memory" },
+    { ...hit("wrong-type"), context_type: "skill" },
+    null,
+    { uri: "viking://user/ob-team-note-private.md" },
+    { uri: "viking://resources/projects/alpha/ob-team-note-nested.md" },
+  ]
+  state.respond = () => Response.json({ status: "ok", result: rows })
+  const browse = await post("notes", target)
+  expect(browse.headers.get("cache-control")).toBe("no-store")
+  expect(await browse.json()).toEqual({ names: ["a", "z"] })
+  const url = new URL(state.calls.at(-1)?.url ?? "")
+  expect(url.pathname).toBe("/api/v1/fs/ls")
+  expect(url.searchParams.get("uri")).toBe("viking://resources")
+  let payload: unknown
+  state.respond = async (req) => {
+    payload = await req.json()
+    return Response.json({
+      status: "ok",
+      result: {
+        resources: [
+          ...rows,
+          { ...hit("summary"), level: 1 },
+          { ...hit("valid"), context_type: "resource", level: 2 },
+        ],
+        memories: [hit("private")],
+        skills: [hit("unrelated")],
+      },
+    })
+  }
+  const query = "réunion"
+  const found = await post("notes", { ...target, query })
+  expect(await found.json()).toEqual({ names: ["z", "a", "valid"] })
+  expect(payload).toEqual({
+    query,
+    target_uri: "viking://resources",
+    limit: 32,
+  })
+  for (const req of state.calls.filter((req) => !req.url.includes("/admin/")))
+    expect(req.headers.get("x-openviking-account")).toBe("proj_alpha")
+  state.respond = () =>
+    Response.json({
+      status: "ok",
+      result: Array.from({ length: 55 }, (_, i) => hit(String(i))),
+    })
+  expect((await (await post("notes", target)).json()).names).toHaveLength(32)
+  expect((await post("notes", { ...target, query })).status).toBe(400)
+})
+
+test("discovery drops results after a lease ends and shares the per-login request limit", async () => {
+  const { state, post } = await dashboardFixture(undefined, true)
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<Response>()
+  state.respond = () => {
+    started.resolve()
+    return release.promise
+  }
+  const result = post("notes", { id: "design", query: "test" })
+  await started.promise
+  try {
+    expect((await post("read", { id: "design", name: "a" })).status).toBe(409)
+  } finally {
+    state.live = false
+    release.resolve(
+      Response.json({
+        status: "ok",
+        result: {
+          resources: [{ uri: "viking://resources/ob-team-note-private.md" }],
+        },
+      }),
+    )
+  }
+  const response = await result
+  expect(response.status).toBe(403)
+  expect(await response.text()).toBe("")
 })
 
 test("a lost Team write stays spent, including concurrent submits and malformed receipts", async () => {

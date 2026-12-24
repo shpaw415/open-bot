@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Team OpenViking note discovery
+
+See [Stage 7n](docs/node-supervision.md#team-note-discovery). Enable discovery only for approved Team logins. Restrict browse and search to one mounted project account, return only note names and recheck the live lease for every read. Keep the normal dashboard and personal fleet separate. Run the Stage 7l checks including the two-profile browser exercise and workspace types. Ship control and web together. No migration, image or startup change.
+
 ## Desktop host separation
 
 See [Stage 7m](docs/node-supervision.md#desktop-host-separation). Use `--separate-hosts` before a multi-node trial. Keep the shared challenge unique to each run, return only scoped digests over SSH and never relax lifecycle or service checks. Run the preflight, host separation, supervisor and pinned SSH suites and workspace types. Upgrade the forced command first, then control and operator sources. No migration, image or startup change.
