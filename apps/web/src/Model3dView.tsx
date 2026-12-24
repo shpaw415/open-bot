@@ -2,9 +2,48 @@ import Box from "@shpaw415/mui-lite/Box"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
-import type { Mesh, Object3D } from "three"
+import type {
+  Material,
+  Mesh,
+  MeshStandardMaterial,
+  Object3D,
+  SkinnedMesh,
+  Texture,
+} from "three"
 import { MediaDownloadButton } from "./MediaDownload"
 import Stack from "./stack"
+
+// glTF nodes can share geometry, materials and images across scenes. A late
+// parse result also needs releasing, even if no renderer was ever created.
+function disposeModel(scenes: Object3D[]) {
+  const resources = new Set<{ dispose(): void }>()
+  const images = new Set<ImageBitmap>()
+  function addMaterial(material: Material) {
+    if (!material || resources.has(material)) return
+    resources.add(material)
+    for (const value of Object.values(material)) {
+      const texture = value as Texture | undefined
+      if (!texture?.isTexture) continue
+      resources.add(texture)
+      if (
+        typeof ImageBitmap !== "undefined" &&
+        texture.image instanceof ImageBitmap
+      )
+        images.add(texture.image)
+    }
+  }
+  for (const scene of scenes) {
+    scene.traverse((node) => {
+      const mesh = node as SkinnedMesh
+      if (mesh.geometry) resources.add(mesh.geometry)
+      if (mesh.skeleton) resources.add(mesh.skeleton)
+      if (Array.isArray(mesh.material)) mesh.material.forEach(addMaterial)
+      else addMaterial(mesh.material)
+    })
+  }
+  for (const resource of resources) resource.dispose()
+  for (const image of images) image.close()
+}
 
 export function Model3dView({ src, alt }: { src: string; alt?: string }) {
   const holder = useRef<HTMLDivElement | null>(null)
@@ -13,9 +52,17 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
   useEffect(() => {
     const element = holder.current
     if (!element) return
-    let disposed = false
-    let frame = 0
-    let cleanup: (() => void) | null = null
+    const stop = new AbortController()
+    const cleanup: (() => void)[] = []
+    function release() {
+      stop.abort()
+      while (cleanup.length) cleanup.pop()?.()
+    }
+    function failed() {
+      if (stop.signal.aborted) return
+      release()
+      setState("error")
+    }
 
     setState("loading")
     void (async () => {
@@ -25,7 +72,23 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
           import("three/examples/jsm/loaders/GLTFLoader.js"),
           import("three/examples/jsm/controls/OrbitControls.js"),
         ])
-        if (disposed || !element) return
+        if (stop.signal.aborted) return
+        // Own the download independently of other viewers of the same URL.
+        // FileLoader shares its first request's abort signal across callers.
+        const response = await fetch(src, { signal: stop.signal })
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {})
+          throw new Error("Model unavailable")
+        }
+        const bytes = await response.arrayBuffer()
+        if (stop.signal.aborted) return
+        const gltf = await new GLTFLoader().parseAsync(
+          bytes,
+          three.LoaderUtils.extractUrlBase(src),
+        )
+        cleanup.push(() => disposeModel(gltf.scenes))
+        if (stop.signal.aborted) return release()
+        const root = gltf.scene
 
         const width = element.clientWidth || 320
         const height = element.clientHeight || 240
@@ -40,6 +103,12 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
           antialias: true,
           alpha: true,
         })
+        // Release model textures first, while their WebGL handles are still
+        // tracked in the renderer's properties.
+        cleanup.unshift(() => {
+          renderer.domElement.remove()
+          renderer.dispose()
+        })
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
         renderer.setSize(width, height)
         element.appendChild(renderer.domElement)
@@ -53,6 +122,7 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
         scene.add(fill)
 
         const controls = new OrbitControls(camera, renderer.domElement)
+        cleanup.push(() => controls.dispose())
         controls.enableDamping = true
         controls.dampingFactor = 0.08
         // OrbitControls pins touch-action:none, which eats every vertical
@@ -62,11 +132,6 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
         // pinch still zooms through the controls.
         renderer.domElement.style.touchAction = "pan-y"
 
-        const gltf = await new Promise<any>((resolve, reject) => {
-          new GLTFLoader().load(src, resolve, undefined, reject)
-        })
-        if (disposed) return
-        const root = gltf.scene as Object3D
         root.traverse((node) => {
           const mesh = node as Mesh
           if (!mesh.isMesh || !mesh.geometry) return
@@ -76,9 +141,9 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
             ? mesh.material
             : [mesh.material]
           for (const material of materials) {
-            const standard = material as any
+            const standard = material as MeshStandardMaterial
             if (!standard?.isMeshStandardMaterial) continue
-            if (!standard.vertexColors) standard.color?.set?.(0xffffff)
+            if (!standard.vertexColors) standard.color.set(0xffffff)
             standard.roughness ??= 0.65
             standard.metalness ??= 0.05
           }
@@ -100,56 +165,48 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
         controls.target.copy(center)
         controls.update()
 
-        const resize = () => {
+        // OrbitControls emits change while damping settles. An idle model
+        // needs no frame until the camera, size or WebGL context changes.
+        let frame: number | undefined
+        const invalidate = () => {
+          if (frame !== undefined || stop.signal.aborted) return
+          frame = requestAnimationFrame(() => {
+            frame = undefined
+            try {
+              controls.update()
+              renderer.render(scene, camera)
+            } catch {
+              failed()
+            }
+          })
+        }
+        const observer = new ResizeObserver(() => {
           const nextWidth = element.clientWidth || width
           const nextHeight = element.clientHeight || height
           camera.aspect = nextWidth / nextHeight
           camera.updateProjectionMatrix()
           renderer.setSize(nextWidth, nextHeight)
-        }
-        const observer = new ResizeObserver(resize)
-        observer.observe(element)
-
-        const tick = () => {
-          frame = requestAnimationFrame(tick)
-          controls.update()
-          renderer.render(scene, camera)
-        }
-        tick()
-        setState("ready")
-
-        cleanup = () => {
+          invalidate()
+        })
+        cleanup.push(() => {
+          if (frame !== undefined) cancelAnimationFrame(frame)
           observer.disconnect()
-          cancelAnimationFrame(frame)
-          controls.dispose()
-          root.traverse((node) => {
-            const mesh = node as Mesh
-            if (!mesh.isMesh) return
-            mesh.geometry?.dispose()
-            const materials = Array.isArray(mesh.material)
-              ? mesh.material
-              : [mesh.material]
-            for (const material of materials) {
-              const record = material as any
-              for (const value of Object.values(record ?? {})) {
-                if (value && typeof value === "object" && "isTexture" in value)
-                  (value as any).dispose?.()
-              }
-              material?.dispose()
-            }
-          })
-          renderer.dispose()
-          renderer.domElement.remove()
-        }
+          controls.removeEventListener("change", invalidate)
+          renderer.domElement.removeEventListener(
+            "webglcontextrestored",
+            invalidate,
+          )
+        })
+        observer.observe(element)
+        controls.addEventListener("change", invalidate)
+        renderer.domElement.addEventListener("webglcontextrestored", invalidate)
+        renderer.render(scene, camera)
+        setState("ready")
       } catch {
-        if (!disposed) setState("error")
+        failed()
       }
     })()
-
-    return () => {
-      disposed = true
-      cleanup?.()
-    }
+    return release
   }, [src])
 
   return (
