@@ -97,10 +97,12 @@ export function workerWorkload(call: WorkerCall) {
   )
 }
 
-export function workerSnapshot(call: WorkerCall, peer: Peer, kind: WorkerKind) {
+export function workerIntent(call: WorkerCall, kind: WorkerKind) {
   const { placement, image, audience, input } = call
   if (
     (kind !== "plugin" && kind !== "site" && kind !== "room") ||
+    typeof audience !== "string" ||
+    !/^[a-zA-Z0-9_-]{1,64}$/.test(audience) ||
     placement.siteOnly !== (kind === "site" ? true : undefined) ||
     placement.group !== undefined ||
     placement.members.length !== 1
@@ -126,7 +128,17 @@ export function workerSnapshot(call: WorkerCall, peer: Peer, kind: WorkerKind) {
     slot: slot.key,
     sourceHash: digest(slot.source),
     inputHash: digest(encodeWorkerFrame(body)),
-    destination: digest(JSON.stringify(sshOptions(peer))),
+  }
+}
+
+export function workerDestination(peer: Peer) {
+  return digest(JSON.stringify(sshOptions(peer)))
+}
+
+export function workerSnapshot(call: WorkerCall, peer: Peer, kind: WorkerKind) {
+  return {
+    ...workerIntent(call, kind),
+    destination: workerDestination(peer),
   }
 }
 

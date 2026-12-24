@@ -51,15 +51,8 @@ export function sandboxDigest(grant: SandboxGrant) {
   return hash(`ob-sandbox-v1\n${JSON.stringify(grant)}`)
 }
 
-export function sandboxProfile(grant: SandboxGrant) {
-  const {
-    assignment: row,
-    profile,
-    image,
-    expiresAt,
-    idleMs,
-    inputHash,
-  } = grant
+export function sandboxPolicy(grant: Omit<SandboxGrant, "assignment">) {
+  const { profile, image, expiresAt, idleMs, inputHash } = grant
   const selected = builtinSandboxProfile(profile)
   if (
     (grant.completion !== undefined &&
@@ -84,7 +77,16 @@ export function sandboxProfile(grant: SandboxGrant) {
     idleMs < 1000 ||
     idleMs > 60000 ||
     (inputHash !== null &&
-      (typeof inputHash !== "string" || !/^[a-f0-9]{64}$/.test(inputHash))) ||
+      (typeof inputHash !== "string" || !/^[a-f0-9]{64}$/.test(inputHash)))
+  )
+    throw unavailable()
+  return selected
+}
+
+export function sandboxProfile(grant: SandboxGrant) {
+  const selected = sandboxPolicy(grant)
+  const row = grant.assignment
+  if (
     row.kind !== "sandbox" ||
     row.teamStorage !== null ||
     row.revision !== 0 ||

@@ -8,9 +8,11 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5n · Scheduled service grants.** The [monitored queue](#scheduled-service-grants) can now reserve one Open Bot API Worker call or sandbox using a fresh host observation and independent approval. The rollout still needs billing collection, activity and provider evidence, and physical acceptance.
+
 **Stage 5m · Live host memory.** The [monitored pilot](#live-host-memory) measures available memory through the restricted SSH probes on manual nodes and the verified managed VM. It still needs independent activity, grant, spending and provider evidence.
 
-**Stage 5l · Live scheduling pilot.** The [scheduler](#live-scheduling-pilot) tracks authorized requests, derives demand and reserves personal desktop groups on verified capacity. Stage 5m supplies memory readings. Sandbox and Open Bot API Worker grants, billing collection and physical acceptance still require independent integration.
+**Stage 5l · Live scheduling pilot.** The [scheduler](#live-scheduling-pilot) tracks authorized requests, derives demand and reserves personal desktop groups on verified capacity. Stage 5m supplies memory readings. Stage 5n connects the sandbox and Open Bot API Worker grants.
 
 **Stage 5k · Desktop provisioning progress.** The [dashboard pilot](#desktop-provisioning-progress) lets an approved session follow its own queued desktop request. Stage 5l supplies the queue and personal desktop reservation.
 
@@ -447,6 +449,26 @@ Run the Stage 5l suites plus the following under Bun 1.5.0 with a pinned Worker 
 TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-bootstrap.test.ts
 TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/register-scaling-nodes.test.ts
 bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
+bun run typecheck
+```
+
+## Scheduled service grants
+
+Use the [monitored pilot](#live-host-memory) and its single queue. The raw `enqueue` method still measures service demand only. The following methods prepare fresh requests for the existing restricted launchers. Every host supporting the same role must have the same approved image. Pause and finish rolling updates before admitting more work.
+
+- For an [Open Bot API Worker](node-supervision.md#assigned-worker-invocation), call `controller.enqueueWorker(call, diskMiB, lease, kind)`. Use one independently approved member, its exact input, a positive disk allowance and the original monotonic lease. The default kind is `plugin`. Use `site` or `room` only under the matching isolated controller and existing checks. The ten-second limit includes the entire wait. Use warm capacity for HTTP requests.
+- For a [sandbox](node-supervision.md#sandbox-lifecycle), call `controller.enqueueSandbox(login, plan, lease)` with the same inputs as `reserveNodeSandbox`. Keep the login, image, copy-in, completion, session lifetime and quota restrictions. The scheduler checks the current login and both local and assigned usage again before purchasing capacity or reserving the sandbox.
+- Keep `lease.current` tied to the exact live caller, release, request, permissions and service budget. Withdraw on any change. Block ineligible tickets and cancel abandoned ones. The queue holds hashes for service inputs. Keep original material on control.
+- After a fresh tick, call `ticket.reserveWorker(approve)` or `ticket.reserveSandbox(approve)`. Both callbacks receive the chosen node and a copy of the reviewed parameters. They run synchronously under the placement lock. Use only existing in-memory approvals. For a Worker return the independent SSH peer for that host and port or `null`. Verify the key, pinned host and isolated runner beforehand. Never reuse probe credentials. For a sandbox return true only for the exact approved host and request. The placement and grant commit together. Recollect after success.
+- Review the grant digest independently, provision a fresh restricted key and follow the existing `runWorkerCall` or `runNodeSandbox` protocol. Preserve the original caller abort signal and deadline through dispatch. Keep service authorization, site budgets, room writes and receipt handling on control. A reservation never starts a container or approves an effect. Do not replay uncertain work. Reconcile unused and interrupted grants before releasing capacity.
+
+Ship the pilot scripts and matching control code together. No migration, node image change or production route. For rollback pause the pilot, reconcile purchases and outstanding grants, and withdraw dedicated keys. Run the Stage 5m checks and the following suites separately on a disposable host with the reviewed images. The scheduled invocation test uses simulated telemetry and Nova with a real SSH and Docker Worker on one host.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{worker-session,sandbox-grant}.test.ts
+TEST_NODE_DOCKER=1 TEST_NODE_SANDBOX_IMAGE="$SANDBOX_IMAGE_ID" bun --no-env-file test --timeout 120000 apps/control/src/nodes/{sandbox-ssh,sandbox-completion,sandbox-turn}.test.ts
+bun --no-env-file test --timeout 60000 apps/control/src/workers/pool.test.ts
 bun run typecheck
 ```
 

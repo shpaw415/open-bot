@@ -160,13 +160,13 @@ export function workerResources(now = () => performance.now()) {
     denials.push({ account, at: now(), reason })
     return false
   }
-  function allows(account: string, cold = false) {
+  function refusal(account: string, cold: boolean) {
     expire()
     if (
       frames.length >= workerLimits.framesPerMinute ||
       (counts.get(account) ?? 0) >= workerLimits.framesPerOwner
     )
-      return refuse(account, "calls")
+      return "calls" as const
     if (
       cold &&
       (starts >= workerLimits.startsPerMinute ||
@@ -174,8 +174,22 @@ export function workerResources(now = () => performance.now()) {
           frames.filter((f) => f.cold && f.account === account).length >=
             workerLimits.startsPerOwner))
     )
-      return refuse(account, "starts")
-    return true
+      return "starts" as const
+    return null
+  }
+  function allows(account: string, cold = false) {
+    const reason = refusal(account, cold)
+    return !reason || refuse(account, reason)
+  }
+  // Scaling observations must not charge calls or emit refusal telemetry.
+  // The runner still takes the actual reservation and charge at dispatch.
+  function canStart(account: string) {
+    return (
+      !refusal(account, true) &&
+      leases.size < workerLimits.processes &&
+      [...leases].filter((lease) => lease.account === account).length <
+        workerLimits.perAccount
+    )
   }
   function charge(account: string, cold = false, waitMs = 0) {
     const frame = {
@@ -236,7 +250,7 @@ export function workerResources(now = () => performance.now()) {
       },
     }
   }
-  return { queue, reserve, allows, charge, refuse, usage }
+  return { queue, reserve, allows, canStart, charge, refuse, usage }
 }
 
 export const controlResources = workerResources()
