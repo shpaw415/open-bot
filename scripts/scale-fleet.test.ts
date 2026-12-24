@@ -7,6 +7,7 @@ import { desktopPlacement } from "../apps/control/src/desktop-placement"
 import { openDatabase, type PlacementRequest } from "../packages/db/src"
 import { placementStore } from "../packages/db/src/placement"
 import { type Demand, type FleetAdapter, scaleFleet } from "./scale-fleet"
+import { demandSampler, type QueueSnapshot } from "./scaling-demand"
 import { previewScalingPlan } from "./scaling-plan"
 
 const cleanup: (() => void)[] = []
@@ -384,16 +385,7 @@ test("only a complete eligible sandbox or Worker group can grow the pool", async
   for (const kind of ["sandbox", "worker"] as const) {
     const f = setup()
     f.fill()
-    const generation = crypto.randomUUID()
-    const request = {
-      ...desktop("alice"),
-      kind,
-      generation,
-      workload: generation,
-      cpuMillis: kind === "worker" ? 2000 : 1000,
-      memoryMiB: kind === "worker" ? 512 : 1024,
-      volumes: kind === "worker" ? [] : [`scratch-${generation}`],
-    }
+    const request = job(kind)
     expect(
       await f.reconcile(
         sample({ kind: "queued", request: { ...request, cpuMillis: 100 } }),
@@ -403,7 +395,7 @@ test("only a complete eligible sandbox or Worker group can grow the pool", async
       "create",
     )
     expect(f.store.active()).toHaveLength(2)
-    expect(JSON.stringify(f.creates)).not.toContain(generation)
+    expect(JSON.stringify(f.creates)).not.toContain(request.generation)
     expect(JSON.stringify(f.status())).not.toContain("alice")
   }
 })
@@ -420,4 +412,252 @@ test("an unplanned host or unsupported pool size prevents creation", async () =>
   f.raw.pool.max = 1
   f.raw.manual.pop()
   expect(() => f.controller()).toThrow("stale")
+})
+
+const waits = { sandboxWaitMs: 3000, workerWaitMs: 500 }
+function capacityWait(request: PlacementRequest) {
+  return {
+    reason: "capacity" as const,
+    request,
+    enteredAt: 0,
+    capacitySince: 0,
+    deadline: 30000,
+  }
+}
+function job(kind: "sandbox" | "worker"): PlacementRequest {
+  const generation = crypto.randomUUID()
+  return {
+    ...desktop("alice"),
+    kind,
+    generation,
+    workload: generation,
+    cpuMillis: kind === "worker" ? 2000 : 1000,
+    memoryMiB: kind === "worker" ? 512 : 1024,
+    volumes: kind === "worker" ? [] : [`scratch-${generation}`],
+  }
+}
+function snapshot(
+  observedAt: number,
+  ...pending: QueueSnapshot["pending"]
+): QueueSnapshot {
+  return {
+    observedAt,
+    pending,
+    current: () => true,
+    idle: null,
+    manual: healthyManual.map((id) => ({ id, availableMiB: 8192 })),
+  }
+}
+
+test("each queue uses its own capacity wait and the original Worker deadline", async () => {
+  const f = setup()
+  f.fill()
+  let now = 2499
+  const sample = demandSampler(waits, () => now)
+  const worker = { ...capacityWait(job("worker")), capacitySince: 2000 }
+  const sandbox = capacityWait(job("sandbox"))
+  const read = () => sample(snapshot(now, sandbox, worker))
+  expect(read().input.demand.kind).toBe("blocked")
+  now++
+  const result = read()
+  expect(result.waiting).toEqual({
+    desktop: { count: 0, oldestMs: 0 },
+    sandbox: { count: 1, oldestMs: 2500 },
+    worker: { count: 1, oldestMs: 500 },
+  })
+  expect(result.input.demand).toMatchObject({ requests: [worker.request] })
+  now = 3000
+  expect(read().input.demand).toMatchObject({
+    requests: [sandbox.request, worker.request],
+  })
+  now = 10000
+  const fresh = read()
+  expect(fresh.waiting.worker.count).toBe(0)
+  expect(fresh.input.demand).toMatchObject({ requests: [sandbox.request] })
+  expect(await f.reconcile(fresh.input)).toBe("create")
+})
+
+test("physical memory can limit a whole desktop even when a smaller job fits", async () => {
+  const f = setup()
+  const sample = demandSampler(waits, () => 500)
+  const req = desktop("alice")
+  const view = snapshot(
+    500,
+    { reason: "provider" },
+    capacityWait(job("worker")),
+    capacityWait({ ...desktop("pinned"), pinnedNode: "local" }),
+    { ...capacityWait(req), capacitySince: 500 },
+  )
+  view.manual[0].availableMiB = req.memoryMiB - 1
+  view.manual[1].availableMiB = req.memoryMiB
+  expect(await f.reconcile(sample(view).input)).toBe("blocked")
+  view.manual[1].availableMiB--
+  const { input } = sample(view)
+  view.manual[0].availableMiB = 8192
+  req.pinnedNode = "local"
+  expect(await f.reconcile(input)).toBe("create")
+  f.observe("busy")
+  expect(await f.reconcile(sample(view).input)).toBe("starting")
+  expect(f.creates).toHaveLength(1)
+  expect(f.store.active()).toHaveLength(0)
+})
+
+test("denials, pending short waits and real quota or conflicts cannot trigger spend", async () => {
+  const f = setup()
+  const sample = demandSampler(waits, () => 500)
+  f.fill()
+  const view = snapshot(
+    500,
+    { reason: "policy" },
+    { reason: "quota" },
+    { reason: "database" },
+    { reason: "provider" },
+    { reason: "storage" },
+    capacityWait(job("sandbox")),
+  )
+  view.idle = { node: null, epoch: 1 }
+  expect(await f.reconcile(sample(view).input)).toBe("blocked")
+  view.pending.push(
+    capacityWait(desktop("first")),
+    capacityWait(desktop("third")),
+  )
+  f.provider.observe = async () => {
+    f.store.quota("desktop", 2, 1)
+    return { state: "empty" }
+  }
+  expect(await f.reconcile(sample(view).input)).toBe("blocked")
+  view.pending.push(capacityWait(job("worker")))
+  expect(await f.reconcile(sample(view).input)).toBe("create")
+  expect(f.creates).toHaveLength(1)
+})
+
+test("stale samples cannot start a machine after inventory", async () => {
+  const f = setup()
+  f.fill()
+  for (const cut of [
+    "replace",
+    "bad",
+    "cancel",
+    "timeout",
+    "reverse",
+    "expiry",
+  ]) {
+    let now = 3000
+    const sample = demandSampler(waits, () => now)
+    const view = snapshot(
+      now,
+      capacityWait(job(cut === "timeout" ? "sandbox" : "worker")),
+    )
+    let allowed = true
+    view.current = () => allowed
+    const { input } = sample(view)
+    f.provider.observe = async () => {
+      if (cut === "replace") sample(snapshot(now))
+      if (cut === "bad")
+        expect(() => sample({ ...view, manual: [] })).toThrow("stale")
+      if (cut === "cancel") allowed = false
+      if (cut === "timeout") now += 15000
+      if (cut === "reverse") now--
+      if (cut === "expiry") now = 10000
+      return { state: "empty" }
+    }
+    await expect(f.reconcile(input)).rejects.toThrow("stale")
+    allowed = true
+    now = 3000
+    expect(input.current()).toBeFalse()
+    expect(f.status()).toBeNull()
+  }
+  expect(f.creates).toEqual([])
+})
+
+test("idle needs five uninterrupted minutes on the same ready node", async () => {
+  const f = setup()
+  const node = await f.expand()
+  let now = 0
+  const sample = demandSampler(waits, () => now)
+  const idle = { node, epoch: 1 }
+  const read = () => sample({ ...snapshot(now), idle }).input
+  expect(read().demand).toMatchObject({ idleMs: 0 })
+  now += 15000
+  expect(read().demand).toMatchObject({ idleMs: 0 })
+  now += 5000
+  idle.epoch++
+  expect(read().demand).toMatchObject({ idleMs: 0 })
+  for (let i = 0; i < 29; i++) {
+    now += 10000
+    read()
+  }
+  expect(await f.reconcile(read())).toBe("keep")
+  now += 10000
+  const full = read()
+  expect(full.demand).toMatchObject({ idleMs: 300000 })
+  expect(
+    await f.reconcile({
+      ...full,
+      demand: { kind: "idle", node: "other", idleMs: 300000 },
+    }),
+  ).toBe("keep")
+  expect(await f.reconcile(full)).toBe("draining")
+})
+
+test("invalid timing, duplicate generations and incomplete telemetry fail closed", async () => {
+  const sample = demandSampler(waits, () => 16000)
+  const worker = capacityWait(job("worker"))
+  const view = snapshot(16000, worker)
+  for (const invalid of [
+    snapshot(1000),
+    snapshot(16001),
+    snapshot(16000, worker, worker),
+    snapshot(16000, { ...worker, capacitySince: Infinity }),
+    snapshot(16000, ...Array(65).fill({ reason: "other" })),
+    { ...view, manual: [view.manual[0], view.manual[0]] },
+    { ...view, manual: [view.manual[0], { id: "second", availableMiB: -1 }] },
+  ])
+    expect(() => sample(invalid)).toThrow("stale")
+  expect(() => demandSampler({ ...waits, workerWaitMs: 10000 })).toThrow(
+    "stale",
+  )
+  const f = setup()
+  view.manual[1].id = "unknown"
+  await expect(f.reconcile(sample(view).input)).rejects.toThrow("stale")
+})
+
+test("older host telemetry neither backdates idle nor hides fresh work", () => {
+  let now = 10000
+  const sample = demandSampler(waits, () => now)
+  const desktopWake = {
+    ...capacityWait(desktop("alice")),
+    enteredAt: 9900,
+    capacitySince: 9900,
+  }
+  const fresh = sample(snapshot(0, capacityWait(job("worker")), desktopWake))
+  expect(fresh.input.demand).toMatchObject({ requests: [desktopWake.request] })
+  expect(fresh.waiting.desktop).toEqual({ count: 1, oldestMs: 100 })
+  expect(fresh.waiting.worker.count).toBe(0)
+  const idle = { node: "pool-test", epoch: 0 }
+  const read = (hostTime: number) =>
+    sample({ ...snapshot(hostTime), idle }).input.demand
+  now = 14999
+  expect(read(0)).toMatchObject({ idleMs: 0 })
+  expect(read(now)).toMatchObject({ idleMs: 0 })
+  now++
+  expect(read(now)).toMatchObject({ idleMs: 1 })
+  now += 14999
+  expect(read(15000)).toMatchObject({ idleMs: 15000 })
+  now++
+  expect(read(now)).toMatchObject({ idleMs: 0 })
+})
+
+test("the authority callback cannot carry a Worker past its deadline", () => {
+  let now = 9999
+  const sample = demandSampler(waits, () => now)
+  const view = snapshot(now, capacityWait(job("worker")))
+  let crossDeadline = false
+  view.current = () => {
+    if (crossDeadline) now++
+    return true
+  }
+  const { input } = sample(view)
+  crossDeadline = true
+  expect(input.current()).toBeFalse()
 })

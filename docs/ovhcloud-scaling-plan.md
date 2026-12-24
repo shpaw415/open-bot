@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5h · Queue demand and memory pressure.** The [demand sampler](#queue-demand-and-memory-pressure) converts trusted scheduler snapshots into inputs for the isolated controller. It measures capacity waits, applies live memory limits and tracks continuous idle time. Live scheduler integration, administrator and desktop progress views, spend monitoring and physical acceptance checks remain open.
+
 **Stage 5g · Rolling manual node updates.** The [fleet updater](#rolling-manual-node-updates) stages approved local images, switches one idle node per step and preserves a verified rollback set. It updates capacity grants in the isolated pilot. Physical upgrades, live traffic, automated pressure sampling and spend controls remain open.
 
 **Stage 5f · Replacement node bootstrap.** The [first-boot configuration](#replacement-node-bootstrap) installs the restricted probe and image grant on a prepared VM. Admission checks SSH, instance identity and inventory before scheduling. Image preparation, live fleet verification, automatic sampling, service activation and billing remain open.
@@ -329,6 +331,23 @@ Ship the controller and node scripts together. No schema, production route or im
 TEST_NODE_DOCKER=1 bun --no-env-file test --timeout 60000 scripts/update-fleet.test.ts
 TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/register-scaling-nodes.test.ts
 bun --no-env-file test scripts/update.test.ts scripts/scale-fleet.test.ts scripts/ovh-nova.test.ts
+bun run typecheck
+```
+
+## Queue demand and memory pressure
+
+Stage 5h adds [demandSampler](../scripts/scaling-demand.ts) to the [one-machine pilot](#one-machine-scaling-pilot). Keep one sampler per controller and plan. The scheduler supplies the evidence. No polling loop or production route runs by default.
+
+1. Set positive integer `sandboxWaitMs` and `workerWaitMs` separately. Keep the latter below 10,000. Use one monotonic clock for all timestamps. On each observation supply the complete queue of up to 64 pending groups and 2–32 approved healthy manual nodes. Record the oldest host reading as `observedAt` and each host’s available MiB after system overhead. Read queue and idle state live when calling the sampler. Host timestamps limit freshness. The sampler measures waits and idle time on its own clock. On overflow, missing evidence or emergency stop revoke the sample and reset the sampler before resuming. Never truncate the queue.
+2. Mark only authorized, portable groups that need a new reservation as `capacity`. Include the full placement, original entry time and absolute deadline. Reset `capacitySince` whenever another bottleneck interrupts the wait. Mark policy denials, exhausted quotas, unavailable storage, shared database contention, model provider saturation and other delays separately. The controller rechecks placement against current quotas, owners, pending moves and memory inside the SQLite transaction. A desktop wake qualifies immediately. A sandbox or Open Bot API Worker must reach its own threshold. A Worker expires at the earlier of its job deadline and ten seconds after entry. Keep warm capacity for HTTP and require a fresh grant and reservation before dispatch.
+3. Supply `idle: null` while busy or uncertain. When idle, supply the ready node ID (null for an empty pool) and an activity epoch that changes on **every** interruption, even between samples. The zero-warm policy requires five minutes of continuous idle evidence for that node. Any pending entry prevents idle. A gap in coverage, sampler restart or changed epoch resets the timer. Each reading expires after 15 seconds.
+4. Keep `current()` synchronous and free of I/O. Permanently revoke the observation on any change to its evidence or authority, including cancellation. Call the sampler and pass its `input` directly to `scaleFleet.reconcile(input)` or `ovhFleet.reconcile(input, token, proof)`. A replacement invalidates the previous sample. Reobserve after expiry or a stale result. Follow [inventory recovery](#inventory-and-recovery) for any committed intent. Only `waiting` contains aggregate counts and oldest live capacity wait per kind before database assessment. Never log the placement input.
+
+Ship the pilot scripts with the shared Worker deadline. To roll back, stop sampling, reconcile outstanding intents and retain the journal. No migration, image rebuild or change to Worker ingress. Run the simulated provider and SQLite checks, then the pool tests separately.
+
+```sh
+bun --no-env-file test --timeout 60000 scripts/{scale-fleet,scaling-plan,ovh-nova}.test.ts apps/control/src/desktop-placement.test.ts
+bun --no-env-file test apps/control/src/workers/pool.test.ts
 bun run typecheck
 ```
 

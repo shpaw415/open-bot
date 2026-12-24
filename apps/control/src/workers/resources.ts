@@ -7,6 +7,7 @@ export const workerLimits = Object.freeze({
   processes: 4,
   perAccount: 2,
   queue: 64,
+  deadlineMs: 10_000,
   perOwner: 24,
   frameBytes: 256 * 1024,
   framesPerMinute: 4096,

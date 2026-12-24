@@ -10,6 +10,7 @@ import { placementStore } from "../packages/db/src/placement"
 import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
 import { instanceStamp } from "./ovh-node-probe"
 import { type NovaPool, ovhFleet } from "./ovh-nova"
+import { demandSampler } from "./scaling-demand"
 import { previewScalingPlan } from "./scaling-plan"
 
 const pool: NovaPool = {
@@ -659,4 +660,37 @@ test("host pins may arrive after provisioning and key loss cannot prevent deleti
   )
   expect(await fleet.reconcile(idle, secret, proof("detached"))).toBe("delete")
   expect(await fleet.reconcile(idle, secret, proof("deleted"))).toBe("removed")
+})
+
+test("a cancelled wake during Nova inventory cannot commit a create", async () => {
+  const f = setup()
+  const sample = demandSampler(
+    { sandboxWaitMs: 3000, workerWaitMs: 500 },
+    () => 100,
+  )
+  const view = {
+    manual: f.queued.healthyManual.map((id) => ({ id, availableMiB: 8192 })),
+    observedAt: 100,
+    pending: [
+      {
+        reason: "capacity" as const,
+        request: f.queued.demand.request,
+        enteredAt: 100,
+        capacitySince: 100,
+        deadline: 20000,
+      },
+    ],
+    idle: null,
+    current: f.queued.current,
+  }
+  f.cloud.intercept = (url) => {
+    if (url === list) sample({ ...view, pending: [] })
+    return undefined
+  }
+  await expect(f.fleet.reconcile(sample(view).input, secret)).rejects.toThrow()
+  expect(f.writes()).toHaveLength(0)
+  expect(f.fleet.status()).toBeNull()
+  f.cloud.intercept = () => undefined
+  expect(await f.fleet.reconcile(sample(view).input, secret)).toBe("create")
+  expect(f.writes()).toHaveLength(1)
 })
