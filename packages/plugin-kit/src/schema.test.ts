@@ -37,7 +37,6 @@ import {
   TAB_ICON_MAX_LENGTH,
   TOOL_GLOB_PATTERN,
 } from "./manifest"
-import { EXTENSION_PATTERN } from "./shell"
 import { unknownManifestFields } from "./unknown-fields"
 import { vendoredEntryError } from "./vendored-npm"
 

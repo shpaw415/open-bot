@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { openDatabase, type InstalledPlugin, type User } from "@open-bot/db"
+import { openDatabase, type User } from "@open-bot/db"
 import type { PluginManifest, PluginStackManifest } from "@open-bot/plugin-kit"
 import { HttpError } from "./http-error"
 import { type MarketDetail, validateDashboardLayout } from "./plugins"

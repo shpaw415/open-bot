@@ -247,7 +247,7 @@ test("help mode buttons show in-flight sending and cancelling states", async () 
       },
     }),
   ]
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
     const path = String(input)
     if (path.endsWith("/answer")) {
       await new Promise<void>((resolve) => {

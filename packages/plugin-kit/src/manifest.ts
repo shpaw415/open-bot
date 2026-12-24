@@ -8,7 +8,6 @@ import {
   validatePluginDatabase,
 } from "./database"
 import {
-  EXTENSION_PATTERN,
   type FileHandler,
   type PluginFloating,
   type PluginModal,
