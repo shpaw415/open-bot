@@ -20,6 +20,17 @@ async function verify(origin) {
         document.dispatchEvent(new Event("visibilitychange"))
         return document.body.hidden
       }, hidden)
+    const pixel = (page, rgb) =>
+      page.waitForFunction((expected) => {
+        const context = document
+          .querySelector(".viewer canvas")
+          ?.getContext("2d")
+        if (!context) return false
+        const gray = context.getImageData(256, 100, 1, 1).data
+        if (![0, 1, 2].every((i) => Math.abs(gray[i] - 192) < 15)) return false
+        const rgba = context.getImageData(10, 10, 1, 1).data
+        return expected.every((value, i) => Math.abs(rgba[i] - value) < 35)
+      }, rgb)
     const open = async (owner) => {
       const page = await browser.newPage({
         locale: "en-US",
@@ -30,8 +41,30 @@ async function verify(origin) {
       })
       page.setDefaultTimeout(8000)
       page.on("pageerror", (error) => errors.push(error))
+      if (process.argv[3] === "desktop") {
+        await page.addInitScript(() => {
+          window.blocked = []
+          document.addEventListener("securitypolicyviolation", (event) =>
+            window.blocked.push(event.effectiveDirective),
+          )
+        })
+      }
       await page.context().addCookies([cookie(owner)])
       assert.equal((await page.goto(origin)).status(), 200)
+      if (process.argv[3] === "desktop") {
+        await page.getByRole("button", { name: "Desktop", exact: true }).click()
+        assert.equal(await page.locator("canvas").count(), 0)
+        await page.getByRole("button", { name: "Connect", exact: true }).click()
+        await page.getByText("Connected", { exact: true }).waitFor()
+        await pixel(page, owner === "alice" ? [255, 0, 0] : [0, 0, 255])
+        return page
+      }
+      assert.equal(
+        await page
+          .getByRole("button", { name: "Desktop", exact: true })
+          .count(),
+        0,
+      )
       const failRefresh = process.argv[3] === "dashboard" && owner === "bob"
       let reads = 0
       page.on("request", (req) => {
@@ -263,7 +296,26 @@ async function verify(origin) {
       return page
     }
     const [alice, bob] = await Promise.all([open("alice"), open("bob")])
+    if (process.argv[3] === "desktop") {
+      await alice.locator(".viewer canvas").click()
+      await alice.keyboard.press("a")
+      await pixel(alice, [0, 255, 0])
+      await pixel(bob, [0, 0, 255])
+      await bob.locator(".viewer canvas").click()
+      await bob.keyboard.press("b")
+      await pixel(bob, [255, 255, 0])
+      await bob.getByRole("button", { name: "Disconnect", exact: true }).click()
+      await bob.locator("canvas").waitFor({ state: "detached" })
+      // A fresh connection must see the changed desktop, not a new display.
+      await bob.getByRole("button", { name: "Connect", exact: true }).click()
+      await pixel(bob, [255, 255, 0])
+      await pixel(alice, [0, 255, 0])
+      for (const page of [alice, bob])
+        assert.deepEqual(await page.evaluate(() => window.blocked), [])
+    }
     assert.equal(await visibility(alice, true), true)
+    if (process.argv[3] === "desktop")
+      assert.equal(await alice.locator("canvas").count(), 0)
     await alice.context().addCookies([cookie("bob")])
     assert.equal(await visibility(alice, false), true)
     await alice.getByText(/Access ended/).waitFor()
@@ -273,6 +325,7 @@ async function verify(origin) {
     )
     await bob.getByRole("button", { name: "Conversations" }).click()
     await bob.getByRole("button", { name: "bob", exact: true }).waitFor()
+    assert.equal(await bob.locator("canvas").count(), 0)
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()

@@ -1,12 +1,15 @@
 export type FleetAssets = { script: string; style: string }
 
-function page(body: string, type: string) {
+function page(body: string, type: string, screenHost?: string) {
+  // noVNC decodes Tight JPEG frames via data: images.
+  const viewer = screenHost
+    ? ` ws://${screenHost}/desktop/view/websockify; img-src data:`
+    : ""
   return new Response(body, {
     headers: {
       "content-type": `${type}; charset=utf-8`,
       "cache-control": "no-store",
-      "content-security-policy":
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'${viewer}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "cross-origin-resource-policy": "same-origin",
@@ -24,6 +27,7 @@ export function fleetBrowser(
   url: URL,
   origin: string,
   turn?: { thread: string; providerID: string; modelID: string } | null,
+  screen?: string | null,
 ): Response | { request: Request; target: URL } | null {
   const headers = req.headers
   const site = headers.get("sec-fetch-site")
@@ -40,10 +44,12 @@ export function fleetBrowser(
         `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="ob-fleet" content="${key}">
+${screen ? `<meta name="ob-screen" content="${encodeURIComponent(screen)}">` : ""}
 ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn))}">` : ""}<title>Open Bot</title>
 <link rel="stylesheet" href="/fleet.css"><script defer src="/fleet.js"></script>
 </head><body><div id="root"></div></body></html>`,
         "text/html",
+        screen ? url.host : undefined,
       )
     if (site !== "same-origin") return null
     if (url.pathname === "/fleet.js")
@@ -63,6 +69,8 @@ ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn
       status: 204,
       headers: { "cache-control": "no-store" },
     })
+  if (screen && url.pathname === "/fleet/screen")
+    return { request: req, target: new URL("/api/desktop/screen", origin) }
   if (url.pathname === "/fleet/memory")
     return { request: req, target: new URL("/api/companion/context", origin) }
 

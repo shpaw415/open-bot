@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { sha256 } from "../passwords"
@@ -13,16 +19,21 @@ import {
   startNode,
 } from "./ssh-test-support"
 
-for (const mode of ["api", "dashboard", "chat"])
+for (const mode of ["api", "dashboard", "chat", "desktop"])
   test.skipIf(
     process.env.TEST_NODE_DOCKER !== "1" ||
+      (mode === "desktop" &&
+        (!process.env.TEST_NODE_SCREEN_IMAGE ||
+          !process.env.TEST_NODE_AGENT_IMAGE)) ||
       (mode !== "api" && process.env.TEST_FLEET_BROWSER !== "1"),
   )(
-    mode === "chat"
-      ? "one approved turn per login reaches only the assigned desktop"
-      : mode === "dashboard"
-        ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
-        : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
+    mode === "desktop"
+      ? "interactive Linux desktops render and accept input only for their assigned login"
+      : mode === "chat"
+        ? "one approved turn per login reaches only the assigned desktop"
+        : mode === "dashboard"
+          ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
+          : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
     async () => {
       const browser = mode !== "api"
       const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
@@ -32,15 +43,46 @@ for (const mode of ["api", "dashboard", "chat"])
       const { db, store, placement, second, close } = fleetFixture(database)
       const hosts: NodeFixture[] = []
       try {
+        const viewer = join(dir, "viewer")
+        if (mode === "desktop") {
+          const image = process.env.TEST_NODE_SCREEN_IMAGE ?? ""
+          if (!/^sha256:[a-f0-9]{64}$/.test(image))
+            throw Error("Use a pinned screen image ID")
+          const source = docker(
+            "create",
+            "--pull=never",
+            "--network=none",
+            image,
+          )
+          try {
+            docker("cp", `${source}:/usr/share/novnc`, viewer)
+          } finally {
+            docker("rm", source)
+          }
+        }
         const nodes = []
         const approvals = []
         for (const row of [placement, second]) {
           const { owner } = row
           const login = account(db, owner)
           personalMemory(db, owner, `fixture-root${owner}`, `fixture${owner}`)
+          const socket = join(dir, owner)
+          if (mode === "desktop") {
+            mkdirSync(socket)
+            chmodSync(socket, 0o1777)
+            db.upsertThreadScreen({
+              userId: owner,
+              sessionId: "ses_demo",
+              display: 2,
+              rfbPort: 5902,
+              lastActiveAt: Date.now(),
+            })
+          }
           const host = await startNode(
             row,
             browser ? `dashboard:${owner}` : owner,
+            undefined,
+            mode === "desktop" ? socket : undefined,
           )
           hosts.push(host)
           nodes.push(desktopEntry(row, host))
@@ -49,6 +91,15 @@ for (const mode of ["api", "dashboard", "chat"])
             revision: row.revision,
             tokenHash: login.sessionTokenHash,
             expiresAt: login.sessionExpiresAt,
+            ...(mode === "desktop"
+              ? {
+                  screen: {
+                    id: crypto.randomUUID().replaceAll("-", ""),
+                    thread: "ses_demo",
+                    display: 2,
+                  },
+                }
+              : {}),
             ...(mode === "chat"
               ? {
                   turn: {
@@ -78,6 +129,7 @@ for (const mode of ["api", "dashboard", "chat"])
             "--no-env-file",
             cli,
             ...(browser ? [`--${mode}`] : []),
+            ...(mode === "desktop" ? [viewer] : []),
             database,
             path,
             access,

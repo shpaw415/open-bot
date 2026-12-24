@@ -13,6 +13,7 @@ import {
 } from "../apps/control/src/nodes/operator-files"
 import { desktopReadGateway } from "../apps/control/src/nodes/read-gateway"
 import { openDatabaseReader } from "../packages/db/src/index"
+import { fleetViewer } from "./fleet-viewer"
 
 async function dashboardAssets(): Promise<FleetAssets> {
   const build = await Bun.build({
@@ -30,11 +31,11 @@ async function dashboardAssets(): Promise<FleetAssets> {
 
 // Empty, exclusive receipts in the trusted controller directory survive a
 // restart and contain neither the reviewed text nor any login credentials.
-function claimTurns(directory: string, ids: string[]) {
+function claim(directory: string, kind: "turn" | "screen", ids: string[]) {
   const dir = openSync(directory, "r")
   try {
     for (const id of ids) {
-      const fd = openSync(join(directory, `.fleet-turn-${id}`), "wx", 0o600)
+      const fd = openSync(join(directory, `.fleet-${kind}-${id}`), "wx", 0o600)
       try {
         fsyncSync(fd)
       } finally {
@@ -51,6 +52,7 @@ export function serveDesktopFleet(
   args: string[],
   assets?: FleetAssets,
   chat = false,
+  viewer?: string,
 ) {
   if (args.length !== 3) throw new Error("Invalid desktop gateway input")
   const [database, path, approvals] = args
@@ -76,7 +78,13 @@ export function serveDesktopFleet(
           throwIfNoEntry: false,
         }),
       assets,
-      chat ? (ids) => claimTurns(dirname(database), ids) : undefined,
+      chat ? (ids) => claim(dirname(database), "turn", ids) : undefined,
+      viewer === undefined
+        ? undefined
+        : {
+            files: fleetViewer(viewer),
+            claim: (ids) => claim(dirname(database), "screen", ids),
+          },
     )
     const closed = gateway.closed.finally(() => db.close())
     return { port: gateway.port, close: gateway.close, closed }
@@ -90,12 +98,15 @@ if (import.meta.main) {
   try {
     const args = process.argv.slice(2)
     const chat = args[0] === "--chat"
-    const dashboard = chat || args[0] === "--dashboard"
+    const desktop = args[0] === "--desktop"
+    const dashboard = chat || desktop || args[0] === "--dashboard"
     if (dashboard) args.shift()
+    const viewer = desktop ? args.shift() : undefined
     const gateway = serveDesktopFleet(
       args,
       dashboard ? await dashboardAssets() : undefined,
       chat,
+      viewer,
     )
     const stop = () => void gateway.close()
     process.once("SIGINT", stop)

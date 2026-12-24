@@ -464,6 +464,30 @@ bun --no-env-file test apps/control/src/{events,ui-control-server}.test.ts
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
 ```
 
+## Assigned Linux desktop
+
+Stage 7d adds a separate `--desktop` mode to the [assigned desktop dashboard](#assigned-desktop-dashboard). This grants **interactive keyboard and pointer control**, including any actions available inside that desktop. Use only disposable personal accounts and isolated profiles on a trusted loopback host. Keep secrets, sign-in, sandbox and Team work out of this exercise. Use the same preflight, inventory, login and file protections as the dashboard. Chat submission stays disabled. The other gateway modes reject screen grants.
+
+1. Follow the [assigned screen pilot](#assigned-screen-pilot) to prepare a trusted controller-side copy of the patched noVNC tree from a reviewed, pinned computer image. Use an absolute canonical directory under private, trusted parents. Keep `vnc.html`, `core` and `vendor` owned by the operator or root without group or other write access, links or special files. Only JavaScript modules under `core` and `vendor` are served from the startup snapshot. Never source these from a running desktop.
+2. Independently verify the remote thread token, exclusive user hold, display and matching control row. For each such login add a `screen` object like the one below to its [approval](#desktop-read-gateway). Include at least one. Leave read-only entries unchanged. Generate a new ID with `openssl rand -hex 16` for each continuous hold and set that login’s `expiresAt` within five minutes. Keep the original database directory private and writable on persistent local storage. Keep every empty `.fleet-screen-ID` reservation even if startup fails. Never reuse approvals after restart, recovery or migration.
+3. The unchanged approval file is the operator’s ongoing attestation. **Stop the gateway and confirm exit before releasing or changing any hold, restarting a desktop or reusing a display.** Withdraw the file immediately if evidence is lost. Control checks the login, placement, files and database binding throughout access. Observed loss of the screen binding retires that interactive login, even with the viewer closed. The dashboard clears on its next login check. It cannot detect an unreported change on the node. Arrange independent supervision for the entire session.
+
+```json
+{"id":"REPLACE_WITH_32_RANDOM_HEX_DIGITS","thread":"ses_demo","display":2}
+```
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --desktop /srv/pilot/novnc /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/screen-approvals.json
+```
+
+Open the printed loopback port. Choose **Desktop**, then **Connect**. Check the assigned screen before typing. Only one viewer per approval and four per gateway may connect. The existing bridge limits apply. Hiding the tab, leaving Desktop, refreshing or selecting **Disconnect** ends the view. Reconnect explicitly while the same approval remains valid. No provisioning, automatic reconnect, hold change or local fallback is available. To roll back, stop the process, withdraw approvals, release the actual holds on the nodes and return to read mode with fresh approvals.
+
+Ship matching control, web and operator sources. No migration, image rebuild or normal startup change. Run the Stage 7c and 1i suites and the following test with Bun 1.5.0, Chrome, Playwright and both reviewed local image IDs. Check that the interactive test ran. It uses two disposable Xvfb displays with x11vnc and websockify, checks gradients in Chrome and verifies keyboard isolation in both directions across a reconnect. Repeat on separate hosts with real workloads before live acceptance.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
+```
+
 ## Cold desktop handoff
 
 Stage 2a adds a durable reservation and an atomic change of placement to the [trusted scheduler API](../packages/db/src/placement.ts). Only the controller can call it. The database records what the operator verified. It cannot unmount a volume, prove physical exclusion or call a cloud provider. Use one active scheduler and independently verified, disposable pilot workloads. Keep the source machine available for recovery until validation succeeds.

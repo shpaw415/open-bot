@@ -183,3 +183,30 @@ article p {
     flex-shrink: 0;
   }
 }
+.desktop {
+  max-width: none;
+  padding: 1rem;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.controls strong {
+  margin-right: auto;
+}
+.desktop p {
+  font-size: 0.875rem;
+  color: #b6bdc9;
+}
+.viewer {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+@media (max-width: 30rem) {
+  header nav {
+    flex-wrap: wrap;
+  }
+}
