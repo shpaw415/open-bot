@@ -352,9 +352,10 @@ function nova(
         return { state: "unknown" }
       }
     },
-    async create(target) {
+    async create(target, recheck) {
       try {
         requireValid(boot && (await inventory(null)).state === "empty")
+        recheck()
         const intent = pending(target, null)
         const created = await request("POST", "", {
           server: {
@@ -436,6 +437,8 @@ export function ovhFleet(
     )
     return scaleFleet(db, text, deployment, provider).reconcile({
       onCapacity: sample.onCapacity,
+      onVerified: sample.onVerified,
+      eligible: sample.eligible,
       demand: sample.demand,
       healthyManual: sample.healthyManual,
       current: authorized,

@@ -6,6 +6,7 @@ import type {
 import type { Db } from "../packages/db/src"
 import { desktopProgress } from "./desktop-progress"
 import { type NovaProof, ovhFleet } from "./ovh-nova"
+import type { ScaleSample } from "./scale-fleet"
 import { demandSampler, type QueueSnapshot } from "./scaling-demand"
 import type { SpendEvidence } from "./scaling-spend"
 
@@ -114,6 +115,7 @@ export function scalingPilot(
     token: string,
     spend?: SpendEvidence,
     proof?: NovaProof,
+    checks?: Pick<ScaleSample, "onVerified" | "eligible">,
   ) {
     if (paused || busy) throw Error("Scaling controller unavailable")
     busy = true
@@ -154,7 +156,13 @@ export function scalingPilot(
           : displayUntil
       const tracked = progress.observe(desktops, input.current, expiry)
       const action = await fleet.reconcile(
-        { ...input, spend, onCapacity: tracked.created },
+        {
+          ...input,
+          spend,
+          onCapacity: tracked.created,
+          onVerified: checks?.onVerified,
+          eligible: checks?.eligible,
+        },
         token,
         proof,
       )

@@ -14,6 +14,7 @@ import {
 type Pending =
   | {
       reason: "policy" | "quota" | "storage" | "database" | "provider" | "other"
+      deadline?: number
     }
   | {
       reason: "capacity"
@@ -39,7 +40,7 @@ export type DesktopWait = {
   deadline: number
 }
 type Waits = { sandboxWaitMs: number; workerWaitMs: number }
-const freshnessMs = 15_000
+export const freshnessMs = 15_000
 function check(ok: boolean): asserts ok {
   if (!ok) throw new PlacementError("stale")
 }
@@ -56,7 +57,15 @@ function candidates(pending: Pending[], at: number, waits: Waits) {
   let deadlineLimit = Infinity
   let displayLimit = Infinity
   for (const item of pending) {
-    if (item.reason !== "capacity") continue
+    if (item.reason !== "capacity") {
+      // A short blocked job bounds only its displayed count. It never
+      // shortens the lifetime of another job's purchase approval.
+      if (item.deadline !== undefined) {
+        check(Number.isFinite(item.deadline) && item.deadline >= 0)
+        displayLimit = Math.min(displayLimit, item.deadline)
+      }
+      continue
+    }
     const { request, enteredAt, capacitySince, deadline } = item
     const kind = request.kind
     check(kind === "desktop" || kind === "worker" || kind === "sandbox")

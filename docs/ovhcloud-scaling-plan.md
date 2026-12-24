@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 5k · Desktop provisioning progress.** The [dashboard pilot](#desktop-provisioning-progress) lets an approved session follow its own queued desktop request. Live scheduler and billing integration and physical acceptance remain open.
+**Stage 5l · Live scheduling pilot.** The [scheduler](#live-scheduling-pilot) tracks authorized requests, derives demand and reserves personal desktop groups on verified capacity. Sandbox and Open Bot API Worker grants, host telemetry, billing collection and physical acceptance still require independent integration.
+
+**Stage 5k · Desktop provisioning progress.** The [dashboard pilot](#desktop-provisioning-progress) lets an approved session follow its own queued desktop request. Stage 5l supplies the queue and personal desktop reservation.
 
 **Stage 5j · Scaling administration.** The [isolated controller](#scaling-administration) connects the demand sampler, spending checks and Nova adapter to an optional Admin → Scaling tab. The dashboard can inspect aggregate readings and pause automation. Only the operator can resume. Stage 5k adds individual desktop progress.
 
@@ -406,6 +408,24 @@ Run the Stage 5j checks plus the following suites separately. Use mocked Nova an
 bun --no-env-file test --timeout 60000 apps/control/src/nodes/{history,wake,coordinator}.test.ts
 bun --no-env-file test apps/web/src/dashboard.render.test.tsx
 bun --no-env-file test apps/web/src/editor-wake.render.test.tsx
+```
+
+## Live scheduling pilot
+
+Run one [scheduledScalingPilot](../scripts/scaling-scheduler.ts) in place of the raw [scaling controller](#scaling-administration) with the same arguments, private database and operator prerequisites. It starts paused and exposes the same administrative and progress interfaces. This is a trusted, in-process interface. No production route or timer starts it. A resumed tick can spend money or delete the dedicated VM.
+
+1. After independent approval, call `resume()`. Submit each live request once through `enqueue(placement, { enteredAt, deadline, current })`. Use original monotonic times, a unique generation, the approved region and a complete unpinned group. Build personal desktop requests with `desktopPlacement` using the account limits, home, tools and personal OpenViking volumes. Sandbox and Open Bot API Worker entries measure demand only. Keep their existing grant builders, resource accounting and original deadlines. Never infer dispatch authority from this queue.
+2. Keep the authorization lease synchronous and free of I/O. Return false permanently on any lost approval. Use the returned ticket’s `block(reason)` for policy, quota, storage, database, provider or other interruptions. Use `block(null)` to restart capacity timing after recovery. Cancel withdrawn, dispatched or superseded requests immediately with `cancel()`. Pause, overflow beyond 64 pending requests and restart discard the queue. Reconcile the journal before resuming. Never replay pending work automatically.
+3. Call `tick(hosts, token, spend, proof)` with the [host observations](#queue-demand-and-memory-pressure) including `manual`, `observedAt`, `current` and `idle`. The scheduler builds `pending` itself. Supply the oldest reading, independent idle activity epoch and trusted live evidence. Invalidate the lease immediately on any change. Keep missing or uncertain idle evidence at `null`. For managed placement also supply `hosts.managed = { id, machine, availableMiB }` for the exact verified node and machine. A retained machine without fresh verified inventory and memory cannot accept a desktop. The controller checks the purchasing request again after Nova’s final inventory read. Reconcile a committed intent even if dispatch was refused.
+4. For a personal desktop call `ticket.reserveDesktop(approve)` after a successful tick. The synchronous, read-only callback must check the current session, account permissions, exact volume roles and readiness for the supplied node and request. Only literal true authorizes reservation. Prefer fitting manual hosts before using a verified VM. Keep all network and file access outside the transaction. Recollect observations after each successful reservation, queue change or expiry. A pending placement still needs independent storage verification, assignment selection and [wake approval](node-supervision.md#dashboard-wake-pilot). This step never launches containers.
+
+Ship the pilot scripts with matching control and DB packages. No migration or image rebuild. On rollback pause, reconcile provider operations and all pending reservations, then stop the scheduler. Keep migration 0065. Run the Stage 5j and 5k checks and the following tests under Bun 1.5.0. They use temporary SQLite databases, simulated Nova inventory and disposable approvals. Test on two physical hosts before any paid exercise.
+
+```sh
+bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{sandbox-grant,worker-session}.test.ts
+bun --no-env-file test apps/control/src/workers/pool.test.ts apps/control/src/desktop-placement.test.ts
+bun run typecheck
 ```
 
 ## Delivery sequence

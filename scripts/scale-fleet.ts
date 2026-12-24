@@ -37,7 +37,7 @@ export type FleetAdapter = {
   // A spend freeze only stops new purchases. Keep the pre-intent journal
   // snapshot through dispatch so a completed cycle invalidates prior quotes.
   canCreate: (previous: Lifecycle | null) => boolean
-  create: (target: Target) => Promise<void>
+  create: (target: Target, recheck: () => void) => Promise<void>
   remove: (machine: Machine) => Promise<void>
 }
 
@@ -45,6 +45,11 @@ export type ScaleSample = {
   // In-process attribution only, after confirmed dispatch. Never pass a
   // workload identity to the provider or infer the trigger from queue order.
   onCapacity?: (node: string, generation: string) => void
+  // A retained node may be busy or unverified even when the decision is
+  // "keep". Only publish a matching verified observation after commit.
+  onVerified?: (node: string) => void
+  // Read-only account and group checks on the controller database.
+  eligible?: (generation: string) => boolean
   demand: Demand
   healthyManual: string[]
   // Synchronous revocation fence for the sampled demand, approved plan,
@@ -291,7 +296,7 @@ export function scaleFleet(
 
   async function reconcile(input: ScaleSample) {
     if (journal.inTransaction) throw stale()
-    const { current, onCapacity } = input
+    const { current, onCapacity, onVerified, eligible } = input
     const sample = {
       current,
       ...structuredClone({
@@ -316,6 +321,14 @@ export function scaleFleet(
     const decision = journal.atomic(() => {
       if (current() !== true) throw stale()
       const result = decide(previous, observation, sample)
+      if (
+        typeof result !== "string" &&
+        result.action === "create" &&
+        result.generation !== null &&
+        eligible &&
+        eligible(result.generation) !== true
+      )
+        throw stale()
       if (current() !== true) throw stale()
       if (
         typeof result !== "string" &&
@@ -325,13 +338,36 @@ export function scaleFleet(
         throw stale()
       return result
     })
-    if (typeof decision === "string") return decision
+    if (typeof decision === "string") {
+      if (
+        (decision === "ready" || decision === "keep") &&
+        observation.state === "verified"
+      )
+        onVerified?.(observation.node)
+      return decision
+    }
     // Only the transaction that inserted the intent may dispatch it. An
     // uncertain response leaves the slot occupied for inventory reconciliation.
     if (current() !== true || journal.inTransaction) throw stale()
     if (decision.action === "create") {
       if (provider.canCreate(previous) !== true) throw stale()
-      await provider.create(decision.target)
+      await provider.create(decision.target, () => {
+        // Nova does one more inventory read after the intent commits. A
+        // cancellation, quota change or freed slot fences the final POST.
+        journal.atomic(() => {
+          if (!baseline(sample.healthyManual) || current() !== true)
+            throw stale()
+          const reason = pressure(sample.demand)
+          if (decision.generation !== null) {
+            if (
+              typeof reason !== "object" ||
+              reason.generation !== decision.generation ||
+              (eligible && eligible(decision.generation) !== true)
+            )
+              throw stale()
+          } else if (reason !== "capacity" && reason !== "warm") throw stale()
+        })
+      })
       if (decision.generation !== null)
         onCapacity?.(decision.target.node, decision.generation)
     } else await provider.remove(decision.target)
