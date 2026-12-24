@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5d · OVHcloud VM lifecycle.** The [Nova pilot](#ovhcloud-nova-pilot) can reconcile one private VM under an approved operator sample. Tests simulate Keystone and Nova over a real SQLite journal. Live two-host verification, infrastructure deployment, automated evidence collection, billing, upgrades and routing remain open.
+
 **Stage 5c · One extra machine.** The [isolated controller](#one-machine-scaling-pilot) checks live placement pressure, records one outstanding operation and drains empty capacity. Its tests use a simulated provider and real SQLite. OVHcloud provisioning, physical fleet verification, routing, automatic sampling and live billing remain open.
 
 **Stage 5b · Manual fleet registration.** The [bootstrap command](node-supervision.md#manual-fleet-registration) checks each approved host over restricted SSH. It can add the entire manual fleet to an empty pilot registry in one transaction, with scheduling paused. The real SSH test covers one machine with two identities. Verify two physical machines before enabling any automatic VM. Cloud infrastructure, automatic scaling, upgrades and live cost enforcement remain open.
@@ -178,6 +180,29 @@ bun --no-env-file test --timeout 60000 packages/db/src
 bun --no-env-file test --timeout 60000 scripts/{scale-fleet,scaling-plan}.test.ts apps/control/src/desktop-placement.test.ts
 bun run typecheck
 ```
+
+## OVHcloud Nova pilot
+
+The [operator library](../scripts/ovh-nova.ts) connects the [one-machine controller](#one-machine-scaling-pilot) to OVHcloud Public Cloud. **Calling `reconcile` can incur charges or delete a VM.** Setup, production control and the dashboard never call it. Tests inject a simulated HTTP service. No live cloud trial has been performed.
+
+### Before enabling a trial
+
+- Verify the two physical hosts and every Stage 5c prerequisite first. Use a separate project and regional quota of one VM reserved exclusively for this pool. Keep the controller, manual hosts, other VMs and their credentials outside it. Fence every other provisioner, image change, port change and storage attachment during reconciliation. Nova inventory and deletion are separate calls. They require exclusive control throughout.
+- Independently review the regional catalog and [OVHcloud OpenStack token procedure](https://docs.ovhcloud.com/en/guides/public-cloud/cross-functional/using-openstack-tokens-for-multiple-calls). Use a project-scoped service user with minimum rights to validate its own token, list all project servers and their interfaces, create one VM and remove it. Supply a short-lived token from trusted private storage in memory. Keep tokens out of plans, arguments, logs, traces and persisted state.
+- Prepare one approved image with an ephemeral root, exact flavor ID, SSH key pair and dedicated precreated private Neutron port. Verify network isolation, security groups, no public addresses, no automatic data disk attachments and recovery access independently. Reserve the port for this VM across replacements. Confirm the flavor label, usable capacity and hourly rate against the quote. Keep all durable data separate.
+- This pilot supports regional codes like `GRA11` and the matching `https://compute.<lowercase region>.cloud.ovh.net/v2.1/<project>` endpoint only. Confirm this exact form in the service catalog. It validates project and user through [Keystone v3](https://docs.openstack.org/api-ref/identity/v3/index.html#validate-and-show-information-for-token) and requests [Nova 2.1](https://docs.openstack.org/api-ref/compute/) for server details including flavor IDs and attached volumes. Incompatible projects stay on manual capacity.
+
+### Operator contract
+
+Construct `ovhFleet(db, planText, config)` on a dedicated pilot connection under Bun 1.5.0. Follow the [test fixture](../scripts/ovh-nova.test.ts) for the exact shape. Set a stable `deployment` label, 32-character lowercase hexadecimal `project` and `user` IDs, matching plan `region` and `flavor`, key pair name `key`, and lowercase UUIDs for `flavorId`, `image` and `port`. The policy digest includes these settings. Preserve them for the entire lifecycle. A different token for the same scope can be used each time.
+
+Call `reconcile(sample, token, proof?)` with a fresh Stage 5c sample. A trusted operator must keep `current()` valid only while the exclusive lease, project visibility, health, identity, independent proof, quota, cost and other approvals remain valid. Revoke it on any doubt. This interface assumes a trusted caller. Never accept proofs or configuration from an app, guest or dashboard request.
+
+1. Read `status()` for the operation's `node`, `policy` and any bound `machine`. Inventory reads cover the whole regional project. A second server, pagination, foreign identity, ambiguous reply or failure blocks progress. Recheck the empty inventory before creation. A successful create binds the returned UUID. On a lost reply reconcile the unique matching tagged server. Never replay the request.
+2. Supply `{ node, policy, machine, state: "verified" }` only after independent host verification as specified above. A server marked ACTIVE alone cannot qualify. Initial admission requires zero attached volumes and exactly one active interface on the approved port. After draining, independently verify workload shutdown and storage detachment before supplying `"detached"` for that same identity. The adapter checks inventory again before deletion and requires zero attached volumes.
+3. The 15-second deadline covers all provider calls in a sample. On interruption keep the intent and follow [inventory and recovery](#inventory-and-recovery). Only an empty inventory **and** independent terminal proof permit `"deleted"` with the same UUID or `{ node, policy, state: "never-created" }` for an unbound failed start. Fence delayed requests first. Review unresolved responses offline. A missing server by itself never releases an outstanding slot.
+
+Run the Stage 5c checks and `bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts`. Ship the operator scripts together. No migration, image rebuild or production change. To roll back, disable the pilot, fence the writer, reconcile outstanding requests and retain the journal and every retained resource. Keep automation off until the independent verification and live spend checks are available.
 
 ## Delivery sequence
 
