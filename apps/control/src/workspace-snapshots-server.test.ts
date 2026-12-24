@@ -12,8 +12,14 @@ process.env.DATA_DIR = dataDir
 const db: Db = openDatabase(join(dataDir, "bot.sqlite"))
 const { createServer } = await import("./server")
 const { hashPassword, sha256 } = await import("./passwords")
-const { ADOPT_MAX, MEDIA_DIR, mediaManifest, snapshotOne, THUMB_NAME } =
-  await import("./workspace-snapshots")
+const {
+  ADOPT_MAX,
+  adoptionDone,
+  MEDIA_DIR,
+  mediaManifest,
+  snapshotOne,
+  THUMB_NAME,
+} = await import("./workspace-snapshots")
 
 /**
  * The dashboard's media routes through the real listener: the manifest
@@ -146,6 +152,8 @@ test("the manifest answers for the signed-in user only, and names what may be ad
       }
     ).queued,
   ).toBe(ADOPT_MAX)
+  // Drain both adoptions before another test installs its desktop endpoint.
+  await adoptionDone(owner.id)
 })
 
 // A real 64x40 PNG, made by the runtime's own pipeline from a 1x1 pixel:
@@ -349,7 +357,12 @@ test("live workspace reads check the session and desktop before the fetch and be
     },
   })
   const wake = spyOn(docker, "startDesktop").mockResolvedValue(undefined)
-  const baseUrl = spyOn(docker, "endpoint").mockResolvedValue(daemon.url.origin)
+  const baseUrl = spyOn(docker, "endpoint").mockImplementation(
+    async (userId) => {
+      if (userId !== actor.id) throw new Error("no fixture for this desktop")
+      return daemon.url.origin
+    },
+  )
   try {
     for (const [kind, path, mime, bytes] of fixtures) {
       const id = crypto.randomUUID()
@@ -391,6 +404,7 @@ test("live workspace reads check the session and desktop before the fetch and be
       expect((await get()).status).toBe(401)
     }
     const count = seen.length
+    expect(count).toBe(fixtures.length * 3)
     const id = crypto.randomUUID()
     db.createSession({
       id,
