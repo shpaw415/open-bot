@@ -50,16 +50,17 @@ type Receipt = {
   bytes: number
 }
 
-function recoveryInputs(args: string[]) {
+function recoveryInputs(args: string[], drill: boolean) {
   check(
     process.platform === "linux" && (args.length === 5 || args.length === 6),
   )
   const [archive, secret, approval, record, target, external] = args
-  const parent = dirname(target)
-  check(
-    join(parent, basename(target)) === target &&
-      !lstatSync(target, { throwIfNoEntry: false }),
-  )
+  const parent = drill ? target : dirname(target)
+  if (!drill)
+    check(
+      join(parent, basename(target)) === target &&
+        !lstatSync(target, { throwIfNoEntry: false }),
+    )
   const paths = [archive, secret, approval, record]
   if (external !== undefined) paths.push(external)
   function boundaries() {
@@ -197,7 +198,7 @@ function validateManifest(dir: string, { inventory, receipt }: Inputs) {
 
 // The legacy pause helper tolerates databases from before these services.
 // Fleet snapshots require the current tables and no retained delivery grants.
-function requirePaused(database: string) {
+export function requirePaused(database: string) {
   const sql = new Database(database, { readonly: true })
   try {
     const live = sql
@@ -224,7 +225,7 @@ async function restoreTree(dir: string, inputs: Inputs) {
   mkdirSync(root, { mode: 0o700 })
   await readArchive(inputs, dir, "extract")
   inputs.recheck()
-  const { summary, checkpoint } = validateManifest(dir, inputs)
+  const { summary, checkpoint, createdAt } = validateManifest(dir, inputs)
   privateDirectory(root)
   privateDirectory(control)
   const media = ["media-vault", "workspace-media"]
@@ -263,12 +264,20 @@ async function restoreTree(dir: string, inputs: Inputs) {
     recoveredRoot: root,
   })
   check(isDeepStrictEqual(recovered, summary))
-  return { recovered, checkpoint }
+  return { recovered, checkpoint, createdAt }
 }
 
-export async function recoverFleet(args: string[]) {
+// A drill uses a private scratch parent instead of a publish destination.
+// Run the probe before the last source checks and discard the entire tree.
+type Drill = {
+  archiveSha256: string
+  run(work: string, dir: string, createdAt: number): Promise<void>
+}
+
+export async function recoverFleet(args: string[], drill?: Drill) {
   const reconcile = args[0] === "--reconcile"
-  const inputs = recoveryInputs(reconcile ? args.slice(3) : args)
+  const inputs = recoveryInputs(reconcile ? args.slice(3) : args, !!drill)
+  if (drill) check(reconcile && drill.archiveSha256 === inputs.receipt.sha256)
   const { archive, key, receipt, parent, target, recheck } = inputs
   const latest = reconcile
     ? reconciliation(
@@ -284,7 +293,7 @@ export async function recoverFleet(args: string[]) {
   recheck()
   return temporary(parent, async (work) => {
     const dir = join(work, "restore")
-    const { recovered, checkpoint } = await restoreTree(dir, inputs)
+    const { recovered, checkpoint, createdAt } = await restoreTree(dir, inputs)
     if (latest) {
       check(checkpoint)
       await latest.compare(work, dir, checkpoint)
@@ -297,8 +306,10 @@ export async function recoverFleet(args: string[]) {
         stderr: "ignore",
       }).exitCode === 0,
     )
+    await drill?.run(work, dir, createdAt)
     latest?.current()
     recheck()
+    if (drill) return { ...recovered, status: "rehearsed", reconciled: true }
     // GNU mv -n can return success for an existing destination. Check the
     // directory identity too, and never merge into a competing restore.
     const move = Bun.spawnSync(["/usr/bin/mv", "-nT", "--", dir, target], {

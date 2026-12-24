@@ -12,8 +12,9 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fenceController } from "./fence-controller"
+import { binding, fenceController } from "./fence-controller"
 import type { Transport } from "./nova-session"
+import { observation, witnessReply } from "./standby-witness"
 
 const cleanup: string[] = []
 afterEach(() => {
@@ -447,5 +448,38 @@ test("stale identity or server observations cannot seal a handoff or confirm a p
       return response
     }),
   ).rejects.toThrow(failure)
+  expect(f.posts()).toHaveLength(0)
+})
+
+test("standby witness only answers fresh checks of the sealed handoff and cannot request a mutation", async () => {
+  const f = await fixture()
+  const request = `ob-standby-v1 ${"e".repeat(64)}`
+  const paths = [f.witness, f.approval, f.token]
+  const reply = (message = request) => witnessReply(paths, message, f.send)
+  await expect(reply()).rejects.toThrow()
+  f.save({ action: "check" })
+  for (const message of [
+    "--fence",
+    request,
+    `${request}\n`,
+    `${request} extra`,
+    request.slice(1),
+  ]) {
+    await expect(reply(message)).rejects.toThrow()
+  }
+  expect(f.calls).toHaveLength(0)
+  f.shutdown(true)
+  f.save()
+  expect(await f.run()).toEqual(stopped)
+  f.save({ action: "check" })
+  const { prefix } = binding(f.a, "stop-and-lock")
+  const before = f.calls.length
+  expect(await reply()).toBe(observation(request, prefix))
+  expect(await reply(request.replaceAll("e", "f"))).not.toBe(
+    observation(request, prefix),
+  )
+  expect(f.calls.length - before).toBe(4)
+  f.shutdown(false)
+  await expect(reply()).rejects.toThrow()
   expect(f.posts()).toHaveLength(0)
 })

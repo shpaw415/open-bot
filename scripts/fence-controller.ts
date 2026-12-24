@@ -39,7 +39,7 @@ type Approval = {
   archiveSha256: string
 }
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
-function binding(input: unknown, action: Approval["action"]) {
+export function binding(input: unknown, action: Approval["action"]) {
   fields(input, [
     "action",
     "issuedAt",

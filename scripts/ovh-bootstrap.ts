@@ -19,7 +19,7 @@ export type NovaBootstrap = {
 
 const command =
   "cd /opt/open-bot && exec /usr/local/bin/bun --no-env-file /opt/open-bot/scripts/ovh-node-probe.ts"
-function ed25519(key: string) {
+export function ed25519(key: string) {
   if (
     typeof key !== "string" ||
     !/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/.test(key)
