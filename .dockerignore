@@ -32,3 +32,11 @@ apps/web/public/first-login
 !packages/plugin-server/dist
 packages/plugin-server/dist/*
 !packages/plugin-server/dist/index.d.ts
+
+# Local Terraform workspaces and plans
+**/.terraform
+**/*.tfstate*
+**/*.tfvars
+**/*.tfvars.json
+**/*.tfplan
+**/crash.log

@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Retained OVHcloud infrastructure
+
+See [Stage 5e](docs/ovhcloud-scaling-plan.md#retained-ovhcloud-infrastructure). Keep private control and pool states separate. Terraform owns retained resources only. Keep workload and cloud credentials out of inputs, images and tests. Run the mocked Terraform plans, cloud-init schema, Docker context and Nova checks. Ship the Terraform root with its provider lock. Preserve both states and all retained resources on rollback. No production change or migration.
+
 ## OVHcloud Nova pilot
 
 See [Stage 5d](docs/ovhcloud-scaling-plan.md#ovhcloud-nova-pilot). Keep the adapter isolated. Require a dedicated single-VM project, physical baseline verification, an exclusive writer and independent readiness, detach and terminal evidence. Never retry uncertain mutations or use live credentials in tests. Run the Nova, scaling, registration, DB and workspace type checks. Ship operator scripts together. Keep migration 0065 on rollback. No image, schema or production routing change.

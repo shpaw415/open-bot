@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5e · Retained resources.** The [Terraform pilot](#retained-ovhcloud-infrastructure) defines the control host, storage, backup destination and private ports across two projects. Tests use mocked plans. Existing private networks and reviewed images are prerequisites. Node bootstrap, live deployment, service activation, backup transfers and billing integration remain open.
+
 **Stage 5d · OVHcloud VM lifecycle.** The [Nova pilot](#ovhcloud-nova-pilot) can reconcile one private VM under an approved operator sample. Tests simulate Keystone and Nova over a real SQLite journal. Live two-host verification, infrastructure deployment, automated evidence collection, billing, upgrades and routing remain open.
 
 **Stage 5c · One extra machine.** The [isolated controller](#one-machine-scaling-pilot) checks live placement pressure, records one outstanding operation and drains empty capacity. Its tests use a simulated provider and real SQLite. OVHcloud provisioning, physical fleet verification, routing, automatic sampling and live billing remain open.
@@ -203,6 +205,49 @@ Call `reconcile(sample, token, proof?)` with a fresh Stage 5c sample. A trusted 
 3. The 15-second deadline covers all provider calls in a sample. On interruption keep the intent and follow [inventory and recovery](#inventory-and-recovery). Only an empty inventory **and** independent terminal proof permit `"deleted"` with the same UUID or `{ node, policy, state: "never-created" }` for an unbound failed start. Fence delayed requests first. Review unresolved responses offline. A missing server by itself never releases an outstanding slot.
 
 Run the Stage 5c checks and `bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts`. Ship the operator scripts together. No migration, image rebuild or production change. To roll back, disable the pilot, fence the writer, reconcile outstanding requests and retain the journal and every retained resource. Keep automation off until the independent verification and live spend checks are available.
+
+## Retained OVHcloud infrastructure
+
+Stage 5e provides a [Terraform root](../deploy/ovhcloud/main.tf) for the fully hosted pilot. Keep two independent states. **Applying a plan creates billable resources.** Tests use [mock providers](https://developer.hashicorp.com/terraform/language/tests/mocking). No real cloud deployment has been verified.
+
+| Role | Managed resources | External prerequisites |
+| --- | --- | --- |
+| `control` | Private port, firewall, one stable control VM, separate single-writer disk and private Swift backup container | Approved control image, key pair, unused container name and regional volume class |
+| `pool` | Private port and firewall only | Dedicated project, one-VM quota, approved node image and key pair for the Nova user |
+
+Terraform never creates the replaceable VM. Only the [Nova pilot](#ovhcloud-nova-pilot) can request that VM. The [control cloud-init file](../deploy/ovhcloud/control.yaml) sets SSH defaults, regenerates the host key and writes a role marker. It does not start Open Bot, format or mount a disk, upload backups or authorize any workloads. Node image preparation, live cost enforcement and application deployment remain separate.
+
+### Network and account preparation
+
+1. Reserve separate control and pool projects in one supported region. Connect both to [the same vRack](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/known-limits). Prepare project-owned, non-external, non-shared IPv4 subnets with DHCP, [port security](https://docs.ovhcloud.com/en/guides/public-cloud/cross-functional/security-group-private-network) and verified private reachability. Reserve distinct host addresses across projects. Coordinate DHCP allocations across any shared segment. Keep the networks, routes, relay and DNS outside these states. Verify address ownership, no public mappings, isolation and effective firewall rules independently.
+2. Allow SSH from one private administration address to control, then from control to the pool port and each of 2–32 manual hosts. The only configured application egress beyond SSH is TCP 443 to a private relay. Provide the approved hosts with static name resolution to a TLS passthrough relay for required HTTPS endpoints. Preserve the original certificate, hostname and TLS validation. The Nova adapter disables explicit and environment proxies. Verify DHCP, metadata delivery, clock synchronization and console recovery on the selected images before use. There is no public listener or general internet route in this template.
+3. Use separate, least-privilege OpenStack profiles in a private `clouds.yaml` outside the checkout. Check the endpoint catalog, TLS trust and project scope. Clear conflicting environment overrides. Keep profiles, credentials, endpoint configuration and permissions immutable from planning through apply. Discard the plan and start over after any change. Reserve a fresh, unused [private Swift container](https://docs.ovhcloud.com/en/guides/storage-and-backup/object-storage/pcs-create-container) name. Verify ACLs after creation. Keep Terraform credentials off the VMs. Use a separate, restricted pool runtime user for Stage 5d.
+4. Replace every placeholder in a private copy of [the example](../deploy/ovhcloud/fleet.tfvars.example). Use the same file for both states. Match manual addresses to the [registration inventory](node-supervision.md#manual-fleet-registration), region and flavor to the approved scaling plan, and charge estimates to the reviewed infrastructure. Use approved image and flavor UUIDs and existing key pair names. Verify sufficient capacity after host overhead. Check all fixed and variable charges, quota and the two physical hosts before any automatic provisioning.
+
+### Verify and deploy
+
+Use Terraform 1.12.2 with the checked-in provider lock and Bun 1.5.0. Run these offline checks from the repository root. Initialization downloads the pinned provider.
+
+```sh
+terraform -chdir=deploy/ovhcloud init -backend=false -lockfile=readonly
+terraform -chdir=deploy/ovhcloud fmt -check -recursive
+terraform -chdir=deploy/ovhcloud validate
+terraform -chdir=deploy/ovhcloud test -var-file=fleet.tfvars.example
+cloud-init schema -c deploy/ovhcloud/control.yaml
+bun --no-env-file test scripts/dockerignore.test.ts scripts/ovh-nova.test.ts
+```
+
+For an authorized pilot, use fresh private copies of the tracked Terraform files outside the repository. Keep one working directory per role. Use encrypted storage, exclusive state locking, restricted file modes and independent state backups. Never share a state between roles, reuse an existing deployment name, copy plugin caches into the project or put credentials in variables. From the appropriate private copy, plan first. Substitute the approved paths and profile names.
+
+```sh
+umask 077
+terraform init -lockfile=readonly
+terraform plan -var-file=/secure/fleet.tfvars -var=role=control -var=cloud=ob-control -out=control.tfplan
+```
+
+Review every action, authenticated project, existing resource, route and cost before applying the exact saved plan with `terraform apply control.tfplan`. For the separate pool directory repeat with role `pool`, profile `ob-pool` and filename `pool.tfplan`. Verify `terraform output -json control` against the actual instance, attached disk and backup destination. Pin the host key from an independent console. Keep services disabled until the disk is identified by volume ID, mounted safely and tested for recovery. Use `terraform output -json nova_pool` in the pool directory as input to independent review of the Stage 5d configuration. A plan or output grants no deployment authority.
+
+For rollback stop the controller and fence the writer. Inspect both states and the lifecycle journal, reconcile any pending VM, preserve the disk, backup container, ports, identity binding and state backups. The state binding also blocks changing the controller image or size in place. Investigate drift offline. Keep the resource definitions and [destruction guards](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy) in place. They cannot protect resources removed from configuration or changed outside Terraform. Never destroy or replace a retained resource as part of scale-in. No schema, image build or production routing change.
 
 ## Delivery sequence
 

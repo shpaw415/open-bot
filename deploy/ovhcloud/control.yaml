@@ -1,0 +1,10 @@
+#cloud-config
+disable_root: true
+ssh_pwauth: false
+ssh_deletekeys: true
+ssh_genkeytypes: [ed25519]
+write_files:
+  - path: /etc/open-bot/role
+    owner: root:root
+    permissions: '0444'
+    content: control

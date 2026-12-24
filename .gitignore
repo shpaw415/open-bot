@@ -19,3 +19,11 @@ apps/marketplace/.dev.vars
 apps/marketplace/.wrangler
 apps/marketplace/functions
 .env
+
+# Local Terraform workspaces and plans
+**/.terraform
+**/*.tfstate*
+**/*.tfvars
+**/*.tfvars.json
+**/*.tfplan
+**/crash.log
