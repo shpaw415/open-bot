@@ -105,13 +105,20 @@ const cases = {
   desktop:
     "interactive Linux desktops render and accept input only for their assigned login",
   apps: "installed reports stay sandboxed on their assigned desktops",
+  // Keep service-fixture.py and verify-fleet-browser.cjs in sync. Bob gets
+  // one receipt, loses the next acknowledgement and cannot resume on reload.
+  // Alice's monitored display stays connected across both reviews.
+  workspaceReview:
+    "workspace live review isolates chat from an active monitored screen",
   workspace:
     "one workspace serves a held screen and an independent approved chat concurrently",
 }
 
 for (const [mode, description] of Object.entries(cases)) {
   const interactive = mode === "interactive" || mode === "react"
-  const viewerMode = mode === "desktop" || mode === "workspace"
+  const workspace = mode === "workspace" || mode === "workspaceReview"
+  const liveReview = mode === "review" || mode === "workspaceReview"
+  const viewerMode = mode === "desktop" || workspace
   test.skipIf(
     process.env.TEST_NODE_DOCKER !== "1" ||
       ((viewerMode || interactive) &&
@@ -156,12 +163,12 @@ for (const [mode, description] of Object.entries(cases)) {
           personalMemory(db, owner, `fixture-root${owner}`, `fixture${owner}`)
           const socket = join(dir, owner)
           const withScreen =
-            mode === "desktop" || (mode === "workspace" && owner === "alice")
+            mode === "desktop" || (workspace && owner === "alice")
           const withTurn =
             mode === "chat" ||
             mode === "review" ||
             mode === "followups" ||
-            (mode === "workspace" && owner === "bob")
+            (workspace && owner === "bob")
           if (withScreen) {
             mkdirSync(socket)
             chmodSync(socket, 0o1777)
@@ -175,7 +182,7 @@ for (const [mode, description] of Object.entries(cases)) {
           }
           const host = await startNode(
             row,
-            mode === "followups" || mode === "review" || interactive
+            mode === "followups" || liveReview || interactive
               ? `${mode}:${owner}`
               : browser
                 ? `dashboard:${owner}`
@@ -238,7 +245,7 @@ for (const [mode, description] of Object.entries(cases)) {
                   },
                 }
               : {}),
-            ...(mode === "review" ? { liveReview: true } : {}),
+            ...(withTurn && liveReview ? { liveReview: true } : {}),
             ...(withTurn
               ? {
                   turn: {
@@ -246,7 +253,7 @@ for (const [mode, description] of Object.entries(cases)) {
                     thread: "ses_demo",
                     providerID: "fixture",
                     modelID: "chat",
-                    ...(mode === "review" && owner === "alice"
+                    ...(liveReview && (workspace || owner === "alice")
                       ? { reviewFirst: true }
                       : {
                           textHash: sha256(
@@ -365,48 +372,46 @@ for (const [mode, description] of Object.entries(cases)) {
         const ready = Promise.withResolvers<string>()
         let transcript = ""
         let decisions = 0
-        const terminal =
-          mode === "review"
-            ? new Bun.Terminal({
-                data(tty, bytes) {
-                  transcript += new TextDecoder()
-                    .decode(bytes)
-                    .replaceAll("\r", "")
-                  const port = transcript.match(/^\{"port":\d+\}\n/)
-                  if (port) ready.resolve(port[0])
-                  const commands = [
-                    ...transcript.matchAll(/type (approve [a-f0-9]{12})\n/g),
-                  ]
-                  const decision = commands[decisions]
-                  if (decision) {
-                    decisions++
-                    tty.write(
-                      decisions === 2 ? "decline\n" : `${decision[1]}\n`,
-                    )
-                  }
-                },
-                exit() {
-                  ready.resolve("")
-                },
-              })
-            : undefined
+        const terminal = liveReview
+          ? new Bun.Terminal({
+              data(tty, bytes) {
+                transcript += new TextDecoder()
+                  .decode(bytes)
+                  .replaceAll("\r", "")
+                const port = transcript.match(/^\{"port":\d+\}\n/)
+                if (port) ready.resolve(port[0])
+                const commands = [
+                  ...transcript.matchAll(/type (approve [a-f0-9]{12})\n/g),
+                ]
+                const decision = commands[decisions]
+                if (decision) {
+                  decisions++
+                  tty.write(
+                    !workspace && decisions === 2
+                      ? "decline\n"
+                      : `${decision[1]}\n`,
+                  )
+                }
+              },
+              exit() {
+                ready.resolve("")
+              },
+            })
+          : undefined
+        let command = "--dashboard"
+        if (workspace) command = "--workspace"
+        else if (viewerMode) command = "--desktop"
+        else if (mode === "chat" || liveReview || mode === "followups")
+          command = "--chat"
         const child = Bun.spawn(
           [
             process.execPath,
             "--no-env-file",
             cli,
-            ...(mode === "review"
-              ? ["--chat", "--review"]
-              : mode === "followups"
-                ? ["--chat", "--followups"]
-                : browser
-                  ? [
-                      mode === "apps" || interactive
-                        ? "--dashboard"
-                        : `--${mode}`,
-                    ]
-                  : []),
+            ...(browser ? [command] : []),
             ...(viewerMode ? [viewer, "--monitor-holds"] : []),
+            ...(liveReview ? ["--review"] : []),
+            ...(mode === "followups" ? ["--followups"] : []),
             ...(apps ? [interactive ? "--interactive-apps" : "--apps"] : []),
             database,
             path,
@@ -505,7 +510,7 @@ for (const [mode, description] of Object.entries(cases)) {
                   aliceExec("rm", marker)
                 }
                 expect(await check.exited).toBe(0)
-                if (mode === "workspace") {
+                if (workspace) {
                   // With the viewer closed, replace the hold atomically with
                   // another empty file. The old login must stay retired.
                   expect((await page("alice")).status).toBe(200)
@@ -659,17 +664,20 @@ for (const [mode, description] of Object.entries(cases)) {
             const receipts = readdirSync(dir).filter((name) =>
               name.startsWith(".fleet-turn-"),
             )
-            expect(receipts).toHaveLength(4)
+            expect(receipts).toHaveLength(workspace ? 3 : 4)
             for (const name of receipts) {
               expect(name).toMatch(/^\.fleet-turn-[a-f0-9]{32}$/)
               expect(statSync(join(dir, name)).size).toBe(0)
             }
             for (const { turn } of approvals)
-              expect(receipts).toContain(`.fleet-turn-${turn?.id}`)
-            expect(decisions).toBe(3)
-            expect(transcript).toContain("Bonjour alice")
-            expect(transcript).toContain('"owner":"alice"')
-            expect(transcript).not.toContain('"owner":"bob"')
+              if (turn) expect(receipts).toContain(`.fleet-turn-${turn.id}`)
+            expect(decisions).toBe(workspace ? 2 : 3)
+            const author = workspace ? "bob" : "alice"
+            expect(transcript).toContain(`Bonjour ${author}`)
+            expect(transcript).toContain(`"owner":"${author}"`)
+            expect(transcript).not.toContain(
+              workspace ? '"owner":"alice"' : '"owner":"bob"',
+            )
             expect(transcript).toContain("Merci")
             for (const approval of approvals)
               expect(transcript).not.toContain(approval.tokenHash)

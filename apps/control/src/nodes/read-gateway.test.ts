@@ -727,6 +727,126 @@ test("workspace keeps grants exclusive and spends both kinds of receipt only aft
   }
 })
 
+test("workspace live review stays with the chat login when another owner's screen is withdrawn", async () => {
+  const {
+    db,
+    args,
+    viewer,
+    save,
+    dir,
+    screen,
+    cleanup,
+    desktop,
+    chat,
+    reader,
+    hold,
+  } = workspaceFixture()
+  const { id, thread, providerID, modelID } = reviewed
+  const draft = {
+    ...chat,
+    liveReview: true,
+    turn: { id, thread, providerID, modelID, reviewFirst: true },
+  }
+  const authors: string[] = []
+  const options = {
+    workspace: true,
+    viewer,
+    review: async ({ owner }: { owner: string }) => {
+      authors.push(owner)
+      db.upsertThreadScreen({ ...hold, display: 3, rfbPort: 5903 })
+      return true
+    },
+  }
+  try {
+    for (const approvals of [
+      [desktop, chat],
+      [{ ...desktop, liveReview: true }, draft],
+      [desktop, draft, { ...reader, liveReview: true }],
+      [{ ...desktop, liveReview: true, turn: draft.turn }, reader],
+    ]) {
+      save(2, approvals)
+      await expect(serveDesktopFleet(args, assets, options)).rejects.toThrow()
+    }
+    save(2, [desktop, draft, reader])
+    await expect(
+      serveDesktopFleet(args, assets, { ...options, followups: true }),
+    ).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, assets, { workspace: true, viewer }),
+    ).rejects.toThrow()
+    expect(existsSync(join(dir, `.fleet-turn-${id}`))).toBeFalse()
+    expect(existsSync(join(dir, `.fleet-screen-${screen.id}`))).toBeFalse()
+    const gateway = await serveDesktopFleet(args, assets, options)
+    try {
+      const { post, first } = await draftBrowser(gateway.port, "bob")
+      const [alice, carol] = await Promise.all(
+        ["alice", "carol"].map((owner) => browserLogin(gateway.port, owner)),
+      )
+      for (const login of [alice, carol]) {
+        expect(login.html).not.toContain('name="ob-turn"')
+        expect((await post("review", first, login.headers)).status).toBe(403)
+      }
+      expect(authors).toBeEmpty()
+      const result = await post("review")
+      expect(result.status).toBe(204)
+      expect(authors).toEqual(["bob"])
+      const key = result.headers.get("x-ob-turn")
+      if (!key) throw new Error("Missing send key")
+      expect((await post("session", key, alice.headers)).status).toBe(403)
+      expect((await post("session", key, carol.headers)).status).toBe(204)
+      expect((await post("send", key, carol.headers)).status).toBe(403)
+      expect((await post("send", key)).status).toBe(400)
+    } finally {
+      await gateway.close()
+    }
+  } finally {
+    cleanup()
+  }
+})
+
+test("revoking chat during workspace review leaves the screen login active", async () => {
+  const { db, args, dir, viewer, save, cleanup, desktop, chat } =
+    workspaceFixture()
+  const { id, thread, providerID, modelID } = reviewed
+  let reviews = 0
+  try {
+    save(2, [
+      desktop,
+      {
+        ...chat,
+        liveReview: true,
+        turn: { id, thread, providerID, modelID, reviewFirst: true },
+      },
+    ])
+    const gateway = await serveDesktopFleet(args, assets, {
+      workspace: true,
+      viewer,
+      review: async () => {
+        reviews++
+        db.deleteSession("bob")
+        return true
+      },
+    })
+    try {
+      const { post } = await draftBrowser(gateway.port, "bob")
+      const alice = await browserLogin(gateway.port, "alice")
+      const result = await post("review")
+      expect(reviews).toBe(1)
+      expect(result.status).toBe(409)
+      expect(result.headers.has("x-ob-turn")).toBeFalse()
+      expect(
+        readdirSync(dir).filter((name) => name.startsWith(".fleet-turn-")),
+      ).toEqual([`.fleet-turn-${id}`])
+      expect((await post("session")).status).toBe(401)
+      expect((await post("session", undefined, alice.headers)).status).toBe(204)
+    } finally {
+      await gateway.close()
+    }
+  } finally {
+    cleanup()
+  }
+})
+
 test("workspace follow-up keys reach only the chat login", async () => {
   const { args, viewer, save, cleanup, desktop, chat, reader } =
     workspaceFixture()
@@ -1169,11 +1289,10 @@ test("React frames require the exact known builder, installed receipt and curren
   }
 })
 
-async function draftBrowser(port: number | undefined) {
+async function browserLogin(port: number | undefined, owner: string) {
   if (!port) throw new Error("Missing gateway port")
-  const { thread, providerID, modelID, id } = reviewed
   const origin = `http://127.0.0.1:${port}`
-  const cookie = "ob_session=alice"
+  const cookie = `ob_session=${owner}`
   const html = await (
     await fetch(origin, {
       headers: {
@@ -1185,6 +1304,13 @@ async function draftBrowser(port: number | undefined) {
     })
   ).text()
   const key = html.match(/name="ob-fleet" content="([^"]+)"/)?.[1] ?? ""
+  if (!key) throw new Error("Missing fleet key")
+  return { origin, headers: { cookie, "x-ob-fleet": key }, html }
+}
+
+async function draftBrowser(port: number | undefined, owner = "alice") {
+  const { thread, providerID, modelID, id } = reviewed
+  const { origin, headers, html } = await browserLogin(port, owner)
   const meta = JSON.parse(
     decodeURIComponent(
       html.match(/name="ob-turn" content="([^"]+)"/)?.[1] ?? "",
@@ -1209,11 +1335,10 @@ async function draftBrowser(port: number | undefined) {
       method: "POST",
       headers: {
         origin,
-        cookie,
+        ...headers,
         "sec-fetch-site": "same-origin",
         "content-type": "application/json",
         "x-ob-thread": thread,
-        "x-ob-fleet": key,
         "x-ob-turn": turnKey,
         ...extra,
       },

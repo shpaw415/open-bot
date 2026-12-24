@@ -486,7 +486,7 @@ Keep all accepted follow-up files unchanged until the process exits. Losing one 
 
 Stage 7q lets a user request operator approval of a text follow-up directly from the [personal chat dashboard](#assigned-desktop-chat). This isolated mode is for disposable accounts and synthetic messages. Use a preapproved first message unless [first-message review](#first-message-review) is explicitly enabled. Preserve the pinned placement, thread, native model, private directory, five-minute deadline and all reservation files. Only use a trusted private terminal with recording and logging disabled. Both the operator and anyone who can read the terminal scrollback will see the draft. Keep secrets out of drafts.
 
-1. Add `"liveReview": true` alongside `turn` on every chat login in the approval file. Leave read-only entries unchanged. Run the command below with terminal input and standard error attached. Keep `--followups` and `--workspace` off. No signal or follow-up file can authorize another turn in this mode.
+1. Add `"liveReview": true` alongside `turn` on every chat login in the approval file. Leave read-only entries unchanged. Run the command below with terminal input and standard error attached. Keep `--followups` off. To serve a separate screen user on the same listener, follow [workspace live review](#workspace-live-review). No signal or follow-up file can authorize another turn in this mode.
 2. After **Send once** succeeds, check the reply and confirm the assigned conversation is idle. In the same tab write a plain draft up to 1 KiB in UTF-8 and choose **Request review**. This shares the text with the operator. Only the tab with the previous submission receipt can propose the next message. A lost submission acknowledgement ends the chain. The terminal accepts one request at a time across all logins.
 3. The operator checks the owner, thread, model, exact text and intended effects against the approved assignment. Treat all quoted JSON as untrusted data. Non-ASCII characters and line breaks are escaped. Decline anything unclear. Type the fresh `approve` command displayed below that draft within 30 seconds, or enter any other line to decline. After decline or timeout the user may request another review while the original login is valid.
 4. Approval reserves a fresh turn ID on disk and fills the composer. The user checks the exact text and chooses **Send once** separately. Edits fail the digest check. Up to eight follow-ups are allowed. Files require the separate [file approval procedure](#approved-chat-follow-ups). On an unknown result stop, check history and receipts and reconcile before restarting with fresh approvals.
@@ -499,7 +499,7 @@ Ship control, web and operator sources together. No migration, image or producti
 
 ## First-message review
 
-Stage 7t lets a user compose the first message in the dashboard. Follow [live chat review](#live-chat-review) with `--chat --review`, a disposable personal login and a private terminal. Keep `"liveReview": true` on the login. For a text-only first draft replace the `textHash` field inside `turn` with `"reviewFirst": true`. Use a fresh ID, the approved existing ordinary thread and the exact native model. Omit attachments. Other logins may still use a preapproved first message.
+Stage 7t lets a user compose the first message in the dashboard. Use a disposable personal login and a private terminal. Follow [live chat review](#live-chat-review) with `--chat --review` or use [workspace live review](#workspace-live-review) for a mixed session. Keep `"liveReview": true` on the login. For a text-only first draft replace the `textHash` field inside `turn` with `"reviewFirst": true`. Use a fresh ID, the approved existing ordinary thread and the exact native model. Omit attachments. Other logins may still use a preapproved first message.
 
 ```json
 {
@@ -574,7 +574,7 @@ TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_I
 Stage 7o adds a read-only check to the [assigned Linux desktop](#assigned-linux-desktop) and [fleet workspace](#fleet-workspace). Keep independent operator supervision and the five-minute limit. Guest files can be changed by the workload. They can cause the gateway to withdraw an approval but can never grant access. Sampling can miss changes between checks. **Stop the gateway and confirm exit before changing a hold or recycling a display.**
 
 1. Install matching control and operator sources on the controller and nodes. For every interactive grant add a separate restricted SSH identity under `services.hold`, forced to `serve-route.ts` with the fixed grant directory and literal service `hold`. Follow the same key protections as the other services. Use a reviewed Linux agent with Python 3, procfs and the standard screen scripts. Check that UID 1000 can traverse the marker directories and read the display and VNC mappings.
-2. Pass `--monitor-holds` immediately after the viewer directory, before any `--followups` or `--apps`. The gateway rejects an interactive grant with only the flag or only the key. Keep the approved screen ID, thread and display unchanged.
+2. Pass `--monitor-holds` immediately after the viewer directory, before any `--followups`, `--review` or `--apps`. The gateway rejects an interactive grant with only the flag or only the key. Keep the approved screen ID, thread and display unchanged.
 3. Allow one additional SSH stream per monitored login, up to 32, with four parallel starts. Before spending receipts, the gateway checks the empty thread hold file, VNC target, display claim and X11 socket. It checks again about half a second after each reply, even with the viewer closed. A changed file identity or change time, invalid mapping, failed probe or reply older than three seconds retires the whole affected login. A new connection cannot restore it. Stop the gateway, investigate and verify the hold again before issuing fresh approvals.
 
 ```sh
@@ -669,12 +669,26 @@ bun --no-env-file test --timeout 60000 apps/web/src/plugin-react.render.test.tsx
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="${REVIEWED_AGENT_IMAGE_ID:?}" TEST_NODE_SCREEN_IMAGE="${REVIEWED_COMPUTER_IMAGE_ID:?}" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts -t "installed React apps"
 ```
 
+## Workspace live review
+
+Stage 7u lets one personal account request [live chat review](#live-chat-review) while another uses a Linux desktop through the same [fleet workspace](#fleet-workspace). Use separate browser profiles and a private, unrecorded controller terminal. Keep the terminal out of every shared display. The operator must supervise each exclusive screen hold throughout the session, including while reviewing drafts.
+
+1. Prepare the workspace inventory, trusted viewer and approvals as described below. Add `"liveReview": true` to every chat login. Choose a preapproved first message or [first-message review](#first-message-review) for each. Omit both `liveReview` and `turn` for screen and read-only users. Each owner keeps one login.
+2. Pass `--review` after the viewer path and optional [hold monitoring](#screen-hold-monitoring), before any `--apps`. The example includes monitoring and static reports. File-based follow-ups and interactive apps remain separate.
+3. Check the owner, thread, model and exact draft on the terminal. Only the chat user can choose **Send once** after approval. The same 30-second review, five-minute grant and prior submission receipt rules apply. A lost screen binding withdraws the screen login independently. A closed terminal stops the whole listener.
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --workspace /srv/pilot/novnc --monitor-holds --review --apps /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/workspace-approvals.json
+```
+
+To roll back, stop the listener, confirm exit before releasing holds, preserve all screen and turn receipts, reconcile outstanding sends and restart with fresh approvals without `--review`. Ship matching operator and control sources. No migration, image or production startup change. Run the workspace and first-message checks plus `bun run typecheck`. Confirm the “workspace live review” case runs with two Chrome profiles, a pseudo-terminal, a real Linux display and simulated chat over SSH. It checks a confirmed first send, a reviewed follow-up and loss of the second acknowledgement while the screen stays connected. This uses one Docker host. Repeat on separate hosts before acceptance.
+
 ## Fleet workspace
 
 Stage 7i lets different users work through one private [dashboard](#assigned-desktop-dashboard) at the same time. Use the same isolated loopback controller, preflight, disposable personal accounts, trusted profiles and private files. Keep the existing single-mode commands for fleets that need only one type of access.
 
 1. Prepare the [login approvals](#desktop-read-gateway) for the running desktops. Include at least one [chat approval](#assigned-desktop-chat) and one [interactive screen approval](#assigned-linux-desktop) on different accounts. Follow both guides, including the five-minute limits, exact reviewed text, exclusive screen hold and pinned viewer files. A desktop user can type directly into applications. To avoid competing writers, each owner may have only one login and at most one of these two grants, even on different threads.
-2. Additional logins can read conversations and search personal OpenViking memory. For optional [installed app reports](#assigned-app-reports), add the reviewed app fields and place `--apps` after the viewer path and optional `--followups` flag. Reports remain sandboxed and independent of chat and screen permissions.
+2. Additional logins can read conversations and search personal OpenViking memory. For optional [installed app reports](#assigned-app-reports), add the reviewed app fields and place `--apps` after the viewer path and any monitoring and chat options. Reports remain sandboxed and independent of chat and screen permissions.
 3. Run the following command. Open the printed loopback port in a separate approved browser profile for each login. Check that only the expected profile has **Desktop** and only the approved chat user has **Send once** on the selected thread.
 
 ```sh

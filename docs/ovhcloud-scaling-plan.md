@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7u · Workspace live review.** [One dashboard](node-supervision.md#workspace-live-review) now supports live operator review of chat drafts alongside another account’s interactive Linux desktop. Each account retains its own permissions. General chat, Team chat and screens, automatic screen management, app bridges and server calls, multi-host acceptance and production Worker release remain open.
+
 **Stage 7t · First-message review.** Users can [draft the first message](node-supervision.md#first-message-review) in the personal dashboard before the operator knows the text. Each send still requires exact review on a private terminal or in the approval file. General chat, Team chat and screens, automatic screen management, app bridges and server calls, multi-host acceptance and production Worker release remain open.
 
 **Stage 7s · Installed React apps.** The [interactive fleet dashboard](node-supervision.md#installed-react-apps) can display a self-contained React build from the assigned desktop when the operator's approval matches its installation receipt. Apps that need a host bridge or server calls, general chat, Team chat and screens, automatic screen management, multi-host acceptance and production Worker release remain open.

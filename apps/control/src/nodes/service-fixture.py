@@ -13,7 +13,10 @@ import time
 
 
 label = sys.argv[2] if len(sys.argv) > 2 else ""
-review = label.startswith("review:")
+# In the mixed workspace Bob receives the first receipt and loses the next.
+workspace_review = label.startswith("workspaceReview:")
+label = label.removeprefix("workspaceReview:")
+review = workspace_review or label.startswith("review:")
 label = label.removeprefix("review:")
 followups = review or label.startswith("followups:")
 label = label.removeprefix("followups:")
@@ -205,7 +208,7 @@ class Service(http.server.BaseHTTPRequestHandler):
                 return self.send_error(401)
             if dashboard:
                 self.server.attempts = getattr(self.server, "attempts", 0) + 1
-            second = (followups and owner == "alice" and self.server.reply
+            second = (followups and (owner == "alice" or workspace_review) and self.server.reply
                       and not getattr(self.server, "second", None))
             if (self.server.prompt and not second) or self.headers.get("Content-Type") != "application/json":
                 return self.send_error(409)
@@ -252,7 +255,7 @@ class Service(http.server.BaseHTTPRequestHandler):
                 self.server.second = turn
             else:
                 self.server.prompt = turn
-            if dashboard and owner == "bob":
+            if dashboard and owner == "bob" and (not workspace_review or second):
                 # Accept the turn but lose the acknowledgement.
                 self.close_connection = True
                 return
