@@ -28,9 +28,13 @@ export async function fetchSessionStatusMap(
     try {
       const response = await fetch(`${base}/session/status`, {
         headers,
+        redirect: "error",
         signal: AbortSignal.timeout(4_000),
       })
-      if (!response.ok) continue
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
+        continue
+      }
       const map = parseSessionStatusMap(await response.json())
       if (map) return map
     } catch {

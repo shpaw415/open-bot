@@ -50,6 +50,7 @@ const {
   pendingDeferredPost,
   scheduleDeferredPost,
 } = await import("./thread-post")
+const screens = await import("./screens")
 const { isInternalPrompt } = await import("./internal-prompt")
 
 const user: User = {
@@ -248,6 +249,7 @@ let promptStatus: number
 let messageStatus: number
 // Runs after a prompt is recorded — a test uses it to make the prompt land
 // upstream while its receipt is lost.
+let onRead: (() => void) | null
 let onPrompt: (() => void) | null
 let calls: { url: string; init?: RequestInit }[]
 let landed: Record<string, unknown>[]
@@ -278,6 +280,7 @@ function installFetch() {
     }
     const message = url.match(/\/session\/([^/]+)\/message$/)
     if (message) {
+      onRead?.()
       if (messageStatus !== 200)
         return new Response("nope", { status: messageStatus })
       return Response.json(transcripts[message[1] ?? ""] ?? [])
@@ -380,6 +383,7 @@ beforeEach(() => {
   promptStatus = 200
   messageStatus = 200
   onPrompt = null
+  onRead = null
   calls = []
   landed = []
   events = []
@@ -518,7 +522,169 @@ test("a spent one-shot script keeps its posted output and thread, but empty succ
   }
 })
 
+function scriptJob() {
+  const job: CronJob = {
+    ...scheduled(),
+    id: "daily",
+    runKind: "script",
+    script: "report",
+    sessionId: "delivery",
+    targetSessionId: null,
+  }
+  db.createCronJob(job)
+  return job
+}
+
+for (const reason of [
+  "deleted",
+  "edited",
+  "disabled",
+  "rotated",
+  "reclaimed",
+]) {
+  test(`a job ${reason} during startup cannot dispatch the old script`, async () => {
+    const job = scriptJob()
+    const script = spyOn(docker, "opencodeScript")
+    startDesktop.mockImplementation(async () => {
+      if (reason === "deleted") db.deleteCronJob(job.id, job.userId)
+      if (reason === "edited")
+        db.updateCronJob(job.id, job.userId, { script: "revised" })
+      if (reason === "disabled") db.setDisabled(job.userId, true)
+      if (reason === "rotated")
+        db.rotateDesktopTokens(job.userId, {
+          llmToken: "new",
+          opencodePassword: "new",
+          vikingKey: "new",
+        })
+      if (reason === "reclaimed") db.recoverCronDispatches()
+    })
+    try {
+      const error = await fireCronJob(db, job, false, hub)
+      expect(script).not.toHaveBeenCalled()
+      expect(error).toContain("changed")
+      expect(landed).toEqual([])
+      expect(db.cronJobById(job.id, job.userId)?.runCount ?? 0).toBe(0)
+      expect(db.recoverCronDispatches()).toBe(0)
+    } finally {
+      script.mockRestore()
+    }
+  })
+}
+
+test("a manual run of a paused job still works but cannot publish after deletion", async () => {
+  const job = scriptJob()
+  const paused = db.updateCronJob(job.id, job.userId, { enabled: false })
+  if (!paused) throw new Error("missing fixture")
+  const script = spyOn(docker, "opencodeScript").mockImplementation(
+    async () => {
+      db.deleteCronJob(job.id, job.userId)
+      return {
+        code: 0,
+        stdout: "discarded",
+        stderr: "",
+        timedOut: false,
+        spawnError: null,
+      }
+    },
+  )
+  try {
+    const error = await fireCronJob(db, paused, true, hub)
+    expect(script).toHaveBeenCalledTimes(1)
+    expect(landed).toEqual([])
+    expect(db.claimCronNotices(job.userId)).toEqual([])
+    expect(error).toContain("changed")
+  } finally {
+    script.mockRestore()
+  }
+})
+
 describe("fireCronJob with a deferred post", () => {
+  test("a council closed during screen preparation cannot receive the relaunch", async () => {
+    const job = scheduled()
+    const screen = spyOn(screens, "provisionScreenPrompt").mockImplementation(
+      async () => {
+        db.deleteDelegationWatches("u1", "member")
+        db.deleteCouncil("c1", "u1")
+        return "screen"
+      },
+    )
+    try {
+      expect(await fireCronJob(db, job, false, hub)).toBeNull()
+      expect(screen).toHaveBeenCalledTimes(1)
+      expect(landed).toEqual([])
+      expect(db.claimCronNotices("u1")[0]?.summary).toContain(
+        "member's council was closed",
+      )
+    } finally {
+      screen.mockRestore()
+    }
+  })
+  test("a member waiting on a new question during setup is not relaunched", async () => {
+    const job = scheduled()
+    const screen = spyOn(screens, "provisionScreenPrompt").mockImplementation(
+      async () => {
+        db.createAgentQuestion({
+          id: "question",
+          source: "thread",
+          runId: "member",
+          threadId: "member",
+          userId: "u1",
+          messageId: "asked",
+          label: "Report",
+          spec: {
+            kind: "approval",
+            title: "Review",
+            context: "Ready",
+            question: "Proceed?",
+            options: [],
+            recommended: null,
+          },
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+        })
+        return "screen"
+      },
+    )
+    try {
+      expect(await fireCronJob(db, job, false, hub)).toBeNull()
+      expect(screen).toHaveBeenCalledTimes(1)
+      expect(landed).toEqual([])
+      expect(db.claimCronNotices("u1")[0]?.summary).toContain(
+        "waiting for the user's answer",
+      )
+    } finally {
+      screen.mockRestore()
+    }
+  })
+
+  test("replacement during a transcript read cancels the original relaunch", async () => {
+    const job = scheduled()
+    onRead = () => {
+      scheduleDeferredPost(db, job.userId, "member", "revised", 8000)
+    }
+    const error = await fireCronJob(db, job, false, hub)
+    expect(landed).toEqual([])
+    expect(error).toContain("changed")
+    expect(db.claimCronNotices(job.userId)).toEqual([])
+    expect(db.cronJobs(job.userId)).toMatchObject([
+      { message: "revised", nextRunAt: 8000, runCount: 0 },
+    ])
+  })
+
+  test("a failed wake cannot retry over an edited deferred post", async () => {
+    const job = scheduled()
+    startDesktop.mockImplementation(async () => {
+      db.updateCronJob(job.id, job.userId, { message: "new", nextRunAt: 8000 })
+      throw new Error("offline")
+    })
+    expect(await fireCronJob(db, job, false, hub)).toContain("changed")
+    expect(db.cronJobById(job.id, job.userId)).toMatchObject({
+      message: "new",
+      nextRunAt: 8000,
+      runCount: 0,
+    })
+  })
+
   test("a prelude failure re-arms the deferred post instead of stranding it", async () => {
     // A prelude throw (desktop capacity, missing image) used to leave the
     // row past due forever: no retry, no notice, `--scheduled` said none.

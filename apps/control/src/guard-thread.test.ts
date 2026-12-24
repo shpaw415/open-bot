@@ -144,6 +144,28 @@ describe("guard shared delivery thread", () => {
     ])
   })
 
+  test("revocation during adoption prevents renames and changes to other jobs", async () => {
+    live = new Set(["first", "second"])
+    const jobs = [
+      job({ id: "j1", sessionId: "first", createdAt: 1 }),
+      job({ id: "j2", sessionId: "second", createdAt: 2 }),
+    ]
+    const updates: string[][] = []
+    await expect(
+      ensureGuardDeliveryThread(
+        guardDb(jobs, updates),
+        "u",
+        "http://opencode:4096",
+        headers,
+        () => {
+          if (calls.length) throw new Error("revoked")
+        },
+      ),
+    ).rejects.toThrow("revoked")
+    expect(calls.map((call) => call.init?.method ?? "GET")).toEqual(["GET"])
+    expect(updates).toEqual([])
+  })
+
   test("creates the shared thread when no guard session is live", async () => {
     const jobs = [job({ id: "j1", sessionId: "s-dead", createdAt: 1 })]
     const updates: string[][] = []

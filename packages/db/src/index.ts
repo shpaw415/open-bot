@@ -4831,22 +4831,35 @@ function databaseClient(
           .get(),
       )
     },
-    // A scheduled post has no next occurrence until a safe retry is saved.
-    // Recheck both the claim and the job snapshot before remote I/O.
-    ownsDeferredPost(job: CronJob, dispatchId: string) {
+    // A scheduled claim advances the next occurrence before waking the
+    // desktop. A manual run has no claim and keeps the original schedule.
+    ownsCronDispatch(
+      job: CronJob,
+      dispatchId: string | null,
+      nextRunAt: number | null,
+    ) {
       const row = orm
         .select()
         .from(cronJobs)
-        .where(
-          and(eq(cronJobs.id, job.id), eq(cronJobs.dispatchId, dispatchId)),
-        )
+        .where(eq(cronJobs.id, job.id))
         .get()
       return (
         !!row &&
-        row.runKind === "post" &&
-        row.kind === "at" &&
-        row.claimedDueAt === job.nextRunAt &&
-        isDeepStrictEqual(mapCronJob(row), { ...job, nextRunAt: null })
+        row.dispatchId === dispatchId &&
+        (dispatchId === null || row.claimedDueAt === job.nextRunAt) &&
+        isDeepStrictEqual(mapCronJob(row), {
+          ...job,
+          targetSessionId: job.targetSessionId ?? null,
+          nextRunAt,
+        })
+      )
+    },
+    ownsDeferredPost(job: CronJob, dispatchId: string) {
+      return (
+        !!dispatchId &&
+        job.runKind === "post" &&
+        job.kind === "at" &&
+        this.ownsCronDispatch(job, dispatchId, null)
       )
     },
     finishCronDispatch(job: CronJob, dispatchId: string, interrupted = false) {
