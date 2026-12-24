@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## OpenViking recovery
+
+See [Stage 6k](docs/ovhcloud-scaling-plan.md#openviking-recovery). Keep the reference offline and run only a separate, verified memory copy through an authenticated private relay. Require the old and new credential checks and the record after restart. Never retry uncertain key changes or recreate a user. Ship matching recovery tools and control helpers together. Run the Stage 6j suites and pinned personal and managed OpenViking checks. No migration, image change or service activation.
+
 ## Node storage recovery
 
 See [Stage 6j](docs/ovhcloud-scaling-plan.md#node-storage-recovery). Ship promotion and storage tools together. Keep both local receipts atomic with rotation and preserve the witness protocol. Stage one node per private destination with the controller held and all hosts offline. Recheck the independent inventory and verify before detaching. Never overwrite a prior copy or bypass a missing receipt. Run the Stage 6i checks and the storage suite. No migration, activation or image change.

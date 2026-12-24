@@ -57,7 +57,7 @@ export function transfer(
 
 // Unlike startup diagnostics, a transfer must never infer missing metadata
 // from defaults. Require an explicit model tag and the stored vector schema.
-function checkEmbedding(volume: string, expected: VikingIndexEmbedding) {
+export function checkEmbedding(volume: string, expected: VikingIndexEmbedding) {
   fields(expected, ["provider", "model", "dimension"])
   for (const value of [expected.provider, expected.model]) {
     check(

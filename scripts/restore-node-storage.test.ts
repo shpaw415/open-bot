@@ -17,67 +17,14 @@ import {
 import { join } from "node:path"
 import { lockSidecar } from "../apps/control/src/workers/lease"
 import { cleanup } from "./fleet-fixture"
-import { handoffStandby } from "./handoff-standby"
 import { privateDirectory } from "./offline-storage"
-import { promoteStandby } from "./promote-standby"
 import { restoreNodeStorage } from "./restore-node-storage"
-import { standbyFixture } from "./standby-fixture"
+import { storageFixture as fixture } from "./standby-fixture"
 import { standbyTree } from "./standby-tree"
-import { observation } from "./standby-witness"
 
 afterEach(() => {
   for (const close of cleanup.splice(0).reverse()) close()
 })
-
-async function fixture(mode: "personal" | "managed" = "managed") {
-  const f = await standbyFixture(true, "", mode)
-  f.receive()
-  await handoffStandby(
-    f.receiveArgs,
-    async (_, r) => `${observation(r, "transferred")}\n`,
-    f.id,
-  )
-  async function promote() {
-    f.receive({
-      action: "promote-and-rotate",
-      witness: { ...f.plan.witness, identity: join(f.host, "promote") },
-    })
-    await promoteStandby(
-      [f.file],
-      async (_, r) => `${observation(r, "maintenance")}\n`,
-      f.id,
-    )
-  }
-  const destination = join(f.dir, "disk")
-  mkdirSync(destination, { mode: 0o700 })
-  const path = join(f.dir, "node")
-  const plan = {
-    action: "stage-node",
-    issuedAt: Date.now(),
-    expiresAt: Date.now() + 120000,
-    target: f.target,
-    handoff: f.plan.handoff,
-    node: "a",
-    destination,
-    directoryId: privateDirectory(destination),
-  }
-  function run(changes: Record<string, unknown> = {}, id = f.id) {
-    writeFileSync(path, JSON.stringify({ ...plan, ...changes }), {
-      mode: 0o600,
-    })
-    return restoreNodeStorage([path, f.path], id)
-  }
-  return {
-    ...f,
-    plan,
-    promote,
-    destination,
-    run,
-    nodePath: path,
-    control: join(f.target, "control"),
-    output: join(destination, "a"),
-  }
-}
 
 test("publishes just one node including personal memory and project data, preserving hard links and symlinks", async () => {
   const f = await fixture("personal")
@@ -286,4 +233,25 @@ test("expiry after copying removes private scratch and never publishes the node"
   }
   expect(copied).toBe(true)
   expect(readdirSync(f.destination)).toEqual([])
+})
+
+test("a dependent approval is checked after the last scan with the lease still held", async () => {
+  const f = await fixture()
+  await f.promote()
+  await f.run()
+  await f.run({ action: "verify-node" })
+  let final = false
+  await expect(
+    restoreNodeStorage([f.nodePath, f.path], f.id, async (node) => {
+      node.current()
+      return () => {
+        expect(() =>
+          lockSidecar(join(f.control, ".worker-instance.lock"), "inspect"),
+        ).toThrow()
+        final = true
+        throw Error("withdrawn")
+      }
+    }),
+  ).rejects.toThrow("withdrawn")
+  expect(final).toBe(true)
 })
