@@ -42,6 +42,9 @@ export type FleetAdapter = {
 }
 
 export type ScaleSample = {
+  // In-process attribution only, after confirmed dispatch. Never pass a
+  // workload identity to the provider or infer the trigger from queue order.
+  onCapacity?: (node: string, generation: string) => void
   demand: Demand
   healthyManual: string[]
   // Synchronous revocation fence for the sampled demand, approved plan,
@@ -51,7 +54,7 @@ export type ScaleSample = {
 }
 
 const stale = () => new PlacementError("stale")
-function group(request: PlacementRequest) {
+export function completeGroup(request: PlacementRequest) {
   switch (request.kind) {
     case "desktop":
       return (
@@ -170,7 +173,8 @@ export function scaleFleet(
       const ready = demand.manual
         .filter((m) => m.availableMiB >= request.memoryMiB)
         .map((m) => m.id)
-      if (assess(request, ready) === "capacity") return "capacity"
+      if (assess(request, ready) === "capacity")
+        return { generation: request.generation }
     }
     return "blocked"
   }
@@ -184,7 +188,7 @@ export function scaleFleet(
       r.memoryMiB > capacity.memoryMiB ||
       r.diskMiB > capacity.diskMiB ||
       r.volumes.length > capacity.volumeSlots ||
-      !group(r)
+      !completeGroup(r)
     )
       return "ineligible"
     try {
@@ -213,9 +217,18 @@ export function scaleFleet(
       if (plan.budgetReachedAt || provider.canCreate(previous) !== true)
         return "budget"
       const reason = pressure(sample.demand)
-      if (reason !== "capacity" && reason !== "warm") return reason
+      if (
+        typeof reason === "string" &&
+        reason !== "capacity" &&
+        reason !== "warm"
+      )
+        return reason
       const row = journal.next(previous, { phase: "starting", policy })
-      return { action: "create" as const, target: target(row) }
+      return {
+        action: "create" as const,
+        target: target(row),
+        generation: typeof reason === "object" ? reason.generation : null,
+      }
     }
     if (!("node" in observation)) return "unreconciled"
     const expected = target(previous)
@@ -278,7 +291,7 @@ export function scaleFleet(
 
   async function reconcile(input: ScaleSample) {
     if (journal.inTransaction) throw stale()
-    const { current } = input
+    const { current, onCapacity } = input
     const sample = {
       current,
       ...structuredClone({
@@ -319,6 +332,8 @@ export function scaleFleet(
     if (decision.action === "create") {
       if (provider.canCreate(previous) !== true) throw stale()
       await provider.create(decision.target)
+      if (decision.generation !== null)
+        onCapacity?.(decision.target.node, decision.generation)
     } else await provider.remove(decision.target)
     return decision.action
   }

@@ -219,6 +219,7 @@ function setup() {
   const writes = () => calls.filter((c) => c.init.method !== "GET")
   return {
     pilot,
+    desktop,
     open,
     bootstrap,
     text,
@@ -980,6 +981,94 @@ function pilotView(f: ReturnType<typeof setup>) {
     ],
   }
 }
+
+test("only the desktop that triggered creation sees its server prepare, until placement", async () => {
+  const f = setup()
+  const { resume, progress, tick, spendScope } = f.pilot()
+  const { read, db } = progress
+  resume()
+  const enteredAt = performance.now()
+  function queue() {
+    const snapshot = pilotView(f)
+    const timing = {
+      reason: "capacity" as const,
+      enteredAt,
+      capacitySince: enteredAt,
+      deadline: enteredAt + 10000,
+    }
+    return {
+      ...snapshot,
+      pending: ["first", "alice", "bob"].map((owner) => ({
+        ...timing,
+        request: f.desktop(owner),
+      })),
+    }
+  }
+  expect(await tick(queue(), secret, undefined)).toBe("budget")
+  expect(read("alice", "alice-wake")?.stage).toBe("queued")
+  expect(await tick(queue(), secret, reading(spendScope()))).toBe("create")
+  expect(read("first", "first-wake")).toBeNull()
+  expect(read("alice", "alice-wake")?.stage).toBe("provisioning")
+  expect(read("bob", "bob-wake")?.stage).toBe("queued")
+  expect(read("bob", "alice-wake")).toBeNull()
+  expect(read("alice", "bob-wake")).toBeNull()
+  expect(f.pilot().progress.read("alice", "alice-wake")).toBeNull()
+  expect(
+    await tick(queue(), secret, reading(spendScope()), f.proof("verified")),
+  ).toBe("ready")
+  expect(read("alice", "alice-wake")?.stage).toBe("prepared")
+  const node = required(f.fleet.status()).node
+  db.placement.reserve(f.desktop("alice"), [node])
+  expect(read("alice", "alice-wake")).toBeNull()
+  expect(read("bob", "bob-wake")?.stage).toBe("queued")
+  expect(f.writes()).toHaveLength(1)
+  expect(JSON.stringify(f.writes())).not.toContain("alice")
+})
+
+test("a changed job deadline cannot inherit the prior server even with identical placement fields", async () => {
+  const f = setup()
+  const pilot = f.pilot()
+  pilot.resume()
+  const snapshot = pilotView(f)
+  const read = () => pilot.progress.read("alice", "alice-wake")
+  await pilot.tick(snapshot, secret, reading(pilot.spendScope()))
+  expect(read()?.stage).toBe("provisioning")
+  for (const item of snapshot.pending) {
+    if (item.reason === "capacity") item.deadline += 100
+  }
+  await pilot.tick(snapshot, secret, reading(pilot.spendScope()))
+  expect(read()?.stage).toBe("queued")
+})
+
+test("progress expires with the scheduler, and pause and revocation discard observations", async () => {
+  const f = setup()
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const pilot = f.pilot()
+  pilot.resume()
+  const read = () => pilot.progress.read("alice", "alice-wake")
+  await pilot.tick(pilotView(f), secret, reading(pilot.spendScope()))
+  expect(read()).toEqual({ stage: "provisioning", validForMs: 10000 })
+  clock.mockReturnValue(11000)
+  expect(read()).toBeNull()
+  const replacement = pilotView(f)
+  for (const item of replacement.pending) {
+    if (item.reason === "capacity")
+      item.request = { ...item.request, generation: "new-wake" }
+  }
+  const next = () => pilot.progress.read("alice", "new-wake")
+  await pilot.tick(replacement, secret, reading(pilot.spendScope()))
+  expect(read()).toBeNull()
+  expect(next()?.stage).toBe("queued")
+  f.cloud.current = false
+  expect(next()).toBeNull()
+  f.cloud.current = true
+  expect(next()).toBeNull()
+  await pilot.tick(replacement, secret, reading(pilot.spendScope()))
+  expect(next()?.stage).toBe("queued")
+  pilot.admin.pause()
+  expect(next()).toBeNull()
+})
 
 test("the pilot exposes only bounded aggregate observations and starts paused on every restart", async () => {
   const f = setup()

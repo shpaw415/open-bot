@@ -11,7 +11,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await close()
 })
 
-function setup(power = false) {
+function setup(power = false, progress = false) {
   const f = fixture()
   const { db, store } = f
   const login = account(db, "alice", "first")
@@ -24,6 +24,8 @@ function setup(power = false) {
     selected: "wake1" as string | null,
     approved: true,
     allowed: true,
+    observe: () => {},
+    validForMs: 1200,
     powerAllowed: true,
     loseSleep: false,
     state: "stopped" as State,
@@ -61,6 +63,29 @@ function setup(power = false) {
   }
   const client = desktopCoordinator(store, policy)
   const pilot = desktopHistory(db, client, () => control.selected, {
+    progress: progress
+      ? {
+          select: (owner, token) =>
+            owner === "alice" &&
+            token === login.sessionTokenHash &&
+            control.allowed
+              ? "waiting"
+              : null,
+          source: {
+            db,
+            read: (owner, generation) => {
+              control.observe()
+              return owner === "alice" && generation === "waiting"
+                ? {
+                    stage: "provisioning",
+                    validForMs: control.validForMs,
+                    private: "redacted",
+                  }
+                : null
+            },
+          },
+        }
+      : undefined,
     power: power
       ? ({ owner, generation, tokenHash }) =>
           control.powerAllowed &&
@@ -111,6 +136,64 @@ function setup(power = false) {
     origin,
   }
 }
+
+test("a queued desktop observation belongs to one login and never grants wake or service access", async () => {
+  const {
+    control,
+    store,
+    status,
+    actions,
+    probes,
+    get,
+    start,
+    origin,
+    headers,
+    pilot,
+    db,
+  } = setup(true, true)
+  expect(await status()).toEqual({ phase: "sleeping" })
+  control.selected = null
+  store.stop("node", "wake1")
+  store.removed("node", "wake1")
+  expect(await status()).toEqual({
+    phase: "starting",
+    provisioning: { stage: "provisioning", validForMs: 1200 },
+  })
+  for (const extra of [
+    { cookie: "ob_session=bob" },
+    { cookie: "ob_session=second" },
+    { origin: "https://other.test" },
+  ]) {
+    expect(
+      (
+        await fetch(`${origin}/api/desktop`, {
+          headers: { ...headers, ...extra },
+        })
+      ).status,
+    ).toBe(403)
+  }
+  expect((await get("/api/desktop?generation=waiting")).status).toBe(403)
+  expect((await (await get("/api/me")).json()).desktop).toBe("sleeping")
+  expect(pilot.wake?.readyGeneration("alice")).toBeNull()
+  expect((await start()).status).toBe(403)
+  expect((await start({}, "/api/desktop/stop")).status).toBe(403)
+  for (const value of [0, 15001, 1.2]) {
+    control.validForMs = value
+    expect((await get()).status).toBe(403)
+  }
+  control.validForMs = 500
+  control.observe = () => {
+    control.allowed = false
+  }
+  expect((await get()).status).toBe(403)
+  control.allowed = true
+  control.observe = () => {
+    db.deleteSession("first")
+  }
+  expect((await get()).status).toBe(403)
+  expect(actions).toEqual([])
+  expect(probes).toEqual([])
+})
 
 test("dashboard starts and recovery share one job, with passive polls through the last probe", async () => {
   const {

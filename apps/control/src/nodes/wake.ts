@@ -3,7 +3,15 @@ import { csrfErrorForCookieMutation } from "../backup-api"
 import { readBoundedBytes } from "../body-limit"
 import { teamMode } from "../team"
 import type { desktopCoordinator } from "./coordinator"
+import type { DesktopProgress } from "./desktop-progress"
 import { isDesktopPath } from "./screen"
+
+export type ProgressGrant = {
+  source: DesktopProgress
+  // Independent of the assignment selector. A queued generation may
+  // never authorize services, storage, a wake or a lifecycle change.
+  select: (owner: string, tokenHash: string) => string | null
+}
 
 export type WakeApproval = (request: {
   owner: string
@@ -34,16 +42,21 @@ export function dashboardWake(
   select: (owner: string) => string | null,
   approved: WakeApproval,
   power?: PowerApproval,
+  progress?: ProgressGrant,
 ) {
-  function assignment(owner: string) {
+  if (progress && progress.source.db !== db)
+    throw new Error("Desktop progress requires the same pilot database")
+  function eligible(owner: string) {
     const user = db.userById(owner)
-    if (
-      !user ||
-      user.disabled ||
-      user.mustChangePassword ||
-      teamMode(db) !== "personal"
+    return (
+      !!user &&
+      !user.disabled &&
+      !user.mustChangePassword &&
+      teamMode(db) === "personal"
     )
-      return null
+  }
+  function assignment(owner: string) {
+    if (!eligible(owner)) return null
     const generation = select(owner)
     return generation ? { owner, generation } : null
   }
@@ -100,6 +113,33 @@ export function dashboardWake(
       if (!login || login.expiresAt <= Date.now())
         return json({ error: "unauthorized" }, 401)
       const target = assignment(login.userId)
+      if (!target && progress && !start && !sleep && eligible(login.userId)) {
+        const owner = login.userId
+        const generation = progress.select(owner, tokenHash)
+        if (!generation) return denied()
+        const info = progress.source.read(owner, generation)
+        if (!info) return denied()
+        const { stage, validForMs } = info
+        if (
+          progress.select(owner, tokenHash) !== generation ||
+          select(owner) !== null
+        )
+          return denied()
+        const current = db.sessionByHash(tokenHash)
+        if (
+          current?.id !== login.id ||
+          current.userId !== owner ||
+          current.expiresAt <= Date.now() ||
+          req.signal.aborted ||
+          !eligible(owner) ||
+          !["queued", "provisioning", "prepared"].includes(stage) ||
+          !Number.isSafeInteger(validForMs) ||
+          validForMs <= 0 ||
+          validForMs > 15000
+        )
+          return denied()
+        return json({ phase: "starting", provisioning: { stage, validForMs } })
+      }
       if (!target) return denied()
       if (!start && !sleep) return json(coordinator.status(target))
       const placement = db.placement.activeByGeneration(target.generation)

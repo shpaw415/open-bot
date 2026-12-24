@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Desktop provisioning progress
+
+See [Stage 5k](docs/ovhcloud-scaling-plan.md#desktop-provisioning-progress). Keep the session-specific progress selector independent of assignment and wake approval. Only the exact request that triggered creation may see server preparation. Run the dashboard, wake, scaling and type checks in the guide. Ship the pilot scripts, control and web together. No migration, image change or production activation.
+
 ## Scaling administration pilot
 
 See [Stage 5j](docs/ovhcloud-scaling-plan.md#scaling-administration). Bind the isolated loopback server and controller to the same DB instance. Start paused and keep resume operator-only. Never return guest or provider identifiers. Run the scaling, admin, dashboard, DB and type checks in the guide. Ship control, web, DB package and pilot scripts together. No migration, image rebuild or production activation.

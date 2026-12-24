@@ -197,6 +197,69 @@ describe("Dashboard under StrictMode — rendered contract", () => {
     }
   })
 
+  test("desktop progress expires without another response or a wake", async () => {
+    const bus = new FetchBus()
+    const restoreFetch = bus.install()
+    setRoutes(bus, {
+      "/api/desktop": {
+        status: 200,
+        delay: 5,
+        body: {
+          phase: "starting",
+          provisioning: { stage: "provisioning", validForMs: 250 },
+        },
+      },
+    })
+    const view = mountDashboard()
+    try {
+      await flush(60)
+      expect(text(view)).toContain("Préparation du serveur")
+      await flush(280)
+      expect(text(view)).not.toContain("Préparation du serveur")
+      expect(text(view)).toContain("état à confirmer")
+      expect(
+        view.container.querySelector(".dash-status [data-phase]"),
+      ).toBeNull()
+      expect(bus.calls).not.toContain("/api/desktop/start")
+    } finally {
+      view.unmount()
+      restoreFetch()
+    }
+  })
+
+  test("stale or malformed queue replies do not confirm a boot, ordinary starting still does", async () => {
+    const bus = new FetchBus()
+    const restoreFetch = bus.install()
+    try {
+      for (const provisioning of [
+        { stage: "queued", validForMs: 1 },
+        { stage: "constructor", validForMs: 10000 },
+        undefined,
+      ]) {
+        setRoutes(bus, {
+          "/api/desktop": {
+            status: 200,
+            delay: 15,
+            body: { phase: "starting", provisioning },
+          },
+        })
+        const view = mountDashboard()
+        try {
+          await flush(70)
+          expect(text(view)).not.toContain("En attente de capacité")
+          expect(text(view).includes("état à confirmer")).toBe(
+            provisioning !== undefined,
+          )
+          expect(text(view)).toContain("Démarrage en cours")
+        } finally {
+          view.unmount()
+        }
+      }
+    } finally {
+      restoreFetch()
+    }
+  })
+
   test("failed refresh keeps upcoming jobs usable until retry", async () => {
     const bus = new FetchBus()
     const restoreFetch = bus.install()
@@ -265,7 +328,9 @@ describe("Dashboard under StrictMode — rendered contract", () => {
       )
       // trigger a refetch through the event-driven path by calling the
       // retry-free path: a fresh request happens via visibilitychange
-      document.dispatchEvent(new Event("visibilitychange"))
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
       await flush(40)
       expect(text(view)).toContain("RÉPONSE FRAÎCHE")
       // the first, slower response resolves later — it must be dropped

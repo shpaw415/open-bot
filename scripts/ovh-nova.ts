@@ -435,6 +435,7 @@ export function ovhFleet(
       approval.canCreate,
     )
     return scaleFleet(db, text, deployment, provider).reconcile({
+      onCapacity: sample.onCapacity,
       demand: sample.demand,
       healthyManual: sample.healthyManual,
       current: authorized,
