@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -37,6 +38,7 @@ import {
   snapshotPlugins,
   stagePlugins,
 } from "./backup-plugin-db"
+import { readBoundedBytes } from "./body-limit"
 import { nextCronTime, parseCron } from "./cron"
 import { listSharedProjectVolumes } from "./docker"
 import { dataDir, names, opencodeImage, teamVikingNames } from "./env"
@@ -45,7 +47,7 @@ import {
   sharedPluginDbDir,
   withPrivateDbRestore,
 } from "./plugin-db"
-import { docker, sh } from "./shell"
+import { sh } from "./shell"
 
 export const BACKUP_CONFIG_KEY = "backup_config"
 export const BACKUP_STATUS_KEY = "backup_status"
@@ -491,91 +493,126 @@ async function mapLimit<T, R>(
 ): Promise<R[]> {
   const results = new Array<R>(items.length)
   let next = 0
+  let stopped = false
   async function worker() {
-    while (next < items.length) {
+    while (!stopped && next < items.length) {
       const idx = next
       next += 1
-      results[idx] = await fn(items[idx]!)
+      results[idx] = await fn(items[idx])
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, () => worker()),
-  )
+  const workers = Array.from({ length: Math.min(limit, items.length) }, worker)
+  try {
+    await Promise.all(workers)
+  } catch (error) {
+    // Let active downloads finish before the caller removes their env file.
+    stopped = true
+    await Promise.allSettled(workers)
+    throw error
+  }
   return results
 }
 
-/**
- * Stream a docker/rclone process's binary stdout directly to a file with
- * constant memory, computing SHA-256 and optionally encrypting with AES-256-GCM.
- */
+// GNU tar exits 1 when a file changes during a live backup. Recognize that
+// warning even across pipe reads without keeping or publishing filenames.
+async function liveFileChanged(stderr: ReadableStream<Uint8Array>) {
+  const decoder = new TextDecoder()
+  let tail = ""
+  let changed = false
+  for await (const chunk of stderr) {
+    if (changed) continue
+    const text = tail + decoder.decode(chunk)
+    changed = /file changed as we read it|file removed before we read it/i.test(
+      text,
+    )
+    tail = text.slice(-32)
+  }
+  return changed
+}
+
+// Reap the local tool before releasing staging directories and restore pins,
+// even if the output consumer (e.g. a disk write or listing check) fails.
+async function waitForArchive<T>(
+  proc: Bun.Subprocess,
+  operation: string,
+  output: Promise<T>,
+  options?: { changed?: Promise<boolean>; timeoutMs?: number },
+) {
+  let timedOut = false
+  let force: ReturnType<typeof setTimeout> | undefined
+  function stop() {
+    if (force || proc.killed) return
+    // Allow Docker to forward the signal to the attached container first.
+    proc.kill("SIGTERM")
+    force = setTimeout(() => proc.kill("SIGKILL"), 1_000)
+    force.unref()
+  }
+  const timer = setTimeout(() => {
+    timedOut = true
+    stop()
+  }, options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS)
+  timer.unref()
+  try {
+    const [result, warning, code] = await Promise.all([
+      output,
+      options?.changed,
+      proc.exited,
+    ])
+    if (timedOut) throw new Error(`${operation} timed out`)
+    if (code === 1 && warning) {
+      return { result, warning: "live file changed during archive" }
+    }
+    if (code !== 0) throw new Error(`${operation} failed (${code})`)
+    return { result }
+  } catch (error) {
+    stop()
+    await Promise.allSettled([output, options?.changed, proc.exited])
+    throw error
+  } finally {
+    clearTimeout(timer)
+    clearTimeout(force)
+  }
+}
+
+/** Stream an archive or remote file to disk with a checksum and optional encryption. */
 async function streamToFile(
   args: string[],
   filePath: string,
-  options?: {
-    passphrase?: string | null
-    allowTarFileChanged?: boolean
-    timeoutMs?: number
-  },
+  options?: { passphrase?: string | null; allowTarFileChanged?: boolean },
 ): Promise<{ bytes: number; sha256: string; warning?: string }> {
-  const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" })
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    try {
-      proc.kill()
-    } catch {
-      // ignore
-    }
-  }, options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS)
-  timer.unref?.()
-  try {
-    const [written, stderr, code] = await Promise.all([
-      streamToFileWithHash(proc.stdout, filePath, options?.passphrase),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    if (timedOut) {
-      rmSync(filePath, { force: true })
-      throw new Error(`${args[0]} archive timed out`)
-    }
-    if (code !== 0) {
-      // GNU tar exits 1 when a file changes on a live volume while being archived.
-      if (
-        options?.allowTarFileChanged &&
-        code === 1 &&
-        /file changed as we read it|file removed before we read it/i.test(
-          stderr,
-        )
-      ) {
-        return {
-          ...written,
-          warning:
-            stderr.trim().split(/\r?\n/)[0] ||
-            "live file changed during archive",
-        }
-      }
-      rmSync(filePath, { force: true })
-      throw new Error(stderr.trim() || `${args[0]} archive failed (${code})`)
-    }
-    return written
-  } finally {
-    clearTimeout(timer)
-  }
+  const proc = Bun.spawn(args, {
+    stdout: "pipe",
+    stderr: options?.allowTarFileChanged ? "pipe" : "ignore",
+  })
+  // Creation and remote pull discard their entire staging tree on failure.
+  const { result, warning } = await waitForArchive(
+    proc,
+    options?.allowTarFileChanged
+      ? "archive creation"
+      : "remote backup download",
+    streamToFileWithHash(proc.stdout, filePath, options?.passphrase),
+    { changed: proc.stderr && liveFileChanged(proc.stderr) },
+  )
+  return warning ? { ...result, warning } : result
 }
 
 /** Stream a local file (decrypting on the fly if encrypted) into a process's stdin. */
 async function streamFromFile(
   args: string[],
   filePath: string,
-  options?: { passphrase?: string | null; raw?: boolean; timeoutMs?: number },
-): Promise<string> {
+  options: {
+    passphrase?: string | null
+    raw?: boolean
+    listing?: "host" | "volume"
+  },
+) {
   let decryptError: Error | null = null
   let reachedFinal = false
-  const encrypted = !options?.raw && isEncryptedFile(filePath)
+  const encrypted = !options.raw && isEncryptedFile(filePath)
   const stdin = encrypted
     ? createDecryptStream(
         filePath,
-        options?.passphrase ?? "",
+        options.passphrase ?? "",
         (err) => {
           decryptError = err
         },
@@ -584,44 +621,34 @@ async function streamFromFile(
         },
       )
     : Bun.file(filePath).stream()
-  const proc = Bun.spawn(args, {
-    stdin,
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    try {
-      proc.kill()
-    } catch {
-      // ignore
-    }
-  }, options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS)
-  timer.unref?.()
   try {
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    if (decryptError) throw decryptError
-    if (timedOut) throw new Error(`${args[0]} timed out`)
-    if (code !== 0) {
-      const lines = [stdout.trim(), stderr.trim()]
-        .join("\n")
-        .split(/\r?\n/)
-        .filter((line) => line.trim())
-      throw new Error(lines[lines.length - 1] || `${args[0]} failed (${code})`)
-    }
-    // If the consumer (e.g. tar) exited 0 before EOF of an encrypted file,
-    // verify the remaining chunks/tags and EOF so trailing tampering cannot slip past.
-    if (encrypted && !reachedFinal) {
-      await verifyEncryptedFileComplete(filePath, options?.passphrase ?? "")
-    }
-    return stdout
+    const proc = Bun.spawn(args, {
+      stdin,
+      stdout: options.listing ? "pipe" : "ignore",
+      stderr: "ignore",
+    })
+    await waitForArchive(
+      proc,
+      options.listing
+        ? "archive preflight"
+        : options.raw
+          ? "remote backup upload"
+          : "archive extraction",
+      proc.stdout
+        ? readListing(proc.stdout, (block) =>
+            assertSafeTarListing(block, options.listing === "host"),
+          )
+        : Promise.resolve(),
+    )
+  } catch (error) {
+    throw decryptError ?? error
   } finally {
-    clearTimeout(timer)
+    if (!stdin.locked) await stdin.cancel().catch(() => {})
+  }
+  if (decryptError) throw decryptError
+  // If the consumer exited 0 before EOF, verify the remaining chunks/tags and EOF.
+  if (encrypted && !reachedFinal) {
+    await verifyEncryptedFileComplete(filePath, options.passphrase ?? "")
   }
 }
 
@@ -642,6 +669,20 @@ const RCLONE_GLOBAL = [
 // These only parse after the subcommand in rclone.
 const RCLONE_AFTER = ["--s3-no-check-bucket"]
 
+// A status-only operation must not buffer a bucket listing or forward
+// provider diagnostics into the public API or persisted backup state.
+async function backupDockerAction(
+  args: string[],
+  operation: string,
+  timeoutMs?: number,
+) {
+  const proc = Bun.spawn(["docker", ...args], {
+    stdout: "ignore",
+    stderr: "ignore",
+  })
+  await waitForArchive(proc, operation, Promise.resolve(), { timeoutMs })
+}
+
 async function ensureRcloneImage() {
   const inspect = await sh(
     ["docker", "image", "inspect", RCLONE_IMAGE],
@@ -649,7 +690,11 @@ async function ensureRcloneImage() {
     30_000,
   )
   if (inspect.code !== 0)
-    await docker(["pull", RCLONE_IMAGE], undefined, 5 * 60_000)
+    await backupDockerAction(
+      ["pull", RCLONE_IMAGE],
+      "backup image pull",
+      5 * 60_000,
+    )
 }
 
 function rcloneEnvDir() {
@@ -682,8 +727,8 @@ async function withRcloneEnvFile<T>(
   if (bucket.region) {
     lines.push(`RCLONE_CONFIG_OB_REGION=${bucket.region}`)
   }
-  writeFileSync(envPath, `${lines.join("\n")}\n`, { mode: 0o600 })
   try {
+    writeFileSync(envPath, `${lines.join("\n")}\n`, { mode: 0o600 })
     return await fn(["--env-file", envPath])
   } finally {
     rmSync(envPath, { force: true })
@@ -698,7 +743,7 @@ export async function testBucket(bucket: BackupBucket): Promise<string | null> {
   try {
     await ensureRcloneImage()
     await withRcloneEnvFile(bucket, async (envArgs) => {
-      await docker(
+      await backupDockerAction(
         [
           "run",
           "--rm",
@@ -711,7 +756,7 @@ export async function testBucket(bucket: BackupBucket): Promise<string | null> {
           remotePath(bucket, ""),
           ...RCLONE_AFTER,
         ],
-        undefined,
+        "bucket test",
         RCLONE_OP_TIMEOUT_MS,
       )
     })
@@ -806,6 +851,9 @@ async function uploadToBucket(
   dir: string,
 ) {
   const { id } = manifest
+  // Never publish a remote copy that our own pull would refuse.
+  if (statSync(join(dir, "manifest.json")).size > MAX_REMOTE_MANIFEST_BYTES)
+    throw new Error(remoteManifestLimit(id))
   await ensureRcloneImage()
   const manifestFiles = collectManifestFiles(manifest, dir)
   const files = [
@@ -858,69 +906,117 @@ function summaryFromManifest(manifest: BackupManifest): BackupSummary {
   }
 }
 
+// Four concurrent readers can each hold a manifest, its decoded text and
+// parsed JSON. Bound only the metadata. Volume and media files stay streamed.
+const MAX_REMOTE_MANIFEST_BYTES = 16 * 1024 * 1024
+const remoteManifestLimit = (id: string) =>
+  `Remote backup manifest ${id} exceeds 16 MiB`
+
+async function remoteBackupIds(bucket: BackupBucket, envArgs: string[]) {
+  const ids = new Set<string>()
+  const proc = Bun.spawn(
+    [
+      "docker",
+      "run",
+      "--rm",
+      ...envArgs,
+      RCLONE_IMAGE,
+      ...RCLONE_GLOBAL,
+      "lsf",
+      "--dirs-only",
+      "--max-depth",
+      "1",
+      remotePath(bucket, ""),
+      ...RCLONE_AFTER,
+    ],
+    { stdout: "pipe", stderr: "ignore" },
+  )
+  await waitForArchive(
+    proc,
+    "remote bucket listing",
+    readListing(proc.stdout, (block) => {
+      for (const line of block.split(/\r?\n/)) {
+        const id = line.replace(/\/$/, "").trim()
+        if (backupIdOk(id)) ids.add(id)
+      }
+    }),
+    { timeoutMs: RCLONE_OP_TIMEOUT_MS },
+  )
+  return [...ids].sort().reverse()
+}
+
+async function remoteManifest(
+  bucket: BackupBucket,
+  envArgs: string[],
+  id: string,
+  saveTo?: string,
+) {
+  const proc = Bun.spawn(
+    [
+      "docker",
+      "run",
+      "--rm",
+      ...envArgs,
+      RCLONE_IMAGE,
+      ...RCLONE_GLOBAL,
+      "cat",
+      remotePath(bucket, `${id}/manifest.json`),
+      ...RCLONE_AFTER,
+    ],
+    { stdout: "pipe", stderr: "ignore" },
+  )
+  const { result: bytes } = await waitForArchive(
+    proc,
+    `remote backup manifest ${id} download`,
+    readBoundedBytes(
+      new Response(proc.stdout),
+      MAX_REMOTE_MANIFEST_BYTES,
+      "backup_manifest_too_large",
+      remoteManifestLimit(id),
+    ),
+    { timeoutMs: RCLONE_OP_TIMEOUT_MS },
+  )
+  let manifest: BackupManifest
+  try {
+    manifest = JSON.parse(new TextDecoder().decode(bytes))
+  } catch {
+    throw new Error(`Invalid remote backup manifest ${id}`)
+  }
+  if (
+    manifest?.id !== id ||
+    !Array.isArray(manifest.users) ||
+    manifest.users.some((user) => !user?.userId || !Array.isArray(user.volumes))
+  ) {
+    throw new Error(`Invalid remote backup manifest ${id}`)
+  }
+  if (saveTo) writeFileSync(saveTo, bytes, { mode: 0o600 })
+  return manifest
+}
+
 /** List backups stored in the configured S3 bucket (only valid open-bot backup IDs). */
 export async function listRemoteBackups(
   bucket: BackupBucket,
+  onUnavailable?: (count: number) => void,
 ): Promise<RemoteBackupSummary[]> {
   await ensureRcloneImage()
   return withRcloneEnvFile(bucket, async (envArgs) => {
-    const listing = await sh(
-      [
-        "docker",
-        "run",
-        "--rm",
-        ...envArgs,
-        RCLONE_IMAGE,
-        ...RCLONE_GLOBAL,
-        "lsf",
-        "--dirs-only",
-        "--max-depth",
-        "1",
-        remotePath(bucket, ""),
-        ...RCLONE_AFTER,
-      ],
-      undefined,
-      RCLONE_OP_TIMEOUT_MS,
-    )
-    if (listing.code !== 0) {
-      throw new Error(listing.stderr.trim() || "remote bucket listing failed")
-    }
-    const ids = listing.stdout
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\/$/, "").trim())
-      .filter((id) => backupIdOk(id))
-      .sort()
-      .reverse()
+    const ids = await remoteBackupIds(bucket, envArgs)
     const localIds = new Set(listBackups().map((item) => item.id))
+    // Upload commits the manifest last. An unfinished copy must not hide
+    // other recovery points or make an incomplete inventory look complete.
     const fetched = await mapLimit(ids, 4, async (id) => {
-      const res = await sh(
-        [
-          "docker",
-          "run",
-          "--rm",
-          ...envArgs,
-          RCLONE_IMAGE,
-          ...RCLONE_GLOBAL,
-          "cat",
-          remotePath(bucket, `${id}/manifest.json`),
-          ...RCLONE_AFTER,
-        ],
-        undefined,
-        RCLONE_OP_TIMEOUT_MS,
-      )
-      if (res.code !== 0) return null
       try {
-        const manifest = JSON.parse(res.stdout) as BackupManifest
-        if (manifest.id !== id || !Array.isArray(manifest.users)) return null
         return {
-          ...summaryFromManifest(manifest),
+          ...summaryFromManifest(await remoteManifest(bucket, envArgs, id)),
           presentLocally: localIds.has(id),
         }
       } catch {
         return null
       }
     })
-    return fetched.filter((x): x is RemoteBackupSummary => x !== null)
+    const backups = fetched.filter((item) => item !== null)
+    onUnavailable?.(ids.length - backups.length)
+    return backups
   })
 }
 
@@ -938,29 +1034,15 @@ export async function pullRemoteBackup(
   }
   await ensureRcloneImage()
   mkdirSync(backupRoot(), { recursive: true })
-  const staging = join(backupRoot(), `.staging-pull-${id}-${Date.now()}`)
-  mkdirSync(staging, { recursive: true })
+  const staging = mkdtempSync(join(backupRoot(), `.staging-pull-${id}-`))
   try {
     const manifest = await withRcloneEnvFile(bucket, async (envArgs) => {
-      const mPath = join(staging, "manifest.json")
-      await streamToFile(
-        [
-          "docker",
-          "run",
-          "--rm",
-          ...envArgs,
-          RCLONE_IMAGE,
-          ...RCLONE_GLOBAL,
-          "cat",
-          remotePath(bucket, `${id}/manifest.json`),
-          ...RCLONE_AFTER,
-        ],
-        mPath,
+      const parsed = await remoteManifest(
+        bucket,
+        envArgs,
+        id,
+        join(staging, "manifest.json"),
       )
-      const parsed = JSON.parse(readFileSync(mPath, "utf8")) as BackupManifest
-      if (parsed.id !== id || !Array.isArray(parsed.users)) {
-        throw new Error("Invalid remote backup manifest")
-      }
       const files = collectManifestFiles(parsed, staging)
       for (const file of files) {
         // Ensure no path escapes staging directory.
@@ -969,7 +1051,7 @@ export async function pullRemoteBackup(
           file.name.startsWith("/") ||
           file.name.includes("\\")
         ) {
-          throw new Error(`Invalid file path in remote manifest: ${file.name}`)
+          throw new Error("Invalid file path in remote manifest")
         }
         const parent = file.path.slice(0, file.path.lastIndexOf("/"))
         mkdirSync(parent, { recursive: true })
@@ -988,10 +1070,10 @@ export async function pullRemoteBackup(
           file.path,
         )
         if (file.bytes > 0 && dl.bytes !== file.bytes) {
-          throw new Error(`Remote file size mismatch: ${file.name}`)
+          throw new Error("Remote file size mismatch")
         }
         if (file.sha256 && dl.sha256 !== file.sha256) {
-          throw new Error(`Remote file checksum mismatch: ${file.name}`)
+          throw new Error("Remote file checksum mismatch")
         }
       }
       return parsed
@@ -1011,10 +1093,10 @@ export async function uploadLocalBackup(
   if (!backupIdOk(id)) throw new Error("invalid backup id")
   const manifest = readManifest(id)
   if (!manifest) throw new Error("backup not found")
-  const config = loadBackupConfig(db)
-  if (!config.bucket) throw new Error("no remote bucket configured")
+  const { bucket } = loadBackupConfig(db)
+  if (!bucket) throw new Error("no remote bucket configured")
   await withRestoreSource(id, async () => {
-    await uploadToBucket(config.bucket!, manifest, join(backupRoot(), id))
+    await uploadToBucket(bucket, manifest, join(backupRoot(), id))
   })
   recordStatus(db, null, null)
   return manifest
@@ -1023,8 +1105,29 @@ export async function uploadLocalBackup(
 function retentionScopeOfManifest(manifest: BackupManifest | null): string {
   if (!manifest) return "legacy"
   if (manifest.controlDb != null) return "full"
-  if (manifest.users.length === 1) return `user:${manifest.users[0]!.userId}`
+  if (manifest.users.length === 1) return `user:${manifest.users[0].userId}`
   return "multi"
+}
+
+async function purgeRemoteBackup(
+  bucket: BackupBucket,
+  envArgs: string[],
+  id: string,
+) {
+  await backupDockerAction(
+    [
+      "run",
+      "--rm",
+      ...envArgs,
+      RCLONE_IMAGE,
+      ...RCLONE_GLOBAL,
+      "purge",
+      remotePath(bucket, id),
+      ...RCLONE_AFTER,
+    ],
+    "remote backup removal",
+    RCLONE_OP_TIMEOUT_MS,
+  )
 }
 
 export async function pruneRemoteBackups(
@@ -1033,62 +1136,15 @@ export async function pruneRemoteBackups(
 ): Promise<string[]> {
   await ensureRcloneImage()
   return withRcloneEnvFile(bucket, async (envArgs) => {
-    const listing = await sh(
-      [
-        "docker",
-        "run",
-        "--rm",
-        ...envArgs,
-        RCLONE_IMAGE,
-        ...RCLONE_GLOBAL,
-        "lsf",
-        "--dirs-only",
-        "--max-depth",
-        "1",
-        remotePath(bucket, ""),
-        ...RCLONE_AFTER,
-      ],
-      undefined,
-      RCLONE_OP_TIMEOUT_MS,
-    )
-    if (listing.code !== 0) return []
-    const ids = listing.stdout
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\/$/, "").trim())
-      // Only ever prune directories matching open-bot's strict backup ID format.
-      .filter((id) => backupIdOk(id))
-      .sort()
-      .reverse()
-
-    // Bucket remote IDs by retention scope so user backups cannot evict full backups.
-    const scopes = await mapLimit(ids, 4, async (id) => {
-      let scope = "legacy"
-      const m = await sh(
-        [
-          "docker",
-          "run",
-          "--rm",
-          ...envArgs,
-          RCLONE_IMAGE,
-          ...RCLONE_GLOBAL,
-          "cat",
-          remotePath(bucket, `${id}/manifest.json`),
-          ...RCLONE_AFTER,
-        ],
-        undefined,
-        RCLONE_OP_TIMEOUT_MS,
-      )
-      if (m.code === 0) {
-        try {
-          scope = retentionScopeOfManifest(
-            JSON.parse(m.stdout) as BackupManifest,
-          )
-        } catch {
-          scope = "legacy"
-        }
-      }
-      return { id, scope }
-    })
+    const ids = await remoteBackupIds(bucket, envArgs)
+    // Finish every scope check before any purge. A failed or oversized
+    // manifest must never turn a known backup into a legacy candidate.
+    const scopes = await mapLimit(ids, 4, async (id) => ({
+      id,
+      scope: retentionScopeOfManifest(
+        await remoteManifest(bucket, envArgs, id),
+      ),
+    }))
 
     const groups = new Map<string, string[]>()
     for (const { id, scope } of scopes) {
@@ -1101,20 +1157,7 @@ export async function pruneRemoteBackups(
     for (const groupIds of groups.values()) {
       for (const id of groupIds.slice(keep)) {
         try {
-          await docker(
-            [
-              "run",
-              "--rm",
-              ...envArgs,
-              RCLONE_IMAGE,
-              ...RCLONE_GLOBAL,
-              "purge",
-              remotePath(bucket, id),
-              ...RCLONE_AFTER,
-            ],
-            undefined,
-            RCLONE_OP_TIMEOUT_MS,
-          )
+          await purgeRemoteBackup(bucket, envArgs, id)
           removed.push(id)
         } catch {
           // keep pruning the rest
@@ -1294,14 +1337,6 @@ export function readManifest(id: string): BackupManifest | null {
   }
 }
 
-export function totalBytesOf(dir: string, relative: string) {
-  try {
-    return statSync(join(dir, relative)).size
-  } catch {
-    return 0
-  }
-}
-
 async function archiveVolume(
   volume: string,
   filePath: string,
@@ -1312,7 +1347,7 @@ async function archiveVolume(
     if (/no such volume/i.test(inspect.stderr)) {
       return { bytes: 0, sha256: "" }
     }
-    throw new Error(inspect.stderr.trim() || `cannot inspect ${volume}`)
+    throw new Error(`backup volume inspection unavailable (${inspect.code})`)
   }
   return streamToFile(
     [
@@ -1350,12 +1385,33 @@ async function archiveLocalDir(
   })
 }
 
+// Keep just the unfinished record between reads. Allow room for escaped
+// archive paths, link targets and tar metadata.
+const MAX_LISTING_LINE = 64 * 1024
+
+async function readListing(
+  stdout: ReadableStream<Uint8Array>,
+  consume: (completeLines: string) => void,
+) {
+  const decoder = new TextDecoder()
+  let tail = ""
+  for await (const chunk of stdout) {
+    const text = tail + decoder.decode(chunk, { stream: true })
+    const end = text.lastIndexOf("\n")
+    if (end >= 0) consume(text.slice(0, end))
+    tail = text.slice(end + 1)
+    if (tail.length > MAX_LISTING_LINE)
+      throw new Error("Listing entry too long")
+  }
+  consume(tail + decoder.decode())
+}
+
 function assertSafeMemberPath(memberPath: string) {
   if (memberPath.startsWith("/")) {
-    throw new Error(`Refusing archive with absolute path: ${memberPath}`)
+    throw new Error("Refusing archive with absolute path")
   }
   if (memberPath.split("/").includes("..")) {
-    throw new Error(`Refusing archive with path traversal entry: ${memberPath}`)
+    throw new Error("Refusing archive with path traversal entry")
   }
 }
 
@@ -1373,23 +1429,25 @@ export function assertSafeTarListing(listing: string, strictHost = false) {
   const verboseRe =
     /^([a-zA-Z-])[-rwxstST]{9}[.+@]?\s+.+?\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/
   for (const rawLine of listing.split(/\r?\n/)) {
+    if (rawLine.length > MAX_LISTING_LINE)
+      throw new Error("Listing entry too long")
     const line = rawLine.trim()
     if (!line) continue
     const m = verboseRe.exec(line)
     if (m) {
-      const kind = m[1]!
-      const rest = m[2]!
+      const kind = m[1]
+      const rest = m[2]
       if (strictHost) {
         if (kind !== "-" && kind !== "d") {
           throw new Error(
-            `Refusing host archive entry of disallowed type '${kind}': ${rest}`,
+            `Refusing host archive entry of disallowed type '${kind}'`,
           )
         }
         assertSafeMemberPath(rest)
       } else {
         if (kind === "c" || kind === "b" || kind === "p") {
           throw new Error(
-            `Refusing archive special device/FIFO entry '${kind}': ${rest}`,
+            `Refusing archive special device/FIFO entry '${kind}'`,
           )
         }
         if (kind === "h") {
@@ -1407,7 +1465,7 @@ export function assertSafeTarListing(listing: string, strictHost = false) {
         }
       }
     } else if (strictHost || /^[a-zA-Z-][-rwxstST]{9}/.test(line)) {
-      throw new Error(`Refusing unparseable archive listing entry: ${line}`)
+      throw new Error("Refusing unparseable archive listing entry")
     } else {
       assertSafeMemberPath(line)
     }
@@ -1425,7 +1483,7 @@ export function assertSafeExtractedDir(dir: string) {
         stack.push(full)
       } else if (!st.isFile() || st.nlink > 1) {
         throw new Error(
-          `Refusing non-regular or hardlinked file extracted to host directory: ${full}`,
+          "Refusing non-regular or hardlinked file extracted to host directory",
         )
       }
     }
@@ -1456,7 +1514,7 @@ async function verifyTarArchive(
     }
   }
   // Preflight verbose tar listing & decryption verification BEFORE wiping destination.
-  const listing = await streamFromFile(
+  await streamFromFile(
     options?.useLocalTar
       ? ["tar", "-tvzf", "-"]
       : [
@@ -1471,9 +1529,11 @@ async function verifyTarArchive(
           "-",
         ],
     filePath,
-    { passphrase: options?.passphrase },
+    {
+      passphrase: options?.passphrase,
+      listing: options?.useLocalTar ? "host" : "volume",
+    },
   )
-  assertSafeTarListing(listing, Boolean(options?.useLocalTar))
 }
 
 function assertLocalTarget(dir = dataDir) {
@@ -1495,7 +1555,10 @@ export async function restoreVolumeFromFile(
     await verifyTarArchive(filePath, options)
   }
   assertLocalTarget()
-  await docker(["volume", "create", volume])
+  await backupDockerAction(
+    ["volume", "create", volume],
+    "restore volume creation",
+  )
   assertLocalTarget()
   await streamFromFile(
     [
@@ -1517,9 +1580,8 @@ export async function restoreVolumeFromFile(
   if (volume.startsWith("ob-home-")) {
     // A restored home can carry root-owned files; ask the next desktop boot
     // for a full recursive chown before the agent starts. Refuse symlinks.
-    const mark = await sh(
+    await backupDockerAction(
       [
-        "docker",
         "run",
         "--rm",
         "--entrypoint",
@@ -1530,14 +1592,9 @@ export async function restoreVolumeFromFile(
         "-c",
         "[ ! -L /dst/.open-bot ] && mkdir -p /dst/.open-bot && [ ! -L /dst/.open-bot/need-full-chown ] && touch /dst/.open-bot/need-full-chown",
       ],
-      undefined,
+      "marking restored home for chown",
       60_000,
     )
-    if (mark.code !== 0) {
-      throw new Error(
-        mark.stderr.trim() || "failed to mark restored home for chown",
-      )
-    }
   }
 }
 
@@ -2084,14 +2141,13 @@ export async function createBackup(
       pruneLocalBackups(config.keepLocal, backupRoot(), id)
 
       let remoteError: string | null = null
-      if (config.bucket) {
+      const { bucket } = config
+      if (bucket) {
         try {
           await withRestoreSource(id, () =>
-            uploadToBucket(config.bucket!, manifest, finalDir),
+            uploadToBucket(bucket, manifest, finalDir),
           )
-          void pruneRemoteBackups(config.bucket, config.keepRemote).catch(
-            () => {},
-          )
+          void pruneRemoteBackups(bucket, config.keepRemote).catch(() => {})
         } catch (uploadErr) {
           remoteError =
             uploadErr instanceof Error
@@ -2132,22 +2188,9 @@ export function deleteBackup(id: string, db?: Db): boolean {
     if (bucket) {
       void ensureRcloneImage()
         .then(() =>
-          withRcloneEnvFile(bucket, async (envArgs) => {
-            await docker(
-              [
-                "run",
-                "--rm",
-                ...envArgs,
-                RCLONE_IMAGE,
-                ...RCLONE_GLOBAL,
-                "purge",
-                remotePath(bucket, id),
-                ...RCLONE_AFTER,
-              ],
-              undefined,
-              RCLONE_OP_TIMEOUT_MS,
-            )
-          }),
+          withRcloneEnvFile(bucket, (envArgs) =>
+            purgeRemoteBackup(bucket, envArgs, id),
+          ),
         )
         .catch(() => {})
     }

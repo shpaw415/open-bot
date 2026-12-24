@@ -50,6 +50,12 @@ All under `/api` (full index in the [configuration reference](/docs/configuratio
 - **admin** — settings, users (disable/reset), usage, improvements, invites.
 - **opencode/\*** — authenticated proxy to the desktop's OpenCode server.
 
+## Remote backup inventory
+
+Remote uploads and downloads accept up to 16 MiB per `manifest.json`. The limit applies only to metadata. Archive files stream separately. A larger manifest stops the upload before sending the first file. The completed local backup remains available.
+
+`GET /api/backup/remote` lists readable backups and includes an `unavailable` count if any manifest is missing, unreadable, invalid or too large. Automatic remote pruning skips the entire pass if listing or reading a manifest fails. Check bucket access and retry any interrupted upload from the local backup before checking retention again.
+
 ## Hosting and Worker routes
 
 With [standalone hosting](/docs/standalone-sites#operator-setup) enabled, the dashboard origin handles `/api/hosting/sites` and visitor sign-in at `/api/hosting/visit`. The owner manages sites with a dashboard session. A scoped token can only upload to `POST /api/hosting/sites/{id}/upload`.

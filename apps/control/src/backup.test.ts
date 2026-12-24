@@ -497,6 +497,131 @@ describe("reconcileVikingUserKey", () => {
   })
 })
 
+test("archive jobs bound listings, reap rejected producers and keep diagnostics private", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-archive-jobs-"))
+  try {
+    writeFileSync(
+      join(dir, "docker"),
+      `#!/bin/sh
+set -eu
+MODE=$(cat "$DATA_DIR/mode")
+case "$*" in
+  "image inspect "*) exit 0 ;;
+  *" lsf "*|*"need-full-chown"*) echo "private-diagnostics" >&2; exit 3 ;;
+  "volume create "*) exit 0 ;;
+  *"find /dst"*) cat >/dev/null; exit 0 ;;
+  "volume inspect "*)
+    if [ "$MODE" = "inspect" ]; then echo "private-diagnostics" >&2; exit 3; fi
+    if [ "$MODE" = "write" ]; then
+      for user in "$DATA_DIR/backups"/.staging-*/users/*; do mkdir "$user/home.tar.gz"; done
+    fi
+    exit 0 ;;
+  *"-tvzf"*)
+    cat >/dev/null
+    case "$MODE" in
+      oversized)
+        trap '' TERM
+        echo $$ > "$DATA_DIR/producer"
+        head -c 65537 /dev/zero
+        exec sleep 8 ;;
+      valid) echo "./file"; exit 0 ;;
+      final)
+        awk 'BEGIN {for(i=0;i<40000;i++) print "-rw-r--r-- 0/0 12 2026-12-18 00:00 ./item" i}'
+        printf '%s' '-rw-r--r-- 0/0 12 2026-12-18 00:00 /private-filename'
+        exit 0 ;;
+      failed)
+        echo "private-filename" >&2
+        exit 2 ;;
+    esac ;;
+  *"-czf"*)
+    if [ "$MODE" = "write" ]; then exec sleep 8; fi
+    printf 'archive'
+    head -c 262144 /dev/zero >&2
+    echo "tar: private-filename: file changed as we read it" >&2
+    if [ "$MODE" = "warning" ]; then exit 1; fi
+    exit 2 ;;
+esac
+echo "unexpected restore" >> "$DATA_DIR/actions"
+exit 1
+`,
+      { mode: 0o755 },
+    )
+
+    const script = `
+      import assert from "node:assert/strict"
+      import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+      import { join } from "node:path"
+      import { backupRoot, backupStatus, createBackup, listRemoteBackups, restoreVolumeFromFile, testBucket } from "./backup.ts"
+      const dir = process.env.DATA_DIR
+      const file = join(dir, "fixture")
+      writeFileSync(file, "sample input")
+      const restore = () => restoreVolumeFromFile("fixture-volume", file)
+      writeFileSync(join(dir, "mode"), "oversized")
+      await assert.rejects(restore, { message: "Listing entry too long" })
+      const pid = Number(readFileSync(join(dir, "producer"), "utf8"))
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
+      writeFileSync(join(dir, "mode"), "final")
+      await assert.rejects(restore, { message: "Refusing archive with absolute path" })
+      writeFileSync(join(dir, "mode"), "failed")
+      await assert.rejects(restore, { message: "archive preflight failed (2)" })
+      assert.equal(existsSync(join(dir, "actions")), false)
+      writeFileSync(join(dir, "mode"), "valid")
+      await assert.rejects(() => restoreVolumeFromFile("ob-home-test", file),
+        { message: "marking restored home for chown failed (3)" })
+
+      const settings = new Map()
+      const db = {
+        assertLocalBackup() {},
+        getSetting: k => settings.get(k),
+        setSetting: (k, v) => settings.set(k, v),
+        userById: id => ({ id, email: "test@example.org" }),
+      }
+      const backup = () => createBackup({ db, trigger: "manual", userIds: ["u1"], includeControlDb: false })
+      writeFileSync(join(dir, "mode"), "inspect")
+      await assert.rejects(backup, { message: "backup volume inspection unavailable (3)" })
+      writeFileSync(join(dir, "mode"), "write")
+      await assert.rejects(backup, { code: "EISDIR" })
+      assert.deepEqual(readdirSync(backupRoot()), [])
+      writeFileSync(join(dir, "mode"), "failed")
+      await assert.rejects(backup, { message: "archive creation failed (2)" })
+      assert.deepEqual(readdirSync(backupRoot()), [])
+      assert.equal(backupStatus(db).lastError, "archive creation failed (2)")
+      writeFileSync(join(dir, "mode"), "warning")
+      const saved = await backup()
+      assert.equal(saved.warnings.length, 3)
+      assert.ok(saved.warnings.every(w => w.endsWith(": live file changed during archive")))
+      assert.ok(!JSON.stringify(saved).includes("private-filename"))
+
+      const bucket = { bucket: "test" }
+      assert.equal(await testBucket(bucket), "bucket test failed (3)")
+      await assert.rejects(() => listRemoteBackups(bucket), { message: "remote bucket listing failed (3)" })
+
+      // Simulate a failed write after creating a partial credentials file.
+      const { mock } = await import("bun:test")
+      const fs = await import("node:fs")
+      const write = fs.writeFileSync
+      mock.module("node:fs", () => ({ ...fs, writeFileSync(path) {
+        write(path, "partial")
+        throw new Error("simulated disk full")
+      }}))
+      assert.equal(await testBucket(bucket), "simulated disk full")
+      assert.deepEqual(readdirSync(join(backupRoot(), ".rclone-env")), [])
+    `
+    const res = Bun.spawnSync(
+      [process.execPath, "--no-env-file", "-e", script],
+      {
+        cwd: import.meta.dir,
+        env: { DATA_DIR: dir, PATH: `${dir}:${process.env.PATH}` },
+        timeout: 5_000,
+      },
+    )
+    expect(res.stderr.toString()).toBe("")
+    expect(res.exitCode).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 describe("end-to-end encrypted backup, decoupled S3, remote pull & tar integrity (subprocess)", () => {
   test("encrypted full backup + real tar preflight + decoupled S3 failure + remote list/pull", () => {
     const dir = mkdtempSync(join(tmpdir(), "ob-e2e-bk-"))
@@ -594,7 +719,7 @@ exit 0
 
     const script = `
       import assert from "node:assert/strict"
-      import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+      import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs"
       import { join } from "node:path"
       import {
         applyPendingRestore,
@@ -612,6 +737,7 @@ exit 0
         uploadLocalBackup,
       } from "./backup.ts"
       import { isEncryptedFile } from "./backup-crypto.ts"
+      import { handleBackupApi } from "./backup-api.ts"
 
       const settings = new Map()
       const bucket = {
@@ -655,7 +781,7 @@ exit 0
       assert.equal(m.sharedProjects[0].slug, "alpha")
       assert.ok(m.mediaVault?.sha256)
       assert.equal(isEncryptedFile(join(backupRoot(), m.id, "control.sqlite.gz")), true)
-      assert.match(backupStatus(db).lastRemoteError ?? "", /simulated S3 outage/)
+      assert.equal(backupStatus(db).lastRemoteError, "remote backup upload failed (1)")
 
       // 2. Retry S3 upload succeeds once outage clears; unrelated S3 folder survives pruneRemoteBackups!
       rmSync(join(process.env.DATA_DIR, "fail-s3"))
@@ -735,6 +861,50 @@ exit 0
       }))
       await stageMediaRestoreArchives(emptyId, null)
       assert.equal(existsSync(join(process.env.DATA_DIR, "media-vault.restore")), true)
+
+      // A full-sized manifest is accepted, and the file limit is independent.
+      const prefix = join(process.env.DATA_DIR, "s3-remote", "bk", "inst")
+      const remoteId = "20261218T020204Z-edge"
+      const manifestPath = join(prefix, remoteId, "manifest.json")
+      const controlPath = join(prefix, remoteId, "control.sqlite.gz")
+      const max = 16 * 1024 * 1024
+      mkdirSync(join(prefix, remoteId))
+      writeFileSync(controlPath, "")
+      truncateSync(controlPath, max + 1)
+      writeFileSync(manifestPath, JSON.stringify({
+        id: remoteId, users: [], controlDb: { bytes: max + 1 }
+      }).padEnd(max))
+      await pullRemoteBackup(bucket, remoteId)
+      const downloaded = join(backupRoot(), remoteId)
+      assert.equal(statSync(join(downloaded, "manifest.json")).size, max)
+      assert.equal(statSync(join(downloaded, "control.sqlite.gz")).size, max + 1)
+      appendFileSync(join(downloaded, "manifest.json"), " ")
+      await assert.rejects(() => uploadLocalBackup(db, remoteId), /exceeds 16 MiB/)
+      assert.equal(statSync(manifestPath).size, max)
+      rmSync(downloaded, { recursive: true })
+
+      // Missing, malformed and oversized manifests are visible without
+      // hiding good copies. No partial inventory can trigger a purge.
+      appendFileSync(manifestPath, " ")
+      await assert.rejects(() => pullRemoteBackup(bucket, remoteId), /exceeds 16 MiB/)
+      await assert.rejects(() => pruneRemoteBackups(bucket, 1), /exceeds 16 MiB/)
+      const incomplete = "20261218T020205Z-miss"
+      mkdirSync(join(prefix, incomplete))
+      await assert.rejects(() => pullRemoteBackup(bucket, incomplete), /download failed/)
+      const invalid = "20261218T020206Z-badd"
+      mkdirSync(join(prefix, invalid))
+      writeFileSync(join(prefix, invalid, "manifest.json"), "private-invalid-json")
+      await assert.rejects(() => pullRemoteBackup(bucket, invalid), { message: "Invalid remote backup manifest " + invalid })
+      const url = new URL("http://test/api/backup/remote")
+      const result = await handleBackupApi(new Request(url), url, db, {}, { actor: { id: "admin" }, scope: "admin" }, {})
+      const inventory = await result.json()
+      assert.equal(inventory.unavailable, 3)
+      assert.deepEqual(inventory.backups.map(item => item.id), [m.id])
+      await assert.rejects(() => pruneRemoteBackups(bucket, 1))
+      assert.equal(existsSync(join(prefix, m.id)), true)
+      assert.equal(existsSync(manifestPath), true)
+      assert.equal(readdirSync(backupRoot()).some(name => name.startsWith(".staging-")), false)
+      assert.deepEqual(readdirSync(join(backupRoot(), ".rclone-env")), [])
     `
 
     const res = Bun.spawnSync([process.execPath, "-e", script], {
