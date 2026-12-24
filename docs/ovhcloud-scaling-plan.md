@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6j · Node storage recovery.** The [offline restore command](#node-storage-recovery) stages and verifies one node’s assigned volumes under the startup hold. Runtime configuration, external credential rotation and live acceptance remain open.
+
 **Stage 6i · Recovery credential rotation.** [Maintenance promotion](#recovery-credential-rotation) now rotates local controller credentials and pauses plugins atomically with scheduled jobs. Host configuration, external credential rotation and live acceptance remain open.
 
 **Stage 6h · Standby maintenance promotion.** The [promotion command](#standby-maintenance-promotion) takes database ownership under an independent witness and pauses scheduled work. Ordinary service startup and live acceptance remain closed.
@@ -832,6 +834,26 @@ The [rotation](../scripts/standby-authority.ts) runs in the same SQLite transact
 - The transaction changes only the controller database. It cannot change credentials in original containers, retained files, external OpenViking, provider accounts, SSH or the vault. Keep the startup hold and physical isolation. Before serving users, rebuild runtime configuration from the new database, reconcile personal OpenViking user keys and verify old keys fail. Recheck managed Team access, rotate external credentials independently and issue fresh node grants. Review Team Pack synchronization and plugin boot files before allowing any desktop wake.
 
 Ship both promotion tools and matching control together. No migration or image change. Never start an older controller against the recovered database. It would ignore the new managed service generation. Run the Stage 6h checks plus `bun --no-env-file test scripts/standby-authority.test.ts`. Run the managed services, managed AI, sandbox, plugin webhook, plugin service, AI gateway, Viking user, Team Viking, plugin apply and desktop frame suites separately. Keep the pinned Docker and live provider acceptance steps separate.
+
+## Node storage recovery
+
+Run [restore-node-storage](../scripts/restore-node-storage.ts) on the designated maintenance standby after [credential rotation](#recovery-credential-rotation). Promotion now records a second digest in the same transaction. It binds the original maintenance digest to the inventory, volume tree, startup hold, lease and other unchanged files. The existing witness still checks the whole tree before the first write. Keep the exclusive Linux filesystem, mount layout, inode identities and file metadata intact. This change detector relies on trusted offline storage. It cannot attest to the integrity of a compromised host.
+
+1. Confirm the independent physical fence and startup hold remain in place. Keep all runtimes offline, including the destinations. No other writer may access either tree or change mounts. Use the same operator and privileges as for capture. Keep the reviewed archive and independent inventory. A prior promotion without the storage receipt stays isolated. Never fabricate a receipt or repeat a consumed promotion.
+2. Attach private encrypted storage for one approved node to the standby. Verify physical disk identity and custody independently. The tool checks the local directory identity only. Use an empty operator-owned `0700` directory outside the recovery tree with no nested mounts. Use a local Linux filesystem supporting numeric ownership, hard links, ACLs, extended attributes, nanosecond times and durable rename. Treat all guest files as secrets. Never follow guest links or execute restored files on the standby.
+3. Keep the plan and original inventory outside both trees, with absolute canonical paths and no extra hard links. Use operator-owned `0400` or `0600` JSON files. Include exactly `action` (`stage-node`), `issuedAt` and `expiresAt` (Unix milliseconds), the original `handoff` bind object, the same absolute `target` as promotion, the approved `node` ID, the absolute `destination` directory and its string `directoryId`. Issue the plan within five minutes of starting and allow time for full scans, sync and verification before expiry.
+
+```sh
+stat -c '%d:%i' -- /mnt/replacement/private
+bun --no-env-file scripts/restore-node-storage.ts /secure/stage.json /secure/original-inventory.json
+bun --no-env-file scripts/restore-node-storage.ts /secure/verify.json /secure/original-inventory.json
+```
+
+The second argument is the original backup approval. Its old export path is replaced in memory by the recovered volume root. The tool takes the controller lease, checks both receipts, pauses and inventory, and validates all nodes before copying. Only the selected node’s volumes go to `destination/node`. This includes assigned project exports, desktop home and tools, personal memory and managed Team memory where present. Skip nodes with no assigned volumes. External memory stays with its provider. The controller database, private ledgers and controller keys stay on the standby.
+
+Use a fresh plan with `action` set to `verify-node` and the same destination identity for the second command. It checks the published copy without repairing it. Require `verified` and the expected volume count before detaching. Verification uses a local rsync checksum dry run with metadata and independent hard link checks. It grants no runtime authority. Repeat with distinct storage for each remaining node. Keep all copies isolated pending host configuration, credential reconciliation and fresh grants.
+
+Failure exits with code 2. An interrupted or expired operation may leave private scratch data or a published directory. Quarantine the destination and inspect it offline. Never merge, overwrite or start it. Keep the source held and preserve incident evidence. Ship the promotion and storage tools together. No migration or image change. Run the Stage 6i suites plus `bun --no-env-file test --timeout 60000 scripts/restore-node-storage.test.ts`. Local fixtures simulate provider identity and use real Linux filesystem operations. Separately test physical disk attachment and recovery on isolated hosts.
 
 ## Delivery sequence
 

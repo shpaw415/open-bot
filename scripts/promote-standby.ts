@@ -11,7 +11,7 @@ import { probe } from "./register-scaling-nodes"
 import { rotateStandbyAuthority } from "./standby-authority"
 import { standbyPlan } from "./standby-plan"
 import { machine } from "./standby-ssh"
-import { standbyTree } from "./standby-tree"
+import { standbySnapshot, standbyTree, storageReceipt } from "./standby-tree"
 
 export async function promoteStandby(
   args: string[],
@@ -56,7 +56,7 @@ export async function promoteStandby(
       current()
     }
     const start = performance.now()
-    const tree = standbyTree(target)
+    const { tree, storage } = standbySnapshot(target)
     eligible()
     // The witness checks this exact tree against the durable transfer
     // and consumes promotion before permitting the first database write.
@@ -69,7 +69,10 @@ export async function promoteStandby(
     try {
       check(db.query("PRAGMA journal_mode").values()[0]?.[0] === "delete")
       db.exec("PRAGMA synchronous=EXTRA; PRAGMA secure_delete=ON")
-      const key = `standby-maintenance:${pin}`
+      const records = [
+        [`standby-maintenance:${pin}`, tree],
+        [`standby-storage:${pin}`, storageReceipt(tree, storage)],
+      ]
       const pausedJobs = db
         .transaction(() => {
           check(db.query("PRAGMA quick_check").values()[0]?.[0] === "ok")
@@ -88,17 +91,20 @@ export async function promoteStandby(
             "UPDATE cron_jobs SET enabled=0 WHERE enabled<>0",
           ).changes
           rotateStandbyAuthority(db)
-          check(
-            db.run(
-              "INSERT INTO app_settings(key,value,updated_at) VALUES (?,?,?)",
-              [key, tree, Date.now()],
-            ).changes === 1,
-          )
-          check(
-            db
-              .query("SELECT 1 FROM app_settings WHERE key=? AND value=?")
-              .get(key, tree),
-          )
+          for (const [key, value] of records) {
+            check(
+              db.run(
+                "INSERT INTO app_settings(key,value,updated_at) VALUES (?,?,?)",
+                [key, value, Date.now()],
+              ).changes === 1,
+            )
+          }
+          for (const [key, value] of records)
+            check(
+              db
+                .query("SELECT 1 FROM app_settings WHERE key=? AND value=?")
+                .get(key, value),
+            )
           check(
             !db.query("SELECT 1 FROM cron_jobs WHERE enabled<>0 LIMIT 1").get(),
           )
