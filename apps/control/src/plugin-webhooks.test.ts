@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, jest, test } from "bun:test"
 import type { Db, InstalledPlugin } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import {
@@ -333,12 +333,18 @@ describe("plugin webhooks", () => {
     const out = webhookHeaders(
       new Headers({
         "x-open-bot-owner-token": "forged",
+        "x-open-bot-plugin-id": "external",
+        "X-Open-Bot-Future": "internal",
+        "x-event-id": "payload-id",
         cookie: "session=x",
       }),
       "page-tok",
     )
     expect(out.get("x-open-bot-owner-token")).toBeNull()
     expect(out.get("cookie")).toBeNull()
+    expect(out.get("x-open-bot-plugin-id")).toBeNull()
+    expect(out.get("x-open-bot-future")).toBeNull()
+    expect(out.get("x-event-id")).toBe("payload-id")
     expect(out.get("x-open-bot-page-token")).toBe("page-tok")
     // Nor may an external caller pose as a dashboard frame's conversation.
     const posing = webhookHeaders(
@@ -401,6 +407,25 @@ describe("plugin webhooks", () => {
     expect(webhookRetryAfter("u1", "weather-pro")).toBe(0)
     clearWebhookState()
     expect(webhookRetryAfter("u1", "stock-pro")).toBe(0)
+  })
+
+  test("one throttle sweep forgets inactive installs and then stops", () => {
+    clearWebhookState()
+    jest.useFakeTimers()
+    try {
+      const baseline = jest.getTimerCount()
+      for (let i = 0; i < 100; i++) webhookRetryAfter("u1", `plugin-${i}`)
+      expect(jest.getTimerCount()).toBe(baseline + 1)
+      jest.advanceTimersByTime(30_000)
+      for (let i = 0; i < 30; i++) webhookRetryAfter("u1", "active")
+      jest.advanceTimersByTime(30_000)
+      expect(webhookRetryAfter("u1", "active")).toBe(30)
+      jest.advanceTimersByTime(60_000)
+      expect(jest.getTimerCount()).toBe(baseline)
+    } finally {
+      clearWebhookState()
+      jest.useRealTimers()
+    }
   })
 
   test("publicRoutes gate 404s private WebSocket paths before any wake", async () => {

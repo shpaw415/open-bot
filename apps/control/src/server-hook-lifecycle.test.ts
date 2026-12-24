@@ -3,7 +3,8 @@ import type { Db, InstalledPlugin } from "@open-bot/db"
 import * as wake from "./desktop-wake"
 import * as docker from "./docker"
 import * as pages from "./plugin-pages"
-import { clearWebhookState } from "./plugin-webhooks"
+import { clearWebhookState, handlePluginWebhook } from "./plugin-webhooks"
+import type { UpgradeServer } from "./preview"
 import { createServer } from "./server"
 
 // Real listener, webhook proxy and HTTP upstream. Stage only the desktop and
@@ -15,6 +16,7 @@ const routes = ["/ping", "/ingest", "/dl-signed/*"]
 function install(publicRoutes = routes, version = "1.0.0") {
   return {
     id: "install",
+    frameRevision: version,
     userId,
     pluginId,
     version,
@@ -30,6 +32,19 @@ const db = {
   installedPlugin: () => row,
   userById: () => ({ id: userId, disabled: false }),
   desktop: () => ({ userId }),
+  publicWebhookActive: (
+    uid: string,
+    plugin: string,
+    id: string,
+    revision: string,
+    token: string | null,
+  ) =>
+    uid === row.userId &&
+    plugin === row.pluginId &&
+    row.enabled &&
+    id === row.id &&
+    revision === row.frameRevision &&
+    token === row.webhookToken,
 } as unknown as Db
 const seen: string[] = []
 const bytes = new Uint8Array([0, 255, 1, 0, 2])
@@ -84,7 +99,12 @@ beforeEach(() => {
           throw new Error("started the old release")
         if (!pages.pageStateFor(userId, pluginId)) {
           boots++
-          pages.registerPageTokenForTests(userId, pluginId, "page")
+          pages.registerPageTokenForTests(
+            userId,
+            pluginId,
+            "page",
+            current.frameRevision,
+          )
         }
         return 4741
       },
@@ -225,3 +245,231 @@ test("#403 slow boot returns a retry hint without queuing the POST for later", a
   ).toBe(200)
   expect(seen).toEqual(["POST /ingest sample"])
 }, 8000)
+
+function dispatch(
+  path: string,
+  init?: RequestInit,
+  server: UpgradeServer = { upgrade: () => false },
+) {
+  const url = new URL(prefix + path, control.url)
+  return handlePluginWebhook(new Request(url, init), url, db, server)
+}
+
+test("a cancelled wake never boots a page or hands off a queued POST", async () => {
+  const stop = new AbortController()
+  onWake = () => stop.abort()
+  await expect(
+    dispatch("/ingest?ob_async=1", {
+      method: "POST",
+      body: "abandoned",
+      signal: stop.signal,
+    }),
+  ).rejects.toMatchObject({ status: 499 })
+  expect(boots).toBe(0)
+  expect(seen).toHaveLength(0)
+})
+
+test("an accepted delivery outlives its caller and releases its unused reply", async () => {
+  const stop = new AbortController()
+  const upstream = Promise.withResolvers<Response>()
+  const cancelled = Promise.withResolvers<void>()
+  const send = spyOn(globalThis, "fetch").mockReturnValue(upstream.promise)
+  try {
+    const res = await dispatch("/ingest?ob_async=1", {
+      method: "POST",
+      body: "accepted",
+      signal: stop.signal,
+    })
+    expect(res?.status).toBe(202)
+    stop.abort()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    upstream.resolve(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled.resolve()
+          },
+        }),
+      ),
+    )
+    await cancelled.promise
+  } finally {
+    send.mockRestore()
+  }
+}, 2000)
+
+test("a foreground delivery follows disconnects even after streaming starts", async () => {
+  const stop = new AbortController()
+  const send = spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response("body"),
+  )
+  try {
+    const res = await dispatch("/ping", { signal: stop.signal })
+    expect(res?.status).toBe(200)
+    const signal = send.mock.calls[0]?.[1]?.signal
+    expect(signal?.aborted).toBe(false)
+    stop.abort()
+    expect(signal?.aborted).toBe(true)
+  } finally {
+    send.mockRestore()
+  }
+})
+
+test("credentials rotated during a slow POST hide the reply and never replay it", async () => {
+  row.webhookToken = "old"
+  let cancelled = false
+  const send = spyOn(globalThis, "fetch").mockImplementation((async () => {
+    row = { ...row, webhookToken: "new" }
+    return new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled = true
+        },
+      }),
+    )
+  }) as unknown as typeof fetch)
+  try {
+    const res = await dispatch("/ingest", {
+      method: "POST",
+      body: "once",
+      headers: { "x-open-bot-webhook-secret": "old" },
+    })
+    expect(res?.status).toBe(404)
+    expect(res?.headers.get("cache-control")).toBe("no-store")
+    expect(cancelled).toBe(true)
+    expect(send).toHaveBeenCalledTimes(1)
+  } finally {
+    send.mockRestore()
+  }
+})
+
+test("the same release installed again during address resolution does not inherit a delivery", async () => {
+  onResolve = () => {
+    row = { ...row, frameRevision: "replacement" }
+  }
+  const res = await hit("/ingest", { method: "POST", body: "once" })
+  expect(res.status).toBe(503)
+  expect(seen).toHaveLength(0)
+})
+
+test("public socket ownership expires with the exact install revision or secret", async () => {
+  const sockets: Parameters<UpgradeServer["upgrade"]>[1]["data"][] = []
+  const open = async () => {
+    await dispatch(
+      "/ping",
+      { headers: { upgrade: "websocket", "x-open-bot-webhook-secret": "old" } },
+      {
+        upgrade(_req, { data }) {
+          sockets.push(data)
+          return true
+        },
+      },
+    )
+    const socket = sockets.pop()
+    if (!socket) throw Error("expected upgrade")
+    return socket
+  }
+  row.webhookToken = "old"
+  const pending = await open()
+  const active = await open()
+  expect(active.onOpen?.(() => {})).toBe(true)
+  expect(active.onActivity?.()).toBe(true)
+  row = { ...row, webhookToken: "new" }
+  expect(active.onActivity?.()).toBe(false)
+  expect(pending.onOpen?.(() => {})).toBe(false)
+  active.onClose?.()
+  row = { ...row, webhookToken: "old" }
+  const next = await open()
+  expect(next.onOpen?.(() => {})).toBe(true)
+  row = { ...row, frameRevision: "new" }
+  expect(next.onActivity?.()).toBe(false)
+  next.onClose?.()
+})
+
+test("a declared oversized body never wakes the desktop", async () => {
+  await expect(
+    dispatch("/ingest", {
+      method: "POST",
+      headers: { "content-length": "25000001" },
+    }),
+  ).rejects.toMatchObject({ status: 413 })
+  expect(wakes).toBe(0)
+})
+
+test("a cancelled upload never forwards its prefix", async () => {
+  const stop = new AbortController()
+  const sent = Promise.withResolvers<void>()
+  let cancelled = false
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        controller.enqueue(new Uint8Array([1]))
+        sent.resolve()
+      },
+      cancel() {
+        cancelled = true
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  const result = dispatch("/ingest?ob_async=1", {
+    method: "POST",
+    body,
+    signal: stop.signal,
+  })
+  await sent.promise
+  stop.abort()
+  await expect(result).rejects.toMatchObject({ status: 499 })
+  expect(cancelled).toBe(true)
+  expect(seen).toHaveLength(0)
+})
+
+for (const rotate of [false, true]) {
+  test(`queued WebSocket frames ${rotate ? "expire after a secret change" : "reach the approved page once"}`, async () => {
+    const dialing = Promise.withResolvers<void>()
+    const proceed = Promise.withResolvers<void>()
+    const queued = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<number>()
+    const messages: string[] = []
+    upstream.stop(true)
+    upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req, server) {
+        dialing.resolve()
+        await proceed.promise
+        if (server.upgrade(req, { data: undefined })) return
+        return new Response(null, { status: 400 })
+      },
+      websocket: {
+        message(ws, message) {
+          messages.push(String(message))
+          ws.close(1000)
+        },
+      },
+    })
+    const client = new WebSocket(
+      `${control.url.origin.replace(/^http/, "ws") + prefix}/ping`,
+    )
+    client.onclose = (event) => closed.resolve(event.code)
+    const active = spyOn(db, "publicWebhookActive")
+    try {
+      await dialing.promise
+      active.mockImplementationOnce(() => {
+        queued.resolve()
+        return true
+      })
+      client.send("during-handshake")
+      await queued.promise
+      if (rotate) row = { ...row, webhookToken: "changed" }
+      proceed.resolve()
+      expect(await closed.promise).toBe(rotate ? 1008 : 1000)
+      expect(messages).toEqual(rotate ? [] : ["during-handshake"])
+    } finally {
+      active.mockRestore()
+      proceed.resolve()
+      client.close()
+    }
+  })
+}

@@ -2091,11 +2091,23 @@ export function createServer(
             // Already closed.
           }
         }, PROXY_WS_CONNECT_TIMEOUT_MS)
+        const stillActive = () => {
+          if (data.onActivity?.() !== false) return true
+          safeCloseSocket(ws, 1008, "revoked")
+          try {
+            upstream.close()
+          } catch {
+            // Already closed.
+          }
+          return false
+        }
         upstream.addEventListener("open", () => {
           clearConnectTimer()
           const pending = data.queue
           data.queue = []
           data.queueBytes = 0
+          // Access can change while the upstream handshake is in flight.
+          if (!stillActive()) return
           for (const item of pending) {
             try {
               upstream.send(item)
@@ -2111,15 +2123,7 @@ export function createServer(
           }
         })
         upstream.addEventListener("message", (event) => {
-          if (data.onActivity?.() === false) {
-            safeCloseSocket(ws, 1008, "revoked")
-            try {
-              upstream.close()
-            } catch {
-              // Already closed.
-            }
-            return
-          }
+          if (!stillActive()) return
           try {
             ws.send(event.data)
           } catch {

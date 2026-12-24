@@ -5621,6 +5621,31 @@ function databaseClient(
           .get(sessionHash, now, userId, pluginId, revision),
       )
     },
+    // After a public route and its secret have been approved, keep that
+    // decision bound to the same install. The revision rotates on every
+    // manifest replacement and enablement change. Avoid materializing the
+    // manifest or desktop credentials on each WebSocket frame.
+    publicWebhookActive(
+      userId: string,
+      pluginId: string,
+      installId: string,
+      revision: string | undefined,
+      approvedToken: string | null,
+    ) {
+      if (!revision) return false
+      return Boolean(
+        sqlite
+          .query(`
+        SELECT 1 FROM installed_plugins p
+        JOIN users u ON u.id = p.user_id
+        JOIN desktops d ON d.user_id = u.id
+        WHERE p.user_id = ? AND p.plugin_id = ? AND p.id = ?
+          AND p.enabled = 1 AND p.frame_revision = ? AND p.webhook_token IS ?
+          AND u.disabled = 0
+      `)
+          .get(userId, pluginId, installId, revision, approvedToken),
+      )
+    },
     saveChatRendererFiles(installId: string, files: Map<string, string>) {
       for (const [source, content] of files)
         orm.insert(chatRendererFiles).values({ installId, source, content }).run()
