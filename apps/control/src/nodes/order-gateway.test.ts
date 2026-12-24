@@ -1,8 +1,10 @@
 import { expect, spyOn, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { withProxy } from "../../../../scripts/worker-tls.test-support"
 import * as storage from "../plugin-db"
 import { workerBroker } from "../workers/broker"
-import { input, user } from "../workers/fixtures.test-support"
+import { input, required, user } from "../workers/fixtures.test-support"
 import {
   cookie,
   harness,
@@ -14,7 +16,9 @@ import {
 import { reserveOrderGateway } from "../workers/order-gateway"
 import { reserveDesktop } from "./fixture.test-support"
 import { prepare, target, targets } from "./order-test-support"
+import { binding } from "./protocol"
 import { docker, type NodeFixture, startNode } from "./ssh-test-support"
+import { readGrant } from "./supervisor"
 import { workerDigest } from "./worker-grant"
 import { workerNode } from "./worker-test-support"
 
@@ -143,7 +147,7 @@ function interceptLookup(after: () => Promise<void>) {
   })
 }
 
-test("close waits for a disconnected caller's pending receipt read", async () => {
+test("close waits for a pending receipt read after disconnect", async () => {
   await withProbe(
     () => true,
     async (gateway, send) => {
@@ -198,16 +202,18 @@ for (const loss of ["approval", "admin"])
         const { node, generation } = store.desktopIntent(placement, "sleeping")
         store.observe(node, generation, "sleeping", "sleeping", 1)
         const sleeping = store.activeByGeneration(generation)
-        desktop = await startNode(placement)
-        const host = desktop
+        const output = process.env.OB_GATEWAY_REPORT_DIR
+        if (!output) desktop = await startNode(placement)
+        const { ids } = readGrant(output ?? required(desktop).dir, {
+          binding: binding(placement),
+          members: 3,
+        })
         const states = () =>
           docker(
             "inspect",
             "--format",
             "{{.State.Status}} {{.State.StartedAt}}",
-            host.memory,
-            host.agent,
-            host.screen,
+            ...ids,
           )
         const before = states()
         expect(
@@ -226,7 +232,7 @@ for (const loss of ["approval", "admin"])
         gateway = reserveOrderGateway(
           h.db,
           h.hub,
-          { service: h.service, owner: user, origin },
+          { service: h.service, owner: user, origin, audit: h.audit },
           request,
           {
             intake: target(first.peer, "a"),
@@ -262,8 +268,33 @@ for (const loss of ["approval", "admin"])
           const altered = () => post(path, { ...input, amount: 3 }, headers)
           expect((await altered()).status).toBe(503)
           expect(await receipts()).toHaveLength(0)
-          const results = await Promise.all([send(), send()])
+          const offset = h.audit.recent().length
+          const attempts = await Promise.allSettled([send(), send()])
+          // Report only the two initial deliveries. Never export the audit
+          // records, request headers, grant handles or receipts.
+          const entries = h.audit.recent().slice(offset)
+          const deliveries = entries.map(
+            ({ depth, elapsedMs, stage, status }) => ({
+              depth,
+              elapsedMs: Math.ceil(required(elapsedMs)),
+              stage: stage ?? "ingress",
+              status,
+            }),
+          )
+          if (output)
+            writeFileSync(
+              join(output, `gateway-${loss}.json`),
+              JSON.stringify({ gateway: loss, deliveries }),
+              { flag: "wx", mode: 0o600 },
+            )
+          const results = attempts.map((attempt) => {
+            if (attempt.status === "rejected")
+              throw Error("Gateway request failed")
+            return attempt.value
+          })
           expect(results.map((r) => r.status)).toEqual([200, 200])
+          expect(deliveries.map((d) => d.depth).sort()).toEqual([0, 2])
+          expect(entries.find((e) => e.depth === 0)?.queueMs).toBeGreaterThan(0)
           const receipt = await results[0].json()
           expect(receipt.receipt).toMatch(/^[a-f0-9]{64}$/)
           expect(await results[1].json()).toEqual(receipt)

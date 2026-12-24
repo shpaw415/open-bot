@@ -154,13 +154,14 @@ async function verifyBindings(
 }
 
 async function main(dir: string) {
-  const assigned = process.argv[2] === "--assigned-overlap"
+  const gateway = process.argv[2] === "--gateway-overlap"
+  const assigned = gateway || process.argv[2] === "--assigned-overlap"
   const overlap = process.argv[2] === "--overlap"
   const e2e = process.argv[2] === "--e2e"
   const verify = e2e || process.argv[2] === "--verify"
   if (process.argv.length !== (verify || overlap || assigned ? 3 : 2))
     throw Error(
-      "Expected no arguments, --verify, --overlap, --assigned-overlap or --e2e",
+      "Expected no arguments, --verify, --overlap, --assigned-overlap, --gateway-overlap or --e2e",
     )
   if (
     (verify || overlap || assigned) &&
@@ -408,6 +409,7 @@ async function main(dir: string) {
         dir,
         () => wakeDesktop(db, userId),
         async () => (await dk.desktopDeathInfo(userId))?.running === true,
+        gateway ? "gateway" : "broker",
       )
       if (interrupted || !(await healthy()))
         throw Error("Interrupted or unhealthy shared memory")
