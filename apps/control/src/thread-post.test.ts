@@ -445,6 +445,24 @@ describe("scheduling a deferred post", () => {
     expect(db.postJobsForTarget("u1", "other")).toHaveLength(1)
   })
 
+  test("a failed replacement rolls back both the deletion and the new post", () => {
+    const original = scheduled("keep this message")
+    const insert = db.createCronJob.bind(db)
+    const fail = spyOn(db, "createCronJob").mockImplementationOnce((job) => {
+      insert(job)
+      throw new Error("write failed")
+    })
+    try {
+      expect(() =>
+        scheduleDeferredPost(db, "u1", "member", "new message", 9_000),
+      ).toThrow("write failed")
+    } finally {
+      fail.mockRestore()
+    }
+    expect(db.postJobsForTarget("u1", "member")).toEqual([original])
+    expect(db.dueCronJobs(5_000).map((row) => row.id)).toContain(original.id)
+  })
+
   test("the pending post reads back as a preview, and clearing drops it", () => {
     const long = `continue: ${"detail ".repeat(60)}`
     scheduled(long)

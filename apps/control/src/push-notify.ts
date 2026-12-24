@@ -96,6 +96,7 @@ function isIdleEvent(event: HubEvent): string {
 type OpencodeMessage = {
   info?: {
     id?: unknown
+    sessionID?: unknown
     role?: unknown
     summary?: unknown
     time?: { created?: unknown; completed?: unknown }
@@ -127,6 +128,7 @@ function visibleAssistantText(message: OpencodeMessage): string {
 function pickFreshReply(
   messages: unknown,
   armedAt: number,
+  sessionId: string,
 ): { id: string; text: string; completedAt: number } | null {
   if (!Array.isArray(messages)) return null
   let best: { id: string; text: string; completedAt: number } | null = null
@@ -134,6 +136,8 @@ function pickFreshReply(
     if (!raw || typeof raw !== "object") continue
     const msg = raw as OpencodeMessage
     if (msg.info?.role !== "assistant" || msg.info.summary === true) continue
+    if (msg.info.sessionID !== undefined && msg.info.sessionID !== sessionId)
+      continue
     const completed = msg.info.time?.completed
     if (
       typeof completed !== "number" ||
@@ -596,12 +600,15 @@ function buildPushPayload(
  */
 export class PushNotifier {
   private readonly armed = new Map<string, number>()
+  private readonly pending = new Map<AbortController, string>()
   private readonly sentReplyIds = new Set<string>()
   private presence: PushPresenceLookup | null = null
 
   constructor(
     private readonly db: Db,
-    private readonly resolveUpstream: (userId: string) => Promise<Upstream | null>,
+    private readonly resolveUpstream: (
+      userId: string,
+    ) => Promise<Upstream | null>,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly pushOpts?: {
       resolveDns?: DnsResolver
@@ -615,16 +622,20 @@ export class PushNotifier {
 
   clearUser(userId: string): void {
     const prefix = `${userId}\0`
-    for (const k of [...this.armed.keys()]) {
+    for (const k of this.armed.keys()) {
       if (k.startsWith(prefix)) this.armed.delete(k)
+    }
+    for (const [task, key] of this.pending) {
+      if (key.startsWith(prefix)) task.abort()
     }
   }
 
   private pruneArmed(now: number): void {
     for (const [k, at] of this.armed) {
-      if (now - at > ARMED_TTL_MS) this.armed.delete(k)
+      if (now - at <= ARMED_TTL_MS) break
+      this.armed.delete(k)
     }
-    while (this.armed.size > ARMED_CAP) {
+    while (this.armed.size >= ARMED_CAP) {
       const oldest = this.armed.keys().next().value
       if (oldest === undefined) break
       this.armed.delete(oldest)
@@ -651,40 +662,31 @@ export class PushNotifier {
 
   /** Called for control-plane events emitted through `EventHub.emit`. */
   observeEmitted(userId: string, event: HubEvent): void {
+    if (!notifyChannelForEvent(event.type)) return
     if (!hasPushSubscriptions(this.db, userId)) return
     const built = pushPayloadFromEvent(event, Date.now(), this.lang())
     if (!built) return
     // The user's policy decides first: a muted type, or a muted conversation,
     // is not pushed whatever the presence below would say.
-    if (
-      !nativeNotificationAllowed(
-        this.db,
-        userId,
-        built.channel,
-        built.payload.sessionId,
-      )
-    )
-      return
-    // Suppress redundant Web Push when the user is already actively looking
-    // at the relevant view (avoids unnecessary pushes & Safari userVisibleOnly pressure).
-    const kind = built.payload.kind
-    if (
-      (kind === "cron" || kind === "reset" || kind === "trust") &&
-      this.presence?.hasFocusedClient(userId)
-    ) {
-      return
-    }
-    if (kind === "question") {
+    const { kind, sessionId } = built.payload
+    const canSend = () => {
+      if (!nativeNotificationAllowed(this.db, userId, built.channel, sessionId))
+        return false
+      if (kind === "question" && sessionId)
+        return !this.presence?.isWatchingSession(userId, sessionId)
       if (
-        built.payload.sessionId
-          ? this.presence?.isWatchingSession(userId, built.payload.sessionId)
-          : this.presence?.hasFocusedClient(userId)
-      ) {
-        return
-      }
+        kind === "cron" ||
+        kind === "reset" ||
+        kind === "trust" ||
+        kind === "question"
+      )
+        return !this.presence?.hasFocusedClient(userId)
+      return true
     }
+    if (!canSend()) return
     void sendWebPushToUser(this.db, userId, built.payload, {
       urgency: built.urgency,
+      canSend,
       fetchImpl: this.fetchImpl,
       resolveDns: this.pushOpts?.resolveDns,
       skipDnsCheck: this.pushOpts?.skipDnsCheck,
@@ -699,17 +701,26 @@ export class PushNotifier {
   ): void {
     if (event.type === "session.deleted" || event.type === "session.error") {
       const sid = sessionIdOf(event)
-      if (sid) this.armed.delete(this.armKey(userId, sid))
+      if (!sid) return
+      const key = this.armKey(userId, sid)
+      this.armed.delete(key)
+      for (const [task, id] of this.pending) {
+        if (id === key) task.abort()
+      }
       return
     }
     const armId = isArmingEvent(event)
-    if (armId && hasPushSubscriptions(this.db, userId)) {
+    if (armId) {
       const k = this.armKey(userId, armId)
-      if (!this.armed.has(k)) {
-        const now = Date.now()
-        this.pruneArmed(now)
-        this.armed.set(k, now)
-      }
+      const now = Date.now()
+      const started = this.armed.get(k)
+      if (started !== undefined && now - started <= ARMED_TTL_MS) return
+      // A stream stores only its start time. Check the current registration
+      // at idle, including subscriptions changed by another control handle.
+      this.armed.delete(k)
+      this.pruneArmed(now)
+      this.armed.set(k, now)
+      return
     }
     const idleId = isIdleEvent(event)
     if (!idleId) return
@@ -717,40 +728,71 @@ export class PushNotifier {
     const armedAt = this.armed.get(k)
     if (armedAt === undefined) return
     this.armed.delete(k)
+    if (Date.now() - armedAt > ARMED_TTL_MS) return
+    if (!hasPushSubscriptions(this.db, userId)) return
     // One policy read per finished turn, never per streamed event: with
     // replies muted (for this conversation or everywhere) nothing is fetched.
     if (!nativeNotificationAllowed(this.db, userId, "reply", idleId)) return
-    if (!hasPushSubscriptions(this.db, userId)) return
     // Skip push completely if the user is actively focused on this thread right now.
     if (this.presence?.isWatchingSession(userId, idleId)) return
-    void this.deliverReplyPush(userId, idleId, armedAt, explicitUpstream).catch(
-      () => {},
+    // Keep in-flight work bounded even when many sessions finish together.
+    if (this.pending.size >= ARMED_CAP) {
+      const oldest = this.pending.keys().next().value
+      if (oldest) {
+        this.pending.delete(oldest)
+        oldest.abort()
+      }
+    }
+    const task = new AbortController()
+    this.pending.set(task, k)
+    void this.deliverReplyPush(
+      userId,
+      idleId,
+      armedAt,
+      task.signal,
+      explicitUpstream,
     )
+      .catch(() => {})
+      .finally(() => this.pending.delete(task))
   }
 
   private async deliverReplyPush(
     userId: string,
     sessionId: string,
     armedAt: number,
+    signal: AbortSignal,
     explicitUpstream?: Upstream,
   ): Promise<void> {
     const upstream =
       explicitUpstream ?? (await this.resolveUpstream(userId).catch(() => null))
-    if (!upstream) return
+    if (!upstream || signal.aborted) return
     const headers = { authorization: upstream.auth }
+    const requestSignal = () =>
+      AbortSignal.any([signal, AbortSignal.timeout(REPLY_FETCH_TIMEOUT_MS)])
 
     // Fail closed if session metadata cannot be verified — never push hidden
     // worker, cron-run, or subagent sessions.
     const sessionRes = await this.fetchImpl(
       `${upstream.base}/session/${encodeURIComponent(sessionId)}`,
-      { headers, signal: AbortSignal.timeout(REPLY_FETCH_TIMEOUT_MS) },
+      { headers, signal: requestSignal() },
     ).catch(() => null)
-    if (!sessionRes?.ok) return
+    if (!sessionRes?.ok || signal.aborted) {
+      void sessionRes?.body?.cancel().catch(() => {})
+      return
+    }
     const body = (await sessionRes.json().catch(() => null)) as {
+      id?: unknown
       parentID?: unknown
       title?: unknown
     } | null
-    if (!body || typeof body !== "object") return
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      signal.aborted
+    )
+      return
+    if (body.id !== sessionId) return
     const rawTitle = typeof body.title === "string" ? body.title : ""
     if (
       body.parentID ||
@@ -763,9 +805,12 @@ export class PushNotifier {
 
     const msgRes = await this.fetchImpl(
       `${upstream.base}/session/${encodeURIComponent(sessionId)}/message?limit=5`,
-      { headers, signal: AbortSignal.timeout(REPLY_FETCH_TIMEOUT_MS) },
+      { headers, signal: requestSignal() },
     ).catch(() => null)
-    if (!msgRes?.ok) return
+    if (!msgRes?.ok || signal.aborted) {
+      void msgRes?.body?.cancel().catch(() => {})
+      return
+    }
     const rawMessages: unknown = await msgRes.json().catch(() => null)
     const list = Array.isArray(rawMessages)
       ? rawMessages
@@ -774,13 +819,16 @@ export class PushNotifier {
           Array.isArray((rawMessages as { messages?: unknown }).messages)
         ? (rawMessages as { messages: unknown[] }).messages
         : null
-    const reply = pickFreshReply(list, armedAt)
+    const reply = pickFreshReply(list, armedAt, sessionId)
     if (!reply) return
-    // Re-check presence right before sending in case user focused the thread during fetch.
-    if (this.presence?.isWatchingSession(userId, sessionId)) return
-    // …and the policy, in case it changed during the same fetches.
-    if (!nativeNotificationAllowed(this.db, userId, "reply", sessionId)) return
-    if (!this.rememberSent(`${userId}:${reply.id}`)) return
+    // Recheck after reading the reply and again just before browser delivery.
+    const current = () =>
+      !signal.aborted &&
+      !this.presence?.isWatchingSession(userId, sessionId) &&
+      nativeNotificationAllowed(this.db, userId, "reply", sessionId)
+    const key = `${userId}:${reply.id}`
+    if (this.sentReplyIds.has(key) || !current()) return
+    let claimed = false
 
     await sendWebPushToUser(
       this.db,
@@ -797,6 +845,12 @@ export class PushNotifier {
       },
       {
         urgency: "normal",
+        canSend: () => {
+          // One claim covers all of this turn's subscribed browsers.
+          if (!current()) return false
+          claimed ||= this.rememberSent(key)
+          return claimed
+        },
         fetchImpl: this.fetchImpl,
         resolveDns: this.pushOpts?.resolveDns,
         skipDnsCheck: this.pushOpts?.skipDnsCheck,

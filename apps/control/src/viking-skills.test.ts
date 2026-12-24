@@ -807,7 +807,7 @@ describe("viking skills", () => {
 
   test("remove retries the indexing 409 instead of leaving the skill behind", async () => {
     let deletes = 0
-    const { calls, fetchImpl } = mockFetch((url, init) => {
+    const { fetchImpl } = mockFetch((_url, init) => {
       const method = init?.method ?? "GET"
       if (method === "DELETE") {
         deletes += 1

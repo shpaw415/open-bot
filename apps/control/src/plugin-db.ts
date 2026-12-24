@@ -462,8 +462,6 @@ const json = (body: unknown, status = 200) =>
 const notFound = () =>
   json({ error: "plugin database not found", code: "plugin_db_not_found" }, 404)
 
-type Access = NonNullable<ReturnType<typeof resolveAccess>>
-
 function resolveAccess(
   db: Db,
   userId: string,

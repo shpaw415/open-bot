@@ -318,7 +318,7 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     expect((await post("publish", { manifest })).status).toBe(409)
     const started = await cli("start")
     expect(started.code, started.err).toBe(0)
-    const { councilId, revision } = JSON.parse(started.out)
+    const { councilId } = JSON.parse(started.out)
     expect(prompts.size).toBe(3)
     for (const verb of ["post", "model"]) {
       const url = new URL(`/api/threads/ses_1/${verb}`, control.url)

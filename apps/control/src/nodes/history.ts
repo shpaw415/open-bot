@@ -217,6 +217,7 @@ export function desktopHistory(
           sync,
           outcome ? { stamp: outcome.stamp, kind: outcome.kind } : null,
           live,
+          { signal },
         )
         if (!source.current()) throw unavailable()
         return json(reply)

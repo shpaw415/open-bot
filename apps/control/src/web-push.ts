@@ -32,6 +32,7 @@ export type PushSubscriptionRecord = {
   keys: PushSubscriptionKeys
   createdAt: number
   updatedAt: number
+  revision?: string
   userAgent?: string
 }
 
@@ -61,18 +62,14 @@ export type WebPushPayload = {
 }
 
 export type PushSendOutcome = {
-  endpoint: string
   ok: boolean
   status?: number
-  pruned?: boolean
-  error?: string
 }
 
 export type PushDispatchSummary = {
   sent: number
   failed: number
   pruned: number
-  results: PushSendOutcome[]
 }
 
 export type DnsResolver = (hostname: string) => Promise<string[]>
@@ -82,7 +79,10 @@ export function toBase64Url(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]!)
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "")
 }
 
 export function fromBase64Url(input: string): Uint8Array {
@@ -142,13 +142,19 @@ function isNonGlobalIpv4(ip: string): boolean {
 }
 
 function expandIpv6(raw: string): number[] | null {
-  const lower = raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0] ?? ""
+  const lower =
+    raw
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0] ?? ""
   if (!lower) return null
   // Convert trailing embedded IPv4 (e.g. ::ffff:127.0.0.1) to two 16-bit groups
   let addr = lower
   const lastColon = addr.lastIndexOf(":")
   if (lastColon !== -1 && addr.slice(lastColon + 1).includes(".")) {
-    const v4 = addr.slice(lastColon + 1).match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+    const v4 = addr
+      .slice(lastColon + 1)
+      .match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
     if (!v4) return null
     const octets = v4.slice(1).map(Number)
     if (octets.some((n) => n > 255)) return null
@@ -183,7 +189,7 @@ export function isNonGlobalIp(raw: string): boolean {
   if (kind === 6) {
     const g = expandIpv6(cleaned)
     if (!g) return true
-    const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [
+    const [g0, g1, g2, g3, g4, g5] = g as [
       number,
       number,
       number,
@@ -345,6 +351,7 @@ const defaultDnsResolver: DnsResolver = async (hostname) => {
 
 async function assertGlobalEndpointDns(
   endpoint: string,
+  signal: AbortSignal,
   resolveDns: DnsResolver = defaultDnsResolver,
 ): Promise<void> {
   const parsed = new URL(endpoint)
@@ -353,8 +360,19 @@ async function assertGlobalEndpointDns(
     if (isNonGlobalIp(host)) throw new Error("Push endpoint IP is not allowed")
     return
   }
-  const addresses = await resolveDns(host)
-  if (!addresses.length) throw new Error("Push endpoint DNS lookup returned no addresses")
+  // DNS lookup has no abort parameter. Stop waiting when the same deadline
+  // used for the HTTP request expires, even if the resolver never answers.
+  const expired = Promise.withResolvers<never>()
+  const abort = () => expired.reject(signal.reason)
+  signal.addEventListener("abort", abort, { once: true })
+  let addresses: string[]
+  try {
+    addresses = await Promise.race([resolveDns(host), expired.promise])
+  } finally {
+    signal.removeEventListener("abort", abort)
+  }
+  if (!addresses.length)
+    throw new Error("Push endpoint DNS lookup returned no addresses")
   for (const ip of addresses) {
     if (isNonGlobalIp(ip)) {
       throw new Error("Push endpoint resolved to non-global IP")
@@ -660,7 +678,8 @@ function readEndpointOwners(db: Db): Record<string, string> {
   if (!raw) return {}
   try {
     const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return {}
     const out: Record<string, string> = {}
     for (const [ep, uid] of Object.entries(parsed)) {
       if (typeof uid === "string" && uid) out[ep] = uid
@@ -680,7 +699,10 @@ export function listPushSubscriptions(
   db: Db,
   userId: string,
 ): PushSubscriptionRecord[] {
-  const raw = db.getSetting(subsKey(userId))
+  return parseSubscriptions(db.getSetting(subsKey(userId)))
+}
+
+function parseSubscriptions(raw: string | null): PushSubscriptionRecord[] {
   if (!raw) return []
   try {
     const parsed = JSON.parse(raw) as unknown
@@ -702,6 +724,9 @@ export function listPushSubscriptions(
             typeof row.createdAt === "number" ? row.createdAt : Date.now(),
           updatedAt:
             typeof row.updatedAt === "number" ? row.updatedAt : Date.now(),
+          ...(typeof row.revision === "string"
+            ? { revision: row.revision }
+            : {}),
           ...(typeof row.userAgent === "string"
             ? { userAgent: row.userAgent.slice(0, 200) }
             : {}),
@@ -755,6 +780,8 @@ export function upsertPushSubscription(
       keys: input.keys,
       createdAt: prev?.createdAt ?? now,
       updatedAt: now,
+      // Refreshes can share a timestamp and the same browser keys.
+      revision: crypto.randomUUID(),
       ...(input.userAgent ? { userAgent: input.userAgent.slice(0, 200) } : {}),
     }
     const rest = existing.filter((s) => s.endpoint !== input.endpoint)
@@ -848,19 +875,23 @@ export async function sendWebPush(
     resolveDns?: DnsResolver
     skipDnsCheck?: boolean
     nowMs?: number
+    canSend?: () => boolean
   },
 ): Promise<PushSendOutcome> {
   const doFetch = opts?.fetchImpl ?? fetch
   try {
     validatePushEndpoint(sub.endpoint)
+    const signal = AbortSignal.timeout(PUSH_TIMEOUT_MS)
     if (!opts?.skipDnsCheck) {
-      await assertGlobalEndpointDns(sub.endpoint, opts?.resolveDns)
+      await assertGlobalEndpointDns(sub.endpoint, signal, opts?.resolveDns)
     }
     const rawPayload = encodeBoundedPayload(payload)
     const [encrypted, authorization] = await Promise.all([
       encryptWebPushPayload(rawPayload, sub.keys),
       createVapidAuthorization(sub.endpoint, vapid, opts?.nowMs),
     ])
+    signal.throwIfAborted()
+    if (opts?.canSend && !opts.canSend()) return { ok: false }
     const res = await doFetch(sub.endpoint, {
       method: "POST",
       redirect: "error",
@@ -872,27 +903,22 @@ export async function sendWebPush(
         Urgency: opts?.urgency ?? "normal",
       },
       body: toArrayBuffer(encrypted),
-      signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+      signal,
     })
-    await res.body?.cancel().catch(() => {})
-    if (res.status >= 200 && res.status < 300) {
-      return { endpoint: sub.endpoint, ok: true, status: res.status }
-    }
-    const pruned = res.status === 404 || res.status === 410
-    return {
-      endpoint: sub.endpoint,
-      ok: false,
-      status: res.status,
-      pruned,
-      error: `push_http_${res.status}`,
-    }
-  } catch (err) {
-    return {
-      endpoint: sub.endpoint,
-      ok: false,
-      error: err instanceof Error ? err.message : "push_failed",
-    }
+    void res.body?.cancel().catch(() => {})
+    return { ok: res.ok, status: res.status }
+  } catch {
+    // A transport error may include an entire private endpoint URL.
+    return { ok: false }
   }
+}
+
+function sameDestination(a: PushSubscriptionRecord, b: PushSubscriptionRecord) {
+  return (
+    a.endpoint === b.endpoint &&
+    a.keys.auth === b.keys.auth &&
+    a.keys.p256dh === b.keys.p256dh
+  )
 }
 
 export async function sendWebPushToUser(
@@ -906,47 +932,67 @@ export async function sendWebPushToUser(
     fetchImpl?: typeof fetch
     resolveDns?: DnsResolver
     skipDnsCheck?: boolean
+    canSend?: () => boolean
   },
 ): Promise<PushDispatchSummary> {
-  const subs = listPushSubscriptions(db, userId)
+  const key = subsKey(userId)
+  const snapshot = db.getSetting(key)
+  const subs = parseSubscriptions(snapshot)
   const targets = opts?.endpoint
     ? subs.filter((s) => s.endpoint === opts.endpoint)
     : subs
   if (targets.length === 0) {
-    return { sent: 0, failed: 0, pruned: 0, results: [] }
+    return { sent: 0, failed: 0, pruned: 0 }
   }
   const vapid = await getOrCreateVapidKeys(db)
   const results = await Promise.all(
-    targets.map((sub) => sendWebPush(sub, vapid, payload, opts)),
+    targets.map((sub) =>
+      sendWebPush(sub, vapid, payload, {
+        ...opts,
+        canSend() {
+          // A shared browser can move to a different account during DNS or
+          // encryption. Only reparse if this account's subscriptions changed.
+          const current = db.getSetting(key)
+          if (
+            current !== snapshot &&
+            !parseSubscriptions(current).some((row) =>
+              sameDestination(row, sub),
+            )
+          )
+            return false
+          return opts?.canSend?.() ?? true
+        },
+      }),
+    ),
   )
-  let sent = 0
-  let failed = 0
+  const sent = results.filter((result) => result.ok).length
   let pruned = 0
-  const deadEndpoints = new Set<string>()
-  for (const r of results) {
-    if (r.ok) sent++
-    else failed++
-    if (r.pruned) {
-      pruned++
-      deadEndpoints.add(r.endpoint)
-    }
-  }
-  if (deadEndpoints.size > 0) {
+  const gone = targets.filter((_, i) => {
+    const status = results[i]?.status
+    return status === 404 || status === 410
+  })
+  if (gone.length) {
     db.atomic(() => {
-      const remaining = listPushSubscriptions(db, userId).filter(
-        (s) => !deadEndpoints.has(s.endpoint),
-      )
+      // A late 410 belongs to the snapshot, never a newer registration.
+      const remaining = listPushSubscriptions(db, userId).filter((row) => {
+        const stale = gone.some(
+          (sub) => sameDestination(row, sub) && row.revision === sub.revision,
+        )
+        if (stale) pruned++
+        return !stale
+      })
+      if (!pruned) return
       savePushSubscriptions(db, userId, remaining)
       const owners = readEndpointOwners(db)
-      let changed = false
-      for (const ep of deadEndpoints) {
-        if (owners[ep] === userId) {
-          delete owners[ep]
-          changed = true
-        }
+      for (const { endpoint } of gone) {
+        if (
+          owners[endpoint] === userId &&
+          !remaining.some((row) => row.endpoint === endpoint)
+        )
+          delete owners[endpoint]
       }
-      if (changed) saveEndpointOwners(db, owners)
+      saveEndpointOwners(db, owners)
     })
   }
-  return { sent, failed, pruned, results }
+  return { sent, failed: targets.length - sent, pruned }
 }
