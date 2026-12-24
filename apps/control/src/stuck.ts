@@ -3,7 +3,8 @@ import { waitingQuestion } from "./agent-questions"
 import { desktopPhase, endpoint } from "./docker"
 import { applyThinkingEffort, threadNudgeAgent } from "./effort"
 import type { EventHub } from "./events"
-import { withSessionSendLock } from "./session-send-lock"
+import { backgroundInventory, monitorInterval } from "./maintenance"
+import { isSessionSendLocked, withSessionSendLock } from "./session-send-lock"
 
 export const STUCK_TOOL_MS = 1_200_000
 export const STUCK_MESSAGE = "stopped a stuck command; the agent will wrap up."
@@ -39,7 +40,12 @@ export function newestTool(messages: unknown): {
       if (row.type !== "tool") continue
       const status = row.state?.status
       const start = row.state?.time?.start
-      if (typeof status !== "string" || typeof start !== "number") continue
+      if (
+        typeof status !== "string" ||
+        typeof start !== "number" ||
+        !Number.isFinite(start)
+      )
+        continue
       if (!best || start >= best.start) {
         best = {
           status,
@@ -53,15 +59,6 @@ export function newestTool(messages: unknown): {
     }
   }
   return best
-}
-
-export function toolStuck(
-  messages: unknown,
-  now: number,
-  limit = STUCK_TOOL_MS,
-): boolean {
-  const tool = newestTool(messages)
-  return Boolean(tool && tool.status === "running" && now - tool.start >= limit)
 }
 
 const STALE_TOLERANCE_MS = 1_000
@@ -85,11 +82,16 @@ export function newestMessageTime(messages: unknown): number {
 // recycle) stays in history forever. It is a corpse, not a live hang: when
 // it predates the newest message, the session has been re-prompted since the
 // kill, and aborting would murder every fresh turn seconds in.
-export function toolStale(messages: unknown): boolean {
+export function stalledToolStart(
+  messages: unknown,
+  now: number,
+): number | null {
   const tool = newestTool(messages)
-  if (!tool) return false
+  if (!tool || tool.status !== "running") return null
+  if (now - tool.start < toolLimit(tool.command.trim())) return null
   const newest = newestMessageTime(messages)
-  return newest > 0 && tool.start < newest - STALE_TOLERANCE_MS
+  if (newest > 0 && tool.start < newest - STALE_TOLERANCE_MS) return null
+  return tool.start
 }
 
 /**
@@ -97,9 +99,7 @@ export function toolStale(messages: unknown): boolean {
  * pipelines), so the default budget is generous; true hangs (daemonized
  * xclip, dead sockets) produce no output and only need to outlive it.
  */
-export function toolLimit(messages: unknown): number {
-  const tool = newestTool(messages)
-  const command = tool?.command.trim() ?? ""
+export function toolLimit(command: string): number {
   if (/^ob-thread wait\b/.test(command)) {
     // documented blocking wait on a teammate or council member; the CLI
     // caps --timeout below this budget, so a real hang still gets caught
@@ -144,24 +144,33 @@ async function sweepUser(
     "content-type": "application/json",
   }
   const base = await endpoint(userId, "opencode", 4096)
-  const statusRes = await fetch(`${base}/session/status`, {
-    headers,
-    signal: AbortSignal.timeout(10_000),
-  })
-  if (!statusRes.ok) return
-  for (const sessionId of busyIds(await statusRes.json())) {
-    const key = `${userId}:${sessionId}`
-    if (now - (cooled.get(key) ?? 0) < COOL_MS) continue
-    const messageRes = await fetch(`${base}/session/${sessionId}/message`, {
+  async function busySessions() {
+    const response = await fetch(`${base}/session/status`, {
       headers,
       signal: AbortSignal.timeout(10_000),
     })
-    if (!messageRes.ok) continue
-    const messages: unknown = await messageRes.json()
-    if (!toolStuck(messages, now, toolLimit(messages))) continue
-    if (toolStale(messages)) continue
-    cooled.set(key, now)
+    return response.ok ? busyIds(await response.json()) : []
+  }
+  async function stalledSince(sessionId: string) {
+    const response = await fetch(`${base}/session/${sessionId}/message`, {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) return null
+    return stalledToolStart(await response.json(), now)
+  }
+  for (const sessionId of await busySessions()) {
+    const key = `${userId}:${sessionId}`
+    if (now - (cooled.get(key) ?? 0) < COOL_MS) continue
+    if (isSessionSendLocked(userId, sessionId)) continue
+    const start = await stalledSince(sessionId)
+    // Never queue an abort behind a new send. Only a potential hang needs
+    // a second read under the lock, where the turn could have changed.
+    if (start === null || isSessionSendLocked(userId, sessionId)) continue
     await withSessionSendLock(userId, sessionId, async () => {
+      if (!(await busySessions()).includes(sessionId)) return
+      if ((await stalledSince(sessionId)) !== start) return
+      cooled.set(key, now)
       const aborted = await fetch(`${base}/session/${sessionId}/abort`, {
         method: "POST",
         headers,
@@ -184,9 +193,8 @@ async function sweepUser(
       // a dead-silent turn is worse than a late one: ask the agent to wrap up.
       // The nudge runs on the thread's own agent: a hard-coded `build` would
       // put an unlimited member's wrap-up on the capped one (#168).
-      const nudgeKey = key
-      if (now - (nudged.get(nudgeKey) ?? 0) >= NUDGE_MS) {
-        nudged.set(nudgeKey, now)
+      if (now - (nudged.get(key) ?? 0) >= NUDGE_MS) {
+        nudged.set(key, now)
         const nudgeBody: Record<string, unknown> = {
           agent: threadNudgeAgent(db, userId, sessionId),
           parts: [{ type: "text", text: WRAP_UP_PROMPT }],
@@ -203,9 +211,16 @@ async function sweepUser(
   }
 }
 
-export async function sweepStuck(db: Db, hub?: EventHub, now = Date.now()) {
+export async function sweepStuck(
+  db: Db,
+  hub?: EventHub,
+  now = Date.now(),
+  state?: Awaited<ReturnType<typeof backgroundInventory>>,
+) {
+  for (const [key, at] of cooled) if (now - at >= COOL_MS) cooled.delete(key)
+  for (const [key, at] of nudged) if (now - at >= NUDGE_MS) nudged.delete(key)
   for (const user of db.listUsers()) {
-    if (user.disabled) continue
+    if (user.disabled || (state && state(user.id) !== "running")) continue
     try {
       await sweepUser(db, hub, user.id, now)
     } catch {
@@ -215,7 +230,8 @@ export async function sweepStuck(db: Db, hub?: EventHub, now = Date.now()) {
 }
 
 export function startStuckWatch(db: Db, hub?: EventHub) {
-  return setInterval(() => {
-    void sweepStuck(db, hub)
+  return monitorInterval(async () => {
+    const state = await backgroundInventory()
+    await sweepStuck(db, hub, Date.now(), state)
   }, SWEEP_MS)
 }

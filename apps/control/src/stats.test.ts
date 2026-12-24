@@ -33,6 +33,7 @@ describe("parseSize", () => {
   test("garbage", () => {
     expect(parseSize("")).toBe(0)
     expect(parseSize("junk")).toBe(0)
+    expect(parseSize("1.2.3MB")).toBe(0)
     expect(parseSize("12")).toBe(0)
   })
 })
@@ -101,6 +102,35 @@ describe("memoryPressureDecision", () => {
     memoryPressureDecision(id, 0.5)
     expect(memoryLatchedFor(id)).toBe(false)
   }
+
+  test("only the warning threshold latches an episode and invalid readings leave it alone", () => {
+    rearm()
+    for (const ratio of [0.75, 0.8, 0.8499, NaN, Infinity, -1]) {
+      expect(memoryPressureDecision(id, ratio)).toEqual({
+        alert: false,
+        sweep: false,
+      })
+      expect(memoryLatchedFor(id)).toBe(false)
+    }
+    expect(memoryPressureDecision(id, 0.85)).toEqual({
+      alert: true,
+      sweep: false,
+    })
+    for (const ratio of [NaN, -1, 0.75, 0.9]) {
+      expect(memoryPressureDecision(id, ratio)).toEqual({
+        alert: false,
+        sweep: false,
+      })
+      expect(memoryLatchedFor(id)).toBe(true)
+    }
+    rearm()
+    memoryPressureDecision(id, 0.8)
+    expect(memoryPressureDecision(id, 0.9)).toEqual({
+      alert: true,
+      sweep: true,
+    })
+    rearm()
+  })
 
   test("one alert per episode, re-armed only under the rearm line", () => {
     rearm()

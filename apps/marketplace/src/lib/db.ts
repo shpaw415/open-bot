@@ -125,7 +125,12 @@ export type MarketComment = {
   createdAt: number
 }
 
-export function pluginFromRow(row: PluginRow): MarketPlugin {
+// Listing pages do not use the README or the owner account.
+type ListingRow = Omit<PluginRow, "readme" | "owner_user_id">
+const listingColumns = `id, name, description, author, repo, category, tags,
+  latest_version, status, security_status, downloads, price_cents, created_at, updated_at`
+
+export function pluginFromRow(row: ListingRow): MarketPlugin {
   let tags: string[] = []
   try {
     const parsed = JSON.parse(row.tags)
@@ -255,42 +260,17 @@ const desktopListing = `EXISTS (SELECT 1 FROM plugin_versions pv
   WHERE pv.plugin_id=plugins.id AND pv.version=plugins.latest_version
   AND CASE WHEN json_valid(pv.manifest) THEN json_type(pv.manifest)='object' AND json_type(pv.manifest,'$.worker') IS NULL ELSE 0 END)`
 
-export async function searchPlugins(
+export async function listAdminPlugins(
   db: D1Database,
-  opts: { q?: string; category?: string; includeAll?: boolean },
 ): Promise<MarketPlugin[]> {
-  const clauses: string[] = []
-  const params: (string | number)[] = []
-  if (!opts.includeAll) clauses.push("status = 'approved'", desktopListing)
-  // Dev-only listings (the current listing version is a dev tag or a semver
-  // prerelease) stay out of search until a stable version publishes.
-  if (!opts.includeAll) {
-    clauses.push(
-      "latest_version GLOB '[0-9]*' AND latest_version NOT LIKE '%-%'",
-    )
-  }
-  if (opts.q) {
-    clauses.push(
-      "(id LIKE ? OR name LIKE ? OR description LIKE ? OR tags LIKE ? OR author LIKE ?)",
-    )
-    const like = `%${opts.q}%`
-    params.push(like, like, like, like, like)
-  }
-  if (opts.category) {
-    clauses.push("category = ?")
-    params.push(opts.category)
-  }
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : ""
   const result = await db
     .prepare(
-      `SELECT * FROM plugins ${where} ORDER BY downloads DESC, updated_at DESC LIMIT 100`,
+      `SELECT ${listingColumns} FROM plugins ORDER BY downloads DESC, updated_at DESC LIMIT 100`,
     )
-    .bind(...params)
-    .all<PluginRow>()
+    .all<ListingRow>()
   return (result.results ?? []).map(pluginFromRow)
 }
 
-// ——— Catalogue search (additive extension of the API above) —————————————————
 // Sorting and price filters are applied in SQL BEFORE the LIMIT so pagination
 // and ordering cover the whole catalogue, not just the first page.
 
@@ -327,6 +307,7 @@ const CATALOG_SORTS: Record<CatalogSort, string> = {
 export function buildCatalogQuery(opts: CatalogQuery): {
   where: string
   facetWhere: string
+  category: string | undefined
   params: (string | number)[]
   facetParams: (string | number)[]
   order: string
@@ -338,7 +319,7 @@ export function buildCatalogQuery(opts: CatalogQuery): {
   if (!opts.includeAll) {
     base.push("status = 'approved'", desktopListing)
     // Dev-only listings stay out of the public catalogue until a stable
-    // version publishes (same rule as searchPlugins).
+    // version publishes.
     base.push("latest_version GLOB '[0-9]*' AND latest_version NOT LIKE '%-%'")
   }
   const q = opts.q?.trim()
@@ -370,6 +351,7 @@ export function buildCatalogQuery(opts: CatalogQuery): {
     // Facets ignore the selected category so counts stay stable while
     // narrowing; they DO respect q + price so they reflect the search.
     facetWhere: base.length > 0 ? `WHERE ${base.join(" AND ")}` : "",
+    category,
     facetParams: baseParams,
     params: filteredParams,
     order,
@@ -383,24 +365,30 @@ export async function searchCatalog(
   opts: CatalogQuery,
 ): Promise<CatalogResult> {
   const query = buildCatalogQuery(opts)
-  const [rows, totalRow, facets] = await Promise.all([
+  const [rows, groups] = await Promise.all([
     db
       .prepare(
-        `SELECT * FROM plugins ${query.where} ORDER BY ${query.order} LIMIT ${query.limit} OFFSET ${query.offset}`,
+        `SELECT ${listingColumns} FROM plugins ${query.where} ORDER BY ${query.order} LIMIT ${query.limit} OFFSET ${query.offset}`,
       )
       .bind(...query.params)
-      .all<PluginRow>(),
-    db
-      .prepare(`SELECT COUNT(*) AS count FROM plugins ${query.where}`)
-      .bind(...query.params)
-      .first<{ count: number }>(),
+      .all<ListingRow>(),
     db
       .prepare(
-        `SELECT category, COUNT(*) AS count FROM plugins ${query.facetWhere} GROUP BY category ORDER BY count DESC, category ASC`,
+        `SELECT category, LOWER(category) AS category_key, COUNT(*) AS count
+         FROM plugins ${query.facetWhere} GROUP BY category ORDER BY count DESC, category ASC`,
       )
       .bind(...query.facetParams)
-      .all<CatalogFacet>(),
+      .all<CatalogFacet & { category_key: string }>(),
   ])
+  // Facets already count every eligible listing before pagination. Match
+  // their keys with SQLite's LOWER just as the page query does.
+  let total = 0
+  const facets: CatalogFacet[] = []
+  for (const { category, category_key, count } of groups.results ?? []) {
+    if (typeof category !== "string" || typeof count !== "number") continue
+    facets.push({ category, count })
+    if (!query.category || category_key === query.category) total += count
+  }
   const plugins = (rows.results ?? []).map(pluginFromRow)
   const trustMap = await getCatalogTrustMap(
     db,
@@ -411,11 +399,8 @@ export async function searchCatalog(
       const counts = trustMap.get(plugin.id)
       return counts ? { ...plugin, trust: counts } : plugin
     }),
-    total: totalRow?.count ?? 0,
-    facets: (facets.results ?? []).filter(
-      (facet): facet is CatalogFacet =>
-        typeof facet.category === "string" && typeof facet.count === "number",
-    ),
+    total,
+    facets,
   }
 }
 

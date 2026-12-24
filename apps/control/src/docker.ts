@@ -4344,9 +4344,10 @@ export async function desktopExec(
   userId: string,
   role: "opencode" | "computer",
   args: string[],
+  timeoutMs?: number,
 ) {
   const n = names(userId)
-  return sh(["docker", "exec", n[role], ...args])
+  return sh(["docker", "exec", n[role], ...args], undefined, timeoutMs)
 }
 
 // Mirrors one OpenViking skill to ~/.config/opencode/skills/<name>/SKILL.md

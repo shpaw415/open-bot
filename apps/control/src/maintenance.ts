@@ -24,6 +24,38 @@ export async function desktopInventory(run = docker) {
   return (userId: string) => states.get(names(userId).opencode)
 }
 
+// Share only concurrent reads. Even a failed attempt must release the key,
+// and the next tick always observes a fresh inventory or sample.
+export function singleFlight<T, K = void>(read: (key: K) => Promise<T>) {
+  const pending = new Map<K, Promise<T>>()
+  return (key: K) => {
+    const active = pending.get(key)
+    if (active) return active
+    const task = read(key).finally(() => pending.delete(key))
+    pending.set(key, task)
+    return task
+  }
+}
+
+export const backgroundInventory = singleFlight(() => desktopInventory())
+
+// Drop ticks while a best-effort monitor is busy. Never queue work behind
+// a stalled desktop or let a rejected inventory disable future checks.
+export function monitorInterval(work: () => Promise<void>, intervalMs: number) {
+  let busy = false
+  return setInterval(async () => {
+    if (busy) return
+    busy = true
+    try {
+      await work()
+    } catch {
+      // Retry on the next tick.
+    } finally {
+      busy = false
+    }
+  }, intervalMs)
+}
+
 // Slow probes never overlap the same sweep. A failed account does not
 // prevent later ones being visited, and retries back off to five minutes.
 export function accountSweep(

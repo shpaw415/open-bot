@@ -44,7 +44,15 @@ async function open(identity: string) {
         while ((await sqlite.step(stmt)) === SQLite.SQLITE_ROW)
           rows.push(sqlite.row(stmt))
       } finally {
-        await sqlite.reset(stmt)
+        try {
+          await sqlite.reset(stmt)
+        } finally {
+          // Reset preserves bindings and can rethrow the previous step's error.
+          // Release old message bodies even when the batch failed.
+          for (let i = 0; i < values.length; i++) {
+            if (typeof values[i] === "string") sqlite.bind_null(stmt, i + 1)
+          }
+        }
       }
       return rows
     },
