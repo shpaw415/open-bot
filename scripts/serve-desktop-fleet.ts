@@ -57,11 +57,13 @@ export async function serveDesktopFleet(
   assets?: FleetAssets,
   {
     chat,
+    followups,
     workspace,
     viewer,
     apps,
   }: {
     chat?: boolean
+    followups?: boolean
     workspace?: boolean
     viewer?: string
     apps?: boolean
@@ -93,6 +95,7 @@ export async function serveDesktopFleet(
       assets,
       {
         apps,
+        followups,
         workspace,
         claimTurns:
           chat || workspace
@@ -107,8 +110,14 @@ export async function serveDesktopFleet(
               },
       },
     )
+    const extend = () =>
+      gateway.extend((previous) => {
+        const path = join(dirname(database), `.fleet-next-${previous}`)
+        if (!lstatSync(path, { throwIfNoEntry: false })) return null
+        return operatorFile(path)
+      })
     const closed = gateway.closed.finally(() => db.close())
-    return { port: gateway.port, close: gateway.close, closed }
+    return { port: gateway.port, close: gateway.close, closed, extend }
   } catch (error) {
     db.close()
     throw error
@@ -124,18 +133,23 @@ if (import.meta.main) {
     const dashboard = chat || desktop || args[0] === "--dashboard"
     if (dashboard) args.shift()
     const viewer = desktop ? args.shift() : undefined
+    const followups = (chat || workspace) && args[0] === "--followups"
+    if (followups) args.shift()
     const apps = dashboard && args[0] === "--apps"
     if (apps) args.shift()
     const gateway = await serveDesktopFleet(
       args,
       dashboard ? await dashboardAssets() : undefined,
-      { workspace, chat, viewer, apps },
+      { workspace, chat, viewer, apps, followups },
     )
     const stop = () => void gateway.close()
+    if (followups) process.on("SIGUSR2", gateway.extend)
+    process.once("SIGHUP", stop)
     process.once("SIGINT", stop)
     process.once("SIGTERM", stop)
     console.log(JSON.stringify({ port: gateway.port }))
     await gateway.closed
+    if (followups) process.off("SIGUSR2", gateway.extend)
   } catch {
     console.error("Desktop read gateway unavailable")
     process.exitCode = 1

@@ -32,6 +32,86 @@ async function verify(origin) {
         const rgba = context.getImageData(10, 10, 1, 1).data
         return expected.every((value, i) => Math.abs(rgba[i] - value) < 35)
       }, rgb)
+    if (process.argv[3] === "followups") {
+      const compose = (page) =>
+        page.getByRole("textbox", { name: /Exact approved message/ })
+      const send = async (page, text) => {
+        await compose(page).fill(text)
+        await page.getByRole("button", { name: "Send once" }).click()
+      }
+      const begin = async (owner) => {
+        const page = await browser.newPage({ locale: "en-US" })
+        page.on("pageerror", (error) => errors.push(error))
+        await page.context().addCookies([cookie(owner)])
+        await page.goto(origin)
+        await page.getByRole("button", { name: owner, exact: true }).click()
+        const confirmed =
+          owner === "alice" &&
+          page.waitForResponse(
+            (response) =>
+              new URL(response.url()).pathname === "/fleet/session" &&
+              response.status() === 204 &&
+              !!response.request().headers()["x-ob-receipt"],
+          )
+        await send(page, `Bonjour ${owner} 🌍`)
+        if (owner === "bob") {
+          await page.getByText(/Submission unconfirmed/).waitFor()
+          await page.getByRole("button", { name: "Refresh messages" }).click()
+        } else {
+          await confirmed
+          await page.getByText(/Submitted/).waitFor()
+        }
+        await page.getByText(`Reply to ${owner}`, { exact: true }).waitFor()
+        return page
+      }
+      const [alice, bob] = await Promise.all([begin("alice"), begin("bob")])
+      process.stdout.write("review\n")
+      await compose(alice).waitFor({ timeout: 10000 })
+      assert.equal(await compose(alice).inputValue(), "")
+      assert.equal(
+        await alice
+          .locator(".log")
+          .evaluate(
+            (log) => log.scrollHeight - log.clientHeight - log.scrollTop < 32,
+          ),
+        true,
+      )
+      assert.equal(await compose(bob).count(), 0)
+      // A delayed send from the original page must not spend the next grant.
+      assert.equal(
+        await alice.evaluate(async () => {
+          const meta = (name) =>
+            document.querySelector(`meta[name="${name}"]`).content
+          const { turnKey, thread } = JSON.parse(
+            decodeURIComponent(meta("ob-turn")),
+          )
+          return (
+            await fetch("/fleet/send", {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "x-ob-fleet": meta("ob-fleet"),
+                "x-ob-turn": turnKey,
+                "x-ob-thread": thread,
+              },
+              body: JSON.stringify({
+                parts: [{ type: "text", text: "Merci alice" }],
+              }),
+            })
+          ).status
+        }),
+        409,
+      )
+      await send(alice, "Merci alice")
+      await alice.getByText("Merci alice", { exact: true }).waitFor()
+      await alice.reload()
+      await alice.getByRole("button", { name: "alice", exact: true }).click()
+      await alice.getByText("Merci alice", { exact: true }).waitFor()
+      assert.equal(await compose(alice).count(), 0)
+      assert.deepEqual(errors, [])
+      return
+    }
+
     const searchMemory = async (page, owner) => {
       await page.getByRole("button", { name: "OpenViking" }).click()
       await page.getByRole("searchbox").fill("salut 🌍")
