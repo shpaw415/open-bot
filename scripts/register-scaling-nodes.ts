@@ -83,32 +83,20 @@ function bootstrap(
   }
 }
 
-export async function registerScalingNodes(args: string[], exchange = probe) {
-  const [mode, planPath, inventoryPath, database] = args
-  if (
-    !(
-      (mode === "--check" && args.length === 3) ||
-      (mode === "--register" && args.length === 4)
-    )
-  )
-    throw unavailable()
-  const checks: (() => boolean)[] = []
-  if (mode === "--register") {
-    if (!isAbsolute(database)) throw unavailable()
-    const file = lstatSync(database, { bigint: true })
-    if (!file.isFile()) throw unavailable()
-    checks.push(() => {
-      const now = lstatSync(database, { bigint: true })
-      return now.dev === file.dev && now.ino === file.ino
-    })
-  }
+// Both operator paths use the same endpoint, capacity and key checks.
+export function manualTargets(
+  planPath: string,
+  inventoryPath: string,
+  mode: "registration" | "update" | "rollback",
+) {
+  const rolling = mode !== "registration"
   const input = operatorInput(planPath)
   const plan = previewScalingPlan(input.bytes.toString("utf8"))
   const inventory = operatorInput(inventoryPath)
-  checks.push(input.current, inventory.current)
+  const checks = [input.current, inventory.current]
   const entries = parsePlanJson(inventory.bytes.toString("utf8"))
   if (
-    plan.budgetReachedAt ||
+    (mode !== "rollback" && plan.budgetReachedAt) ||
     plan.manual.length > 32 ||
     !Array.isArray(entries) ||
     entries.length !== plan.manual.length
@@ -118,9 +106,13 @@ export async function registerScalingNodes(args: string[], exchange = probe) {
   const files = new Set<string>()
   const keys = new Set<string>()
   const manual = new Map(plan.manual.map((node) => [node.id, node]))
-  const nonce = randomBytes(32).toString("hex")
   const targets = entries.map((entry) => {
-    fields(entry, ["id", "peer", "images"])
+    fields(
+      entry,
+      rolling
+        ? ["id", "peer", "images", "candidate"]
+        : ["id", "peer", "images"],
+    )
     const node = manual.get(entry.id)
     if (!node) throw unavailable()
     manual.delete(node.id)
@@ -147,9 +139,41 @@ export async function registerScalingNodes(args: string[], exchange = probe) {
     return {
       grant,
       options,
-      request: ["ob-capacity-v1", grant.digest, nonce].join(" "),
+      candidate: rolling
+        ? nodeGrant({ id, region, capacity, images: entry.candidate })
+        : null,
     }
   })
+  return { targets, current: () => checks.every((check) => check()) }
+}
+
+export async function registerScalingNodes(args: string[], exchange = probe) {
+  const [mode, planPath, inventoryPath, database] = args
+  if (
+    !(
+      (mode === "--check" && args.length === 3) ||
+      (mode === "--register" && args.length === 4)
+    )
+  )
+    throw unavailable()
+  const checks: (() => boolean)[] = []
+  if (mode === "--register") {
+    if (!isAbsolute(database)) throw unavailable()
+    const file = lstatSync(database, { bigint: true })
+    if (!file.isFile()) throw unavailable()
+    checks.push(() => {
+      const now = lstatSync(database, { bigint: true })
+      return now.dev === file.dev && now.ino === file.ino
+    })
+  }
+  const fleet = manualTargets(planPath, inventoryPath, "registration")
+  checks.push(fleet.current)
+  const nonce = randomBytes(32).toString("hex")
+  const targets = fleet.targets.map(({ grant, options }) => ({
+    grant,
+    options,
+    request: ["ob-capacity-v1", grant.digest, nonce].join(" "),
+  }))
   const hosts = new Set<string>()
   const daemons = new Set<string>()
   const deadline = performance.now() + 30000
