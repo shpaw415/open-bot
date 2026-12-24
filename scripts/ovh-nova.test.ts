@@ -2088,8 +2088,13 @@ test("emergency pause cancels both billing reads before SSH and Nova", async () 
 })
 
 test("an expired project read fences the final Nova create request", async () => {
+  // Both project reports must be timestamped at the start of the read.
+  const wall = spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 9, 10))
   const clock = spyOn(performance, "now").mockReturnValue(100)
-  cleanup.push(() => clock.mockRestore())
+  cleanup.push(
+    () => wall.mockRestore(),
+    () => clock.mockRestore(),
+  )
   const { usage } = bills()
   usage.maxAgeSeconds = 1
   const {
