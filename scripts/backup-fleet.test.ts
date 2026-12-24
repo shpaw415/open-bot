@@ -1,26 +1,34 @@
 import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
+import { createHash, randomBytes } from "node:crypto"
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { applyPendingRestore } from "../apps/control/src/backup"
+import { decryptBuffer, sha256File } from "../apps/control/src/backup-crypto"
 import { desktopPlacement } from "../apps/control/src/desktop-placement"
 import { pluginDbDir, workerLedgerId } from "../apps/control/src/plugin-db"
 import { PluginDbEngine } from "../apps/control/src/plugin-db-engine"
-import { openDatabase } from "../packages/db/src"
+import { openDatabase, siteDigest } from "../packages/db/src"
 import { inspectFleetBackup } from "../packages/db/src/fleet-inventory"
 import { checkFleetSources } from "./backup-fleet"
+import { captureFleet } from "./capture-fleet"
+import { storageMounts } from "./offline-storage"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -458,4 +466,368 @@ test("neither a staged fleet nor a newly registered target can enter a single-ho
     expect(existsSync(`${file}.restore`)).toBeTrue()
     expect(existsSync(`${file}.pre-restore`)).toBeFalse()
   }
+})
+
+function capture(mode: Parameters<typeof fixture>[0] = "personal") {
+  const f = fixture(mode)
+  const key = randomBytes(32).toString("hex")
+  const secret = join(f.dir, "secret")
+  writeFileSync(secret, `${key}\n`, { mode: 0o400 })
+  const scratch = join(f.dir, "scratch")
+  const output = join(f.dir, "output")
+  for (const dir of [scratch, output]) mkdirSync(dir, { mode: 0o700 })
+  const archive = join(output, "recovery")
+  const args = [f.database, f.path, secret, scratch, archive]
+  const cli = () =>
+    Bun.spawnSync([
+      process.execPath,
+      "--no-env-file",
+      join(import.meta.dir, "capture-fleet.ts"),
+      ...args,
+    ])
+  function unpack() {
+    const dest = join(f.dir, "recovered")
+    mkdirSync(dest, { mode: 0o700 })
+    const bytes = decryptBuffer(readFileSync(archive), key)
+    const result = Bun.spawnSync(["/usr/bin/tar", "-xzf", "-", "-C", dest], {
+      stdin: bytes,
+    })
+    expect(result.exitCode).toBe(0)
+    return {
+      dest,
+      manifest: JSON.parse(readFileSync(join(dest, "manifest.json"), "utf8")),
+    }
+  }
+  return {
+    ...f,
+    control: join(f.dir, "control"),
+    key,
+    secret,
+    scratch,
+    output,
+    archive,
+    args,
+    cli,
+    unpack,
+  }
+}
+
+test("encrypted fleet capture preserves committed WAL receipts, both media stores, shared DB and volume links", async () => {
+  const f = capture()
+  const { control, database, root, archive, scratch, args, unpack } = f
+  const sql = new Database(database)
+  cleanup.push(() => sql.close())
+  sql.run(
+    "INSERT INTO worker_ledgers(installation,user_id,table_name) VALUES('order','alice','orders')",
+  )
+  const ledger = join(
+    "plugin-db",
+    basename(pluginDbDir("alice")),
+    `${workerLedgerId("order")}.sqlite`,
+  )
+  const shared = join("plugin-db", "shared", "a".repeat(64), "books.sqlite")
+  for (const file of [ledger, shared]) {
+    mkdirSync(join(control, file, ".."), { recursive: true })
+    const db = new Database(join(control, file))
+    cleanup.push(() => db.close())
+    db.exec(
+      "PRAGMA journal_mode=WAL;CREATE TABLE orders(receipt TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);INSERT INTO orders VALUES('kept','record')",
+    )
+  }
+  const id = crypto.randomUUID()
+  const hash = createHash("sha256").update("data").digest("hex")
+  sql.run(
+    "INSERT INTO media_items(id,user_id,album_id,kind,name,title,mime,bytes,sha256,source_path,created_at) VALUES(?,'alice','album','image','a','a','image/png',4,?,'/x',1)",
+    [id, hash],
+  )
+  sql.run(
+    "INSERT INTO workspace_media(id,user_id,session_id,message_id,path,mime,bytes,created_at) VALUES(?,'alice','s','m','/x','image/png',4,1)",
+    [id],
+  )
+  for (const dir of ["media-vault", "workspace-media"]) {
+    mkdirSync(join(control, dir))
+    writeFileSync(join(control, dir, id), "data")
+  }
+  writeFileSync(join(control, "workspace-media", `${id}.thumb`), "mini")
+  for (const name of ["private-keys", ".env", "protected-v1"])
+    writeFileSync(join(control, name), "independent")
+  const home = join(root, "a/alice-home")
+  linkSync(join(home, "marker"), join(home, "link"))
+  symlinkSync("./marker", join(home, "pointer"))
+  const large = randomBytes(256 * 1024)
+  writeFileSync(join(home, "mémoire"), large)
+  const report = await captureFleet(args)
+  expect(report).toEqual({
+    ...f.check(),
+    bytes: statSync(archive).size,
+    sha256: await sha256File(archive),
+  })
+  expect(statSync(archive).mode & 0o777).toBe(0o600)
+  expect(readdirSync(scratch)).toEqual([])
+  expect(readdirSync(f.output)).toEqual(["recovery"])
+  const encrypted = readFileSync(archive)
+  expect(encrypted.subarray(0, 6).toString()).toBe("OBENC1")
+  expect(() => decryptBuffer(encrypted.subarray(0, -1), f.key)).toThrow()
+  const { dest, manifest } = unpack()
+  const { root: _, ...inventory } = f.input
+  expect(manifest.inventory).toEqual(inventory)
+  expect(
+    readFileSync(join(dest, "volumes/a/alice-home/mémoire")).equals(large),
+  ).toBeTrue()
+  expect(readdirSync(dest).sort()).toEqual([
+    "control",
+    "manifest.json",
+    "media-vault",
+    "volumes",
+    "workspace-media",
+  ])
+  expect(readdirSync(join(dest, "control")).sort()).toEqual([
+    "open-bot.sqlite",
+    "plugin-db",
+  ])
+  expect(
+    readFileSync(join(dest, "workspace-media", `${id}.thumb`), "utf8"),
+  ).toBe("mini")
+  expect(readFileSync(join(dest, "media-vault", id), "utf8")).toBe("data")
+  expect(readlinkSync(join(dest, "volumes/a/alice-home/pointer"))).toBe(
+    "./marker",
+  )
+  expect(statSync(join(dest, "volumes/a/alice-home/link")).nlink).toBe(2)
+  expect(readFileSync(join(dest, "volumes/b/bob-mem/marker"), "utf8")).toBe(
+    "private",
+  )
+  for (const file of [ledger, shared]) {
+    const copy = new Database(join(dest, "control", file), { readonly: true })
+    expect(copy.query("SELECT receipt FROM orders").values()).toEqual([
+      ["kept"],
+    ])
+    copy.close()
+  }
+  expect(
+    inspectFleetBackup(
+      join(dest, "control/open-bot.sqlite"),
+      (r) => r.nodes.every((n) => n.draining) && r.ledgers.length === 1,
+    ),
+  ).toBeTrue()
+  expect(
+    inspectFleetBackup(database, (r) => r.nodes.every((n) => !n.draining)),
+  ).toBeTrue()
+})
+
+test("CLI captures Team memory or an external recovery digest and refuses overwrite without disclosures", () => {
+  for (const mode of ["external", "managed"] as const) {
+    const f = capture(mode)
+    const result = f.cli()
+    expect(result.stderr.length).toBe(0)
+    expect(result.exitCode).toBe(0)
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      ...f.check(),
+      bytes: statSync(f.archive).size,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+    const { manifest, dest } = f.unpack()
+    expect(manifest.inventory.externalRecovery).toBe(f.input.externalRecovery)
+    expect(existsSync(join(dest, "volumes/b/ob-viking-team/marker"))).toBe(
+      mode === "managed",
+    )
+    expect(existsSync(join(dest, "volumes/a/ob-proj-alpha/marker"))).toBeTrue()
+    const before = readFileSync(f.archive)
+    const failed = f.cli()
+    expect(failed.exitCode).toBe(2)
+    expect(failed.stderr.length).toBe(0)
+    expect(JSON.parse(failed.stdout.toString())).toEqual({
+      ok: false,
+      error: "fleet capture unavailable",
+    })
+    expect(readFileSync(f.archive)).toEqual(before)
+  }
+})
+
+test("capture rejects overlapping directories, exposed or aliased keys and unsafe SQLite sidecars", async () => {
+  const f = capture()
+  const { database, path, secret, scratch, archive, args, output, root } = f
+  for (const dir of [output, root, join(root, "a"), f.control]) {
+    await expect(
+      captureFleet([database, path, secret, dir, archive]),
+    ).rejects.toThrow()
+  }
+  await expect(
+    captureFleet([...args.slice(0, 4), join(root, "a", "out")]),
+  ).rejects.toThrow()
+  chmodSync(secret, 0o644)
+  await expect(captureFleet(args)).rejects.toThrow()
+  chmodSync(secret, 0o600)
+  writeFileSync(secret, "short")
+  await expect(captureFleet(args)).rejects.toThrow()
+  writeFileSync(secret, f.key)
+  const alias = join(f.dir, "alias")
+  linkSync(secret, alias)
+  await expect(captureFleet(args)).rejects.toThrow()
+  rmSync(alias)
+  symlinkSync(secret, alias)
+  await expect(
+    captureFleet([database, path, alias, scratch, archive]),
+  ).rejects.toThrow()
+  const dir = join(f.control, "plugin-db", "a".repeat(32))
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, "test.sqlite")
+  const db = new Database(file)
+  db.exec("CREATE TABLE logs(id)")
+  db.close()
+  symlinkSync(secret, `${file}-wal`)
+  await expect(captureFleet(args)).rejects.toThrow()
+  rmSync(file)
+  await expect(captureFleet(args)).rejects.toThrow()
+  expect(readdirSync(scratch)).toEqual([])
+  expect(readdirSync(output)).toEqual([])
+})
+
+test("missing, altered, linked and unregistered media block publication", async () => {
+  const f = capture()
+  const id = crypto.randomUUID()
+  const sql = new Database(f.database)
+  sql.run(
+    "INSERT INTO media_items(id,user_id,album_id,kind,name,title,mime,bytes,sha256,source_path,created_at) VALUES(?,'alice','album','image','a','a','image/png',4,?,'/x',1)",
+    [id, createHash("sha256").update("data").digest("hex")],
+  )
+  sql.close()
+  const dir = join(f.control, "media-vault")
+  const file = join(dir, id)
+  mkdirSync(dir)
+  await expect(captureFleet(f.args)).rejects.toThrow()
+  writeFileSync(file, "oops")
+  await expect(captureFleet(f.args)).rejects.toThrow()
+  rmSync(file)
+  symlinkSync(f.secret, file)
+  await expect(captureFleet(f.args)).rejects.toThrow()
+  rmSync(file)
+  writeFileSync(file, "data")
+  writeFileSync(join(dir, "unclaimed"), "data")
+  await expect(captureFleet(f.args)).rejects.toThrow()
+  expect(readdirSync(f.scratch)).toEqual([])
+  expect(readdirSync(f.output)).toEqual([])
+})
+
+test("rechecks approval, key, source metadata and control commits before exclusive publication", async () => {
+  const f = capture()
+  const { args, db, root, key, secret, scratch, output, archive } = f
+  for (const change of [
+    () => f.save(),
+    () => {
+      chmodSync(secret, 0o600)
+      writeFileSync(secret, key)
+    },
+    () => writeFileSync(join(root, "a/alice-home/marker"), "changed"),
+    () => db.setSetting("change", "during-capture"),
+    () => writeFileSync(archive, "other"),
+  ]) {
+    const pending = captureFleet(args)
+    expect(readdirSync(scratch)).toHaveLength(1)
+    change()
+    await expect(pending).rejects.toThrow()
+    expect(readdirSync(scratch)).toEqual([])
+    expect(readdirSync(output)).toEqual(existsSync(archive) ? ["recovery"] : [])
+  }
+  expect(readFileSync(archive, "utf8")).toBe("other")
+})
+test("only the snapshot loses Worker and live site authority", async () => {
+  const { db, database, args, unpack } = capture()
+  const live = new Database(database)
+  cleanup.push(() => live.close())
+  live.exec(
+    "INSERT INTO worker_deployments VALUES('worker','bundle','revision','authority','endpoint')",
+  )
+  const site = db.sites.create("alice", "Site")
+  const token = "a".repeat(64)
+  db.sites.token("alice", site, token)
+  const bytes = Buffer.from("page")
+  const files = [
+    {
+      path: "index.html",
+      bytes,
+      digest: createHash("sha256").update(bytes).digest("hex"),
+    },
+  ]
+  const build = db.sites.upload("alice", site, {
+    name: "public",
+    spaFallback: false,
+    files,
+    digest: siteDigest("public", false, files),
+  })
+  db.sites.activate("alice", site, 1, build, true)
+  await captureFleet(args)
+  const copy = new Database(join(unpack().dest, "control/open-bot.sqlite"), {
+    readonly: true,
+  })
+  cleanup.push(() => copy.close())
+  const authority = (sql: Database) =>
+    sql
+      .query(
+        "SELECT authority,endpoint_digest,active,public,token_digest FROM worker_deployments CROSS JOIN hosted_sites",
+      )
+      .values()
+  expect(authority(copy)).toEqual([[null, null, null, 0, null]])
+  expect(authority(live)).toEqual([["authority", "endpoint", build, 1, token]])
+})
+
+test("an export disappearing before tar runs cannot publish a partial archive", async () => {
+  const f = capture()
+  const pending = captureFleet(f.args)
+  renameSync(join(f.root, "b"), join(f.dir, "offline"))
+  await expect(pending).rejects.toThrow()
+  expect(readdirSync(f.output)).toEqual([])
+  expect(readdirSync(f.scratch)).toEqual([])
+})
+test("a torn WAL cannot silently drop a reserved Worker receipt", async () => {
+  const f = capture()
+  const sql = new Database(f.database)
+  sql.run(
+    "INSERT INTO worker_ledgers(installation,user_id,table_name) VALUES('order','alice','orders')",
+  )
+  sql.close()
+  const source = join(f.dir, "original")
+  const ledger = new Database(source)
+  cleanup.push(() => ledger.close())
+  ledger.exec(
+    "PRAGMA journal_mode=WAL; CREATE TABLE orders(receipt TEXT PRIMARY KEY, fingerprint TEXT NOT NULL); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO orders VALUES('receipt','hash')",
+  )
+  const dir = join(f.control, "plugin-db", basename(pluginDbDir("alice")))
+  mkdirSync(dir, { recursive: true })
+  const target = join(dir, `${workerLedgerId("order")}.sqlite`)
+  copyFileSync(source, target)
+  const wal = readFileSync(`${source}-wal`)
+  expect(wal.length).toBeGreaterThan(32)
+  for (const truncated of [wal.subarray(0, 31), wal.subarray(0, -1)]) {
+    writeFileSync(`${target}-wal`, truncated)
+    await expect(captureFleet(f.args)).rejects.toThrow()
+    expect(existsSync(`${target}-shm`)).toBeFalse()
+    expect(readdirSync(f.output)).toEqual([])
+  }
+  writeFileSync(`${target}-wal`, wal)
+  expect((await captureFleet(f.args)).ledgers).toBe(1)
+})
+test("mount checks include parents, descendants and replacement IDs without tracking unrelated workloads", () => {
+  const roots = ["/mnt/control", "/data/exports", "/private/backup key"]
+  const table = [
+    "1 0 0:1 / / rw - ext4 source rw",
+    "2 1 0:2 / /mnt rw - ext4 source rw",
+    "3 1 0:3 / /data/exports/a/home ro - ext4 source ro",
+    "4 1 0:4 / /private/backup\\040key ro - ext4 source ro",
+  ].join("\n")
+  const selected = storageMounts(roots, table)
+  expect(selected.map((m) => m.path)).toEqual([
+    "/",
+    "/mnt",
+    "/data/exports/a/home",
+    "/private/backup key",
+  ])
+  expect(
+    storageMounts(
+      roots,
+      `${table}\n5 1 0:5 / /data/exports-other rw - ext4 source rw`,
+    ),
+  ).toEqual(selected)
+  expect(storageMounts(roots, table.replace("3 1 0:3", "6 1 0:3"))).not.toEqual(
+    selected,
+  )
 })

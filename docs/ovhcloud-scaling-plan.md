@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 6a · Fleet backup inventory.** The [offline preflight](#fleet-backup-inventory) checks registered nodes, mounted desktop and Team storage, memory recovery requirements and reserved Worker ledgers. Single-host backups and restores reject fleet databases. Consistent archive capture, clean-host restore and standby promotion remain open.
+**Stage 6b · Offline fleet capture.** [Encrypted capture](#offline-fleet-capture) combines standalone database snapshots, media and approved node exports. Clean-host recovery, standby promotion and live acceptance remain open.
+
+**Stage 6a · Fleet backup inventory.** The [offline preflight](#fleet-backup-inventory) checks registered nodes, mounted desktop and Team storage, memory recovery requirements and reserved Worker ledgers. Single-host backups and restores reject fleet databases.
 
 **Stage 5p · Project usage.** The [optional billing check](#project-usage) raises spending estimates using both OVHcloud project totals. The operator still supplies current rates and full independent estimates, verifies activity outside Docker and proves detachment. Live billing and multi-host acceptance remain open.
 
@@ -563,6 +565,26 @@ for suite in deployments lifecycle; do
 done
 bun run typecheck
 ```
+
+## Offline fleet capture
+
+Keep the [inventory safeguards](#fleet-backup-inventory) in effect throughout [capture](../scripts/capture-fleet.ts). Independently fence all writers before taking the first export. Use the matching control tree and read-only volume exports from that same stop. A directory scan cannot prove that remote snapshots were taken together. Use a trusted Linux host with GNU tar at `/usr/bin/tar`, gzip and sufficient access to read all data, ownership, ACLs and extended attributes. Preserve numeric IDs. Reject incomplete exports and resolve warnings before retrying.
+
+1. Use canonical absolute paths under trusted parents. Keep the control tree, export root, scratch directory, archive directory, approval and key file separate. Do not use aliases or nested mounts inside input trees except for the approved volume roots. Prepare two distinct operator-owned 0700 directories for scratch and output. Use encrypted local storage or protected tmpfs for scratch, including any swap. Allow room for uncompressed SQLite copies. The destination needs hard links and directory sync.
+2. Store a new random 32-byte secret as 64 lowercase hex characters with an optional final LF in a private 0400 or 0600 file. Keep it offline separately from the backup. Never pass the secret itself as an argument. Independently back up and verify the protected vault, its keys including any custom `OPEN_BOT_VAULT_DIR`, external memory and deployment configuration. Keep these out of all exports. The archive contains private data and credentials from control and desktops.
+3. Run the following command under Bun 1.5.0 with a new destination name.
+
+```sh
+bun --no-env-file scripts/capture-fleet.ts \
+  /srv/recovery/control/open-bot.sqlite /srv/recovery/approval.json \
+  /run/recovery/backup.key /srv/recovery/scratch /srv/recovery/output/fleet.obenc
+```
+
+The encrypted gzip tar contains `manifest.json` with format `open-bot-fleet-v1`, the approved inventory without its local root, creation time and counts. The `control` tree carries standalone SQLite snapshots including private and shared plugin databases and reserved Worker ledgers. The copy drains nodes and applies the existing Worker and site pause rules. Database generation markers must be renewed on recovery. Resolve unexpected files, leftover restore directories, journals and unmatched sidecars before capture. Capture rejects incomplete [SQLite WAL frames](https://www.sqlite.org/fileformat2.html#the_write_ahead_log) before opening the database. Verify the original database and sidecar inventory, sizes and hashes independently before capture. A missing log, missing whole frames or aligned corruption can leave an apparently valid older state. Verify private and shared database inventories independently. An absent plugin database with no reservation can be indistinguishable from an unused database.
+
+The archive includes populated `media-vault` and `workspace-media` directories and `volumes/NODE/VOLUME` exports. Media must match database IDs and byte counts, plus stored vault hashes where present. Workspace thumbnails are optional. The command checks source identities and change times, placement and receipt inventory, control commits and mount IDs at, above and below the selected paths. These checks supplement physical exclusion. The tool streams into the existing encrypted backup format, authenticates the entire result, checks the ciphertext digest and publishes without replacing another file.
+
+On success keep the reported byte count and SHA-256 digest in a separate trusted record. Verify the off-host copy against that record. Exit 2 gives a generic refusal. After any interruption or failed sync, quarantine any new output, inspect private `.capture-*` remnants including possible plaintext on scratch and retain the prior verified set. Never feed fleet archives to single-host restore or unpack guest links into a live filesystem. Keep services offline pending isolated recovery and independent verification. Use the Stage 6a suites above, including the round trips in `scripts/backup-fleet.test.ts`. Ship the control helpers and scripts together. No migration or image rebuild. Roll back by stopping capture and retaining earlier recovery sets.
 
 ## Delivery sequence
 

@@ -42,25 +42,48 @@ export function privateDirectory(path: string) {
 
 // rsync -x alone would silently omit other devices and follow same-device
 // bind mounts. Only the individual source volume roots may be mounts.
-export function mounts() {
-  return readFileSync("/proc/self/mountinfo", "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) =>
-      line
-        .split(" ")[4]
-        .replace(/\\([0-7]{3})/g, (_, code) =>
-          String.fromCharCode(Number.parseInt(code, 8)),
-        ),
+// Track replacements at the same path as well as ancestor and nested mounts.
+// Other workloads can add unrelated mounts during a long capture.
+export function storageMounts(
+  roots: string[],
+  info = readFileSync("/proc/self/mountinfo", "utf8"),
+) {
+  const records = []
+  for (const line of info.trimEnd().split("\n")) {
+    const [id, , , , encoded] = line.split(" ")
+    const path = encoded.replace(/\\([0-7]{3})/g, (_, code) =>
+      String.fromCharCode(Number.parseInt(code, 8)),
     )
+    if (
+      path === "/" ||
+      roots.length === 0 ||
+      roots.some(
+        (root) =>
+          path === root ||
+          path.startsWith(`${root}/`) ||
+          root.startsWith(`${path}/`),
+      )
+    )
+      records.push({ id, path })
+  }
+  return records
 }
 
-export function inspectVolume(root: string, excluded: Set<string>) {
+export function mounts() {
+  return storageMounts([]).map(({ path }) => path)
+}
+
+export function inspectVolume(
+  root: string,
+  excluded: Set<string>,
+  observe?: (path: string, file: BigIntStats) => void,
+) {
   check(stat(root).isDirectory())
   const links = new Map<string, { count: bigint; names: string[] }>()
   let data = false
   function visit(path: string) {
     const file = stat(path)
+    observe?.(path, file)
     const key = identity(file)
     check(!excluded.has(key))
     if (file.isDirectory()) {
