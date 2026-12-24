@@ -188,28 +188,23 @@ function parseReviewDetail(raw: string | null): {
   return { findings, notes }
 }
 
-export function securityFromRow(row: VersionRow): SecuritySummary {
-  return {
-    status: row.security_status,
-    ...parseReviewDetail(row.security_findings),
-    analyzedAt: row.analyzed_at,
+function readManifest(raw: string | null): PluginManifest | null {
+  if (!raw) return null
+  try {
+    const value = JSON.parse(raw)
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : null
+  } catch {
+    return null
   }
 }
 
 // Old, imported or in-flight Worker rows can still carry a positive verdict.
 // Keep those out of desktop release selection, including pinned versions.
 export function blockedRelease(version: Pick<VersionRow, "manifest">) {
-  try {
-    const value: unknown = JSON.parse(version.manifest)
-    return (
-      !value ||
-      typeof value !== "object" ||
-      Array.isArray(value) ||
-      declaresWorker(value)
-    )
-  } catch {
-    return true
-  }
+  const manifest = readManifest(version.manifest)
+  return !manifest || declaresWorker(manifest)
 }
 
 export async function blockedListing(db: D1Database, plugin: PluginRow) {
@@ -217,48 +212,86 @@ export async function blockedListing(db: D1Database, plugin: PluginRow) {
   return !version || blockedRelease(version)
 }
 
-export function detailFromRows(
+// Keep discovery and release history on the same desktop-only filter.
+// CASE guards json_type on malformed rows.
+const desktopManifest = `CASE WHEN json_valid(pv.manifest)
+  THEN json_type(pv.manifest)='object' AND json_type(pv.manifest,'$.worker') IS NULL
+  ELSE 0 END`
+
+type DetailRow = Pick<
+  VersionRow,
+  | "version"
+  | "created_at"
+  | "notes"
+  | "security_status"
+  | "artifact_sha256"
+  | "security_findings"
+  | "analyzed_at"
+  | "review_requester"
+> & { manifest: string | null }
+
+export async function getPluginDetail(
+  db: D1Database,
   row: PluginRow,
-  versions: VersionRow[],
-  requestedVersion?: string,
-): MarketDetail | null {
-  const manifestVersion = requestedVersion ?? row.latest_version
-  const chosen = versions.find((item) => item.version === manifestVersion)
+  version = row.latest_version,
+): Promise<{ detail: MarketDetail; reviewRequester: string | null } | null> {
+  // First resolve the exact release by primary key. An unknown pin needs no
+  // history. Only the chosen row carries a manifest and review payload. Keep
+  // it even for a Worker so callers can return the usual distribution refusal.
+  const result = await db
+    .prepare(
+      `SELECT version, created_at, notes, security_status, artifact_sha256,
+              CASE WHEN version = ?2 THEN manifest END AS manifest,
+              CASE WHEN version = ?2 THEN security_findings END AS security_findings,
+              CASE WHEN version = ?2 THEN analyzed_at END AS analyzed_at,
+              CASE WHEN version = ?2 THEN review_requester END AS review_requester
+         FROM plugin_versions pv
+        WHERE pv.plugin_id = (SELECT plugin_id FROM plugin_versions
+                               WHERE plugin_id = ?1 AND version = ?2)
+          AND (pv.version = ?2 OR ${desktopManifest})
+        ORDER BY created_at DESC, version ASC`,
+    )
+    .bind(row.id, version)
+    .all<DetailRow>()
+  const versions = result.results ?? []
+  const chosen = versions.find((item) => item.version === version)
   if (!chosen) return null
-  let manifest: PluginManifest
-  try {
-    manifest = JSON.parse(chosen.manifest) as PluginManifest
-    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
-      return null
-  } catch {
+  const manifest = readManifest(chosen.manifest)
+  if (!manifest) return null
+  // Trust, authorship and the manifest must refer to the same release.
+  // Leave Worker refusals to the callers, including for old imported rows.
+  if (
+    !declaresWorker(manifest) &&
+    (manifest.version !== version ||
+      (manifest.id !== undefined && manifest.id !== row.id))
+  )
     return null
-  }
-  return {
+  const detail: MarketDetail = {
     plugin: pluginFromRow(row),
     manifest,
     readme: row.readme,
-    security: securityFromRow(chosen),
-    versions: versions
-      .filter((row) => !blockedRelease(row))
-      .sort((a, b) => b.created_at - a.created_at)
-      .map((item) => ({
-        version: item.version,
-        stability: isDevVersion(item.version)
-          ? ("dev" as const)
-          : ("stable" as const),
-        createdAt: item.created_at,
-        notes: item.notes,
-        securityStatus: item.security_status,
-        artifactSha256: item.artifact_sha256,
-      })),
+    security: {
+      status: chosen.security_status,
+      ...parseReviewDetail(chosen.security_findings),
+      analyzedAt: chosen.analyzed_at,
+    },
+    versions: versions.map((item) => ({
+      version: item.version,
+      stability: isDevVersion(item.version) ? "dev" : "stable",
+      createdAt: item.created_at,
+      notes: item.notes,
+      securityStatus: item.security_status,
+      artifactSha256: item.artifact_sha256,
+    })),
   }
+  return { detail, reviewRequester: chosen.review_requester ?? null }
 }
 
 // Match the current listing only. A refused update leaves the previous
 // desktop release discoverable. Apply before pagination and facet counts.
 const desktopListing = `EXISTS (SELECT 1 FROM plugin_versions pv
   WHERE pv.plugin_id=plugins.id AND pv.version=plugins.latest_version
-  AND CASE WHEN json_valid(pv.manifest) THEN json_type(pv.manifest)='object' AND json_type(pv.manifest,'$.worker') IS NULL ELSE 0 END)`
+  AND ${desktopManifest})`
 
 export async function listAdminPlugins(
   db: D1Database,
@@ -425,17 +458,6 @@ export async function getVersionRow(
     )
     .bind(id, version)
     .first<VersionRow>()) as VersionRow | null
-}
-
-export async function getVersions(
-  db: D1Database,
-  id: string,
-): Promise<VersionRow[]> {
-  const result = await db
-    .prepare("SELECT * FROM plugin_versions WHERE plugin_id = ?1")
-    .bind(id)
-    .all<VersionRow>()
-  return result.results ?? []
 }
 
 export async function getComments(

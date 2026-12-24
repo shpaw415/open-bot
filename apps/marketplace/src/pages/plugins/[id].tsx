@@ -36,10 +36,9 @@ import {
 } from "../../components/ui"
 import { usePageTitle } from "../../hooks/usePath"
 import {
-  detailFromRows,
   getComments,
+  getPluginDetail,
   getPluginRow,
-  getVersions,
   type MarketComment,
   type MarketDetail,
 } from "../../lib/db"
@@ -104,8 +103,7 @@ export const loader_plugin = createLoader({
     if (row.status !== "approved") {
       return { ok: false, error: "plugin is pending review" }
     }
-    const versions = await getVersions(event.env.DB, id)
-    const detail = detailFromRows(row, versions)
+    const detail = (await getPluginDetail(event.env.DB, row))?.detail
     if (!detail) return { ok: false, error: "version not found" }
     if (declaresWorker(detail.manifest)) {
       const refusal = workerDistributionRefusal(

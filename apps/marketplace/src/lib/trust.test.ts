@@ -8,8 +8,9 @@ import {
   onRequestPost,
 } from "../actions/api/plugins/[id]/trust"
 import { onRequestGet as adminPlugins } from "../actions/api/admin/plugins"
+import { onRequestGet as pluginDetail } from "../actions/api/plugins/[id]"
 import { sha256Hex } from "./auth"
-import { searchCatalog } from "./db"
+import { type MarketDetail, searchCatalog } from "./db"
 import {
   deleteTrustRating,
   getCatalogTrustMap,
@@ -157,6 +158,127 @@ async function seedPluginAndUsers(sqlite: Database) {
 }
 
 describe("catalog reads", () => {
+  test("plugin details read just the selected payload and keep desktop release history", async () => {
+    const { db, sqlite, reads } = makeD1()
+    await seedPluginAndUsers(sqlite)
+    sqlite.exec(`
+      UPDATE plugins SET owner_user_id = NULL, readme = 'Plugin guide';
+      UPDATE plugin_versions SET created_at = 20, security_status = 'pass';
+      UPDATE plugin_versions SET review_requester = 'user-1', analyzed_at = 12,
+        notes = 'First release', artifact_sha256 = 'first-digest',
+        security_findings = '[{"kind":"note","title":"Reviewed","detail":"Ready"}]'
+        WHERE version = '1.0.0';
+      UPDATE plugin_versions SET manifest = json_set(manifest, '$.description', printf('%65536s','x')),
+        security_findings = printf('%65536s','x') WHERE version = '2.0.0';
+      INSERT INTO plugin_versions (plugin_id, version, manifest, created_at) VALUES
+        ('video-studio', '3.0.0-dev', '{"version":"3.0.0-dev","nested":{"worker":{}}}', 30),
+        ('video-studio', '4.0.0', '{"version":"4.0.0","worker":null}', 40),
+        ('video-studio', '5.0.0', 'invalid', 50),
+        ('video-studio', '6.0.0', '[]', 60);
+    `)
+    const get = (suffix: string) =>
+      pluginDetail({
+        env: { DB: db },
+        params: { id: "video-studio" },
+        request: new Request(`https://market.test/api/plugins/video-studio${suffix}`, {
+          headers: { cookie: "mkt_session=session-token-1" },
+        }),
+      } as never)
+    const selected = await get("?version=1.0.0")
+    expect(selected.status).toBe(200)
+    const detail = (await selected.json()) as MarketDetail
+    expect(detail.plugin.version).toBe("2.0.0")
+    expect(detail.readme).toBe("Plugin guide")
+    expect(detail.manifest.version).toBe("1.0.0")
+    expect(detail.trust?.viewerIsAuthor).toBe(true)
+    expect(detail.security).toEqual({
+      status: "pass",
+      analyzedAt: 12,
+      findings: [],
+      notes: [{ title: "Reviewed", detail: "Ready", path: null }],
+    })
+    expect(detail.versions.map((item) => item.version)).toEqual([
+      "3.0.0-dev", "1.0.0", "2.0.0",
+    ])
+    expect(detail.versions[0]?.stability).toBe("dev")
+    expect(detail.versions[1]).toEqual({
+      version: "1.0.0",
+      stability: "stable",
+      notes: "First release",
+      securityStatus: "pass",
+      artifactSha256: "first-digest",
+      createdAt: 20,
+    })
+    expect(JSON.stringify(detail)).not.toContain("user-1")
+    const versions = () => reads.filter((read) => /FROM plugin_versions\b/i.test(read.sql))
+    expect(versions()).toHaveLength(1)
+    expect(JSON.stringify(versions()[0]?.rows).length).toBeLessThan(2048)
+    const latest = (await (await get("")).json()) as MarketDetail
+    expect(latest.manifest.version).toBe("2.0.0")
+    expect(latest.trust?.viewerIsAuthor).toBe(false)
+    expect(latest.versions).toEqual(detail.versions)
+    expect((await get("?version=4.0.0")).status).toBe(403)
+    for (const version of ["5.0.0", "6.0.0", "missing"]) {
+      expect((await get(`?version=${version}`)).status).toBe(404)
+    }
+    expect(versions().at(-1)?.rows).toEqual([])
+
+    // A stale import must never mix a requester's identity with another
+    // release's votes, or select an unrelated plugin's manifest.
+    for (const manifest of [
+      { id: "video-studio", version: "2.0.0" },
+      { id: "video-studio" },
+      { id: "other", version: "1.0.0" },
+    ]) {
+      sqlite.run("UPDATE plugin_versions SET manifest = ? WHERE version = '1.0.0'", [
+        JSON.stringify(manifest),
+      ])
+      expect((await get("?version=1.0.0")).status).toBe(404)
+    }
+  })
+
+  test("trust refresh projects the selected release and counts only published votes in totals", async () => {
+    const { db, sqlite, reads } = makeD1()
+    await seedPluginAndUsers(sqlite)
+    sqlite.exec(`
+      UPDATE plugins SET readme = printf('%65536s','x');
+      UPDATE plugin_versions SET security_findings = printf('%65536s','x');
+      INSERT INTO plugin_versions (plugin_id, version, manifest, created_at, security_status)
+        VALUES ('video-studio', '3.0.0', '{}', 30, 'concern');
+      INSERT INTO plugin_trust_ratings (plugin_id, version, user_id, verdict, created_at, updated_at)
+        VALUES ('video-studio','1.0.0','user-1','trustworthy',1,1),
+               ('video-studio','2.0.0','user-2','untrustworthy',1,1),
+               ('video-studio','3.0.0','user-1','trustworthy',1,1);
+    `)
+    const get = (suffix: string) =>
+      onRequestGet({
+        env: { DB: db },
+        params: { id: "video-studio" },
+        request: new Request(`https://market.test/api/plugins/video-studio/trust${suffix}`),
+      } as never)
+    const response = await get("")
+    expect(await response.json()).toMatchObject({
+      trust: {
+        version: "2.0.0",
+        trustworthy: 0,
+        untrustworthy: 1,
+        totalTrustworthy: 1,
+        totalUntrustworthy: 1,
+      },
+    })
+    expect(reads).toHaveLength(3)
+    for (const read of reads) {
+      expect(JSON.stringify(read.rows).length).toBeLessThan(512)
+    }
+    expect(await (await get("?version=1.0.0")).json()).toMatchObject({
+      trust: { version: "1.0.0", trustworthy: 1, untrustworthy: 0 },
+    })
+    expect((await get("?version=3.0.0")).status).toBe(404)
+    expect(await (await get("?version=missing")).json()).toEqual({ error: "version not found" })
+    sqlite.run("UPDATE plugins SET status = 'pending'")
+    expect(await (await get("")).json()).toEqual({ error: "plugin not found" })
+  })
+
   test("page and facets give the matching total even beyond the last page", async () => {
     const { db, sqlite, reads } = makeD1()
     await seedPluginAndUsers(sqlite)
