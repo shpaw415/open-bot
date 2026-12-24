@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 6b · Offline fleet capture.** [Encrypted capture](#offline-fleet-capture) combines standalone database snapshots, media and approved node exports. Clean-host recovery, standby promotion and live acceptance remain open.
+**Stage 6c · Offline fleet recovery.** The [recovery command](#offline-fleet-recovery) rebuilds and verifies a paused tree on a clean host. A disconnected Linux container exercises this path. An independent off-host drill, standby promotion and live acceptance remain open.
+
+**Stage 6b · Offline fleet capture.** [Encrypted capture](#offline-fleet-capture) combines standalone database snapshots, media and approved node exports.
 
 **Stage 6a · Fleet backup inventory.** The [offline preflight](#fleet-backup-inventory) checks registered nodes, mounted desktop and Team storage, memory recovery requirements and reserved Worker ledgers. Single-host backups and restores reject fleet databases.
 
@@ -584,7 +586,30 @@ The encrypted gzip tar contains `manifest.json` with format `open-bot-fleet-v1`,
 
 The archive includes populated `media-vault` and `workspace-media` directories and `volumes/NODE/VOLUME` exports. Media must match database IDs and byte counts, plus stored vault hashes where present. Workspace thumbnails are optional. The command checks source identities and change times, placement and receipt inventory, control commits and mount IDs at, above and below the selected paths. These checks supplement physical exclusion. The tool streams into the existing encrypted backup format, authenticates the entire result, checks the ciphertext digest and publishes without replacing another file.
 
-On success keep the reported byte count and SHA-256 digest in a separate trusted record. Verify the off-host copy against that record. Exit 2 gives a generic refusal. After any interruption or failed sync, quarantine any new output, inspect private `.capture-*` remnants including possible plaintext on scratch and retain the prior verified set. Never feed fleet archives to single-host restore or unpack guest links into a live filesystem. Keep services offline pending isolated recovery and independent verification. Use the Stage 6a suites above, including the round trips in `scripts/backup-fleet.test.ts`. Ship the control helpers and scripts together. No migration or image rebuild. Roll back by stopping capture and retaining earlier recovery sets.
+On success save the **complete capture JSON**, including byte count, SHA-256 and counts, in a trusted location separate from the archive. Retain the original approval and any external memory recovery record independently. Use private 0400 or 0600 files, each nonempty and at most 64 KiB. Verify the off-host copy against the saved report before releasing the sources. Exit 2 gives a generic refusal. After any interruption or failed sync, quarantine any new output, inspect private `.capture-*` remnants including possible plaintext on scratch and retain the prior verified set. Never feed fleet archives to single-host restore or unpack guest links into a live filesystem. Keep services offline pending isolated recovery and independent verification. Use the Stage 6a suites above, including the round trips in `scripts/backup-fleet.test.ts`. Ship the control helpers and scripts together. No migration or image rebuild. Roll back by stopping capture and retaining earlier recovery sets.
+
+## Offline fleet recovery
+
+Use [the recovery command](../scripts/recover-fleet.ts) on a clean, disconnected Linux machine with a trusted copy of the matching release. Keep all writers fenced and the original recovery set read-only. This operation restores files for offline inspection. It has no permission to start a controller, reach a provider or resume traffic.
+
+1. Use the **complete successful capture JSON** saved independently of the archive. For early captures with only a trusted byte count and digest, supply a JSON object with exactly `bytes` and `sha256` from that record. Never reconstruct these from an unverified archive. Use only a known Stage 6b capture with that trusted record. Reject unknown archives even if someone supplies a matching key or checksum. Verify the original approval, recovery point and external dependencies independently. The original export path need not exist. Use distinct regular files with a single link each for every input, including the archive. Supply the approval, capture record and key as operator-owned 0400 or 0600 files. Use the original key format and the 64 KiB operator file limit. If `externalRecovery` is non-null, append the separate nonempty operator-owned 0400 or 0600 recovery record file as the final argument. The command checks its exact bytes against the approved digest. Verify the external memory restore separately. Keep protected vault data and keys outside the tree.
+2. Use trusted canonical absolute paths, a new destination name and an existing operator-owned 0700 parent on encrypted local storage. Mount the destination filesystem with `noexec,nodev,nosuid`, keep it private and exclusive throughout and allow enough space and inodes for expanded data. Use the same numeric operator UID and GID as capture with permission to restore all guest owners, groups, links, modes, ACLs and extended attributes. Use GNU tar, gzip, GNU mv and sync under `/usr/bin`. Keep the machine isolated from other users and treat all desktop contents and links as untrusted.
+3. Run with Bun 1.5.0. This example uses local memory. For external Team memory append the recovery record path.
+
+```sh
+bun --no-env-file scripts/recover-fleet.ts \
+  /mnt/backup/fleet.obenc /run/recovery/backup.key \
+  /run/recovery/approval.json /run/recovery/capture.json /srv/isolated/rehearsal
+```
+
+Recovery checks the encrypted size, SHA-256 and complete authentication before extraction. It compares the extracted tree against another decrypted pass, validates inventory, standalone databases, ledger reservations, media and required volumes, checks drainage, renews plugin generations and reapplies Worker and site quarantine. It publishes a new directory without replacing an existing destination. The result reports `status: offline` plus capture counts and digest. The directory contains `manifest.json`, `control` including media and plugin databases, and `volumes/NODE/VOLUME`. Verify guest ownership, attributes and important file contents independently. Record elapsed time and the age of the recovered data. Confirm receipt history and project access against independent evidence. Keep schedules, controller startup, node agents and network access disabled. A successful file restore cannot prove exclusive control or authorize promotion.
+
+Exit 2 means refusal. Quarantine any partial output or private `.capture-*` directory after interruption or a failed sync. Preserve the archive and prior verified sets on rollback. Ship scripts with matching control and DB helpers. No migration or image rebuild. Run the Stage 6a checks plus the following test with a reviewed local Linux image ID containing Bun 1.5.0 at `/usr/local/bin/bun` and the listed GNU tools. It mounts only synthetic inputs, the bundled command and a private output directory into a network-disabled container with a read-only root and no capabilities. Repeat on a separate machine before relying on the recovery set.
+
+```sh
+TEST_FLEET_RECOVERY=1 TEST_FLEET_RECOVERY_IMAGE="$REVIEWED_IMAGE_ID" \
+  bun --no-env-file test --timeout 60000 scripts/recover-fleet.test.ts
+```
 
 ## Delivery sequence
 
