@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { sha256 } from "../passwords"
 import {
   SHARED_VIKING_ROOT_KEY_SETTING,
   type SharedVikingUpstream,
@@ -17,6 +18,7 @@ import {
 import { account, personalMemory } from "./event-test-support"
 import type { Assignment } from "./protocol"
 import { teamDashboard } from "./team-dashboard"
+import { teamFiles } from "./team-files"
 import { teamNotes } from "./team-memory"
 
 const cleanup: (() => void)[] = []
@@ -28,6 +30,7 @@ function fixture(
   deployment: "external" | "managed" = "external",
   path = ":memory:",
   discoverNotes = false,
+  files?: ReturnType<typeof teamFiles>,
 ) {
   const db = openDatabase(path)
   cleanup.push(() => db.close())
@@ -131,6 +134,7 @@ function fixture(
       { sessionTokenHash: hash, upstream, ready: () => {}, discoverNotes },
       () => state.live,
       controller.signal,
+      files,
     )
   const notes = open()
   const read = () => notes.read("design", "brief")
@@ -261,8 +265,12 @@ test("bound replies, refuse redirects and require an exact creation receipt", as
 })
 
 const assets = { script: "fixture", style: "" }
-async function dashboardFixture(path?: string, discoverNotes = false) {
-  const f = fixture("external", path, discoverNotes)
+async function dashboardFixture(
+  path?: string,
+  discoverNotes = false,
+  files?: ReturnType<typeof teamFiles>,
+) {
+  const f = fixture("external", path, discoverNotes, files)
   const listener = teamDashboard([f.notes], assets, f.controller.signal)
   cleanup.push(() => {
     void listener.close()
@@ -339,6 +347,9 @@ test("Team dashboard grants cannot be duplicated or redirected and expose only m
     { id: "design", slug: "alpha", readOnly: false },
   ])
   expect((await post("notes", { id: "design", query: "" })).status).toBe(403)
+  expect(
+    (await post("project-file", { id: "design", name: "README.md" })).status,
+  ).toBe(403)
   const target = { id: "design", name: "brief" }
   for (const input of [
     { ...target, name: "../other" },
@@ -353,6 +364,40 @@ test("Team dashboard grants cannot be duplicated or redirected and expose only m
   expect(await read.json()).toEqual({ text: "approved" })
   await listener.close()
   expect(() => teamDashboard([notes], assets, controller.signal)).toThrow()
+})
+
+test("approved project file reads stay bound to a current Team lease and never query memory", async () => {
+  const target = { id: "design", name: "README.md" }
+  const files = teamFiles(
+    [{ projectId: target.id, name: target.name, sha256: sha256("file") }],
+    new AbortController().signal,
+  )
+  const { post, state } = await dashboardFixture(undefined, false, files)
+  expect(await (await post("projects")).json()).toEqual([
+    { id: "design", slug: "alpha", readOnly: false, files: ["README.md"] },
+  ])
+  for (const input of [
+    { ...target, name: "../README.md" },
+    { ...target, id: "private" },
+    { ...target, index: 0 },
+    { ...target, text: "x" },
+  ]) {
+    expect((await post("project-file", input)).ok).toBeFalse()
+    expect(files.exchange()).toBe("-")
+  }
+  const first = post("project-file", target)
+  await expect.poll(() => files.exchange()).toBe("0")
+  expect((await post("project-file", target)).status).toBe(409)
+  files.exchange(Buffer.from("file").toString("base64"))
+  const result = await first
+  expect(result.headers.get("cache-control")).toBe("no-store")
+  expect(await result.json()).toEqual({ text: "file" })
+  const stale = post("project-file", target)
+  await expect.poll(() => files.exchange()).toBe("0")
+  state.live = false
+  files.exchange(Buffer.from("file").toString("base64"))
+  expect((await stale).status).toBe(403)
+  expect(state.calls).toHaveLength(0)
 })
 
 test("Team note discovery limits every query to the selected project and returns only note names", async () => {

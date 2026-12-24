@@ -19,6 +19,7 @@ import {
   type SharedVikingUpstream,
 } from "../viking-target"
 import { type Assignment, unavailable } from "./protocol"
+import type { teamFiles } from "./team-files"
 
 export type TeamNotes = {
   read(projectId: string, name: string): Promise<string>
@@ -29,7 +30,13 @@ type DashboardBinding = {
   signal: AbortSignal
   owner: string
   sessionTokenHash: string
-  projects: () => { id: string; slug: string; readOnly: boolean }[]
+  projects: () => {
+    id: string
+    slug: string
+    readOnly: boolean
+    files?: string[]
+  }[]
+  file?: (id: string, name: string, signal: AbortSignal) => Promise<string>
   discover?: (
     id: string,
     query: string,
@@ -97,6 +104,7 @@ export function teamNotes(
   approval: MemoryApproval,
   active: () => boolean,
   signal: AbortSignal,
+  files?: ReturnType<typeof teamFiles>,
 ): TeamNotes {
   const { sessionTokenHash } = approval
   const upstream = approvedService(approval)
@@ -154,7 +162,13 @@ export function teamNotes(
         access.canWrite !== !readOnly
       )
         throw unavailable()
-      return { id: projectId, slug, readOnly }
+      const names = files?.names(projectId)
+      return {
+        id: projectId,
+        slug,
+        readOnly,
+        ...(names?.length ? { files: names } : {}),
+      }
     })
     if (
       !projects.length ||
@@ -362,6 +376,15 @@ export function teamNotes(
       sessionTokenHash,
       projects: () => authorize(true).projects,
       perform: note,
+      ...(files
+        ? {
+            file: (id: string, name: string, operation: AbortSignal) =>
+              files.read(id, name, operation, () => {
+                if (!authorize(true).projects.some((p) => p.id === id))
+                  throw unavailable()
+              }),
+          }
+        : {}),
       ...(approval.discoverNotes === true ? { discover } : {}),
     }),
   })

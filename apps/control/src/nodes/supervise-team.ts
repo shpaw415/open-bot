@@ -3,7 +3,13 @@ import { runNodeLease } from "./node-lease"
 import { operatorFile } from "./operator-files"
 import { unavailable } from "./protocol"
 import { teamEngine } from "./team-engine"
-import { type TeamGrant, teamDigest, teamMembers } from "./team-grant"
+import { readTeamFile } from "./team-file-reader"
+import {
+  type TeamGrant,
+  teamCommand,
+  teamDigest,
+  teamMembers,
+} from "./team-grant"
 
 export async function superviseTeam(
   directory: string,
@@ -13,7 +19,7 @@ export async function superviseTeam(
   const file = operatorFile(join(directory, "team.json"))
   const grant = file.value as TeamGrant
   const digest = teamDigest(grant)
-  if (request !== `ob-team-v1 ${digest}`) throw unavailable()
+  if (request !== teamCommand(grant)) throw unavailable()
   const members = teamMembers(grant)
   await runNodeLease(
     directory,
@@ -21,7 +27,25 @@ export async function superviseTeam(
     digest,
     grant.expiresAt,
     file.current,
-    (ask) => runTeamGroup([...members.keys()], engine, ask),
+    (ask) => {
+      let reply: string | undefined
+      return runTeamGroup([...members.keys()], engine, async (phase) => {
+        if (phase !== "running" || !grant.projectFiles) return ask(phase)
+        let index = "-"
+        if (
+          !(await ask(
+            phase,
+            (value) => {
+              index = value
+            },
+            reply,
+          ))
+        )
+          return false
+        reply = index === "-" ? undefined : readTeamFile(grant, index)
+        return true
+      })
+    },
     () => engine.verify(members),
   )
 }

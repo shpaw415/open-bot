@@ -39,6 +39,36 @@ async function check(origin) {
       }),
       403,
     )
+    const file = async (page, expected) => {
+      const response = page.waitForResponse(`${origin}/fleet/project-file`)
+      await page.getByRole("button", { name: "README.md", exact: true }).click()
+      assert.equal((await response).status(), 200)
+      await page.locator("article").getByText(expected).waitFor()
+      assert.equal(await page.locator("article b").count(), 0)
+    }
+    const shared = "Roadmap <b>shared</b> 🌍"
+    const files = process.argv[3] === "--files"
+    if (files) {
+      await Promise.all([file(viewer, shared), file(writer, shared)])
+      await viewer
+        .getByRole("button", { name: "full.txt", exact: true })
+        .click()
+      await viewer
+        .locator("article")
+        .getByText("full.txt", { exact: true })
+        .waitFor()
+      assert.equal(
+        await viewer.locator("article p").textContent(),
+        "a".repeat(8192),
+      )
+      for (const name of ["linked.txt", "changed.txt", "hard.txt"]) {
+        const response = viewer.waitForResponse(`${origin}/fleet/project-file`)
+        await viewer.getByRole("button", { name, exact: true }).click()
+        assert.equal((await response).status(), 400)
+        await viewer.getByText("File unavailable or changed.").waitFor()
+        assert.equal(await viewer.locator("article").count(), 0)
+      }
+    } else assert.equal(await viewer.locator(".project-files").count(), 0)
     const message = "Shared <b>plain text</b> 🌍"
     const name = writer.getByLabel("Note name")
     const text = writer.getByLabel(/New note/)
@@ -81,7 +111,10 @@ async function check(origin) {
       await viewer.getByRole("button", { name: /^work-/ }).count(),
       0,
     )
+    if (files) await file(writer, shared)
     await writer.getByRole("button", { name: /^work-/ }).click()
+    assert.equal(await writer.getByText(shared).count(), 0)
+    if (files) await file(writer, "Internal document")
     assert.equal(await name.inputValue(), "")
     await name.fill("handoff")
     await text.fill("Internal only")
@@ -130,6 +163,7 @@ async function check(origin) {
     await viewer.locator("article").getByText(message).waitFor()
     assert.equal(await viewer.locator("article b").count(), 0)
     await read(viewer)
+    if (files) await file(viewer, shared)
     process.stdout.write("revoke\n")
     await viewer.getByText(/Access ended/).waitFor()
     assert.equal(await viewer.locator("article").count(), 0)

@@ -14,7 +14,7 @@ import {
   promptParts,
   readJoinedFile,
 } from "../join-file"
-import { type NoteRequest, type Project, TeamProjects } from "./team"
+import { type Project, type ProjectRequest, TeamProjects } from "./team"
 import "./fleet.css"
 
 const team = !!document.querySelector('meta[name="ob-team"]')
@@ -78,7 +78,7 @@ async function request(
   read:
     | Read
     | Send
-    | NoteRequest
+    | ProjectRequest
     | { path: "notes"; id: string; query: string }
     | { path: "screen"; id: string }
     | { path: "session"; view?: string },
@@ -93,7 +93,11 @@ async function request(
   if (read.path === "messages") {
     headers.set("x-ob-thread", read.id)
     if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
-  } else if (read.path === "create" || read.path === "read") {
+  } else if (
+    read.path === "create" ||
+    read.path === "read" ||
+    read.path === "project-file"
+  ) {
     headers.set("content-type", "application/json")
     body = JSON.stringify({
       id: read.id,
@@ -981,7 +985,7 @@ async function discoverNotes(id: string, query: string) {
   )
   return (await response.json()).names as string[]
 }
-async function submitNote(note: NoteRequest) {
+async function submitProjectRequest(note: ProjectRequest) {
   // Only one request runs at a time. A later receipt cannot resolve an earlier lost write.
   const earlier = unconfirmed
   if (note.path === "create") unconfirmed = true
@@ -1000,7 +1004,7 @@ root.render(
         <TeamProjects
           projects={projects}
           t={t}
-          submit={submitNote}
+          submit={submitProjectRequest}
           discover={discoverNotes}
         />
       )}

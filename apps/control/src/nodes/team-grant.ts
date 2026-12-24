@@ -7,11 +7,15 @@ import {
   TEAM_DISPLAY_PREFIX,
 } from "../../../../packages/team-projects"
 import { SHARED_PROJECTS_ROOT } from "../projects"
+import { fields } from "./operator-files"
 import { type Assignment, unavailable } from "./protocol"
+
+export type ProjectFile = { projectId: string; name: string; sha256: string }
 
 // One disposable, operator-provisioned group. No keys, commands or arbitrary
 // mount paths in the grant. Both peers pin the digest of the same JSON.
 export type TeamGrant = {
+  projectFiles?: ProjectFile[]
   assignment: Assignment
   agent: string
   screen: string
@@ -32,7 +36,12 @@ export function displayVolume(generation: string) {
   return `${TEAM_DISPLAY_PREFIX}${createHash("sha256").update(generation).digest("hex")}`
 }
 
+export function teamCommand(grant: TeamGrant) {
+  return `${grant.projectFiles ? "ob-team-files-v1" : "ob-team-v1"} ${teamDigest(grant)}`
+}
+
 export function teamMembers({
+  projectFiles,
   assignment: row,
   agent,
   screen,
@@ -95,6 +104,33 @@ export function teamMembers({
       throw unavailable()
     return mount(volume, `${SHARED_PROJECTS_ROOT}/${slug}`, !readOnly)
   })
+  if (projectFiles !== undefined) {
+    if (
+      memory !== null ||
+      !Array.isArray(projectFiles) ||
+      !projectFiles.length ||
+      projectFiles.length > 32
+    )
+      throw unavailable()
+    const seen = new Set<string>()
+    for (const file of projectFiles) {
+      fields(file, ["projectId", "name", "sha256"])
+      const { projectId, name, sha256 } = file
+      const key = JSON.stringify([projectId, name])
+      if (
+        typeof projectId !== "string" ||
+        !projectId ||
+        projects.filter((p) => p.projectId === projectId).length !== 1 ||
+        typeof name !== "string" ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}\.(txt|md)$/.test(name) ||
+        typeof sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/.test(sha256) ||
+        seen.has(key)
+      )
+        throw unavailable()
+      seen.add(key)
+    }
+  }
   members.set(agent, [
     mount(home, "/home/agent"),
     mount(usrLocal, "/usr/local"),

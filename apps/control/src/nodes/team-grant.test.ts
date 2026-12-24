@@ -2,7 +2,12 @@ import { expect, test } from "bun:test"
 import { leaseLine, leaseStopped } from "./node-lease"
 import { runTeamGroup } from "./supervise-team"
 import { verifyTeamContainer } from "./team-engine"
-import { type TeamGrant, teamDigest, teamMembers } from "./team-grant"
+import {
+  type TeamGrant,
+  teamCommand,
+  teamDigest,
+  teamMembers,
+} from "./team-grant"
 
 const grant: TeamGrant = {
   assignment: {
@@ -56,6 +61,36 @@ test("Team grants bind exact placement, roles, expiry and containers and omit sh
     expect(teamDigest(other)).not.toBe(teamDigest(grant))
   }
   expect(teamDigest({ ...grant, expiresAt: 999 })).not.toBe(teamDigest(grant))
+})
+
+test("project files require a distinct protocol and a unique mounted root file with an exact digest", () => {
+  const file = {
+    projectId: "design",
+    name: "README.md",
+    sha256: "a".repeat(64),
+  }
+  const other = { ...grant, projectFiles: [file] }
+  expect(teamCommand(grant)).toBe(`ob-team-v1 ${teamDigest(grant)}`)
+  expect(teamCommand(other)).toBe(`ob-team-files-v1 ${teamDigest(other)}`)
+  expect(teamMembers(other)).toEqual(teamMembers(grant))
+  expect(teamDigest(other)).not.toBe(teamDigest(grant))
+  for (const projectFiles of [
+    [],
+    [file, file],
+    Array.from({ length: 33 }, (_, i) => ({ ...file, name: `${i}.txt` })),
+    [{ ...file, projectId: "unmounted" }],
+    [{ ...file, sha256: "c" }],
+    [{ ...file, root: "/tmp" }],
+    ...[
+      "../key.txt",
+      ".hidden.md",
+      "inner/file.txt",
+      "plain",
+      "run.js",
+      "a.txt\n",
+    ].map((name) => [{ ...file, name }]),
+  ])
+    expect(() => teamMembers({ ...grant, projectFiles })).toThrow()
 })
 
 test("Docker declarations and actual mounts must both match the complete read-only grant", () => {

@@ -3,7 +3,13 @@ import { type ProjectHost, teamDesktopCurrent } from "../team-desktop-placement"
 import { leaseLine, leaseStopped } from "./node-lease"
 import { unavailable } from "./protocol"
 import { type Peer, sshOptions } from "./ssh"
-import { type TeamGrant, teamDigest, teamMembers } from "./team-grant"
+import { teamFiles } from "./team-files"
+import {
+  type TeamGrant,
+  teamCommand,
+  teamDigest,
+  teamMembers,
+} from "./team-grant"
 import { type MemoryApproval, teamNotes } from "./team-memory"
 
 type Approval = {
@@ -14,8 +20,29 @@ type Approval = {
   inventory: () => readonly ProjectHost[] | null
 }
 
-// An isolated exercise. Only one controller owns the reservation. No user
-// ingress, automatic retry, reattachment, deletion or fallback to local Docker.
+// Withdraw dashboard access even if the peer stops mid-frame. Allow one
+// additional renewal interval to request a clean stop from a late peer.
+export async function teamFileRenewal(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  deadline: number,
+  lifetime: AbortController,
+) {
+  const remaining = Math.max(0, deadline - performance.now())
+  const retire = setTimeout(() => lifetime.abort(), Math.ceil(remaining))
+  const disconnect = setTimeout(
+    () => void reader.cancel().catch(() => {}),
+    Math.ceil(remaining) + 3000,
+  )
+  try {
+    return await leaseLine(reader, 11000)
+  } finally {
+    clearTimeout(retire)
+    clearTimeout(disconnect)
+  }
+}
+
+// An isolated exercise. Only one controller owns the reservation. No
+// automatic retry, reattachment, deletion or fallback to local Docker.
 export async function runTeamDesktop(
   db: Db,
   input: TeamGrant,
@@ -55,6 +82,8 @@ export async function runTeamDesktop(
   const live = AbortSignal.any([signal, lifetime.signal])
   let renewedUntil = 0
   const memory = approval.memory
+  if (grant.projectFiles && !memory) throw unavailable()
+  const files = grant.projectFiles && teamFiles(grant.projectFiles, live)
   const notes =
     memory &&
     teamNotes(
@@ -63,9 +92,10 @@ export async function runTeamDesktop(
       memory,
       () => running && authorized() && performance.now() < renewedUntil,
       live,
+      files,
     )
   const child = Bun.spawn(
-    ["/usr/bin/ssh", ...sshOptions(approval.peer), `ob-team-v1 ${digest}`],
+    ["/usr/bin/ssh", ...sshOptions(approval.peer), teamCommand(grant)],
     {
       stdin: "pipe",
       stdout: "pipe",
@@ -79,12 +109,21 @@ export async function runTeamDesktop(
   try {
     const reader = child.stdout.getReader()
     for (;;) {
-      const line = await leaseLine(reader)
-      const match = /^(start|running) ([a-f0-9-]{36})$/.exec(line)
+      const line =
+        files && running
+          ? await teamFileRenewal(reader, renewedUntil, lifetime)
+          : await leaseLine(reader)
+      const match =
+        /^(start|running) ([a-f0-9-]{36})(?: ([A-Za-z0-9+/]+=*))?$/.exec(line)
+      if (match?.[3] && (!files || !running)) throw unavailable()
       if (!match || match[1] !== (started < count ? "start" : "running"))
         throw unavailable()
       const renewed = performance.now() + 3000
-      const allow = !live.aborted && authorized() && performance.now() < renewed
+      const allow =
+        !live.aborted &&
+        authorized() &&
+        performance.now() < renewed &&
+        (!files || !running || performance.now() < renewedUntil)
       const first = allow && started === count && !running
       if (first) {
         store.started(node, generation)
@@ -94,7 +133,11 @@ export async function runTeamDesktop(
         lifetime.abort()
         store.stop(node, generation)
       } else if (started < count) started++
-      await child.stdin.write(`${allow ? "allow" : "stop"} ${match[2]}\n`)
+      const request =
+        allow && running && files ? ` ${files.exchange(match[3])}` : ""
+      await child.stdin.write(
+        `${allow ? "allow" : "stop"} ${match[2]}${request}\n`,
+      )
       await child.stdin.flush()
       if (allow && running) renewedUntil = renewed
       if (first && notes) {

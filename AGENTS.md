@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Team project file access
+
+See [Stage 7p](docs/node-supervision.md#team-project-files). Bind each text file to its mounted project, member grant and exact digest. Use only the supervised Team lease, verify content on both ends and recheck the login and membership before dispatch and delivery. Keep files out of OpenViking, chat and personal routes. Run the Team suites including Chrome with both pinned agent and OpenViking images, plus workspace type checks. Ship node, control, web and operator sources together. No migration, image rebuild or production startup change.
+
 ## Fleet screen hold monitoring
 
 See [Stage 7o](docs/node-supervision.md#screen-hold-monitoring). Pair `--monitor-holds` with a separate restricted `hold` key for every interactive login. Keep independent operator verification mandatory and retire the affected login permanently on probe loss. Never modify a hold or allocate a screen from the probe. Ship control and operator sources together. Run the monitor and Stage 7d checks including two Chrome profiles and workspace types. No migration, image or production startup change.

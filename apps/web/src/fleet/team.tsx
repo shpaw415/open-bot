@@ -4,23 +4,25 @@ export type Project = {
   id: string
   slug: string
   readOnly: boolean
+  files?: string[]
   discover?: boolean
 }
-export type NoteRequest =
-  | { path: "read"; id: string; name: string }
+export type ProjectRequest =
+  | { path: "read" | "project-file"; id: string; name: string }
   | { path: "create"; id: string; name: string; text: string }
 
 type Props = {
   projects: Project[]
   t: (en: string, fr: string) => string
   discover: (id: string, query: string) => Promise<string[]>
-  submit: (note: NoteRequest) => Promise<string>
+  submit: (note: ProjectRequest) => Promise<string>
 }
 
 export function TeamProjects({ projects, t, submit, discover }: Props) {
   const [project, select] = useState(projects[0])
   const [name, setName] = useState("")
   const [text, setText] = useState("")
+  const [showFile, setShowFile] = useState(false)
   const [reading, show] = useState<{ name: string; text: string }>()
   const [query, setQuery] = useState("")
   const [matches, setMatches] = useState<string[]>()
@@ -39,6 +41,7 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
     project.readOnly || !text.trim() || oversized || spent.current.has(key)
   function clear() {
     show(undefined)
+    setShowFile(false)
     setStatus("")
   }
   async function find() {
@@ -46,6 +49,7 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
     lock.current = true
     setBusy(true)
     setMatches(undefined)
+    setShowFile(false)
     show(undefined)
     setStatus(t("Working…", "En cours…"))
     try {
@@ -58,10 +62,12 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
       setBusy(false)
     }
   }
-  async function run(create: boolean, selected?: string) {
+  async function run(action: ProjectRequest["path"], selected?: string) {
+    const create = action === "create"
     if (lock.current || (!selected && !valid) || (create && blocked)) return
     lock.current = true
     setBusy(true)
+    setShowFile(action === "project-file")
     show(undefined)
     setStatus(t("Working…", "En cours…"))
     if (create) spent.current.add(key)
@@ -70,7 +76,7 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
       const result = await submit(
         create
           ? { path: "create", id, name, text }
-          : { path: "read", id, name: selected ?? name },
+          : { path: action, id, name: selected ?? name },
       )
       if (create) {
         setMatches(undefined)
@@ -83,12 +89,27 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
     } catch {
       if (create)
         setUncertain((previous) => [...previous, `${project.slug}/${name}`])
-      setStatus(create ? "" : t("Note unavailable.", "Note indisponible."))
+      setStatus(
+        create
+          ? ""
+          : action === "project-file"
+            ? t(
+                "File unavailable or changed.",
+                "Fichier indisponible ou modifié.",
+              )
+            : t("Note unavailable.", "Note indisponible."),
+      )
     } finally {
       lock.current = false
       setBusy(false)
     }
   }
+  const content = reading && (
+    <article>
+      <strong>{reading.name}</strong>
+      <p>{reading.text}</p>
+    </article>
+  )
   return (
     <>
       <header>
@@ -119,6 +140,27 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
           ))}
         </aside>
         <section className="team-notes">
+          {project.files && (
+            <>
+              <h2>
+                {t("Shared files", "Fichiers partagés")} · {project.slug}
+              </h2>
+              <div className="project-files">
+                {project.files.map((file) => (
+                  <button
+                    type="button"
+                    key={file}
+                    disabled={busy}
+                    onClick={() => void run("project-file", file)}
+                  >
+                    {file}
+                  </button>
+                ))}
+              </div>
+              {showFile && <output>{status}</output>}
+              {showFile && content}
+            </>
+          )}
           <h2>OpenViking · {project.slug}</h2>
           <p>
             {project.readOnly
@@ -172,7 +214,7 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
                     key={item}
                     type="button"
                     disabled={busy}
-                    onClick={() => void run(false, item)}
+                    onClick={() => void run("read", item)}
                   >
                     {item}
                   </button>
@@ -205,11 +247,11 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
           <button
             type="button"
             disabled={busy || !valid}
-            onClick={() => void run(false)}
+            onClick={() => void run("read")}
           >
             {t("Read note", "Lire la note")}
           </button>
-          <output>{status}</output>
+          {!showFile && <output>{status}</output>}
           {uncertain.length > 0 && (
             <div role="alert">
               {t(
@@ -223,12 +265,7 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
               </ul>
             </div>
           )}
-          {reading !== undefined && (
-            <article>
-              <strong>{reading.name}</strong>
-              <p>{reading.text}</p>
-            </article>
-          )}
+          {!showFile && content}
           {!project.readOnly && (
             <>
               <label>
@@ -250,7 +287,7 @@ export function TeamProjects({ projects, t, submit, discover }: Props) {
               <button
                 type="button"
                 disabled={busy || !valid || blocked}
-                onClick={() => void run(true)}
+                onClick={() => void run("create")}
               >
                 {t("Create note", "Créer la note")}
               </button>

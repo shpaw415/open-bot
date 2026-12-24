@@ -104,8 +104,9 @@ export function teamDashboard(
           { headers },
         )
       const create = url.pathname === "/fleet/create"
+      const file = url.pathname === "/fleet/project-file"
       const discover = url.pathname === "/fleet/notes"
-      if (!create && !discover && url.pathname !== "/fleet/read")
+      if (!file && !create && !discover && url.pathname !== "/fleet/read")
         return empty(404)
       if (req.headers.get("content-type") !== "application/json")
         return empty(400)
@@ -133,6 +134,17 @@ export function teamDashboard(
         const project = current(login)?.find((project) => project.id === id)
         if (!project || (create && project.readOnly) || operation.aborted)
           return empty(403)
+        if (file) {
+          if (
+            typeof name !== "string" ||
+            !project.files?.includes(name) ||
+            !login.binding.file
+          )
+            return empty(403)
+          const content = await login.binding.file(project.id, name, operation)
+          if (!current(login) || operation.aborted) return empty(403)
+          return Response.json({ text: content }, { headers })
+        }
         if (discover) {
           if (!login.binding.discover) return empty(403)
           if (typeof body.query !== "string") return empty(400)
