@@ -1,6 +1,6 @@
 # Linux desktop cold starts
 
-On the test host, creating a desktop and opening a session took **17.34 s** with the updated image, down from **30.06 s**. Waking a sleeping desktop on its existing volumes changed much less, from **8.90 s to 8.59 s**. These are medians from two control-plane pairs with shared OpenViking already running.
+For a sleeping desktop with a saved Codex catalog and no saved Muse catalog, the median time to an authenticated session fell from **9.05 s to 6.14 s** after the bridge timer fix. When both catalogs were cached, the fix had no consistent benefit. An earlier change reduced the data copied to a new desktop by **728 MiB**. These comparisons used a Linux amd64 host with shared OpenViking already running.
 
 ## What runs before a session
 
@@ -12,9 +12,40 @@ The [desktop image](../images/opencode/Dockerfile) installs Claude Code and Code
 
 Each CLI must pass a version check as `agent` before the build publishes its link. These checks use temporary homes because even a version query can create locks and helper links under `~/.codex`. A failed check removes the partial package so that a link left on an existing volume cannot invoke it.
 
-## Measurements on 24 December 2026
+## Waking an existing desktop
 
-The two images use the same checkout at `a5319caf` with only the desktop Dockerfile changed for the second build. Both have Bun 1.5.0, Node 26.10.0, OpenCode 1.19.6, Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.4 and Muse 1.5.5-R11585.1. The entrypoint, SDK lockfile, Claude and Codex commands, Muse binary and Antigravity executable matched byte for byte.
+When [the boot helper](../apps/control/src/cli-bridge/apply-config.ts) needs a Muse or Codex model list, it opens a CLI process and closes its input after the query. [The bridge](../apps/control/src/cli-bridge/acp.ts) allows three seconds for a clean exit, then two seconds after SIGTERM before forcing a stop. The original code left the timeout running even after the process exited. Bun kept the helper alive until the timeout fired. The entrypoint waited for the helper before starting OpenCode.
+
+The bridge now cancels each timeout as soon as the child exits. The same discovery requests run and slow children get both grace periods. In a standalone Bun reproduction the child exited in about 6 ms on both builds. The parent reached `beforeExit` at 3,005 ms before the fix and 6 ms after it. Separate agents that ignored EOF received SIGTERM after three seconds and, when needed, SIGKILL after five seconds. The [regression test](../apps/control/src/cli-bridge/acp.test.ts) checks a standalone helper because the test runner itself can keep the event loop alive.
+
+### Paired wakes on 24 December 2026
+
+The baseline was the smaller image from the [first comparison](#fresh-volumes-on-24-december-2026), `a818daf0a6e9` at `ed098cb3`. Image `e42436a1ded7` added the timer fix. Both used identical CLI versions, entrypoint, discovery code and tool volumes. The CLIs were signed out. Codex had a saved catalog throughout. Muse had no saved catalog in the first five pairs and a preloaded catalog in the next five.
+
+Times are cumulative milliseconds from the start of `wakeDesktop`, shown as **baseline / timer fix**. Ready includes VNC. Session adds an authenticated OpenCode session. The first image alternated within each set.
+
+| Pair | First image | Muse cache missing, ready | Muse cache missing, session | Both cached, ready | Both cached, session |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Baseline | 8997 / 6064 | 9031 / 6093 | 9630 / 10457 | 9668 / 10501 |
+| 2 | Timer fix | 9023 / 6108 | 9052 / 6138 | 8556 / 9547 | 8598 / 9586 |
+| 3 | Baseline | 8975 / 6182 | 9009 / 6211 | 9076 / 5750 | 9125 / 5779 |
+| 4 | Timer fix | 9462 / 5838 | 9496 / 5869 | 5574 / 5680 | 5603 / 5719 |
+| 5 | Baseline | 9791 / 9627 | 9843 / 9675 | 5360 / 5351 | 5391 / 5380 |
+| **Median** |  | 9023 / 6108 | 9052 / 6138 | 8556 / 5750 | 8598 / 5779 |
+
+With the Muse catalog missing, the updated image reached a session sooner in all five pairs. The median paired saving was **2.914 s** (range 0.168–3.627 s). This exceeded the target of four wins and a median saving of at least 0.5 s.
+
+With both catalogs cached, the helper launched neither CLI. We saw no reliable speedup. The updated image was slower in three pairs, with a median paired slowdown of 0.116 s. Both images took over 8.5 s in the first two pairs and under 5.8 s in the last two. Comparing the images’ separate medians overstates the change within pairs. In five direct runs using cached lists and stub CLIs, the helper took a median 16 ms on both versions. With only Codex cached, both helpers launched Muse alone and took 3,068 ms and 32 ms respectively.
+
+These pairs used the [control benchmark](../scripts/bench-worker-desktop.ts) fixture with a separate measurement loop. To compare image IDs on the same volumes, keep the disposable account, database and healthy shared OpenViking alive after the initial creation. Stop the desktop before every wake. Start a separate Bun control process for each wake with its own `OPENCODE_IMAGE`, since control reads that setting at import. Time the same readiness and session calls as `--desktop`. The standard command below runs one recreation per invocation on its own volumes.
+
+After each wake, check that the container changed, the image and volume names match, the first session still opens, and a custom command and workspace file survive. Verify that Muse, Codex and Claude Code are installed and signed out. Check that the Codex cache and model IDs stay intact. Without a Muse cache, check for the `default` model. For the populated case, seed a model list containing `muse-wonder-1.0` in `~/.open-bot/cli-bridge/muse-models.json` before sleep. Check its contents stay unchanged and the generated catalog uses that ID. These checks ran outside the timed interval.
+
+Two instrumented restarts per image put the model setup step at 3.127 and 3.110 s before the fix, then 0.138 and 0.139 s after it. One separate offline pair reached a session on restart in 6.489 and 3.673 s respectively. Fresh creation in that pair was slower on the new image (13.618 / 27.363 s). Docker creation alone took 6.595 / 23.263 s, before the helper ran. Use the paired wakes to assess the timer change. The measurements exclude signed-in discovery, cold private memory, large histories and the first model reply.
+
+## Fresh volumes on 24 December 2026
+
+This earlier comparison predates the bridge timer fix. The two images use the same checkout at `a5319caf` with only the desktop Dockerfile changed for the second build. Both have Bun 1.5.0, Node 26.10.0, OpenCode 1.19.6, Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.4 and Muse 1.5.5-R11585.1. The entrypoint, SDK lockfile, Claude and Codex commands, Muse binary and Antigravity executable matched byte for byte.
 
 | Docker image ID prefix | Tools tree | Restore snapshot | Local image size |
 | --- | ---: | ---: | ---: |
@@ -94,4 +125,4 @@ bun --no-env-file run typecheck
 
 Before rolling out the rebuilt desktop image, check both CLI versions and the [offline real-CLI review](cli-harness-parity.md#verification-and-deployment). A failed optional installation still permits a build. The prior image's `/opt` disappears on replacement. A leftover link to an absent target is unavailable until a working build restores it. A working independently installed command can still resolve. Verify inventory before replacing a working release.
 
-Recreate desktops with the new image during normal updates. Existing volumes keep their legacy npm directories, so old installations recover no disk space automatically. Leave those files and personal tools in place. To roll back, select the previous verified image and recreate the containers with the same volumes. Its startup restores its own commands. No database migration or change to control, the dashboard or Worker images is needed.
+The timer fix ships in the desktop image. Recreate desktops with that image on the next normal wake or update. Restarting an existing container keeps the old bridge. Existing volumes keep their legacy npm directories, so old installations recover no disk space automatically. Leave those files and personal tools in place. To roll back, select the previous verified image and recreate the containers with the same volumes. Its startup restores its own commands. No database migration or change to control, the dashboard or Worker images is needed.
