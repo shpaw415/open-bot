@@ -13,6 +13,7 @@ import { type NovaPool, ovhFleet } from "./ovh-nova"
 import { demandSampler } from "./scaling-demand"
 import { scalingPilot } from "./scaling-pilot"
 import { previewScalingPlan } from "./scaling-plan"
+import { scheduledScalingPilot } from "./scaling-scheduler"
 import type { SpendEvidence } from "./scaling-spend"
 
 const pool: NovaPool = {
@@ -60,7 +61,7 @@ function reading(scope: string): SpendEvidence {
   }
 }
 
-function setup() {
+function setup(kinds = ["desktop"]) {
   const root = mkdtempSync(join(tmpdir(), "ob-nova-"))
   cleanup.push(() => rmSync(root, { recursive: true, force: true }))
   const path = join(root, "db.sqlite")
@@ -78,7 +79,7 @@ function setup() {
   for (const m of [...raw.manual, raw.pool]) {
     m.capacity.cpuMillis = 4000
     m.capacity.memoryMiB = 8192
-    m.capacity.kinds = ["desktop"]
+    m.capacity.kinds = kinds
     m.capacity.volumeSlots = 3
   }
   const text = JSON.stringify(raw)
@@ -96,6 +97,12 @@ function setup() {
       agent: `sha256:${"1".repeat(64)}`,
       screen: `sha256:${"2".repeat(64)}`,
       memory: `sha256:${"3".repeat(64)}`,
+      ...(kinds.includes("worker")
+        ? { worker: `sha256:${"4".repeat(64)}` }
+        : {}),
+      ...(kinds.includes("sandbox")
+        ? { sandbox: `sha256:${"5".repeat(64)}` }
+        : {}),
     },
   }
   const pin = `${bootstrap.address} ${key("host")}\n`
@@ -185,16 +192,17 @@ function setup() {
       expect(options).toContain(bootstrap.address)
       return cloud.probe(request)
     })
-  const pilot = () =>
-    scalingPilot(
-      control,
-      text,
-      pool,
-      bootstrap,
-      { sandboxWaitMs: 1000, workerWaitMs: 500 },
-      send,
-      async (_options, request) => cloud.probe(request),
-    )
+  const pilotArgs: Parameters<typeof scalingPilot> = [
+    control,
+    text,
+    pool,
+    bootstrap,
+    { sandboxWaitMs: 1000, workerWaitMs: 500 },
+    send,
+    async (_options, request) => cloud.probe(request),
+  ]
+  const pilot = () => scalingPilot(...pilotArgs)
+  const scheduler = () => scheduledScalingPilot(...pilotArgs)
   const fleet = open()
   const queued = {
     spend: reading(fleet.spendScope()),
@@ -219,6 +227,7 @@ function setup() {
   const writes = () => calls.filter((c) => c.init.method !== "GET")
   return {
     pilot,
+    scheduler,
     desktop,
     open,
     bootstrap,
@@ -1224,4 +1233,412 @@ test("a revoked or failing observation stays hidden until fresh evidence arrives
     live = true
     expect(pilot.admin.view().reading).toBeNull()
   }
+})
+
+function scheduled() {
+  const f = setup(["desktop", "worker", "sandbox"])
+  const scheduler = f.scheduler()
+  const db = scheduler.admin.db
+  db.placement.quota("worker", 4, 2)
+  db.placement.quota("sandbox", 4, 2)
+  db.createUser({
+    id: "alice",
+    email: "alice@example.test",
+    passwordHash: "unused",
+    createdAt: 1,
+    mustChangePassword: false,
+    role: "user",
+    disabled: false,
+    marketplaceApiKey: null,
+  })
+  db.ensureDesktop({
+    userId: "alice",
+    llmToken: "fixture",
+    opencodePassword: "unused",
+    vikingKey: "unused",
+    selectedProvider: null,
+    selectedModel: null,
+    thinkingEffort: null,
+    lastActiveAt: 1,
+  })
+  const enteredAt = performance.now()
+  const lease = { enteredAt, deadline: enteredAt + 60000, current: () => true }
+  function hosts(availableMiB = 8192) {
+    return {
+      manual: f.queued.healthyManual.map((id) => ({ id, availableMiB })),
+      observedAt: performance.now(),
+      current: f.queued.current,
+      idle: null,
+    }
+  }
+  const spend = () => reading(scheduler.spendScope())
+  const request = f.desktop("alice")
+  return { ...f, scheduler, db, lease, hosts, spend, request }
+}
+
+test("scheduler follows a personal desktop from full manual nodes to a single verified reservation", async () => {
+  const {
+    scheduler: s,
+    db,
+    request,
+    lease,
+    hosts,
+    spend,
+    proof,
+    writes,
+    server,
+  } = scheduled()
+  expect(() => s.enqueue(request, lease)).toThrow()
+  s.resume()
+  const job = s.enqueue(request, lease)
+  const read = () => s.progress.read("alice", "alice-wake")
+  expect(() => s.enqueue(request, lease)).toThrow()
+  request.volumes.length = 0
+  expect(await s.tick(hosts(), secret, spend())).toBe("create")
+  expect(read()?.stage).toBe("provisioning")
+  expect(() => job.reserveDesktop(() => true)).toThrow()
+  const verified = proof("verified")
+  const managed = {
+    id: verified.node,
+    machine: verified.machine,
+    availableMiB: 8192,
+  }
+  const check = () => s.tick({ ...hosts(), managed }, secret, spend(), verified)
+  expect(await check()).toBe("ready")
+  expect(read()?.stage).toBe("prepared")
+  expect(() => job.reserveDesktop(() => false)).toThrow()
+  server.status = "BUILD"
+  expect(await check()).toBe("keep")
+  expect(() => job.reserveDesktop(() => true)).toThrow()
+  expect(read()?.stage).toBe("queued")
+  server.status = "ACTIVE"
+  managed.availableMiB = 128
+  expect(await check()).toBe("keep")
+  expect(() => job.reserveDesktop(() => true)).toThrow()
+  expect(read()?.stage).toBe("queued")
+  managed.availableMiB = 8192
+  expect(await check()).toBe("keep")
+  expect(read()?.stage).toBe("prepared")
+  const placed = job.reserveDesktop(
+    (node, group) => node === verified.node && group.volumes.length === 3,
+  )
+  expect(placed).toMatchObject({
+    node: verified.node,
+    owner: "alice",
+    observed: "pending",
+  })
+  expect(db.placement.active()).toHaveLength(3)
+  expect(read()).toBeNull()
+  expect(() => job.reserveDesktop(() => true)).toThrow()
+  expect(writes()).toHaveLength(1)
+})
+
+test("scheduler uses manual capacity first and fences changed limits, grants, hosts and stale offers", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const { scheduler: s, db, request, lease, hosts, spend, writes } = scheduled()
+  s.resume()
+  const job = s.enqueue(request, lease)
+  const first = required(db.placement.activeByGeneration("first-wake"))
+  db.placement.stop(first.node, first.generation)
+  db.placement.removed(first.node, first.generation)
+  const tick = () => s.tick(hosts(), secret, spend())
+  expect(await tick()).toBe("blocked")
+  const claim = () => job.reserveDesktop(() => true)
+  db.updateDesktopLimits("alice", { memoryMb: 2048 })
+  expect(claim).toThrow()
+  db.updateDesktopLimits("alice", { memoryMb: null })
+  db.placement.drain(first.node, true)
+  expect(claim).toThrow()
+  db.placement.drain(first.node, false)
+  clock.mockReturnValue(16000)
+  expect(claim).toThrow()
+  await tick()
+  expect(() =>
+    job.reserveDesktop(() => {
+      job.cancel()
+      return true
+    }),
+  ).toThrow()
+  expect(db.placement.activeByGeneration(request.generation)).toBeFalsy()
+  expect(claim).toThrow()
+  const next = s.enqueue({ ...request, generation: "fresh" }, lease)
+  await tick()
+  expect(next.reserveDesktop(() => true).node).toBe(first.node)
+  expect(writes()).toHaveLength(0)
+})
+
+test("policy, quota and live interruption can never become a purchase", async () => {
+  const {
+    scheduler: s,
+    request,
+    lease,
+    hosts,
+    spend,
+    db,
+    cloud,
+    writes,
+  } = scheduled()
+  s.resume()
+  const job = s.enqueue(request, lease)
+  const tick = () => s.tick(hosts(), secret, spend())
+  db.setSetting("team_config", JSON.stringify({ mode: "team" }))
+  expect(await tick()).toBe("blocked")
+  expect(s.admin.view().reading?.blocked.policy).toBe(1)
+  db.setSetting("team_config", JSON.stringify({ mode: "personal" }))
+  db.placement.quota("desktop", 2, 1)
+  expect(await tick()).toBe("blocked")
+  expect(s.admin.view().reading?.blocked.quota).toBe(1)
+  db.placement.quota("desktop", 3, 1)
+  job.block("storage")
+  expect(await tick()).toBe("blocked")
+  expect(s.admin.view().reading?.blocked.storage).toBe(1)
+  job.block(null)
+  cloud.intercept = (url) => {
+    if (url === list) job.cancel()
+    return undefined
+  }
+  await expect(tick()).rejects.toThrow()
+  expect(s.status()).toBeNull()
+  expect(writes()).toHaveLength(0)
+})
+
+test("scheduler resets Worker and sandbox waits on interruptions and honors the original Worker deadline", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const { scheduler: s, request, lease, hosts, spend, writes } = scheduled()
+  s.resume()
+  const worker = s.enqueue(
+    {
+      ...request,
+      kind: "worker",
+      workload: "api",
+      generation: "api",
+      memoryMiB: 512,
+      cpuMillis: 2000,
+      volumes: [],
+    },
+    lease,
+  )
+  const sandbox = s.enqueue(
+    {
+      ...request,
+      kind: "sandbox",
+      workload: "box",
+      generation: "box",
+      memoryMiB: 1024,
+      cpuMillis: 1000,
+      volumes: ["scratch-box"],
+    },
+    lease,
+  )
+  const tick = () => s.tick(hosts(0), secret, spend())
+  expect(await tick()).toBe("blocked")
+  clock.mockReturnValue(1499)
+  worker.block("provider")
+  sandbox.block("database")
+  clock.mockReturnValue(10900)
+  worker.block(null)
+  sandbox.block(null)
+  expect(await tick()).toBe("blocked")
+  clock.mockReturnValue(11899)
+  expect(await tick()).toBe("blocked")
+  expect(s.admin.view().reading?.waiting.worker.count).toBe(0)
+  expect(() => worker.block(null)).toThrow()
+  clock.mockReturnValue(11900)
+  expect(await tick()).toBe("create")
+  expect(() => sandbox.reserveDesktop(() => true)).toThrow()
+  expect(writes()).toHaveLength(1)
+})
+
+test("overflow and emergency pause retire tickets and prevent a partial queue from scaling", async () => {
+  const { scheduler: s, request, lease, hosts, spend, writes } = scheduled()
+  s.resume()
+  const original = s.enqueue(request, lease)
+  for (let i = 0; i < 63; i++)
+    s.enqueue(
+      { ...request, owner: `u${i}`, workload: `u${i}`, generation: `w${i}` },
+      lease,
+    )
+  expect(() =>
+    s.enqueue({ ...request, generation: "overflow" }, lease),
+  ).toThrow()
+  expect(s.admin.view().paused).toBeTrue()
+  await expect(s.tick(hosts(), secret, spend())).rejects.toThrow()
+  s.resume()
+  expect(() => original.block("policy")).toThrow()
+  const fresh = s.enqueue({ ...request, generation: "new" }, lease)
+  s.admin.pause()
+  expect(() => fresh.block(null)).toThrow()
+  expect(writes()).toHaveLength(0)
+})
+
+test("scheduler rechecks the purchasing account and available capacity across both Nova inventory reads", async () => {
+  for (const cut of [1, 2]) {
+    const {
+      scheduler: s,
+      db,
+      request,
+      lease,
+      hosts,
+      spend,
+      writes,
+      cloud,
+    } = scheduled()
+    s.resume()
+    s.enqueue(request, lease)
+    let lists = 0
+    cloud.intercept = (url) => {
+      if (url === list && ++lists === cut) {
+        if (cut === 1) db.updateDesktopLimits("alice", { cpuCores: 1 })
+        else db.placement.quota("desktop", 2, 1)
+      }
+      return undefined
+    }
+    await expect(s.tick(hosts(), secret, spend())).rejects.toThrow()
+    expect(s.status()?.phase ?? "empty").toBe(cut === 1 ? "empty" : "starting")
+    expect(writes()).toHaveLength(0)
+  }
+})
+
+test("scheduler rejects malformed requests before they can stall an unrelated desktop", async () => {
+  const { scheduler: s, request, lease, hosts, spend } = scheduled()
+  s.resume()
+  const id = "a".repeat(125)
+  expect(() =>
+    s.enqueue(
+      {
+        ...request,
+        kind: "sandbox",
+        generation: id,
+        workload: id,
+        volumes: [`scratch-${id}`],
+        cpuMillis: 1000,
+        memoryMiB: 1024,
+      },
+      lease,
+    ),
+  ).toThrow("invalid")
+  s.enqueue(request, lease)
+  expect(await s.tick(hosts(), secret, spend())).toBe("create")
+})
+
+test("scheduler prefers a newly freed manual node even when the verified VM sorts first", async () => {
+  const { scheduler: s, request, db, lease, hosts, spend, proof } = scheduled()
+  s.resume()
+  const job = s.enqueue(request, lease)
+  expect(await s.tick(hosts(), secret, spend())).toBe("create")
+  const verified = proof("verified")
+  const managed = {
+    id: verified.node,
+    machine: verified.machine,
+    availableMiB: 8192,
+  }
+  db.placement.stop("second", "second-wake")
+  db.placement.removed("second", "second-wake")
+  expect(await s.tick({ ...hosts(), managed }, secret, spend(), verified)).toBe(
+    "ready",
+  )
+  expect(job.reserveDesktop(() => true).node).toBe("second")
+})
+
+test("scheduler expires blocked counts without shortening a desktop purchase", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const { scheduler: s, request, lease, hosts, spend, cloud } = scheduled()
+  s.resume()
+  const worker = {
+    ...request,
+    kind: "worker" as const,
+    generation: "short",
+    workload: "api",
+    volumes: [],
+    cpuMillis: 2000,
+    memoryMiB: 512,
+  }
+  s.enqueue(worker, { ...lease, deadline: 1100 }).block("provider")
+  expect(await s.tick(hosts(), secret, spend())).toBe("blocked")
+  expect(s.admin.view().reading).toMatchObject({
+    validForMs: 100,
+    blocked: { provider: 1 },
+  })
+  clock.mockReturnValue(1100)
+  expect(s.admin.view().reading).toBeNull()
+  s.enqueue(
+    { ...worker, generation: "second-call" },
+    { ...lease, enteredAt: 1100, deadline: 1200 },
+  ).block("provider")
+  s.enqueue(request, lease)
+  cloud.intercept = (url) => {
+    if (url === list) clock.mockReturnValue(1250)
+    return undefined
+  }
+  expect(await s.tick(hosts(), secret, spend())).toBe("create")
+  expect(s.admin.view().reading).toBeNull()
+  expect(s.progress.read("alice", "alice-wake")?.stage).toBe("provisioning")
+})
+
+test("scheduler counts transient work between samples before draining and replacing an idle machine", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const {
+    scheduler: s,
+    request,
+    lease,
+    hosts,
+    spend,
+    writes,
+    proof,
+    db,
+    cloud,
+  } = scheduled()
+  s.resume()
+  const ticket = s.enqueue(request, lease)
+  expect(await s.tick(hosts(), secret, spend())).toBe("create")
+  const verified = proof("verified")
+  const managed = {
+    id: verified.node,
+    machine: verified.machine,
+    availableMiB: 8192,
+  }
+  expect(await s.tick({ ...hosts(), managed }, secret, spend(), verified)).toBe(
+    "ready",
+  )
+  const placed = ticket.reserveDesktop(() => true)
+  db.placement.stop(placed.node, placed.generation)
+  db.placement.removed(placed.node, placed.generation)
+  async function idle(seconds: number) {
+    clock.mockReturnValue(1000 + seconds * 1000)
+    return s.tick(
+      { ...hosts(), idle: { node: placed.node, epoch: 1 } },
+      secret,
+      spend(),
+      verified,
+    )
+  }
+  for (let i = 0; i < 300; i += 10) expect(await idle(i)).toBe("keep")
+  const next = () => ({
+    ...lease,
+    enteredAt: performance.now(),
+    deadline: performance.now() + 60000,
+  })
+  s.enqueue({ ...request, generation: "withdrawn" }, next()).cancel()
+  for (let i = 300; i < 600; i += 10) expect(await idle(i)).toBe("keep")
+  expect(await idle(600)).toBe("draining")
+  expect(await s.tick(hosts(), secret, spend(), proof("detached"))).toBe(
+    "delete",
+  )
+  expect(await s.tick(hosts(), secret, spend(), proof("deleted"))).toBe(
+    "removed",
+  )
+  const replacement = crypto.randomUUID()
+  cloud.intercept = (_url, init) =>
+    init.method === "POST"
+      ? Response.json({ server: { id: replacement } }, { status: 202 })
+      : undefined
+  s.enqueue({ ...request, generation: "replacement" }, next())
+  expect(await s.tick(hosts(), secret, spend())).toBe("create")
+  expect(s.status()?.node).not.toBe(placed.node)
+  expect(s.status()?.machine).toBe(replacement)
+  expect(writes().map((w) => w.init.method)).toEqual(["POST", "DELETE", "POST"])
 })

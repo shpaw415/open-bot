@@ -1,0 +1,410 @@
+import { isDeepStrictEqual } from "node:util"
+import { desktopPlacement } from "../apps/control/src/desktop-placement"
+import { teamMode } from "../apps/control/src/team"
+import { workerLimits } from "../apps/control/src/workers/resources"
+import {
+  PlacementError,
+  type PlacementRequest,
+} from "../packages/db/src/placement"
+import type { NovaProof } from "./ovh-nova"
+import { completeGroup, type ManualMemory, maxRequests } from "./scale-fleet"
+import { freshnessMs, type QueueSnapshot } from "./scaling-demand"
+import { scalingPilot } from "./scaling-pilot"
+import { previewScalingPlan } from "./scaling-plan"
+import type { SpendEvidence } from "./scaling-spend"
+
+type Block = Exclude<QueueSnapshot["pending"][number]["reason"], "capacity">
+type Admission = {
+  enteredAt: number
+  deadline: number
+  // Trusted synchronous authorization lease. No database, network or file I/O.
+  current: () => boolean
+}
+type Job = Admission & {
+  request: PlacementRequest
+  block: Block | null
+  since?: number
+  until?: number
+}
+type Hosts = Omit<QueueSnapshot, "pending"> & {
+  // Independent host measurement for the exact machine in verified proof.
+  managed?: ManualMemory & { machine: string }
+}
+function requireCurrent(ok: unknown): asserts ok {
+  if (!ok) throw new PlacementError("stale")
+}
+
+// The only queue and controller in an isolated process. No dispatch, timer,
+// session approval or automatic recovery of pending requests after restart.
+export function scheduledScalingPilot(
+  ...args: Parameters<typeof scalingPilot>
+) {
+  const [db, text] = args
+  const plan = previewScalingPlan(text)
+  const pilot = scalingPilot(...args)
+  const jobs = new Map<string, Job>()
+  let paused = true
+  let busy = false
+  let version = 0
+  let idleEpoch = 0
+  let idleSource: number | undefined
+  let offer:
+    | { manual: ManualMemory[]; managed?: ManualMemory; current: () => boolean }
+    | undefined
+
+  function invalidate() {
+    version++
+    idleEpoch++
+    offer = undefined
+  }
+  function pause() {
+    paused = true
+    invalidate()
+    jobs.clear()
+    pilot.admin.pause()
+  }
+  function resume() {
+    requireCurrent(!busy)
+    pilot.resume()
+    paused = false
+  }
+  function live(job: Job) {
+    try {
+      return (
+        job.current() === true &&
+        performance.now() < job.deadline &&
+        jobs.get(job.request.generation) === job
+      )
+    } catch {
+      return false
+    }
+  }
+  function remove(job: Job) {
+    const id = job.request.generation
+    if (jobs.get(id) === job) {
+      jobs.delete(id)
+      invalidate()
+    }
+  }
+  function prune() {
+    for (const job of jobs.values()) if (!live(job)) remove(job)
+  }
+
+  function eligible(request: PlacementRequest) {
+    const user = db.userById(request.owner)
+    if (!user || user.disabled || user.mustChangePassword) return false
+    if (request.kind !== "desktop") return true
+    const desktop = db.desktop(request.owner)
+    return (
+      !!desktop &&
+      teamMode(db) === "personal" &&
+      request.volumes.length === 3 &&
+      isDeepStrictEqual(
+        request,
+        desktopPlacement(
+          desktop,
+          {
+            home: request.volumes[0],
+            usrLocal: request.volumes[1],
+            personalMemory: request.volumes[2],
+            pinnedNode: null,
+            diskMiB: request.diskMiB,
+            region: plan.region,
+          },
+          request.generation,
+        ),
+      )
+    )
+  }
+
+  // Avoid relying on a prior capacity failure. Recheck the complete group,
+  // quota, volume ownership, move holds and live memory on every pass.
+  function ready(request: PlacementRequest, hosts: ManualMemory[]) {
+    return hosts
+      .filter((h) => h.availableMiB >= request.memoryMiB)
+      .map((h) => h.id)
+  }
+  function assess(request: PlacementRequest, hosts: ManualMemory[]) {
+    try {
+      return { node: db.placement.assess(request, ready(request, hosts)) }
+    } catch (error) {
+      if (
+        !(error instanceof PlacementError) ||
+        error.code === "invalid" ||
+        error.code === "stale"
+      )
+        throw error
+      return { reason: error.code }
+    }
+  }
+  function pending(manual: ManualMemory[], until: number) {
+    const result: QueueSnapshot["pending"] = []
+    for (const job of jobs.values()) {
+      const { request, enteredAt, deadline, block } = job
+      const now = performance.now()
+      if (block || !eligible(request)) {
+        job.since = undefined
+        result.push({ reason: block ?? "policy", deadline })
+        continue
+      }
+      const { reason } = assess(request, manual)
+      if (reason === "capacity") {
+        if (job.since === undefined || !job.until || now >= job.until)
+          job.since = now
+        job.until = until
+        result.push({
+          reason,
+          request,
+          enteredAt,
+          deadline,
+          capacitySince: job.since,
+        })
+      } else {
+        // Runnable work still prevents idle but must never buy a machine.
+        job.since = undefined
+        if (reason)
+          result.push({
+            reason: reason === "quota" ? "quota" : "other",
+            deadline,
+          })
+      }
+    }
+    return result
+  }
+
+  function enqueue(input: PlacementRequest, admission: Admission) {
+    prune()
+    if (jobs.size >= maxRequests) {
+      pause()
+      throw new PlacementError("capacity")
+    }
+    const request = structuredClone(input)
+    const {
+      enteredAt,
+      deadline: requestedDeadline,
+      current: authorized,
+    } = admission
+    let revoked = false
+    function current() {
+      if (revoked) return false
+      try {
+        if (authorized() === true) return true
+      } catch {
+        // Lost authorization is terminal for this ticket.
+      }
+      revoked = true
+      return false
+    }
+    const deadline =
+      request.kind === "worker"
+        ? Math.min(requestedDeadline, enteredAt + workerLimits.deadlineMs)
+        : requestedDeadline
+    requireCurrent(!paused && current())
+    const now = performance.now()
+    requireCurrent(
+      !paused &&
+        Number.isFinite(enteredAt) &&
+        enteredAt >= 0 &&
+        enteredAt <= now &&
+        Number.isFinite(requestedDeadline) &&
+        deadline > now &&
+        request.region === plan.region &&
+        request.pinnedNode === null &&
+        completeGroup(request) &&
+        !jobs.has(request.generation),
+    )
+    for (const job of jobs.values()) {
+      if (
+        job.request.kind === request.kind &&
+        job.request.workload === request.workload
+      )
+        throw new PlacementError("conflict")
+    }
+    // Validate IDs and resource limits before retaining a job. Transient
+    // quota, ownership and capacity refusals can change while it waits.
+    assess(request, [])
+    const job: Job = { request, current, enteredAt, deadline, block: null }
+    jobs.set(request.generation, job)
+    invalidate()
+    return {
+      cancel: () => remove(job),
+      block(reason: Block | null) {
+        requireCurrent(
+          live(job) &&
+            (reason === null ||
+              [
+                "policy",
+                "quota",
+                "storage",
+                "database",
+                "provider",
+                "other",
+              ].includes(reason)),
+        )
+        if (reason === job.block) return
+        job.block = reason
+        job.since = undefined
+        invalidate()
+      },
+      // Separate, explicit personal-desktop approval. The caller verifies
+      // session, authorization, storage roles and destination on this node.
+      reserveDesktop(
+        approve: (node: string, request: PlacementRequest) => boolean,
+      ) {
+        const sample = offer
+        requireCurrent(
+          sample &&
+            !busy &&
+            live(job) &&
+            !job.block &&
+            request.kind === "desktop" &&
+            request.volumes.length === 3,
+        )
+        const result = db.scaling.atomic(() => {
+          requireCurrent(sample.current())
+          requireCurrent(eligible(request))
+          // Placement sorts by node ID. Try manual capacity separately so
+          // a managed node cannot win merely by sorting first.
+          const local = assess(request, sample.manual)
+          const node =
+            local.reason === "capacity" && sample.managed
+              ? db.placement.assess(request, ready(request, [sample.managed]))
+              : local.node
+          if (!node) throw new PlacementError(local.reason ?? "stale")
+          requireCurrent(
+            approve(node, structuredClone(request)) === true &&
+              sample.current() &&
+              live(job),
+          )
+          requireCurrent(eligible(request))
+          const { created, placement } = db.placement.reserve(request, [node])
+          requireCurrent(created && sample.current() && live(job))
+          return placement
+        })
+        remove(job)
+        return result
+      },
+    }
+  }
+
+  async function tick(
+    hosts: Hosts,
+    token: string,
+    spend?: SpendEvidence,
+    proof?: NovaProof,
+  ) {
+    requireCurrent(!paused && !busy)
+    busy = true
+    version++
+    offer = undefined
+    try {
+      prune()
+      const { observedAt, current } = hosts
+      const until = observedAt + freshnessMs
+      const manual = structuredClone(hosts.manual)
+      const managed = structuredClone(hosts.managed)
+      if (managed)
+        requireCurrent(
+          proof?.state === "verified" &&
+            proof.machine === managed.machine &&
+            proof.node === managed.id &&
+            Number.isSafeInteger(managed.availableMiB) &&
+            managed.availableMiB >= 0,
+        )
+      const stamp = version
+      const queue = db.scaling.atomic(() => pending(manual, until))
+      const idle = jobs.size === 0 ? hosts.idle : null
+      if (idle) {
+        requireCurrent(Number.isSafeInteger(idle.epoch) && idle.epoch >= 0)
+        if (idle.epoch !== idleSource) idleEpoch++
+        idleSource = idle.epoch
+      }
+      let revoked = false
+      function valid() {
+        try {
+          if (
+            !revoked &&
+            current() === true &&
+            [...jobs.values()].every((job) => job.current() === true) &&
+            stamp === version &&
+            !paused &&
+            performance.now() < until
+          )
+            return true
+        } catch {
+          // Invalid evidence stays invalid even if its source recovers.
+        }
+        revoked = true
+        return false
+      }
+      let verified: string | undefined
+      const action = await pilot.tick(
+        {
+          manual,
+          observedAt,
+          current: valid,
+          pending: queue,
+          idle: idle ? { node: idle.node, epoch: idleEpoch } : null,
+        },
+        token,
+        spend,
+        proof,
+        {
+          onVerified(node) {
+            verified = node
+          },
+          eligible(generation) {
+            const job = jobs.get(generation)
+            return !!job && eligible(job.request)
+          },
+        },
+      )
+      if (valid() && action !== "unknown" && action !== "unreconciled") {
+        const row = pilot.status()
+        const available =
+          managed &&
+          row?.phase === "ready" &&
+          verified === managed.id &&
+          row.node === managed.id &&
+          row.machine === managed.machine
+        offer = {
+          manual,
+          managed: available ? managed : undefined,
+          current: () => valid() && isDeepStrictEqual(row, pilot.status()),
+        }
+      }
+      return action
+    } catch (error) {
+      idleEpoch++
+      for (const job of jobs.values()) job.since = undefined
+      throw error
+    } finally {
+      busy = false
+    }
+  }
+  return {
+    admin: { ...pilot.admin, pause },
+    progress: {
+      db,
+      read(owner: string, generation: string) {
+        const result = pilot.progress.read(owner, generation)
+        if (result?.stage !== "prepared") return result
+        const job = jobs.get(generation)
+        const row = pilot.status()
+        return job &&
+          row &&
+          offer &&
+          offer.managed?.id === row.node &&
+          offer.managed.availableMiB >= job.request.memoryMiB &&
+          offer.current()
+          ? result
+          : { ...result, stage: "queued" as const }
+      },
+    },
+    resume,
+    tick,
+    enqueue,
+    status: pilot.status,
+    spendScope: pilot.spendScope,
+  }
+}
