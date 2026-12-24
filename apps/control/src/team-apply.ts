@@ -556,12 +556,22 @@ export async function refreshTeamOpencodeAuth(
   db: Db,
   adminUserId: string,
   hub?: EventHub,
-  options?: { allowSleeping?: boolean },
+  options?: { allowSleeping?: boolean; authorized?: () => boolean },
 ) {
   if (teamMode(db) !== "team") return null
   const current = invalidateTeamCapture(db)
-  const captured = await serialized(adminUserId, () => captureOpencodeAuth(adminUserId, options)).catch(() => null)
-  if (!captured || !current() || teamMode(db) !== "team") return null
+  const authorized = options?.authorized
+  const captured = await serialized(adminUserId, async () => {
+    if (authorized && !authorized()) return null
+    return captureOpencodeAuth(adminUserId, options)
+  }).catch(() => null)
+  if (
+    !captured ||
+    !current() ||
+    teamMode(db) !== "team" ||
+    (authorized && !authorized())
+  )
+    return null
   const adminDesktop = db.desktop(adminUserId)
   ingestAdminOpenAiOauth(db, captured, adminDesktop?.llmToken, adminUserId)
   const cleaned = stripBrokerOpenAiEntries(db, captured, adminDesktop?.llmToken)

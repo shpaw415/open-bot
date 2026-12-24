@@ -15,6 +15,7 @@ import {
   parseQuestion,
   questionRecord,
 } from "./agent-questions"
+import { readBoundedText } from "./body-limit"
 import { wakeDesktop } from "./desktop-wake"
 import { noteCronRunSession } from "./ui-control"
 import {
@@ -697,13 +698,14 @@ async function opencodeRequest(
   headers: Record<string, string>,
   init?: RequestInit,
 ) {
+  const timeout = AbortSignal.timeout(
+    init?.method && init.method !== "GET" ? 30_000 : 10_000,
+  )
   const res = await fetch(url, {
     ...init,
     headers,
     redirect: "error",
-    signal: AbortSignal.timeout(
-      init?.method && init.method !== "GET" ? 30_000 : 10_000,
-    ),
+    signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
   })
   if (!res.ok) void res.body?.cancel().catch(() => {})
   return res
@@ -759,25 +761,33 @@ export async function createSession(
   )
 }
 
-async function createSessionFromBody(
+export async function createSessionFromBody(
   base: string,
   headers: Record<string, string>,
   request: Record<string, unknown>,
   checkCurrent?: () => void,
+  signal?: AbortSignal,
 ) {
   checkCurrent?.()
   const created = await opencodeRequest(`${base}/session`, headers, {
     method: "POST",
     body: JSON.stringify(request),
+    signal,
   })
   if (!created.ok) throw new Error(`session create failed (${created.status})`)
-  const body = (await created.json()) as { id?: string }
-  if (!body.id) throw new Error("session create returned no id")
+  const body = JSON.parse(await readBoundedText(created)) as {
+    id?: unknown
+  } | null
+  // The id becomes a single path segment on subsequent requests. Keep
+  // legacy ids as well as the usual ses_ prefix plus up to 128 characters.
+  if (typeof body?.id !== "string" || !/^[\w-]{1,132}$/.test(body.id))
+    throw new Error("session create returned an invalid id")
   if (!request.parentID) {
     checkCurrent?.()
     await opencodeStatus(`${base}/session/${body.id}`, headers, {
       method: "PATCH",
       body: JSON.stringify({ title: request.title }),
+      signal,
     })
   }
   return body.id

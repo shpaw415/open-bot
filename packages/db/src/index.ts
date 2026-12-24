@@ -134,6 +134,7 @@ export type UsageEvent = {
 
 export type UsageGroup = {
   userId: string
+  email: string | null
   kind: string
   day: number
   promptTokens: number
@@ -1522,27 +1523,26 @@ function databaseClient(
           ),
       )
     },
-    // The desktop relay has no dashboard login. Browser-minted previews
-    // require the original login as well as the same live desktop.
-    previewAuthorized(
+    // Use one indexed read for a live desktop and, for dashboard requests,
+    // its original login. Provider changes also depend on the current role.
+    desktopAccessRole(
       userId: string,
       sessionHash: string | null,
       desktopToken: string,
       now: number,
-    ) {
-      return Boolean(
-        sqlite
-          .query(`
-            SELECT 1 FROM users u JOIN desktops d ON d.user_id = u.id
-            WHERE u.id = ? AND u.disabled = 0 AND u.must_change_password = 0
-              AND d.llm_token = ?
-              AND (? IS NULL OR EXISTS (
-                SELECT 1 FROM sessions s
-                WHERE s.token_hash = ? AND s.user_id = u.id AND s.expires_at > ?
-              ))
-          `)
-          .get(userId, desktopToken, sessionHash, sessionHash, now),
-      )
+    ): Role | null {
+      const row = sqlite
+        .query(`
+          SELECT u.role FROM users u JOIN desktops d ON d.user_id = u.id
+          WHERE u.id = ? AND u.disabled = 0 AND u.must_change_password = 0
+            AND d.llm_token = ?
+            AND (? IS NULL OR EXISTS (
+              SELECT 1 FROM sessions s
+              WHERE s.token_hash = ? AND s.user_id = u.id AND s.expires_at > ?
+            ))
+        `)
+        .get(userId, desktopToken, sessionHash, sessionHash, now) as { role: Role } | null
+      return row?.role ?? null
     },
     deleteSession(id: string) {
       orm.delete(sessions).where(eq(sessions.id, id)).run()
@@ -2439,8 +2439,28 @@ function databaseClient(
         .get()
       return row ?? null
     },
-    getUserQuotas(): UserQuota[] {
-      return orm.select().from(userQuotas).orderBy(asc(userQuotas.userId)).all()
+    teamQuotaRows(since: number) {
+      // A range scan on usage_user_time per account keeps historical rows
+      // out of this report. Preserve accounts with no usage or desktop.
+      return orm
+        .select({
+          userId: users.id,
+          email: users.email,
+          weeklyTokens: userQuotas.weeklyTokens,
+          used: sql<number>`coalesce((
+            select sum(${usageEvents.totalTokens}) from ${usageEvents}
+            where ${usageEvents.userId} = ${users.id}
+              and ${usageEvents.createdAt} >= ${since}
+          ), 0)`,
+          memoryMb: desktops.memoryMb,
+          diskGb: desktops.diskGb,
+          cpuCores: desktops.cpuCores,
+        })
+        .from(users)
+        .leftJoin(userQuotas, eq(userQuotas.userId, users.id))
+        .leftJoin(desktops, eq(desktops.userId, users.id))
+        .orderBy(users.email)
+        .all()
     },
     setUserQuota(userId: string, weeklyTokens: number | null) {
       const updatedAt = Date.now()
@@ -5708,6 +5728,60 @@ function databaseClient(
         .where(eq(installedPlugins.enabled, true))
         .all()
     },
+    // Avoid copying entire manifests, READMEs and setup logs for unrelated
+    // plugins on every thread event. Legacy malformed manifests match nothing.
+    pluginHookCandidates(userId: string, event: string, target?: string) {
+      return orm
+        .select()
+        .from(installedPlugins)
+        .where(
+          and(
+            eq(installedPlugins.userId, userId),
+            eq(installedPlugins.enabled, true),
+            target ? eq(installedPlugins.pluginId, target) : undefined,
+            sql`EXISTS (
+              SELECT 1 FROM json_each(
+                CASE WHEN json_valid(${installedPlugins.manifest})
+                  THEN ${installedPlugins.manifest} END, '$.hooks'
+              ) h
+              WHERE CASE WHEN h.type = 'object'
+                THEN json_extract(h.value, '$.event') END = ${event}
+            )`,
+          ),
+        )
+        .orderBy(installedPlugins.createdAt)
+        .all()
+        .map(mapInstalledPlugin)
+        .filter((row): row is InstalledPlugin => row !== null)
+    },
+    // A replacement or disable/enable cycle rotates frame_revision even
+    // when the plugin ID, version and hooks JSON all stay the same.
+    pluginHookActive(
+      row: Pick<InstalledPlugin, "id" | "userId" | "pluginId" | "frameRevision">,
+      desktop: Pick<Desktop, "llmToken" | "opencodePassword">,
+    ) {
+      if (!row.frameRevision) return false
+      return Boolean(
+        sqlite
+          .query(`
+            SELECT 1 FROM installed_plugins p
+            JOIN users u ON u.id = p.user_id
+            JOIN desktops d ON d.user_id = u.id
+            WHERE p.id = ? AND p.user_id = ? AND p.plugin_id = ?
+              AND p.enabled = 1 AND p.frame_revision = ?
+              AND u.disabled = 0 AND u.must_change_password = 0
+              AND d.llm_token = ? AND d.opencode_password = ?
+          `)
+          .get(
+            row.id,
+            row.userId,
+            row.pluginId,
+            row.frameRevision,
+            desktop.llmToken,
+            desktop.opencodePassword,
+          ),
+      )
+    },
     installedPlugins(userId: string) {
       return orm
         .select()
@@ -6463,6 +6537,8 @@ function databaseClient(
       const rows = orm
         .select({
           userId: usageEvents.userId,
+          // Resolve the label once per group, after the time and account filters.
+          email: sql<string | null>`(select email from users where id = ${usageEvents.userId})`,
           kind: usageEvents.kind,
           day,
           promptTokens: sum(usageEvents.promptTokens),
@@ -6483,6 +6559,7 @@ function databaseClient(
         .all()
       return rows.map((row) => ({
         userId: String(row.userId),
+        email: row.email,
         kind: String(row.kind),
         day: Number(row.day),
         promptTokens: Number(row.promptTokens),

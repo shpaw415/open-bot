@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react"
@@ -55,8 +56,6 @@ export function isLiveWorkspaceSrc(src: string): boolean {
   return /^\/api\/workspace\/(?:image|video|model3d|file)\?/.test(src)
 }
 
-const holds = new Map<string, string>()
-
 /**
  * A transparent stand-in with exactly the image's pixel size. An empty
  * box sizes a bubble that shrinks to its content differently from a
@@ -66,15 +65,9 @@ const holds = new Map<string, string>()
 export function holdingSource(size: MediaSize): string {
   const width = size.width ?? UNKNOWN_MEDIA.width
   const height = size.height ?? UNKNOWN_MEDIA.height
-  const key = `${width}x${height}`
-  let held = holds.get(key)
-  if (!held) {
-    held = `data:image/svg+xml,${encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`,
-    )}`
-    holds.set(key, held)
-  }
-  return held
+  return `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`,
+  )}`
 }
 
 /** Whether media at `src` may start loading under the current scope. */
@@ -132,8 +125,13 @@ export function DeferredMedia({
 export function downloadName(src: string): string {
   try {
     const url = new URL(src, window.location.origin)
-    const path = url.searchParams.get("path") ?? url.pathname
-    const name = decodeURIComponent(path.split("/").pop() ?? "")
+    // URLSearchParams has already decoded a workspace path. Decode only
+    // URL path segments, so a literal percent survives the download.
+    const path = url.searchParams.get("path")
+    const name =
+      path === null
+        ? decodeURIComponent(url.pathname.split("/").pop() ?? "")
+        : path.split("/").pop()
     return name || "download"
   } catch {
     return "download"
@@ -146,13 +144,14 @@ export function downloadName(src: string): string {
  * navigation.
  */
 export function MediaDownloadButton({ src }: { src: string }) {
+  const name = downloadName(src)
   return (
     <a
       className="ob-dl-btn"
       href={src}
-      download={downloadName(src)}
-      title={`Download ${downloadName(src)}`}
-      aria-label={`Download ${downloadName(src)}`}
+      download={name}
+      title={`Download ${name}`}
+      aria-label={`Download ${name}`}
     >
       <DownloadIcon width={16} height={16} />
     </a>
@@ -379,6 +378,13 @@ export function MediaImage({ src, alt = "" }: { src: string; alt?: string }) {
   const known = scope.sizeOf(src)
   const box = loaded ?? scope.sizeOf(shown) ?? known ?? UNKNOWN_MEDIA
   const show = near && mediaMayLoad(scope, src)
+  // The placeholder lasts only as long as the image, even for threads
+  // containing many different pixel sizes.
+  const { width, height } = box
+  const placeholder = useMemo(
+    () => (show ? undefined : holdingSource({ width, height })),
+    [show, width, height],
+  )
   if (failed)
     return (
       <span
@@ -396,7 +402,7 @@ export function MediaImage({ src, alt = "" }: { src: string; alt?: string }) {
     >
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: the adjacent fullscreen button is the keyboard path to the same lightbox */}
       <img
-        src={show ? shown : holdingSource(box)}
+        src={placeholder ?? shown}
         alt={alt}
         width={box.width ?? UNKNOWN_MEDIA.width}
         height={box.height ?? UNKNOWN_MEDIA.height}

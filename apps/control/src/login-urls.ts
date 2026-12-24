@@ -66,24 +66,30 @@ export type LoginUrlScanner = {
 
 export function createLoginUrlScanner(): LoginUrlScanner {
   const decoder = new TextDecoder()
-  const seen = new Set<string>()
+  let seen = new Set<string>()
   const found: string[] = []
   let buffer = ""
   const scan = (edgeGuard: boolean, text: string): string[] => {
     buffer = (buffer + text).slice(-BUFFER_CAP)
     const cleaned = stripAnsi(buffer)
+    // Dedupe the current scan window and the five displayed links. Don't
+    // retain every sign-in URL a long-running process has ever printed.
+    const window = new Set<string>()
     const fresh: string[] = []
     for (const match of cleaned.matchAll(URL_RE)) {
       // A match ending exactly at the buffer edge may still be growing —
       // hold it back until more output arrives (or flush()).
       if (edgeGuard && match.index + match[0].length >= cleaned.length) continue
       const url = trimUrl(match[0])
-      if (url.length > 8 && url.length <= MAX_URL_LEN && !seen.has(url)) {
-        seen.add(url)
-        found.push(url)
-        fresh.push(url)
-      }
+      if (url.length <= 8 || url.length > MAX_URL_LEN || window.has(url))
+        continue
+      window.add(url)
+      if (seen.has(url) || found.includes(url)) continue
+      found.push(url)
+      if (found.length > MAX_URLS) found.shift()
+      fresh.push(url)
     }
+    seen = window
     return fresh
   }
   return {
@@ -95,7 +101,7 @@ export function createLoginUrlScanner(): LoginUrlScanner {
       return scan(false, "")
     },
     urls() {
-      return found.slice(-MAX_URLS)
+      return found.slice()
     },
   }
 }

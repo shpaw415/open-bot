@@ -46,6 +46,19 @@ describe("login urls", () => {
     ])
   })
 
+  test("scanner forgets only links that have left both the output window and the displayed list", () => {
+    const scanner = createLoginUrlScanner()
+    const links = Array.from({ length: 7 }, (_, i) => `https://a.dev/${i}`)
+    expect(scanner.push(`${links.join(" ")} `)).toEqual(links)
+    expect(scanner.flush()).toEqual([])
+    expect(scanner.urls()).toEqual(links.slice(-5))
+    expect(scanner.push(" ".repeat(8100))).toEqual([])
+    expect(scanner.push(`${links[6]} ${links[0]} ${links[0]} `)).toEqual([
+      links[0],
+    ])
+    expect(scanner.urls()).toEqual([...links.slice(-4), links[0]])
+  })
+
   test("scanner survives multi-byte chars split across chunks", () => {
     const scanner = createLoginUrlScanner()
     const text = "é https://a.dev/x é"

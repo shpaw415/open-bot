@@ -6,7 +6,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { api } from "./api"
+import { api, ApiHttpError } from "./api"
 import { patchSearch, searchParam, usePaneNav } from "./back-nav"
 import type { EventStream } from "./hooks"
 import {
@@ -53,6 +53,11 @@ type Album = {
 }
 type Library = { albums: Album[] } | { album: Album; items: Item[] }
 type Target = Album | Item
+function accessLost(error: unknown) {
+  return (
+    error instanceof ApiHttpError && [401, 403, 404, 410].includes(error.status)
+  )
+}
 const dates = new Intl.DateTimeFormat("fr", { dateStyle: "medium" })
 const names = new Intl.Collator("fr", { numeric: true, sensitivity: "base" })
 function size(bytes: number) {
@@ -164,20 +169,39 @@ export function MediaVault({
   latest.current = nav
   const root = useRef<HTMLDivElement>(null)
   const previous = useRef({ albumId, itemId: "" })
+  const reading = useRef<{ stop: AbortController; dirty: boolean } | null>(null)
+  const deleting = useRef<Target | null>(null)
+
+  // A vanished album or expired login must retire both the viewer and
+  // pending confirmations. The server may finish a DELETE after we leave.
+  function retire() {
+    reading.current?.stop.abort()
+    reading.current = null
+    deleting.current = null
+    setBusy(false)
+    setTarget(null)
+    setNotice("")
+    setSnapshot({ key: albumId, failed: true })
+  }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh invalidates the current URL on retry and media events
   useEffect(() => {
-    if (!visible) return
-    let active = true
+    if (!visible) {
+      setSnapshot(undefined)
+      return
+    }
+    const stop = new AbortController()
+    const read = { stop, dirty: false }
+    reading.current = read
     const path = albumId
       ? `/api/media/albums/${encodeURIComponent(albumId)}/items`
       : "/api/media/albums"
     setSnapshot((old) =>
       old?.key === albumId ? { ...old, failed: false } : undefined,
     )
-    api<Library>(path)
+    api<Library>(path, { signal: stop.signal, cache: "no-store" })
       .then((result) => {
-        if (!active) return
+        if (stop.signal.aborted) return
         if (
           albumId
             ? !(
@@ -190,25 +214,55 @@ export function MediaVault({
           throw new Error("Invalid media response")
         setSnapshot({ key: albumId, data: result, failed: false })
       })
-      .catch(() => {
-        if (active)
-          setSnapshot((old) => ({
-            key: albumId,
-            data: old?.key === albumId ? old.data : undefined,
-            failed: true,
-          }))
+      .catch((error) => {
+        if (stop.signal.aborted) return
+        if (accessLost(error)) return retire()
+        setSnapshot((old) => ({
+          key: albumId,
+          data: old?.key === albumId ? old.data : undefined,
+          failed: true,
+        }))
+      })
+      .finally(() => {
+        if (stop.signal.aborted) return
+        reading.current = null
+        if (read.dirty) setRefresh((n) => n + 1)
       })
     return () => {
-      active = false
+      reading.current = null
+      stop.abort()
     }
   }, [visible, albumId, refresh])
   useEffect(() => {
     if (!visible) return
-    return subscribe?.((event) => {
-      if (event.type === "media.changed" || event.type === "session.idle")
-        setRefresh((n) => n + 1)
+    // An album import emits one change per file. Batch each short burst
+    // without postponing the refresh indefinitely during a large import.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const unsubscribe = subscribe?.((event) => {
+      if (event.type !== "media.changed" && event.type !== "session.idle")
+        return
+      if (timer !== undefined) return
+      timer = setTimeout(() => {
+        timer = undefined
+        // Do not keep aborting a slow read while more files arrive.
+        if (reading.current) reading.current.dirty = true
+        else setRefresh((n) => n + 1)
+      }, 100)
     })
+    return () => {
+      clearTimeout(timer)
+      unsubscribe?.()
+    }
   }, [visible, subscribe])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deletion feedback belongs to this visible album only
+  useEffect(() => {
+    setNotice("")
+    setBusy(false)
+    return () => {
+      deleting.current = null
+    }
+  }, [visible, albumId])
 
   useEffect(() => {
     if (!visible || !itemId || busy || failed || target) return
@@ -249,22 +303,39 @@ export function MediaVault({
   }, [visible, albumId, current?.id, nav.active])
 
   const matches = useMemo(() => {
-    const words = normalizeSearchText(query.trim()).split(/\s+/)
-    return (rows ?? [])
-      .filter((row) => {
-        const text = normalizeSearchText(
-          "kind" in row ? `${row.name} ${row.title} ${row.mime}` : row.name,
-        )
-        return words.every((w) => text.includes(w))
-      })
-      .sort((a, b) =>
-        sort === "name"
-          ? names.compare(title(a), title(b))
-          : (a.createdAt - b.createdAt) * (sort === "recent" ? -1 : 1),
-      )
+    const search = normalizeSearchText(query.trim())
+    const words = search.split(/\s+/)
+    const filtered = search
+      ? (rows ?? []).filter((row) => {
+          const text = normalizeSearchText(
+            "kind" in row ? `${row.name} ${row.title} ${row.mime}` : row.name,
+          )
+          return words.every((w) => text.includes(w))
+        })
+      : [...(rows ?? [])]
+    return filtered.sort((a, b) =>
+      sort === "name"
+        ? names.compare(title(a), title(b))
+        : (a.createdAt - b.createdAt) * (sort === "recent" ? -1 : 1),
+    )
   }, [rows, query, sort])
-  const shown = matches.filter(
-    (row) => !("kind" in row) || kind === "all" || row.kind === kind,
+  const totals = useMemo(() => {
+    const counts = {
+      all: matches.length,
+      image: 0,
+      video: 0,
+      model3d: 0,
+      file: 0,
+    }
+    for (const row of matches) if ("kind" in row) counts[row.kind]++
+    return counts
+  }, [matches])
+  const shown = useMemo(
+    () =>
+      kind === "all"
+        ? matches
+        : matches.filter((row) => !("kind" in row) || row.kind === kind),
+    [matches, kind],
   )
   const sequence =
     current && !shown.some((row) => row.id === itemId) ? [current] : shown
@@ -291,6 +362,7 @@ export function MediaVault({
   }
   async function remove() {
     if (!target || busy) return
+    deleting.current = target
     setBusy(true)
     setFailure("")
     const file = "kind" in target
@@ -300,6 +372,7 @@ export function MediaVault({
         `/api/media/${file ? "items" : "albums"}/${encodeURIComponent(target.id)}${original ? "?source=1" : ""}`,
         { method: "DELETE" },
       )
+      if (deleting.current !== target) return
       setNotice(
         [
           `${target.name} : suppression du coffre effectuée.`,
@@ -328,12 +401,17 @@ export function MediaVault({
       )
         pushSearch({ [PARAM_ITEM]: next?.id ?? null }, { replace: true })
       setRefresh((n) => n + 1)
-    } catch {
+    } catch (error) {
+      if (deleting.current !== target) return
+      if (accessLost(error)) return retire()
       setFailure(
         "Suppression non confirmée. Fermez cette fenêtre et actualisez la liste pour vérifier.",
       )
     } finally {
-      setBusy(false)
+      if (deleting.current === target) {
+        deleting.current = null
+        setBusy(false)
+      }
     }
   }
   if (!visible) return null
@@ -351,7 +429,9 @@ export function MediaVault({
   const label = albumId ? "Rechercher dans cet album" : "Rechercher un album"
   return (
     <div className="mv-root" ref={root} lang="fr">
-      {visible && data && !failed && <SelectedDestination page="media" id={album?.id} child={current?.id} />}
+      {data && !failed && (
+        <SelectedDestination page="media" id={album?.id} child={current?.id} />
+      )}
       {failed && (
         <Alert
           severity="error"
@@ -448,20 +528,14 @@ export function MediaVault({
               </div>
               <div className="mv-bar">
                 {album &&
-                  (["all", ...Object.keys(kinds)] as const).map((k) => (
+                  (Object.keys(totals) as (Kind | "all")[]).map((k) => (
                     <button
                       type="button"
                       key={k}
                       aria-pressed={kind === k}
-                      onClick={() => setKind(k as Kind | "all")}
+                      onClick={() => setKind(k)}
                     >
-                      {k === "all" ? "Tout" : kinds[k as Kind].label} ·{" "}
-                      {
-                        matches.filter(
-                          (row) =>
-                            k === "all" || ("kind" in row && row.kind === k),
-                        ).length
-                      }
+                      {k === "all" ? "Tout" : kinds[k].label} · {totals[k]}
                     </button>
                   ))}
                 <output>

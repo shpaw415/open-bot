@@ -36,8 +36,9 @@ test("only the attached login can open its printed desktop link and cancellation
       onData(new TextEncoder().encode(`${link}\n`))
       return {
         exited: new Promise(() => {}),
-        kill() {},
-        terminal: { write: () => 0, resize() {}, close() {} },
+        write() {},
+        resize() {},
+        close() {},
       }
     },
   )

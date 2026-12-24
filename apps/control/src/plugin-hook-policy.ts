@@ -7,6 +7,21 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const runsByPlugin = new Map<string, number[]>()
 const inFlight = new Map<string, number>()
 
+// A removed plugin may never run again. Retire inactive histories without
+// scanning every installation on each event or keeping control alive.
+let sweep: ReturnType<typeof setTimeout> | undefined
+function scheduleSweep() {
+  if (sweep || !runsByPlugin.size) return
+  sweep = setTimeout(() => {
+    sweep = undefined
+    const cutoff = Date.now() - DAY_MS
+    for (const [key, runs] of runsByPlugin)
+      if (runs.every((time) => time <= cutoff)) runsByPlugin.delete(key)
+    scheduleSweep()
+  }, DAY_MS)
+  sweep.unref()
+}
+
 function dailyAllowed(key: string): boolean {
   const now = Date.now()
   const recent = (runsByPlugin.get(key) ?? []).filter(
@@ -15,6 +30,7 @@ function dailyAllowed(key: string): boolean {
   runsByPlugin.set(key, recent)
   if (recent.length >= DAILY_CAP) return false
   recent.push(now)
+  scheduleSweep()
   return true
 }
 

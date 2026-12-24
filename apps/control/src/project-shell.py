@@ -1,4 +1,4 @@
-"""Own the project PTY inside the desktop for the lifetime of docker exec -i."""
+"""Own the desktop PTY inside the desktop for the lifetime of docker exec -i."""
 
 import errno
 import os
@@ -62,12 +62,13 @@ def hangup(master, pid):
     os.close(master)
     # A shell can ignore HUP. Give it time to shut down, then stop only its
     # foreground group and the shell itself. Leave detached jobs alone.
-    # Keep the shell's PID reserved until the final wait below.
+    # A direct CLI can own the foreground group itself. Keep its PID
+    # reserved until the final wait below.
     for _ in range(20):
         if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
             break
         time.sleep(0.025)
-    if foreground > 0 and foreground != pid:
+    if foreground > 0:
         try:
             if os.getsid(foreground) == pid:
                 os.killpg(foreground, signal.SIGKILL)
@@ -81,7 +82,7 @@ def hangup(master, pid):
 pid, master = pty.fork()
 if not pid:
     termios.tcsetwinsize(0, (int(sys.argv[1]), int(sys.argv[2])))
-    os.execl("/bin/bash", "bash")
+    os.execvp(sys.argv[3], sys.argv[3:])
 
 try:
     relay(master)

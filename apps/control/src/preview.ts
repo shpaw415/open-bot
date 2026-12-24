@@ -85,7 +85,7 @@ export function previewAccess(
   return () => {
     try {
       return (
-        !!token && db.previewAuthorized(userId, sessionHash, token, Date.now())
+        !!token && db.desktopAccessRole(userId, sessionHash, token, Date.now()) !== null
       )
     } catch {
       return false

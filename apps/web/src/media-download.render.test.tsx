@@ -7,7 +7,7 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { MediaImage } from "./MediaDownload"
+import { downloadName, MediaImage } from "./MediaDownload"
 
 /**
  * The full-screen lightbox must never be a silent black screen: while the
@@ -105,4 +105,19 @@ describe("media lightbox — load states", () => {
       history.replaceState(null, "", "/")
     }
   })
+})
+
+test("download filename decodes exactly once for workspace paths and stored snapshots", () => {
+  for (const name of [
+    "100%.png",
+    "save%20as.glb",
+    "folder%2Fname.jpg",
+    "équipe 2.mp4",
+  ]) {
+    const path = encodeURIComponent(`/home/agent/workspace/${name}`)
+    expect(downloadName(`/api/workspace/file?path=${path}`)).toBe(name)
+    expect(
+      downloadName(`/api/workspace/snapshot/doc/${encodeURIComponent(name)}`),
+    ).toBe(name)
+  }
 })
