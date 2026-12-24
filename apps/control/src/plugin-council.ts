@@ -37,7 +37,11 @@ import {
   reviewPending,
   sessionObservation,
 } from "./session-state"
-import { postReviewCompaction, reviewRowsBound } from "./review-compaction"
+import {
+  reviewCompaction,
+  reviewReplayFailure,
+  reviewRowsBound,
+} from "./review-compaction"
 import { getTeamConfig } from "./team"
 import { redactSecrets } from "./watchdog-rules"
 
@@ -480,9 +484,13 @@ function reviewerSystem(role: Role, previous?: ReviewDiagnostic) {
   // Never feed reviewer-authored text, filenames or parser excerpts back as instructions.
   const reason = previous?.status === "invalid_report" ? previous.reason : undefined
   const feedback =
-    reason && /^[a-z_]{1,48}$/.test(reason)
-      ? ` Previous ${role} response failed validation (${reason}). ${reason === "directive_not_read" ? "Complete a read of DIRECTIVE.md." : "Check that field and the full JSON against this schema before returning."}`
-      : ""
+    reason === "review_compaction_interrupted" ||
+    reason === "review_history_limit" ||
+    reason === "review_replay_failed"
+      ? ` Previous ${role} review ended without a verdict (${reason}). Use targeted reads with offset and limit. Report any gaps in unverified.`
+      : reason && /^[a-z_]{1,48}$/.test(reason)
+        ? ` Previous ${role} response failed validation (${reason}). ${reason === "directive_not_read" ? "Complete a read of DIRECTIVE.md." : "Check that field and the full JSON against this schema before returning."}`
+        : ""
   return `You are an independent ${role} reviewer. Use only read. No actions, memory or delegation. <open-bot-persona-scope skills="" mcp=""/>
 Return one bare JSON object matching ${JSON.stringify(reviewSchema)}. Approve only with zero blockers. Use changes-requested with one or more concrete blockers. Every recommendation must begin with exactly medium:, low:, or suggestion: including the colon. Example: "low: spacing: styles.css, align margins". Put successful checks in checked, never in recommendations. Use [] when there are none.${feedback}`
 }
@@ -1108,7 +1116,10 @@ function inspectMemberReport(
   cap: number,
 ): ReviewReportInspection {
   const { messages, sessionId, role } = member
-  if (!Array.isArray(messages) || !postReviewCompaction(messages, sessionId))
+  const failed = reviewReplayFailure(messages, sessionId)
+  if (failed) return { ok: false, ...failed }
+  const compaction = reviewCompaction(messages, sessionId)
+  if (!Array.isArray(messages) || !compaction)
     return inspectReviewReport(messages, root, cap, role)
 
   const evidence = messages.slice(0, -2)
@@ -1148,6 +1159,13 @@ function inspectMemberReport(
       reason: "step_limit_reached",
       detail: `reviewer hit step cap (${cap})`,
       messageId: final.id,
+    }
+  if (compaction === "interrupted")
+    return {
+      ok: false,
+      reason: "review_compaction_interrupted",
+      detail:
+        "Automatic compaction interrupted the reads before a verdict. Update the desktop image, then run ob-plugin council resume DIR on the unchanged revision.",
     }
   return inspectReviewReport(evidence, root, cap, role)
 }

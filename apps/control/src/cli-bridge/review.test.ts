@@ -8,7 +8,7 @@ import {
   opencodeCliProviderConfig,
   routeReviewModel,
 } from "./providers"
-import { reviewCard, reviewEnvelope } from "./review"
+import { REVIEW_HISTORY_BYTES, reviewCard, reviewEnvelope } from "./review"
 import { createBridgeFetch } from "./server"
 
 const root = "/home/agent/plugins-create/example"
@@ -190,6 +190,55 @@ printf '%s\\n' "$REPLY"
       )
       expect(args).not.toContain("bypassPermissions")
     }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("#593 isolated replies keep replay estimates out of OpenCode and bound UTF-8 history before launch", async () => {
+  const home = mkdtempSync(join(tmpdir(), "review-budget-"))
+  const bin = join(home, "claude")
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+echo started >> "$HOME/starts"
+read -r prompt
+echo '{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}'
+echo '{"type":"result","subtype":"success","stop_reason":"end_turn","result":"verdict"}'
+`,
+    { mode: 0o755 },
+  )
+  const env = { HOME: home, OPEN_BOT_CLAUDE_BIN: bin }
+  const stream_options = { include_usage: true }
+  const send = async (messages: typeof history) =>
+    (await run({ messages, stream_options }, env)).text()
+  const padded = [...first, { role: "tool", content: "source-data-⛄" }]
+  const padding =
+    REVIEW_HISTORY_BYTES - Buffer.byteLength(JSON.stringify(padded.slice(1)))
+  padded[2].content += "x".repeat(padding)
+  try {
+    const initial = await send(first)
+    expect(initial).toContain('"finish_reason":"tool_calls"')
+    expect(initial).not.toContain('"usage"')
+    const exact = await send(padded)
+    expect(exact).toContain('"finish_reason":"stop"')
+    expect(exact).toContain("verdict")
+    expect(exact).not.toContain('"usage"')
+    padded[2].content += "x"
+    const overflow = await send(padded)
+    expect(overflow).toContain("history exceeded 1 MiB")
+    expect(overflow).not.toMatch(
+      /source-data|finish_reason|tool_calls|verdict"/,
+    )
+    expect(readFileSync(join(home, "starts"), "utf8")).toBe("started\n")
+    padded[2].content = padded[2].content.slice(0, -1)
+    writeFileSync(
+      bin,
+      "#!/bin/sh\nread -r prompt\necho source-data >&2\nexit 1\n",
+    )
+    const failure = await send(padded)
+    expect(failure).toContain("Check provider context")
+    expect(failure).not.toMatch(/source-data|history exceeded|finish_reason/)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

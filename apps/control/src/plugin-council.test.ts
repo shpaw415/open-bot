@@ -15,7 +15,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type User } from "@open-bot/db"
 import { type PluginManifest, parsePluginManifest } from "@open-bot/plugin-kit"
-import { handleDelegationIdle, recoverMissingBriefs } from "./delegations"
+import { reviewReplayErrors } from "./cli-bridge/providers"
+import {
+  handleDelegationIdle,
+  recoverCouncilCompletions,
+  recoverMissingBriefs,
+} from "./delegations"
 import * as daemon from "./desktop-daemon"
 import * as docker from "./docker"
 import { httpErrorResponse } from "./http-error"
@@ -39,6 +44,7 @@ import {
   revisionScript,
   verifyReviewTag,
 } from "./plugin-revision"
+import { reviewReplayFailure } from "./review-compaction"
 import { sessionObservation, type SessionStatusMap } from "./session-state"
 import { guardMessage, handlePlugins } from "./plugins"
 import { handleThreads } from "./threads"
@@ -1196,6 +1202,153 @@ function compactedReview(
   const rows = [original, evidence, final, request, summary]
   return { rows, original, evidence, final, request, summary }
 }
+
+function interruptedReview(sessionID: string, prompt: string) {
+  const { original, evidence, final, request, summary } = compactedReview(
+    sessionID,
+    prompt,
+  )
+  const reads = (id: string, created: number) => ({
+    info: { ...evidence.info, id, time: { created, completed: created + 1 } },
+    parts: [
+      { type: "step-start" },
+      ...evidence.parts,
+      { type: "step-finish", reason: "tool-calls" },
+    ].map((p) => ({ ...p, sessionID, messageID: id })),
+  })
+  const first = reads("first", final.info.time.created)
+  const last = reads("last", final.info.time.created + 2)
+  request.parts[0].tail_start_id = last.info.id
+  return {
+    rows: [original, first, last, request, summary],
+    first,
+    last,
+    request,
+    summary,
+  }
+}
+
+test("#593 the recovery sweep ignores malformed replay failures", () => {
+  const sessionID = "ses_a"
+  const detail = reviewReplayErrors.review_history_limit
+  const message = JSON.stringify({ message: detail, type: "cli_bridge_error" })
+  const info = {
+    ...isolated,
+    sessionID,
+    role: "assistant",
+    error: { name: "UnknownError", data: { message } },
+  }
+  expect(reviewReplayFailure([{ info }], sessionID)).toEqual({
+    reason: "review_history_limit",
+    detail,
+  })
+  for (const patch of [
+    { modelID: { startsWith: true } },
+    { modelID: "native" },
+    { sessionID: "another" },
+    { summary: true },
+    { error: { name: "UnknownError", data: { message: message + "secret" } } },
+  ])
+    expect(
+      reviewReplayFailure([{ info: { ...info, ...patch } }], sessionID),
+    ).toBeUndefined()
+})
+
+test("#593 only completed, linked read batches with a failed summary settle without a verdict", () => {
+  const session = "ses_a"
+  const { rows, first, last, request, summary } = interruptedReview(
+    session,
+    "brief",
+  )
+  const observe = (messages: unknown) =>
+    sessionObservation(
+      {},
+      session,
+      messages,
+      null,
+      "ob-plugin council resume DIR",
+    ).state
+  expect(observe(rows)).toBe("idle")
+  expect(observe(rows.slice(-3))).toBe("idle")
+  expect(inspectReviewReport(rows, path, 512).ok).toBe(false)
+  expect(observe(rows.slice(0, -2))).not.toBe("idle")
+  request.parts[0].tail_start_id = first.info.id
+  expect(observe(rows)).toBe("idle")
+  expect(observe(rows.slice(-3))).not.toBe("idle")
+  for (const patch of [
+    { type: "text", text: JSON.stringify(report) },
+    { tool: "bash" },
+    { state: { status: "running" } },
+    { messageID: "another" },
+  ]) {
+    const changed = {
+      ...first,
+      parts: first.parts.map((p, i) => (i === 1 ? { ...p, ...patch } : p)),
+    }
+    expect(observe([changed, last, request, summary])).not.toBe("idle")
+  }
+  last.info.parentID = "different"
+  expect(observe(rows)).not.toBe("idle")
+})
+
+test("#593 missed idle wakes as unverified and resume replaces only the interrupted reviewer", async () => {
+  await withReview(async ({ db, started, prompts, upstreamReads }) => {
+    const id = started.members[0].sessionId
+    const review = interruptedReview(id, prompts.get(id) ?? "")
+    db.setThreadModel({
+      userId: user.id,
+      sessionId: id,
+      providerId: "codex",
+      modelId: isolated.modelID,
+      effort: null,
+    })
+    const completed = Date.now()
+    upstreamReads.messages = (session, rows) =>
+      session === id
+        ? review.rows
+        : rows.map((r) => ({ ...r, info: { ...r.info, time: { completed } } }))
+    const finish = () => pluginCouncil(db, user, { action: "finish", path })
+    upstreamReads.status = () => null
+    await expect(finish()).rejects.toThrow("status_unverified")
+    upstreamReads.status = () => ({ [id]: { type: "busy" } })
+    await expect(finish()).rejects.toThrow("session_busy")
+    await recoverCouncilCompletions(db, user.id)
+    expect(db.threadQueue(user.id, "ses_parent")).toHaveLength(0)
+    upstreamReads.status = () => ({})
+    const clock = spyOn(Date, "now").mockReturnValue(completed + 15_000)
+    try {
+      await recoverCouncilCompletions(db, user.id)
+      await recoverCouncilCompletions(db, user.id)
+    } finally {
+      clock.mockRestore()
+    }
+    const queue = db.threadQueue(user.id, "ses_parent")
+    expect(queue).toHaveLength(1)
+    expect(queue[0]?.text).toContain("Review completion unverified")
+    await expect(finish()).rejects.toThrow("review_compaction_interrupted")
+    expect(
+      await pluginCouncil(db, user, { action: "show", path }),
+    ).toMatchObject({
+      approvedAt: null,
+      reports: expect.arrayContaining([
+        expect.objectContaining({
+          role: "Security",
+          status: "invalid_report",
+          verdict: null,
+          detail: expect.stringContaining("council resume"),
+        }),
+      ]),
+    })
+    await expect(
+      pluginCouncil(db, user, { action: "check", path }),
+    ).rejects.toThrow()
+    expect(
+      await pluginCouncil(db, user, { action: "resume", path }),
+    ).toMatchObject({ resumedRoles: ["Security"] })
+    expect(prompts.size).toBe(4)
+    expect(await finish()).toMatchObject({ approvedAt: expect.any(Number) })
+  })
+})
 
 test("#586 only the linked post-stop compaction refusal settles a quiet reviewer", () => {
   const session = "ses_a"

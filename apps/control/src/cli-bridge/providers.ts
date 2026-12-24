@@ -266,6 +266,15 @@ export function cliModelsFor(
 // control plane syncs from the CLI's real login state.
 export const PROVIDER_TIMEOUT_MS = 30 * 60_000
 
+// Fixed wire messages shared by the isolated bridge and council diagnostics.
+// Never forward CLI error strings or excerpts of the review history.
+export const reviewReplayErrors = {
+  review_history_limit:
+    "Isolated review history exceeded 1 MiB before a verdict. Resume with narrower reads using offset and limit.",
+  review_replay_failed:
+    "The isolated CLI failed on a large review. Check provider context and sign-in, then resume with narrower reads using offset and limit.",
+} as const
+
 // A separate wire model makes review dispatch fail closed even on a desktop
 // that predates isolated review. Never select this mode from chat text.
 export const REVIEW_PREFIX = "ob-review-v1-"

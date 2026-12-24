@@ -1,5 +1,5 @@
 import { councilResumeLine } from "./plugin-review-state"
-import { postReviewCompaction } from "./review-compaction"
+import { reviewCompaction } from "./review-compaction"
 
 export const STARTING_GRACE_MS = 120_000
 export type SessionStatusMap = Record<string, { type: string }>
@@ -74,7 +74,7 @@ export function reviewPending(
   briefAt?: number | null,
 ) {
   if (!Array.isArray(messages)) return "unknown"
-  if (postReviewCompaction(messages, sessionId)) return null
+  if (reviewCompaction(messages, sessionId)) return null
   const info = messages.at(-1)?.info
   if (!info) return "starting"
   if (
@@ -130,7 +130,7 @@ export function sessionObservation(
       }
     }
     // The generic turn walk stops at the compaction user message. A
-    // verified quiet reviewer with a terminal report is already settled.
+    // verified quiet reviewer with a terminal report or failure is already settled.
     if (map && !live)
       return { state: "idle", running: false, source: "messages" as const }
   }
