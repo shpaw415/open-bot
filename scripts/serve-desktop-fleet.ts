@@ -157,7 +157,7 @@ if (import.meta.main) {
     const followups = (chat || workspace) && args[0] === "--followups"
     if (followups) args.shift()
     const stopReview = new AbortController()
-    if (chat && args[0] === "--review") {
+    if ((chat || workspace) && args[0] === "--review") {
       args.shift()
       terminal = terminalReview(() => stopReview.abort())
     }

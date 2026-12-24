@@ -72,7 +72,7 @@ export async function desktopReadGateway(
     (apps === "interactive" && (viewer || claimTurns)) ||
     (monitorHolds && !viewer) ||
     (followups && !claimTurns) ||
-    (review && (!claimTurns || workspace || followups)) ||
+    (review && (!claimTurns || followups)) ||
     ((claimTurns || viewer || apps) && !assets) ||
     workspace !== Boolean(viewer && claimTurns)
   )

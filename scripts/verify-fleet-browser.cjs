@@ -10,7 +10,8 @@ async function verify(origin) {
     const errors = []
     const reactApp = process.argv[3] === "react"
     const interactiveApp = reactApp || process.argv[3] === "interactive"
-    const workspace = process.argv[3] === "workspace"
+    const workspaceReview = process.argv[3] === "workspaceReview"
+    const workspace = workspaceReview || process.argv[3] === "workspace"
     const cookie = (value) => ({
       url: origin,
       name: "ob_session",
@@ -35,6 +36,26 @@ async function verify(origin) {
         const rgba = context.getImageData(10, 10, 1, 1).data
         return expected.every((value, i) => Math.abs(rgba[i] - value) < 35)
       }, rgb)
+    const requestDraft = async (page, composer, message) => {
+      const draft = page.getByLabel(/Draft for the operator/)
+      await draft.waitFor()
+      assert.equal(await composer.count(), 0)
+      assert.equal(
+        await page.getByRole("button", { name: "Send once" }).count(),
+        0,
+      )
+      let sends = 0
+      const count = (req) => {
+        if (req.url() === `${origin}/fleet/send`) sends++
+      }
+      page.on("request", count)
+      await draft.fill(message)
+      await page.getByRole("button", { name: "Request review" }).click()
+      await composer.waitFor()
+      assert.equal(await composer.inputValue(), message)
+      assert.equal(sends, 0)
+      page.off("request", count)
+    }
     const review = process.argv[3] === "review"
     if (review || process.argv[3] === "followups") {
       const compose = (page) =>
@@ -68,26 +89,8 @@ async function verify(origin) {
               response.status() === 204 &&
               !!response.request().headers()["x-ob-receipt"],
           )
-        if (review && owner === "alice") {
-          const draft = page.getByLabel(/Draft for the operator/)
-          await draft.waitFor()
-          assert.equal(await compose(page).count(), 0)
-          assert.equal(
-            await page.getByRole("button", { name: "Send once" }).count(),
-            0,
-          )
-          let sends = 0
-          const count = (req) => {
-            if (req.url() === `${origin}/fleet/send`) sends++
-          }
-          page.on("request", count)
-          await draft.fill("Bonjour alice 🌍")
-          await page.getByRole("button", { name: "Request review" }).click()
-          await compose(page).waitFor()
-          assert.equal(await compose(page).inputValue(), "Bonjour alice 🌍")
-          assert.equal(sends, 0)
-          page.off("request", count)
-        }
+        if (review && owner === "alice")
+          await requestDraft(page, compose(page), "Bonjour alice 🌍")
         await compose(page).waitFor()
         if (owner === "bob" && !review)
           await picker(page).setInputFiles(notes(owner))
@@ -499,7 +502,41 @@ async function verify(origin) {
       const draft = page.getByRole("textbox", {
         name: /Exact approved message/,
       })
-      if (process.argv[3] === "chat" || workspace) {
+      if (workspaceReview) {
+        const send = page.getByRole("button", { name: "Send once" })
+        await requestDraft(page, draft, `Bonjour ${owner} 🌍`)
+        const ack = page.waitForResponse(`${origin}/fleet/send`)
+        await send.click()
+        const receipt = (await ack).headers()["x-ob-receipt"]
+        assert.ok(receipt)
+        await page.getByText(/Submitted/).waitFor()
+        await page
+          .getByText(`Reply to ${owner}`, { exact: true })
+          .waitFor({ timeout: 18000 })
+        const next = page.waitForRequest(`${origin}/fleet/review`)
+        await requestDraft(page, draft, "Merci 🌍")
+        assert.equal((await next).headers()["x-ob-receipt"], receipt)
+        await send.click()
+        await page.getByText(/Submission unconfirmed/).waitFor()
+        assert.equal(await page.getByLabel(/Draft for the operator/).count(), 0)
+        await page.getByRole("button", { name: "Refresh messages" }).click()
+        await page
+          .locator(".log")
+          .getByText("Merci 🌍", { exact: true })
+          .waitFor()
+        await page.reload()
+        await page.getByRole("button", { name: owner, exact: true }).click()
+        await page
+          .locator(".log")
+          .getByText("Merci 🌍", { exact: true })
+          .waitFor()
+        assert.equal(
+          await page.getByRole("button", { name: "Request review" }).count(),
+          0,
+        )
+        assert.equal(await send.count(), 0)
+        assert.equal(await page.locator('meta[name="ob-turn"]').count(), 0)
+      } else if (process.argv[3] === "chat" || workspace) {
         await live.waitFor()
         let attempts = 0
         // Bob's fixture holds a partial history response while a newer
@@ -548,6 +585,10 @@ async function verify(origin) {
           await page.getByText(/Submitted/).waitFor()
         } else {
           await page.getByText(/Submission unconfirmed/).waitFor()
+          assert.equal(
+            await page.getByRole("button", { name: "Request review" }).count(),
+            0,
+          )
           assert.equal(await send.count(), 0)
           await page.getByRole("button", { name: "Refresh messages" }).click()
         }
