@@ -22,6 +22,28 @@ import {
   startNode,
 } from "./ssh-test-support"
 
+function attachments(owner: string) {
+  const content = `test upload ${owner} 🌍\n`.repeat(6000)
+  return [
+    {
+      filename: "notes.txt",
+      mime: "text/plain",
+      size: Buffer.byteLength(content),
+      sha256: sha256(content),
+    },
+    ...(owner === "alice"
+      ? [
+          {
+            filename: "after.txt",
+            mime: "text/plain",
+            size: 5,
+            sha256: sha256("after"),
+          },
+        ]
+      : []),
+  ]
+}
+
 const cases = {
   api: "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
   followups:
@@ -110,6 +132,10 @@ for (const [mode, description] of Object.entries(cases)) {
           )
           hosts.push(host)
           const entry = desktopEntry(row, host)
+          if (mode === "followups")
+            Object.assign(entry.grants[0].services, {
+              uploads: join(host.dir, "uploads"),
+            })
           const withApp = mode === "apps" || (viewerMode && owner === "alice")
           if (withApp)
             Object.assign(entry.grants[0].services, {
@@ -148,6 +174,9 @@ for (const [mode, description] of Object.entries(cases)) {
                     providerID: "fixture",
                     modelID: "chat",
                     textHash: sha256(JSON.stringify(`Bonjour ${owner} 🌍`)),
+                    ...(mode === "followups" && owner === "bob"
+                      ? { attachments: attachments(owner) }
+                      : {}),
                   },
                 }
               : {}),
@@ -259,7 +288,7 @@ for (const [mode, description] of Object.entries(cases)) {
                     if (!turn) throw Error("Missing initial turn")
                     const id = crypto.randomUUID().replaceAll("-", "")
                     const owner = index ? "bob" : "alice"
-                    const textHash = sha256(JSON.stringify(`Merci ${owner}`))
+                    const textHash = sha256(JSON.stringify(""))
                     writeFileSync(
                       join(dir, `.fleet-next-${turn.id}`),
                       JSON.stringify({
@@ -267,7 +296,12 @@ for (const [mode, description] of Object.entries(cases)) {
                         tokenHash,
                         revision,
                         previousId: turn.id,
-                        turn: { ...turn, id, textHash },
+                        turn: {
+                          ...turn,
+                          id,
+                          textHash,
+                          attachments: attachments(owner),
+                        },
                       }),
                       { mode: 0o600 },
                     )

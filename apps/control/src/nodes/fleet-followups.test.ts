@@ -28,6 +28,42 @@ function fixture(claimed?: () => void) {
   return { chain, approved, ids }
 }
 
+test("each successor must independently approve uploads on a provisioned desktop", () => {
+  const attachment = {
+    filename: "one.txt",
+    mime: "text/plain",
+    size: 1,
+    sha256: "9".repeat(64),
+  }
+  const withFile = { ...next, attachments: [attachment] }
+  const first = fixture()
+  first.chain.acknowledge(first.chain.submitted(first.chain.key()))
+  expect(() =>
+    first.chain.extend(() => ({
+      value: { ...file, turn: withFile },
+      current: () => true,
+    })),
+  ).toThrow()
+  expect(first.ids.size).toBe(1)
+  const approved: FleetTurn[] = []
+  const chain = fleetFollowups(
+    { ...turn, attachments: [attachment] },
+    { ...login, uploads: true },
+    () => {},
+    (value) => approved.push(value),
+  )
+  chain.acknowledge(chain.submitted(chain.key()))
+  chain.extend(() => ({ value: file, current: () => true }))
+  expect(approved[0]).not.toHaveProperty("attachments")
+  chain.acknowledge(chain.submitted(chain.key()))
+  const third = { ...withFile, id: "3".repeat(32) }
+  chain.extend(() => ({
+    value: { ...file, previousId: next.id, turn: third },
+    current: () => true,
+  }))
+  expect(approved).toEqual([next, third])
+})
+
 test("only confirmed submissions permit a successor and a stale key cannot confirm it", () => {
   const { chain, approved } = fixture()
   let reads = 0

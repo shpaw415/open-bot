@@ -66,6 +66,7 @@ function setup() {
     db,
     store,
     row,
+    host,
     args,
     database,
     approval,
@@ -359,6 +360,64 @@ test("chat needs a distinct reviewed text grant and never broadens a read gatewa
   }
 })
 
+test("attachment approvals require the uploads peer and reveal only a count in the composer", async () => {
+  const { args, host, approval, save, cleanup } = setup()
+  const chat = () => serveDesktopFleet(args, assets, { chat: true })
+  const file = {
+    filename: "private.txt",
+    mime: "text/plain",
+    size: 12,
+    sha256: "e".repeat(64),
+  }
+  const turn = { ...reviewed, attachments: [file] }
+  try {
+    save([{ ...approval, turn }])
+    await expect(chat()).rejects.toThrow()
+    Object.assign(host.grants[0].services, { uploads: "/keys/uploads" })
+    writeFileSync(args[1], JSON.stringify([host]))
+    for (const attachments of [
+      null,
+      [],
+      [null],
+      [{ ...file, path: "/extra" }],
+      [{ ...file, size: 0 }],
+      [{ ...file, sha256: "bad" }],
+      [{ ...file, filename: "../private.txt" }],
+    ]) {
+      save([{ ...approval, turn: { ...turn, attachments } }])
+      await expect(chat()).rejects.toThrow()
+    }
+    save([{ ...approval, turn }])
+    await expect(serveDesktopFleet(args, assets)).rejects.toThrow()
+    const gateway = await chat()
+    try {
+      const shell = await (
+        await fetch(`http://127.0.0.1:${gateway.port}`, {
+          headers: {
+            cookie: "ob_session=alice",
+            "sec-fetch-site": "none",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
+        })
+      ).text()
+      const encoded = shell.match(/name="ob-turn" content="([^"]+)"/)?.[1] ?? ""
+      expect(JSON.parse(decodeURIComponent(encoded))).toEqual({
+        thread: turn.thread,
+        providerID: turn.providerID,
+        modelID: turn.modelID,
+        fileCount: 1,
+      })
+      expect(shell).not.toContain(file.sha256)
+      expect(shell).not.toContain(file.filename)
+    } finally {
+      await gateway.close()
+    }
+  } finally {
+    cleanup()
+  }
+})
+
 test("a turn is reserved before listening and stays spent across restart and approval replacement", async () => {
   const { args, approval, save, cleanup } = setup()
   save([{ ...approval, turn: reviewed }])
@@ -506,6 +565,7 @@ function workspaceFixture() {
               chat: `/keys/${node}/chat`,
               memory: `/keys/${node}/memory`,
               screen: `/keys/${node}/screen`,
+              uploads: `/keys/${node}/uploads`,
             },
           },
         ],
@@ -639,7 +699,15 @@ test("workspace follow-up keys reach only the chat login", async () => {
   const { args, viewer, save, cleanup, desktop, chat, reader } =
     workspaceFixture()
   try {
-    save(2, [desktop, chat, reader])
+    const attachments = [
+      {
+        filename: "notes.txt",
+        mime: "text/plain",
+        size: 10,
+        sha256: "c".repeat(64),
+      },
+    ]
+    save(2, [desktop, { ...chat, turn: { ...chat.turn, attachments } }, reader])
     const gateway = await serveDesktopFleet(args, assets, {
       workspace: true,
       viewer,
@@ -671,6 +739,10 @@ test("workspace follow-up keys reach only the chat login", async () => {
           },
         })
         expect(session.status).toBe(204)
+        expect(session.headers.get("x-ob-files")).toBe(
+          owner === "bob" ? "1" : null,
+        )
+        expect(html.includes("fileCount")).toBe(owner === "bob")
         const sendKey = session.headers.get("x-ob-turn")
         if (owner === "bob") {
           expect(sendKey).toBeTruthy()

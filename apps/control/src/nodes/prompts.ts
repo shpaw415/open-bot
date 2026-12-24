@@ -334,13 +334,16 @@ export function promptPilot(
     const grant = grants.get(owner)
     if (!grant || grant.used || grant.expires <= Date.now()) return null
     const { thread, providerID, modelID } = grant
-    return { thread, providerID, modelID }
+    const fileCount = grant.attachments.approved.length
+    return { thread, providerID, modelID, ...(fileCount ? { fileCount } : {}) }
   }
   return {
     approve,
     serve,
     pending,
-    approveTextHash: (input: Target & Model & { textHash: string }) =>
-      register(input),
+    approveTextHash: (
+      input: Target &
+        Model & { textHash: string; attachments?: readonly Attachment[] },
+    ) => register(input, input.attachments),
   }
 }

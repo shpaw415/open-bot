@@ -1,5 +1,6 @@
 import { fields, type operatorFile } from "./operator-files"
 import { unavailable } from "./protocol"
+import { type Attachment, attachmentApproval } from "./uploads"
 
 export type FleetTurn = {
   id: string
@@ -7,10 +8,45 @@ export type FleetTurn = {
   providerID: string
   modelID: string
   textHash: string
+  attachments?: Attachment[]
+}
+
+// Both initial and subsequent approvals must name every file explicitly.
+// Check the inventory and manifest before reserving any turn ID.
+export function validateFleetTurn(
+  value: unknown,
+  uploads: boolean,
+): asserts value is FleetTurn {
+  const withFiles = !!value && Object.hasOwn(value, "attachments")
+  fields(value, [
+    "id",
+    "thread",
+    "providerID",
+    "modelID",
+    "textHash",
+    ...(withFiles ? ["attachments"] : []),
+  ])
+  const turn = value as FleetTurn
+  if (
+    ![turn.id, turn.thread, turn.providerID, turn.modelID, turn.textHash].every(
+      (item) => typeof item === "string",
+    )
+  )
+    throw unavailable()
+  if (!withFiles) return
+  const files = turn.attachments
+  if (!uploads || !Array.isArray(files) || !files.length) throw unavailable()
+  for (const file of files) fields(file, ["filename", "mime", "size", "sha256"])
+  attachmentApproval(files)
 }
 
 export type FollowupFile = ReturnType<typeof operatorFile>
-type Login = { tokenHash: string; digest: string; revision: number }
+type Login = {
+  tokenHash: string
+  digest: string
+  revision: number
+  uploads?: boolean
+}
 
 // One chain per approved login. The browser sees a fresh random send key,
 // never the operator's reservation IDs, text digest or login credentials.
@@ -48,8 +84,8 @@ export function fleetFollowups(
       if (!file) return
       const input = file.value as Record<string, unknown>
       fields(input, ["previousId", "digest", "revision", "tokenHash", "turn"])
-      const turn = input.turn as Record<string, unknown>
-      fields(turn, ["id", "thread", "providerID", "modelID", "textHash"])
+      const turn = input.turn
+      validateFleetTurn(turn, !!login.uploads)
       if (
         input.previousId !== last ||
         input.digest !== login.digest ||
@@ -58,10 +94,8 @@ export function fleetFollowups(
         turn.thread !== original.thread ||
         turn.providerID !== original.providerID ||
         turn.modelID !== original.modelID ||
-        typeof turn.id !== "string" ||
         reserved.has(turn.id) ||
         !/^[a-f0-9]{32}$/.test(turn.id) ||
-        typeof turn.textHash !== "string" ||
         !/^[a-f0-9]{64}$/.test(turn.textHash) ||
         !file.current()
       )
@@ -70,7 +104,7 @@ export function fleetFollowups(
       claim([turn.id])
       witnesses.push(file.current)
       if (!current()) throw unavailable()
-      approve({ ...original, id: turn.id, textHash: turn.textHash })
+      approve(turn)
       last = turn.id
       key = crypto.randomUUID()
       receipt = undefined
