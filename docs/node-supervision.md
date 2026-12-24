@@ -412,7 +412,7 @@ Stage 7a adds a private browser view to the [read gateway](#desktop-read-gateway
 bun --no-env-file scripts/serve-desktop-fleet.ts --dashboard /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/approvals.json
 ```
 
-The command builds the browser files in memory. Enter `http://127.0.0.1:PORT/` directly in each approved profile using the printed port. Filter conversations, select a thread and page through its text in groups of 50. Refresh clears selections and reloads the list. In OpenViking, submit a personal query of up to 400 characters. Search may incur embedding charges. No chat sends, desktop wake, Team access or app routes are available.
+The command builds the browser files in memory. Enter `http://127.0.0.1:PORT/` directly in each approved profile using the printed port. Filter conversations, select a thread and page through its text in groups of 50. Refresh clears selections and reloads the list. In OpenViking, submit a personal query of up to 400 characters. Search may incur embedding charges. This command permits no chat sends, desktop wake or Team access. App reports require the [separate option](#assigned-app-reports).
 
 The page and assets require an approved login and browser fetch metadata. Data requests require the exact origin and a random key bound to that approval. This mode closes the direct API paths. The page uses no persistent application storage. While active it checks access every two seconds and clears the view on a failed check or when leaving the page. When a tab becomes hidden the page conceals its contents and checks the login again before showing them. Close profiles when finished. For rollback stop the process, withdraw approvals and return to the default command. No migration, image or production deployment is required.
 
@@ -486,6 +486,37 @@ Ship matching control, web and operator sources. No migration, image rebuild or 
 
 ```sh
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" TEST_NODE_SCREEN_IMAGE="$REVIEWED_COMPUTER_IMAGE_ID" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
+```
+
+## Assigned app reports
+
+Stage 7e adds an optional **App** tab to the [personal dashboard](#assigned-desktop-dashboard). It displays one reviewed static report from an installed private plugin on the assigned running desktop. The default API command rejects app access. Add `--apps` after `--dashboard`, `--chat` or `--desktop /srv/pilot/novnc`. All requirements and reservations for those modes still apply. The report carries no authority to send messages, control a screen or invoke a Worker.
+
+1. Follow the [assigned plugin page pilot](#assigned-plugin-page-pilot) to prepare and review the private root page, server and separate restricted `page` key on port 4740. Add that key’s absolute path to the assignment’s `services.page` in the inventory. Keep the server read-only and the reviewed HTML self-contained, without scripts, navigation, sensitive data or external dependencies.
+2. Add the following `app` object to each participating [login approval](#desktop-read-gateway). Include at least one. Use the exact enabled installation ID, current frame revision, root app tab and lowercase SHA-256 of the reviewed HTML bytes. Set that login’s expiry within five minutes of launch. Leave other logins without an app grant.
+3. Run the normal preflight. Before listening the gateway also probes chat, screen and any personal memory service on each app desktop. Failure blocks startup. No probe starts, repairs or inspects containers. The app server itself receives a root GET only when the user opens or refreshes the report.
+
+```json
+{
+  "pluginId": "report",
+  "installId": "REPLACE_WITH_INSTALLATION_ID",
+  "frameRevision": "REPLACE_WITH_32_HEX_DIGITS",
+  "tabId": "report",
+  "sha256": "REPLACE_WITH_64_HEX_DIGITS"
+}
+```
+
+```sh
+bun --no-env-file scripts/serve-desktop-fleet.ts --dashboard --apps /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/app-approvals.json
+```
+
+Open the printed loopback port in the approved profile and select **App**. The dashboard requests a login-bound frame URL. Only a same-origin iframe navigation can load it. The controller checks the entire document digest before delivery and forwards no browser credentials. The sandbox permits no scripts, device access or host bridge. **Refresh** requests a fresh copy. Switching tabs discards the frame. A changed installation, disable cycle or lost grant retires the affected login and clears its view on the next dashboard check. Stop the gateway and withdraw approvals before changing the server, updating the plugin or rolling back. Use fresh approvals without app fields to return to the previous mode.
+
+Ship matching web, control and operator sources. No migration, image or production startup change. Run the Stage 1o and Stage 7d checks plus the following tests using Bun 1.5.0. The two-profile exercise serves distinct reports through two SSH endpoints on one Docker host, verifies script isolation and rejects a second login and replaced revision. The pinned Stage 7d exercise also checks switching from a report to a Linux desktop. Live service acceptance on separate hosts remains outstanding.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{coordinator,read-gateway,preview,routes}.test.ts
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
 ```
 
 ## Cold desktop handoff

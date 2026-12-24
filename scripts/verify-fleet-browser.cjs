@@ -51,8 +51,39 @@ async function verify(origin) {
       }
       await page.context().addCookies([cookie(owner)])
       assert.equal((await page.goto(origin)).status(), 200)
+      const app = page.getByRole("button", { name: "App", exact: true })
+      if (
+        process.argv[3] === "apps" ||
+        (process.argv[3] === "desktop" && owner === "alice")
+      ) {
+        assert.equal(await page.locator("iframe").count(), 0)
+        const result = page.waitForResponse((r) =>
+          new URL(r.url()).pathname.startsWith("/api/pages/_frame/"),
+        )
+        await app.click()
+        const response = await result
+        assert.equal(response.status(), 200)
+        assert.match(response.headers()["content-security-policy"], /^sandbox;/)
+        assert.equal(response.headers()["set-cookie"], undefined)
+        const frame = page.locator('iframe[title="report / report"]')
+        assert.equal(await frame.getAttribute("sandbox"), "")
+        assert.equal(await frame.getAttribute("referrerpolicy"), "no-referrer")
+        await frame
+          .contentFrame()
+          .getByText(`Report for ${owner}`, { exact: true })
+          .waitFor()
+        assert.equal(await frame.evaluate((el) => el.contentDocument), null)
+        assert.equal((await page.request.get(response.url())).status(), 403)
+        if (process.argv[3] === "apps") return page
+      } else {
+        await page
+          .getByRole("button", { name: "Conversations", exact: true })
+          .waitFor()
+        assert.equal(await app.count(), 0)
+      }
       if (process.argv[3] === "desktop") {
         await page.getByRole("button", { name: "Desktop", exact: true }).click()
+        assert.equal(await page.locator("iframe").count(), 0)
         assert.equal(await page.locator("canvas").count(), 0)
         await page.getByRole("button", { name: "Connect", exact: true }).click()
         await page.getByText("Connected", { exact: true }).waitFor()
@@ -325,6 +356,8 @@ async function verify(origin) {
     )
     await bob.getByRole("button", { name: "Conversations" }).click()
     await bob.getByRole("button", { name: "bob", exact: true }).waitFor()
+    for (const page of [alice, bob])
+      assert.equal(await page.locator("iframe").count(), 0)
     assert.equal(await bob.locator("canvas").count(), 0)
     assert.deepEqual(errors, [])
   } finally {

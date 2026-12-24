@@ -48,11 +48,14 @@ function claim(directory: string, kind: "turn" | "screen", ids: string[]) {
   }
 }
 
-export function serveDesktopFleet(
+export async function serveDesktopFleet(
   args: string[],
   assets?: FleetAssets,
-  chat = false,
-  viewer?: string,
+  {
+    chat,
+    viewer,
+    apps,
+  }: { chat?: boolean; viewer?: string; apps?: boolean } = {},
 ) {
   if (args.length !== 3) throw new Error("Invalid desktop gateway input")
   const [database, path, approvals] = args
@@ -66,7 +69,7 @@ export function serveDesktopFleet(
   const access = operatorFile(approvals)
   const db = openDatabaseReader(database)
   try {
-    const gateway = desktopReadGateway(
+    const gateway = await desktopReadGateway(
       db,
       fleet.nodes,
       access.value,
@@ -78,13 +81,19 @@ export function serveDesktopFleet(
           throwIfNoEntry: false,
         }),
       assets,
-      chat ? (ids) => claim(dirname(database), "turn", ids) : undefined,
-      viewer === undefined
-        ? undefined
-        : {
-            files: fleetViewer(viewer),
-            claim: (ids) => claim(dirname(database), "screen", ids),
-          },
+      {
+        apps,
+        claimTurns: chat
+          ? (ids) => claim(dirname(database), "turn", ids)
+          : undefined,
+        viewer:
+          viewer === undefined
+            ? undefined
+            : {
+                files: fleetViewer(viewer),
+                claim: (ids) => claim(dirname(database), "screen", ids),
+              },
+      },
     )
     const closed = gateway.closed.finally(() => db.close())
     return { port: gateway.port, close: gateway.close, closed }
@@ -102,11 +111,12 @@ if (import.meta.main) {
     const dashboard = chat || desktop || args[0] === "--dashboard"
     if (dashboard) args.shift()
     const viewer = desktop ? args.shift() : undefined
-    const gateway = serveDesktopFleet(
+    const apps = dashboard && args[0] === "--apps"
+    if (apps) args.shift()
+    const gateway = await serveDesktopFleet(
       args,
       dashboard ? await dashboardAssets() : undefined,
-      chat,
-      viewer,
+      { chat, viewer, apps },
     )
     const stop = () => void gateway.close()
     process.once("SIGINT", stop)

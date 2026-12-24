@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Installed app reports on assigned desktops
+
+See [Stage 7e](docs/node-supervision.md#assigned-app-reports). Require an explicit `--apps` option and one approved private static app tab per participating login. Keep the page key separate. Probe running services without lifecycle operations and verify the installation, frame revision and exact document before display. Keep scripts, bridges, device access, public routes and Worker APIs out of the frame. Run the Stage 1o and 7d checks and the two-profile app exercise. Ship matching operator, web and control sources. No migration, image or production startup change.
+
 ## Assigned Linux desktop
 
 See [Stage 7d](docs/node-supervision.md#assigned-linux-desktop). Keep interactive access separate from chat and read modes. Require an operator-attested exclusive hold for one login, placement, thread and display. Retain hold reservations. Load only trusted controller-side noVNC modules. Stop the gateway before any hold change. Run Stage 7c and 1i checks and the two-profile pinned image exercise. Ship control, web and operator sources together. No migration, image or production startup change.

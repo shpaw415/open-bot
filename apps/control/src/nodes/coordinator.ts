@@ -24,6 +24,9 @@ const maxPreparations = 4
 type Move = ReturnType<Db["placement"]["pendingMoves"]>[number]
 type Target = Pick<Route, "owner" | "generation">
 type Policy = {
+  // Read gateways can verify already running services but never prepare
+  // a missing desktop through inspection, wake or repair.
+  probeOnly?: boolean
   // Require fresh operator approval for this exact grant, including on restart.
   approved: (node: string, digest: string) => boolean
   lifecycle: (node: string, digest: string) => Exchange
@@ -86,7 +89,9 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     }
     // A pending resume first advances the node fence. The wake command
     // inspects all members before starting any missing container.
-    if (row.revision > 0 && row.observed === "pending") {
+    if (policy.probeOnly) {
+      if (row.observed !== "running") throw unavailable()
+    } else if (row.revision > 0 && row.observed === "pending") {
       await supervisor.wake(generation)
     } else {
       const state = await supervisor.inspect(generation)

@@ -476,3 +476,23 @@ test("cancellation during an irrevocable stop never reports the move recovered",
   expect(store.pendingMoves()).toEqual([])
   expect(commands).toEqual(["stop"])
 })
+
+test("passive readiness never inspects, wakes or repairs, including on failed health", async () => {
+  const { store, placement, policy, streams, commands, control } = setup()
+  const reader = desktopCoordinator(store, { ...policy, probeOnly: true })
+  try {
+    await expect(reader.ensure(access)).rejects.toThrow()
+    expect(streams).toHaveLength(0)
+    const row = store.started(placement.node, placement.generation)
+    await reader.ensure(access)
+    expect(reader.status(access).phase).toBe("running")
+    expect(streams.map((r) => r.service)).toEqual(["chat", "screen", "memory"])
+    control.reply = "HTTP/1.1 503 Down\r\n\r\n"
+    await expect(reader.ensure(access)).rejects.toThrow()
+    expect(reader.status(access).phase).toBe("sleeping")
+    expect(commands).toEqual([])
+    expect(store.activeByGeneration(placement.generation)).toEqual(row)
+  } finally {
+    await reader.shutdown()
+  }
+})

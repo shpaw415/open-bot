@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7e · Installed app reports.** The [fleet dashboard](node-supervision.md#assigned-app-reports) can show a reviewed static tab from an installed private plugin on each assigned desktop. This option works alongside chat or Linux desktop access. Interactive apps, Worker API integration, general chat, automatic screen management, Team and live multi-host acceptance remain open.
+
 **Stage 7d · Assigned Linux desktop.** The [interactive dashboard mode](node-supervision.md#assigned-linux-desktop) connects each approved personal login to one already held screen. Two Chrome profiles exercise rendering and input through separate SSH endpoints on one Docker host. General chat, automatic screen management, Team, installed apps and live multi-host acceptance remain open.
 
 **Stage 7c · Assigned desktop live updates.** The [browser modes](node-supervision.md#assigned-desktop-live-updates) refresh the current conversation when a message changes on its assigned desktop. The two-profile exercise includes delayed replies and a lost submission acknowledgement. General chat, desktop interaction, Team and app integration and live multi-host acceptance remain open.

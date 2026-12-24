@@ -30,6 +30,20 @@ const frameHeaders = {
   "x-content-type-options": "nosniff",
   "cross-origin-resource-policy": "same-origin",
 }
+export function unavailableReport(req: Request, status: number) {
+  const french = req.headers
+    .get("accept-language")
+    ?.toLowerCase()
+    .startsWith("fr")
+  const message = french
+    ? "Rapport indisponible. Utilisez Actualiser dans le tableau de bord pour réessayer."
+    : "Report unavailable. Select Refresh in the dashboard to try again."
+  return new Response(
+    `<!doctype html><html lang="${french ? "fr" : "en"}"><meta charset="utf-8"><p>${message}</p></html>`,
+    { status, headers: frameHeaders },
+  )
+}
+
 function deny(status = 403) {
   return Response.json(
     { error: "Frame unavailable" },

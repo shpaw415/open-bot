@@ -16,6 +16,9 @@ document.documentElement.lang = french ? "fr" : "en"
 const key =
   document.querySelector<HTMLMetaElement>('meta[name="ob-fleet"]')?.content ??
   ""
+const report = document.querySelector<HTMLMetaElement>(
+  'meta[name="ob-app"]',
+)?.content
 const desktopThread = document.querySelector<HTMLMetaElement>(
   'meta[name="ob-screen"]',
 )?.content
@@ -44,6 +47,7 @@ function retire() {
 
 type Read =
   | { path: "conversations" }
+  | { path: "app"; binding: string }
   | { path: "messages"; id: string; before?: string }
   | { path: "memory"; query: string }
 function turnBody(text: string) {
@@ -64,6 +68,9 @@ async function request(
   if (read.path === "messages") {
     headers.set("x-ob-thread", read.id)
     if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
+  } else if (read.path === "app") {
+    headers.set("content-type", "application/json")
+    body = decodeURIComponent(read.binding)
   } else if (read.path === "screen") {
     headers.set("content-type", "application/json")
     body = JSON.stringify({ sessionId: read.id })
@@ -688,6 +695,36 @@ function Desktop({ thread }: { thread: string }) {
   )
 }
 
+function AppReport({ binding }: { binding: string }) {
+  const { pluginId, staticFrame } = JSON.parse(decodeURIComponent(binding))
+  const title = `${pluginId} / ${staticFrame.tabId}`
+  return (
+    <section className="report">
+      <h2>{title}</h2>
+      <Result<{ staticFrame: number; frameUrl: string }>
+        read={{ path: "app", binding }}
+      >
+        {(frame) =>
+          frame.staticFrame === 1 &&
+          /^\/api\/pages\/_frame\/[a-zA-Z0-9_-]{43}\/$/.test(frame.frameUrl) ? (
+            <iframe
+              title={title}
+              src={frame.frameUrl}
+              sandbox=""
+              referrerPolicy="no-referrer"
+              allow="camera 'none'; microphone 'none'; display-capture 'none'; midi 'none'; geolocation 'none'"
+            />
+          ) : (
+            <p role="alert">
+              {t("App unavailable.", "Application indisponible.")}
+            </p>
+          )
+        }
+      </Result>
+    </section>
+  )
+}
+
 function Dashboard() {
   const action = useTurn()
   const [revision, refresh] = useState(0)
@@ -720,6 +757,15 @@ function Dashboard() {
           >
             OpenViking
           </button>
+          {report && (
+            <button
+              type="button"
+              aria-pressed={tab === "app"}
+              onClick={() => select("app")}
+            >
+              {t("App", "Application")}
+            </button>
+          )}
           {desktopThread && (
             <button
               type="button"
@@ -734,7 +780,9 @@ function Dashboard() {
           {t("Refresh", "Actualiser")}
         </button>
       </header>
-      {tab === "desktop" && desktopThread ? (
+      {tab === "app" && report ? (
+        <AppReport key={revision} binding={report} />
+      ) : tab === "desktop" && desktopThread ? (
         <Desktop key={revision} thread={desktopThread} />
       ) : tab === "memory" ? (
         <Memory key={revision} />
