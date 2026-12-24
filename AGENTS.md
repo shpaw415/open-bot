@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Recovery credential rotation
+
+See [Stage 6i](docs/ovhcloud-scaling-plan.md#recovery-credential-rotation). Both plans require `promote-and-rotate`. Keep local credential rotation, plugin and job pauses and the maintenance record atomic. Preserve external settings and sandbox session links. Keep the startup hold during external rotation and host recovery. Ship matching control and promotion tools together. Never downgrade a recovered controller. Run the Stage 6h and rotation suites. No migration or image change.
+
 ## Standby maintenance promotion
 
 See [Stage 6h](docs/ovhcloud-scaling-plan.md#standby-maintenance-promotion). Ship both ends before v2 transfer. Keep the same Linux storage, startup hold, independent physical fence and three distinct restricted keys. Only the witness can consume promotion. Preserve claims and receipts while pausing jobs, and freeze both copies after uncertain outcomes. Run the Stage 6g suites. No migration, service activation or image change.

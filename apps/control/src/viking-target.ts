@@ -4,6 +4,7 @@ import { endpoint, sharedVikingEndpoint } from "./docker"
 import { userKey } from "./env"
 import { HttpError } from "./http-error"
 import { randomToken } from "./passwords"
+import { SHARED_VIKING_ROOT_KEY_SETTING } from "./runtime-keys"
 import {
   getTeamConfig,
   type SharedVikingAuthMode,
@@ -18,7 +19,7 @@ import {
   vikingUserKey,
 } from "./viking-user"
 
-export const SHARED_VIKING_ROOT_KEY_SETTING = "team_viking_root_key"
+export { SHARED_VIKING_ROOT_KEY_SETTING }
 
 export type SharedVikingUpstream = {
   deployment: SharedVikingDeployment

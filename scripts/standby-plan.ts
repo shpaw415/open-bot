@@ -8,7 +8,7 @@ import { type machine, witnessPeer } from "./standby-ssh"
 import { observation } from "./standby-witness"
 
 type StandbyPlan = {
-  action: "receive" | "promote"
+  action: "receive" | "promote-and-rotate"
   issuedAt: number
   expiresAt: number
   target: string
@@ -60,7 +60,7 @@ export function standbyPlan(
   check(localId() === a.standby)
   current()
   async function commit(tree: string, scanMs: number) {
-    const command = action === "receive" ? "ob-handoff-v2" : "ob-promote-v1"
+    const command = action === "receive" ? "ob-handoff-v2" : "ob-promote-v2"
     const state = action === "receive" ? "transferred" : "maintenance"
     check(localId() === a.standby)
     // Reserve the SSH timeout and another filesystem pass
