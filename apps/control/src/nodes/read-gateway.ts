@@ -2,7 +2,7 @@ import type { Db } from "@open-bot/db"
 import { sha256 } from "../passwords"
 import { desktopCoordinator } from "./coordinator"
 import { type DesktopNode, desktopInventory } from "./fleet"
-import { type FleetAssets, fleetBrowser } from "./fleet-browser"
+import { type FleetAssets, fleetBrowser, sessionHash } from "./fleet-browser"
 import { fleetEvents } from "./fleet-events"
 import {
   type FleetTurn,
@@ -25,16 +25,6 @@ function denied(status = 403) {
     status,
     headers: { "cache-control": "no-store" },
   })
-}
-
-function sessionHash(req: Request) {
-  const cookies = (req.headers.get("cookie") ?? "")
-    .split(";")
-    .map((item) => item.trim())
-    .filter((item) => item.startsWith("ob_session="))
-  if (cookies.length !== 1) return null
-  const token = cookies[0].slice("ob_session=".length)
-  return token ? sha256(token) : null
 }
 
 // Only the operator can bind a dashboard login to a reviewed placement.

@@ -909,6 +909,25 @@ bun run typecheck
 
 Ship pilot control only. On rollback, withdraw the memory approval, abort the session, discard note handles, verify group shutdown and reconcile in-flight writes. Preserve the existing service data and migration 0062. No migration, image change or production startup change.
 
+## Team project dashboard
+
+Stage 7l adds an opt-in OpenViking notes dashboard for the [supervised Team exercise](#team-desktop-supervision). All members use one private loopback listener on the trusted controller. Team storage and leases stay separate from the personal fleet commands. Only projects mounted on that member’s group appear. Viewers can read by note name. Editors can also create a new note. Content is plain text. Chat, personal memory, remote screen, file browsing and plugin routes stay closed on this listener.
+
+1. Follow [Team project notes](#team-project-notes) for trusted service approval, project access and the per-login `ready` callbacks. Use disposable accounts, a single controller and a separate trusted browser profile for each approved login as in the [assigned dashboard](#assigned-desktop-dashboard). Never publish the loopback port or forward credentials to a node. Keep all controller inputs and callbacks private. Use one handle per owner, up to 32, with one pinned OpenViking service and database. For file-backed controllers use the canonical absolute database path, free of hard links and standby holds. In-memory databases are for disposable tests. Only pass the actual live handles received by the operator. Do not reconstruct them from browser input.
+2. Once all groups have reached running, start the listener from the controller as shown below. Continue renewing each group. Open the returned loopback origin in the prepared profiles while their original leases remain active. The listener never extends those leases or allocates desktops.
+
+```ts
+import { serveTeamDashboard } from "./scripts/serve-desktop-fleet"
+
+const dashboard = await serveTeamDashboard([editorNotes, viewerNotes], operator.signal)
+const origin = `http://127.0.0.1:${dashboard.port}`
+```
+
+3. Select the project by slug. Enter a note name using the Stage 3c rules. Choose **Read note** or, for a new note on a writable project, enter up to 8 KiB and choose **Create note**. One operation per login can run at a time. The listener reserves up to 256 distinct project and name pairs before creation, including attempts with lost replies. No update, delete, search, automatic retry or arbitrary URI is available. A failed reply may follow a successful write. Check the exact project and name with the operator before considering another creation. Reservations last only for this listener. Never restart to retry an uncertain write.
+4. Withdrawing a login, service, mount or lease withdraws the affected dashboard access. The page conceals content in the background and rechecks on return. Revocation cannot recall downloaded data. Close the browser profiles, await `dashboard.close()` and follow the existing group shutdown and storage checks. The listener also closes on operator cancellation or once every login has failed a request-time check or its supervised group has ended. A hidden tab rechecks on return. Roll back by omitting the dashboard and using fresh supervised grants. Keep migration 0062 and existing data. Ship matching DB, control, web and operator sources together. No new migration, image or production startup change.
+
+Run the Stage 3c checks, `bun --no-env-file test apps/control/src/nodes/{team-memory,read-gateway}.test.ts` and workspace type checks. Repeat the pinned Team SSH exercise with `TEST_FLEET_BROWSER=1`, Chrome and `playwright-core` available to Node. The [browser verification](../scripts/verify-team-fleet.cjs) checks two profiles, same-name notes across two projects, lost replies, denied viewer writes and membership withdrawal. It uses a real OpenViking server with local model fixtures and two supervised groups on one Docker host. Separate physical hosts, live models and production access remain unverified.
+
 ## Sandbox lifecycle
 
 For a monitored fleet, [Stage 5n](ovhcloud-scaling-plan.md#scheduled-service-grants) can reserve the sandbox with the same login, plan and quota checks. The node grant and launch review below still apply.

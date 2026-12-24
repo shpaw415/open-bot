@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { serveTeamDashboard } from "../../../../scripts/serve-desktop-fleet"
 import { sha256 } from "../passwords"
 import { reserveTeamDesktops } from "../team-desktop-placement"
 import { projectAccountId } from "../viking-projects"
@@ -67,7 +68,14 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       return v
     }
     const shared = volume(`ob-proj-${slug}`)
+    const privateSlug = `work-${tag}`
+    const extra =
+      upstream && process.env.TEST_FLEET_BROWSER === "1"
+        ? volume(`ob-proj-${privateSlug}`)
+        : null
     const inventory = [{ projectId: "design", volume: shared, node: "east" }]
+    if (extra)
+      inventory.push({ projectId: "internal", volume: extra, node: "east" })
     db.setSetting(
       "team_config",
       JSON.stringify({
@@ -103,8 +111,21 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       updatedAt: 1,
       archivedAt: null,
     })
+    if (extra)
+      db.createVikingProject({
+        id: "internal",
+        slug: privateSlug,
+        name: "Internal",
+        description: "",
+        accountId: projectAccountId(privateSlug),
+        visibility: "restricted",
+        createdBy: null,
+        createdAt: 1,
+        updatedAt: 1,
+        archivedAt: null,
+      })
     const plans = ["writer", "viewer", "lost"].map((owner) => {
-      account(db, owner)
+      account(db, owner, owner, 120000)
       personalMemory(db, owner)
       db.setVikingProjectMember({
         projectId: "design",
@@ -113,6 +134,14 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
         addedAt: 1,
         addedBy: null,
       })
+      if (extra && owner === "writer")
+        db.setVikingProjectMember({
+          projectId: "internal",
+          userId: owner,
+          role: "editor",
+          addedAt: 1,
+          addedBy: null,
+        })
       return {
         owner,
         generation: crypto.randomUUID(),
@@ -129,6 +158,9 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
               volume: shared,
               readOnly: owner !== "writer",
             },
+            ...(extra && owner === "writer"
+              ? [{ projectId: "internal", volume: extra, readOnly: false }]
+              : []),
           ],
         },
       }
@@ -165,6 +197,9 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
           `src=${storage.usrLocal},dst=/usr/local`,
           x11,
           `src=${shared},dst=${path}${index ? ",readonly" : ""}`,
+          ...(extra && index === 0
+            ? [`src=${extra},dst=/home/agent/workspace/shared/${privateSlug}`]
+            : []),
         ),
         memory: storage.personalMemory
           ? create(`src=${storage.personalMemory},dst=/data`)
@@ -240,7 +275,31 @@ async function exerciseTeam(upstream?: SharedVikingUpstream) {
       )
       await expect(view.read("private", "brief")).rejects.toThrow("unavailable")
     }
-    db.removeVikingProjectMember("design", "viewer")
+    const revoke = () => db.removeVikingProjectMember("design", "viewer")
+    if (edit && view && process.env.TEST_FLEET_BROWSER === "1") {
+      const dashboard = await serveTeamDashboard([edit, view], cancel.signal)
+      try {
+        const browser = Bun.spawn(
+          [
+            "node",
+            join(import.meta.dir, "../../../../scripts/verify-team-fleet.cjs"),
+            `http://127.0.0.1:${dashboard.port}`,
+          ],
+          { stdout: "pipe", stderr: "inherit", timeout: 55000 },
+        )
+        try {
+          const ready = await browser.stdout.getReader().read()
+          expect(new TextDecoder().decode(ready.value)).toBe("revoke\n")
+          revoke()
+          expect(await browser.exited).toBe(0)
+        } finally {
+          if (browser.exitCode === null) browser.kill()
+          await browser.exited
+        }
+      } finally {
+        await dashboard.close()
+      }
+    } else revoke()
     if (view)
       await expect(view.read("design", "brief")).rejects.toThrow("unavailable")
     await expect(viewer.session).resolves.toEqual({ wasRunning: true })

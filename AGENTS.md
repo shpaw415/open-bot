@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Supervised Team project dashboard
+
+See [Stage 7l](docs/node-supervision.md#team-project-dashboard). Use live Stage 3c handles on a dedicated loopback listener. Recheck the exact login, mount, permission, service and lease before dispatch and delivery. Keep personal routes closed, retain uncertain note reservations and reconcile writes. Run the Team gateway, grant, read gateway and workspace checks plus the pinned OpenViking Team SSH exercise with `TEST_FLEET_BROWSER=1`. Ship DB, web, control and operator sources together. Retain migration 0062. No image or production startup change.
+
 ## Fleet chat attachments
 
 See [Stage 7k](docs/node-supervision.md#fleet-chat-attachments). Require the separate uploads route and an exact ordered manifest per turn. Never inherit files, expose approval digests, retry uncertain writes or give a viewer upload access. Reconcile files and history after a lost acknowledgement. Run the Stage 1m and 7j suites including Chrome with two SSH endpoints. Ship matching control, web and operator sources with the Stage 1m node writer. No migration, image or production startup change.

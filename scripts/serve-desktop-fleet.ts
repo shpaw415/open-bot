@@ -12,6 +12,8 @@ import {
   operatorFile,
 } from "../apps/control/src/nodes/operator-files"
 import { desktopReadGateway } from "../apps/control/src/nodes/read-gateway"
+import { teamDashboard } from "../apps/control/src/nodes/team-dashboard"
+import type { TeamNotes } from "../apps/control/src/nodes/team-memory"
 import { openDatabaseReader } from "../packages/db/src/index"
 import { fleetViewer } from "./fleet-viewer"
 
@@ -27,6 +29,14 @@ async function dashboardAssets(): Promise<FleetAssets> {
   if (!build.success || !script || !style || build.outputs.length !== 2)
     throw new Error("Dashboard build failed")
   return { script: await script.text(), style: await style.text() }
+}
+
+// Supply only handles from supervised Team sessions on this controller.
+export async function serveTeamDashboard(
+  notes: readonly TeamNotes[],
+  signal: AbortSignal,
+) {
+  return teamDashboard(notes, await dashboardAssets(), signal)
 }
 
 // Empty, exclusive receipts in the trusted controller directory survive a

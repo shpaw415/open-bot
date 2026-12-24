@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { mkdirSync } from "node:fs"
+import { lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -1348,12 +1348,13 @@ export type ThreadDeletion = typeof threadDeletions.$inferSelect
 export function openDatabase(path: string) {
   mkdirSync(dirname(path), { recursive: true })
   const sqlite = new Database(path)
+  const currentFile = databaseFile(path)
   sqlite.exec("PRAGMA journal_mode = WAL")
   // Concurrent control-plane processes (thread screens, cron, the server)
   // write at once; without a busy timeout they die instantly on SQLITE_BUSY.
   sqlite.exec("PRAGMA busy_timeout = 10000")
   applyMigrations(sqlite, migrationsFolder)
-  return databaseClient(sqlite, path)
+  return databaseClient(sqlite, path, currentFile)
 }
 
 // Pilot readers use the dashboard's existing queries against a live file.
@@ -1368,7 +1369,32 @@ export function openDatabaseReader(path: string) {
   }
 }
 
-function databaseClient(sqlite: Database, path: string) {
+// Retain the original identity at open. A long-lived SQLite handle can
+// still read an unlinked database after its pathname has been replaced.
+function databaseFile(path: string) {
+  if (path === ":memory:") return () => null
+  const original = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  return () => {
+    const file = lstatSync(path, { bigint: true })
+    if (
+      !original?.isFile() ||
+      original.nlink !== 1n ||
+      !file.isFile() ||
+      file.nlink !== 1n ||
+      file.dev !== original.dev ||
+      file.ino !== original.ino ||
+      realpathSync.native(path) !== path
+    )
+      throw Error("Controller file changed")
+    return path
+  }
+}
+
+function databaseClient(
+  sqlite: Database,
+  path: string,
+  currentFile = databaseFile(path),
+) {
   const orm = drizzle(sqlite, {
     schema: {
       users,
@@ -1397,6 +1423,7 @@ function databaseClient(sqlite: Database, path: string) {
 
   const workers = workerStore(sqlite)
   return {
+    currentFile,
     workers,
     placement: placementStore(sqlite),
     assertLocalBackup: () => assertLocalBackup(sqlite),
