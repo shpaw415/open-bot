@@ -3756,15 +3756,18 @@ async function api(
   if (url.pathname === "/api/quota" && req.method === "GET") {
     return json(resolveQuota(db, user.id, Date.now()))
   }
-  if (url.pathname === "/api/subscription-usage" && req.method === "GET") {
-    return json(await readSubscriptionUsage(db, user.id, hub))
-  }
   if (
-    url.pathname === "/api/subscription-usage/refresh" &&
-    req.method === "POST"
+    (url.pathname === "/api/subscription-usage" && req.method === "GET") ||
+    (url.pathname === "/api/subscription-usage/refresh" && req.method === "POST")
   ) {
-    holdOpen?.()
-    return json(await refreshSubscriptionUsage(db, user.id, hub))
+    if (req.method === "POST") holdOpen?.()
+    const read = req.method === "POST" ? refreshSubscriptionUsage : readSubscriptionUsage
+    const usage = await read(db, user.id, hub)
+    const current = userFrom(req, db)
+    const headers = { "cache-control": "no-store" }
+    if (current?.id !== user.id || current.disabled || current.mustChangePassword)
+      return json({ error: "unauthorized" }, 401, headers)
+    return json(usage, 200, headers)
   }
   if (url.pathname.startsWith("/api/admin/")) {
     return handleAdmin(

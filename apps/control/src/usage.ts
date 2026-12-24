@@ -5,6 +5,16 @@ export type TokenUsage = {
 }
 
 const DAY = 86_400_000
+const COUNTERS = [
+  "prompt_tokens",
+  "completion_tokens",
+  "total_tokens",
+  "input_tokens",
+  "output_tokens",
+  "cache_read_input_tokens",
+  "cache_creation_input_tokens",
+] as const
+type CounterRow = Partial<Record<(typeof COUNTERS)[number], number | null>>
 
 function num(value: unknown) {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0
@@ -18,26 +28,32 @@ function usageRow(value: unknown) {
     response?: { usage?: unknown }
     message?: { usage?: unknown }
   }
-  const usage = container.usage ?? container.response?.usage ?? container.message?.usage
+  const usage =
+    container.usage ?? container.response?.usage ?? container.message?.usage
   if (!usage || typeof usage !== "object") return null
   const row = usage as Record<string, unknown>
-  const hasChat =
-    row.prompt_tokens !== undefined ||
-    row.completion_tokens !== undefined ||
-    row.total_tokens !== undefined
-  const hasInputOutput =
-    row.input_tokens !== undefined || row.output_tokens !== undefined ||
-    row.cache_read_input_tokens !== undefined || row.cache_creation_input_tokens !== undefined
-  return hasChat || hasInputOutput ? row : null
+  // Keep only counters between SSE events. An omitted delta field preserves
+  // the previous count, while an explicit null restores the wire fallback.
+  let counters: CounterRow | null = null
+  for (const key of COUNTERS) {
+    const count = row[key]
+    if (count === undefined) continue
+    counters ??= {}
+    counters[key] = count === null ? null : num(count)
+  }
+  return counters
 }
 
-function totals(row: Record<string, unknown> | null): TokenUsage | null {
+function totals(row: CounterRow | null): TokenUsage | null {
   if (!row) return null
   // OpenAI includes cached tokens in input; Anthropic reports them separately.
-  const promptTokens = row.prompt_tokens != null ? num(row.prompt_tokens) :
-    num(row.input_tokens) + num(row.cache_read_input_tokens) + num(row.cache_creation_input_tokens)
-  const completionTokens = num(row.completion_tokens ?? row.output_tokens)
-  const totalTokens = num(row.total_tokens) || promptTokens + completionTokens
+  const promptTokens =
+    row.prompt_tokens ??
+    (row.input_tokens ?? 0) +
+      (row.cache_read_input_tokens ?? 0) +
+      (row.cache_creation_input_tokens ?? 0)
+  const completionTokens = row.completion_tokens ?? row.output_tokens ?? 0
+  const totalTokens = row.total_tokens || promptTokens + completionTokens
   return { promptTokens, completionTokens, totalTokens }
 }
 
@@ -46,13 +62,15 @@ export function readUsage(value: unknown): TokenUsage | null {
 }
 
 function sseParser() {
-  let found: Record<string, unknown> | null = null
+  let found: CounterRow | null = null
   let message = false
   function accept(line: string) {
     const trimmed = line.trim()
     if (!trimmed.startsWith("data:")) return
     const payload = trimmed.slice(5).trim()
     if (!payload || payload === "[DONE]") return
+    // Most token deltas carry no counters. Escaped JSON keys still need parsing.
+    if (!payload.includes("usage") && !payload.includes("\\u")) return
     try {
       const event = JSON.parse(payload)
       const row = usageRow(event)
@@ -79,6 +97,7 @@ export function parseSseUsage(text: string): TokenUsage | null {
 
 export function teeUsage(source: ReadableStream<Uint8Array>) {
   let buffer = ""
+  let skipLine = false
   const parser = sseParser()
   let json: boolean | undefined
   const decoder = new TextDecoder()
@@ -87,6 +106,38 @@ export function teeUsage(source: ReadableStream<Uint8Array>) {
     resolveUsage = resolve
   })
   let settled = false
+  function append(chunk: string) {
+    if (json === undefined) {
+      chunk = chunk.trimStart()
+      if (!chunk) return
+      json = chunk.startsWith("{")
+    }
+    // Search only the new fragment. Splitting the accumulated line for each
+    // chunk rescans the entire output of a large response.completed event.
+    let start = 0
+    if (!json) {
+      for (;;) {
+        const end = chunk.indexOf("\n", start)
+        if (end === -1) break
+        if (!skipLine) parser.accept(buffer + chunk.slice(start, end))
+        skipLine = false
+        buffer = ""
+        start = end + 1
+      }
+    }
+    if (skipLine) return
+    const checkPrefix = !json && buffer.length < 5
+    buffer += chunk.slice(start)
+    if (checkPrefix) {
+      // Stop retaining comments, event names and other non-data lines as
+      // soon as the split prefix is known. Counters can occur anywhere in data.
+      buffer = buffer.trimStart()
+      if (buffer.length >= 5 && !buffer.startsWith("data:")) {
+        skipLine = true
+        buffer = ""
+      }
+    }
+  }
   const finish = () => {
     if (settled) return
     settled = true
@@ -101,33 +152,36 @@ export function teeUsage(source: ReadableStream<Uint8Array>) {
       parser.accept(buffer)
       resolveUsage(parser.result())
     }
+    buffer = ""
   }
   const reader = source.getReader()
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const next = await reader.read()
+        if (settled) return
         if (next.done) {
           finish()
+          reader.releaseLock()
           controller.close()
           return
         }
-        buffer += decoder.decode(next.value, { stream: true })
-        if (json === undefined && buffer.trimStart()) json = buffer.trimStart().startsWith("{")
-        if (!json) {
-          const lines = buffer.split("\n")
-          buffer = lines.pop() ?? ""
-          for (const line of lines) parser.accept(line)
-        }
+        append(decoder.decode(next.value, { stream: true }))
         controller.enqueue(next.value)
       } catch (error) {
+        if (settled) return
         finish()
+        reader.releaseLock()
         controller.error(error)
       }
     },
     cancel(reason) {
       finish()
-      return reader.cancel(reason)
+      try {
+        return reader.cancel(reason)
+      } finally {
+        reader.releaseLock()
+      }
     },
   })
   return { stream, usage }

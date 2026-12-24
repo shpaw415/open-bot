@@ -1317,6 +1317,8 @@ function asMediaItem(row: {
 // Account deletion and desktop reset must clear the same per-user preferences.
 function desktopSettingKeys(userId: string) {
   return [
+    `sub_usage_state:${userId}`,
+    `sub_usage_latches:${userId}`,
     `message_middleware:${userId}`,
     `plugin_interactions:${userId}`,
     `plugin_names:${userId}`,
@@ -6160,6 +6162,14 @@ function databaseClient(
               lastActiveAt: row.lastActiveAt,
             }) satisfies PublicUserRow,
         )
+    },
+    enabledUserIds() {
+      return orm
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.disabled, false))
+        .all()
+        .map((row) => row.id)
     },
     enabledAdminCount() {
       const row = orm
