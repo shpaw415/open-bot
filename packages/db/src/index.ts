@@ -1471,6 +1471,18 @@ function databaseClient(
     createSession(session: Session) {
       orm.insert(sessions).values(session).run()
     },
+    // Check each dashboard socket without reading the user's full profile.
+    dashboardSessionActive(userId: string, sessionHash: string, now: number) {
+      return Boolean(
+        sqlite
+          .query(`
+            SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = ? AND s.expires_at > ? AND u.id = ?
+              AND u.disabled = 0 AND u.must_change_password = 0
+          `)
+          .get(sessionHash, now, userId),
+      )
+    },
     sessionByHash(tokenHash: string) {
       return (
         orm

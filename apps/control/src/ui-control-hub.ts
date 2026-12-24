@@ -113,6 +113,7 @@ type SocketEntry = {
   windowStart: number
   windowCount: number
   compatible: boolean
+  current?: () => boolean
 }
 
 type ReloadWaiter = {
@@ -172,7 +173,12 @@ export class UiControlHub {
 
   canAttach(userId: string): boolean {
     const existing = this.userSockets.get(userId)
-    return !existing || existing.size < MAX_SOCKETS_PER_USER
+    if (!existing || existing.size < MAX_SOCKETS_PER_USER) return true
+    // Reclaim revoked tabs before refusing a new login at the cap.
+    for (const entry of existing) {
+      if (!this.active(entry.ws)) return true
+    }
+    return false
   }
 
   attachSocket(
@@ -182,6 +188,7 @@ export class UiControlHub {
       userId: string
       sessionTokenHash: string
       sessionExpiresAt: number
+      current?: () => boolean
     },
   ): boolean {
     if (!this.canAttach(meta.userId)) return false
@@ -240,15 +247,25 @@ export class UiControlHub {
     }
   }
 
+  private active(ws: UiControlSocket) {
+    const entry = this.sockets.get(ws)
+    if (!entry) return false
+    const expired = Date.now() >= entry.sessionExpiresAt
+    try {
+      if (!expired && (!entry.current || entry.current())) return true
+    } catch {}
+    this.detachSocket(ws)
+    try {
+      ws.close?.(1008, expired ? "session_expired" : "session_revoked")
+    } catch {}
+    return false
+  }
+
   listTabs(userId: string): PublicTabSummary[] {
     const out: ConnectedTab[] = []
-    for (const tab of this.tabs.values()) {
-      if (tab.userId !== userId) continue
-      if (Date.now() >= tab.sessionExpiresAt) {
-        this.detachSocket(tab.ws)
-        continue
-      }
-      out.push(tab)
+    for (const entry of this.userSockets.get(userId) ?? []) {
+      const tab = this.tabs.get(entry.tabId)
+      if (tab && this.active(tab.ws)) out.push(tab)
     }
     out.sort((a, b) => {
       const score = (t: ConnectedTab) =>
@@ -282,16 +299,9 @@ export class UiControlHub {
   hasLegacySockets(userId: string): boolean {
     const set = this.userSockets.get(userId)
     if (!set || set.size === 0) return false
-    const now = Date.now()
     let hasLiveLegacy = false
-    for (const entry of [...set]) {
-      if (now >= entry.sessionExpiresAt) {
-        try {
-          entry.ws.close?.(1008, "session_expired")
-        } catch {}
-        this.detachSocket(entry.ws)
-        continue
-      }
+    for (const entry of set) {
+      if (!this.active(entry.ws)) continue
       if (entry.compatible) return false
       hasLiveLegacy = true
     }
@@ -348,14 +358,7 @@ export class UiControlHub {
 
   handleClientFrame(ws: UiControlSocket, raw: string | ArrayBuffer | Uint8Array): boolean {
     const entry = this.sockets.get(ws)
-    if (!entry) return false
-    if (Date.now() >= entry.sessionExpiresAt) {
-      try {
-        ws.close?.(1008, "session_expired")
-      } catch {}
-      this.detachSocket(ws)
-      return false
-    }
+    if (!entry || !this.active(ws)) return false
 
     const bytes =
       typeof raw === "string"
@@ -437,11 +440,11 @@ export class UiControlHub {
     let tabInstanceId = rawInstance
     let reassignTabInstanceId: string | undefined
     if (!hasReloadWaiter) {
-      for (const other of this.tabs.values()) {
+      for (const peer of this.userSockets.get(entry.userId) ?? []) {
         if (
-          other.userId === entry.userId &&
-          other.tabId !== entry.tabId &&
-          other.tabInstanceId === rawInstance
+          peer !== entry &&
+          this.tabs.get(peer.tabId)?.tabInstanceId === rawInstance &&
+          this.active(peer.ws)
         ) {
           tabInstanceId = `ob-tab:${crypto.randomUUID()}`
           reassignTabInstanceId = tabInstanceId
@@ -766,18 +769,14 @@ export class UiControlHub {
   private startCommand(tab: ConnectedTab, item: QueuedCommand) {
     item.cleanupQueueAbort?.()
     item.cleanupQueueAbort = undefined
-    if (Date.now() >= tab.sessionExpiresAt) {
-      try {
-        tab.ws.close?.(1008, "session_expired")
-      } catch {}
-      this.detachSocket(tab.ws)
+    if (!this.active(tab.ws)) {
       item.resolve({
         ok: false,
         status: 401,
         code: "tab_disconnected",
         dispatch: "not_sent",
         tabId: tab.tabId,
-        message: "Dashboard tab session expired.",
+        message: "Dashboard tab session is no longer active.",
       })
       return
     }
@@ -801,7 +800,10 @@ export class UiControlHub {
     const onAbort = () => {
       const current = this.inflight.get(tab.tabId)
       if (!current || current.requestId !== item.requestId) return
-      this.send(tab.ws, "ui.cancel", { requestId: item.requestId })
+      if (!this.active(tab.ws)) return
+      try {
+        this.send(tab.ws, "ui.cancel", { requestId: item.requestId })
+      } catch {}
       this.settlePending(tab.tabId, {
         ok: false,
         status: 499,
@@ -853,6 +855,7 @@ export class UiControlHub {
     if (!pending || pending.requestId !== requestId) return
     const tab = this.tabs.get(tabId)
     if (tab) {
+      if (!this.active(tab.ws)) return
       try {
         this.send(tab.ws, "ui.cancel", { requestId })
       } catch {}

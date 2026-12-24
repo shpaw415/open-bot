@@ -372,3 +372,37 @@ describe("event hub", () => {
     }
   })
 })
+
+test("the local stream releases non-success bodies without waiting for retry", async () => {
+  const cancelled = Promise.withResolvers<void>()
+  const remote = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      req.signal.addEventListener("abort", () => cancelled.resolve(), {
+        once: true,
+      })
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("unavailable"))
+          },
+        }),
+        { status: 503 },
+      )
+    },
+  })
+  const hub = new EventHub(async () => ({
+    base: remote.url.origin,
+    auth: "fixture",
+  }))
+  const client = captureSocket()
+  try {
+    hub.attach(client.socket, "demo")
+    await cancelled.promise
+    expect(parsed(client.frames)).toEqual([{ type: "opencode.down" }])
+  } finally {
+    hub.forget("demo")
+    remote.stop(true)
+  }
+})
