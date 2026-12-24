@@ -379,6 +379,7 @@ test("a turn is reserved before listening and stays spent across restart and app
       })
     ).text()
     expect(shell).toContain('name="ob-turn"')
+    expect(shell).not.toContain("turnKey")
     expect(shell).not.toContain(reviewed.textHash)
     expect(shell).not.toContain(reviewed.id)
     expect(shell).not.toContain(approval.tokenHash)
@@ -629,6 +630,61 @@ test("workspace keeps grants exclusive and spends both kinds of receipt only aft
     expect(existsSync(join(dir, `.fleet-screen-${fresh.screen.id}`))).toBeTrue()
     save(2, [fresh])
     await expect(serveDesktopFleet(args, assets, { viewer })).rejects.toThrow()
+  } finally {
+    cleanup()
+  }
+})
+
+test("workspace follow-up keys reach only the chat login", async () => {
+  const { args, viewer, save, cleanup, desktop, chat, reader } =
+    workspaceFixture()
+  try {
+    save(2, [desktop, chat, reader])
+    const gateway = await serveDesktopFleet(args, assets, {
+      workspace: true,
+      viewer,
+      followups: true,
+    })
+    try {
+      const origin = `http://127.0.0.1:${gateway.port}`
+      for (const owner of ["alice", "bob", "carol"]) {
+        const cookie = `ob_session=${owner}`
+        const html = await (
+          await fetch(origin, {
+            headers: {
+              cookie,
+              "sec-fetch-site": "none",
+              "sec-fetch-mode": "navigate",
+              "sec-fetch-dest": "document",
+            },
+          })
+        ).text()
+        const key = html.match(/name="ob-fleet" content="([^"]+)"/)?.[1]
+        if (!key) throw new Error("Missing login key")
+        const session = await fetch(`${origin}/fleet/session`, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin,
+            "sec-fetch-site": "same-origin",
+            "x-ob-fleet": key,
+          },
+        })
+        expect(session.status).toBe(204)
+        const sendKey = session.headers.get("x-ob-turn")
+        if (owner === "bob") {
+          expect(sendKey).toBeTruthy()
+          expect(html).toContain(String(sendKey))
+          expect(html).not.toContain(reviewed.id)
+          expect(html).not.toContain(reviewed.textHash)
+        } else {
+          expect(html).not.toContain("turnKey")
+          expect(sendKey).toBeNull()
+        }
+      }
+    } finally {
+      await gateway.close()
+    }
   } finally {
     cleanup()
   }

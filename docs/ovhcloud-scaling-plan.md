@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7j · Reviewed chat follow-ups.** [Operator-approved follow-ups](node-supervision.md#approved-chat-follow-ups) let a personal chat login continue on its assigned desktop without restarting the fleet dashboard. Each message still needs separate review. Unrestricted chat and multi-host deployment validation remain open.
+
 **Stage 7i · One dashboard for different login permissions.** The private [fleet workspace](node-supervision.md#fleet-workspace) serves approved chat and interactive Linux desktop users concurrently. Each user keeps a separate assignment, permissions, personal memory and optional app report. General chat, interactive plugins, automatic screen management, Team access through this dashboard, production Worker release and testing on separate physical hosts remain open.
 
 **Stage 7h · Worker placement during desktop startup.** [The scheduler](#worker-placement-during-desktop-startup) now separates new Worker calls and desktop starts when a suitable alternative exists. The private order gateway keeps its approved destinations.

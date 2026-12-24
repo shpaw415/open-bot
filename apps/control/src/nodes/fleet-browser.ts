@@ -34,7 +34,12 @@ export function fleetBrowser(
   req: Request,
   url: URL,
   origin: string,
-  turn?: { thread: string; providerID: string; modelID: string } | null,
+  turn?: {
+    thread: string
+    providerID: string
+    modelID: string
+    turnKey?: string
+  } | null,
   screen?: string | null,
   app?: PageInstallation,
 ): Response | { request: Request; target: URL } | null {
@@ -90,7 +95,11 @@ ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn
   const target = new URL("/api/opencode/session", origin)
   if (url.pathname === "/fleet/send") {
     if (turn === undefined) return null
-    if (!turn || headers.get("x-ob-thread") !== turn.thread)
+    if (
+      !turn ||
+      headers.get("x-ob-thread") !== turn.thread ||
+      (turn.turnKey && headers.get("x-ob-turn") !== turn.turnKey)
+    )
       return new Response(null, {
         status: 409,
         headers: { "cache-control": "no-store" },

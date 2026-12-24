@@ -4,6 +4,11 @@ import { desktopCoordinator } from "./coordinator"
 import { type DesktopNode, desktopInventory } from "./fleet"
 import { type FleetAssets, fleetBrowser } from "./fleet-browser"
 import { fleetEvents } from "./fleet-events"
+import {
+  type FleetTurn,
+  type FollowupFile,
+  fleetFollowups,
+} from "./fleet-followups"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
 import { type PageInstallation, pageInstallationActive } from "./pages"
@@ -32,7 +37,7 @@ function sessionHash(req: Request) {
 }
 
 // Only the operator can bind a dashboard login to a reviewed placement.
-// Replacing either file retires this listener. No in-process grant refresh.
+// Replacing the inventory or login approvals retires this listener.
 export async function desktopReadGateway(
   db: Db,
   nodes: DesktopNode[],
@@ -42,10 +47,12 @@ export async function desktopReadGateway(
   {
     claimTurns,
     workspace = false,
+    followups = false,
     viewer,
     apps,
   }: {
     workspace?: boolean
+    followups?: boolean
     claimTurns?: (ids: string[]) => void
     viewer?: {
       files: ReadonlyMap<string, Uint8Array>
@@ -63,6 +70,7 @@ export async function desktopReadGateway(
   )
     throw unavailable()
   if (
+    (followups && !claimTurns) ||
     ((claimTurns || viewer || apps) && !assets) ||
     workspace !== Boolean(viewer && claimTurns)
   )
@@ -72,16 +80,8 @@ export async function desktopReadGateway(
     string,
     { id: string; thread: string; display: number }
   >()
-  const turns = new Map<
-    string,
-    {
-      id: string
-      thread: string
-      providerID: string
-      modelID: string
-      textHash: string
-    }
-  >()
+  const turns = new Map<string, FleetTurn>()
+  const chains = new Map<string, ReturnType<typeof fleetFollowups>>()
   const access = new Map<
     string,
     {
@@ -195,6 +195,7 @@ export async function desktopReadGateway(
       const now = Date.now()
       if (
         current() &&
+        (chains.get(owner)?.current() ?? true) &&
         (team === null || JSON.parse(team)?.mode === "personal") &&
         session?.id === entry.login &&
         session.userId === owner &&
@@ -340,12 +341,30 @@ export async function desktopReadGateway(
       )
         throw unavailable()
       turnIds.add(turn.id)
-      history.approveTextHash({
-        ...turn,
-        owner,
-        generation,
-        tokenHash: login.tokenHash,
-      })
+      const register = history.approveTextHash
+      const approve = (value: FleetTurn) => {
+        if (!activeLogin(owner)) throw unavailable()
+        register({ ...value, owner, generation, tokenHash: login.tokenHash })
+      }
+      approve(turn)
+      if (followups) {
+        const grant = grants.get(login.digest)
+        if (!grant) throw unavailable()
+        chains.set(
+          owner,
+          fleetFollowups(
+            turn,
+            {
+              digest: login.digest,
+              revision: grant.revision,
+              tokenHash: login.tokenHash,
+            },
+            claimTurns,
+            approve,
+            turnIds,
+          ),
+        )
+      }
     }
   }
   // Validate every grant before spending any IDs. Keep receipts even if
@@ -434,6 +453,11 @@ export async function desktopReadGateway(
         )
         return frame.ok ? frame : unavailableReport(req, frame.status)
       }
+      const chain = chains.get(login.userId)
+      const pending = turns.has(login.userId)
+        ? history.pendingPrompt?.(login.userId)
+        : undefined
+      const turnKey = chain?.key()
       const route = assets
         ? fleetBrowser(
             assets,
@@ -441,18 +465,20 @@ export async function desktopReadGateway(
             req,
             url,
             origin,
-            turns.has(login.userId)
-              ? history.pendingPrompt?.(login.userId)
-              : undefined,
+            pending && turnKey ? { ...pending, turnKey } : pending,
             screens.get(login.userId)?.thread,
             reports.get(login.userId),
           )
         : { request: req, target: url }
       if (!route) return denied()
       if (route instanceof Response) {
-        const view = req.headers.get("x-ob-view")
-        if (route.status === 204 && url.pathname === "/fleet/session" && view)
-          route.headers.set("x-ob-change", live.pulse(login.userId, view))
+        if (route.status === 204 && url.pathname === "/fleet/session") {
+          chain?.acknowledge(req.headers.get("x-ob-receipt"))
+          if (pending && turnKey) route.headers.set("x-ob-turn", turnKey)
+          const view = req.headers.get("x-ob-view")
+          if (view)
+            route.headers.set("x-ob-change", live.pulse(login.userId, view))
+        }
         return route
       }
       if (pages && url.pathname === "/fleet/app")
@@ -479,6 +505,14 @@ export async function desktopReadGateway(
         () => {},
       )
       if (!activeLogin(login.userId)) return denied()
+      if (
+        url.pathname === "/fleet/send" &&
+        response.status === 204 &&
+        chain &&
+        turnKey &&
+        !req.signal.aborted
+      )
+        response.headers.set("x-ob-receipt", chain.submitted(turnKey))
       const thread = req.headers.get("x-ob-thread")
       if (
         assets &&
@@ -516,5 +550,16 @@ export async function desktopReadGateway(
     live.sweep((owner) => access.has(owner))
     if (!access.size) void close()
   }, 500)
-  return { port: server.port, close, closed: done.promise }
+  function extend(read: (previous: string) => FollowupFile | null) {
+    for (const [owner, chain] of chains) {
+      if (!activeLogin(owner)) continue
+      try {
+        chain.extend(read)
+      } catch {
+        // A malformed or reused approval retires only this login.
+        access.delete(owner)
+      }
+    }
+  }
+  return { port: server.port, close, closed: done.promise, extend }
 }

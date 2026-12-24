@@ -26,6 +26,7 @@ const host = document.getElementById("root") ?? document.body
 const root = createRoot(host)
 const lifetime = new AbortController()
 let unconfirmed = false
+let receipt: string | null = null
 
 // Never let a tab silently follow a login change on the loopback host.
 function retire() {
@@ -53,7 +54,7 @@ type Read =
 function turnBody(text: string) {
   return JSON.stringify({ parts: [{ type: "text", text }] })
 }
-type Send = { path: "send"; id: string; text: string }
+type Send = { path: "send"; id: string; text: string; turnKey?: string }
 async function request(
   read:
     | Read
@@ -64,7 +65,10 @@ async function request(
 ) {
   const headers = new Headers({ "x-ob-fleet": key })
   let body: string | undefined
-  if (read.path === "session" && read.view) headers.set("x-ob-view", read.view)
+  if (read.path === "session") {
+    if (read.view) headers.set("x-ob-view", read.view)
+    if (receipt) headers.set("x-ob-receipt", receipt)
+  }
   if (read.path === "messages") {
     headers.set("x-ob-thread", read.id)
     if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
@@ -75,6 +79,7 @@ async function request(
     headers.set("content-type", "application/json")
     body = JSON.stringify({ sessionId: read.id })
   } else if (read.path === "send") {
+    if (read.turnKey) headers.set("x-ob-turn", read.turnKey)
     headers.set("x-ob-thread", read.id)
     headers.set("content-type", "application/json")
     body = turnBody(read.text)
@@ -124,6 +129,9 @@ async function checkLogin(visible: number) {
     if (response.status !== 204) return retire()
     document.body.hidden = false
     if (deferredScroll) scrollToLatest(deferredScroll)
+    const next = response.headers.get("x-ob-turn")
+    if (next)
+      window.dispatchEvent(new CustomEvent("ob-followup", { detail: next }))
     const revision = response.headers.get("x-ob-change")
     if (revision && view && view === activeView) view.changed(revision)
     timer = window.setTimeout(() => checkLogin(visible), 2000)
@@ -259,8 +267,12 @@ const title = (thread: Thread) =>
 const encoded = document.querySelector<HTMLMetaElement>(
   'meta[name="ob-turn"]',
 )?.content
-const turn: { thread: string; providerID: string; modelID: string } | null =
-  encoded ? JSON.parse(decodeURIComponent(encoded)) : null
+const turn: {
+  thread: string
+  providerID: string
+  modelID: string
+  turnKey?: string
+} | null = encoded ? JSON.parse(decodeURIComponent(encoded)) : null
 
 // Keep one submission state across navigation and history refreshes.
 // Never pass a write to Result, which can retry on remount.
@@ -268,7 +280,24 @@ function useTurn() {
   const [state, setState] = useState<
     "ready" | "invalid" | "pending" | "submitted" | "unknown"
   >("ready")
+  const [turnKey, setTurnKey] = useState(turn?.turnKey)
+  const [submissions, setSubmissions] = useState(0)
   const locked = useRef(false)
+  // Only a confirmed submission may advance in this tab. A new key
+  // remounts an empty composer and never sends the previous draft.
+  useEffect(() => {
+    if (state !== "submitted" || !turnKey) return
+    const next = (event: Event) => {
+      const key = (event as CustomEvent<string>).detail
+      if (key === turnKey) return
+      receipt = null
+      setTurnKey(key)
+      locked.current = false
+      setState("ready")
+    }
+    window.addEventListener("ob-followup", next)
+    return () => window.removeEventListener("ob-followup", next)
+  }, [state, turnKey])
   async function send(text: string) {
     if (!turn || locked.current || !text.trim()) return
     unconfirmed = true
@@ -276,7 +305,7 @@ function useTurn() {
     setState("pending")
     try {
       const response = await request(
-        { path: "send", id: turn.thread, text },
+        { path: "send", id: turn.thread, text, turnKey },
         AbortSignal.timeout(35000),
       )
       if (response.status === 400 || response.status === 413) {
@@ -285,13 +314,17 @@ function useTurn() {
         setState("invalid")
       } else {
         unconfirmed = response.status !== 204
+        if (!unconfirmed) {
+          receipt = response.headers.get("x-ob-receipt")
+          setSubmissions((count) => count + 1)
+        }
         setState(response.status === 204 ? "submitted" : "unknown")
       }
     } catch {
       setState("unknown")
     }
   }
-  return { state, send }
+  return { state, send, turnKey, submissions }
 }
 
 const Turn = createContext<ReturnType<typeof useTurn> | null>(null)
@@ -308,10 +341,15 @@ function Composer({ reload }: { reload: () => void }) {
       <div className="composer">
         {action.state === "submitted" ? (
           <output>
-            {t(
-              "Submitted. Refresh to check for a reply.",
-              "Message envoyé. Actualisez pour voir la réponse.",
-            )}
+            {action.turnKey
+              ? t(
+                  "Submitted. If another message is approved, the composer will reopen.",
+                  "Message envoyé. Si un autre message est approuvé, la zone de saisie réapparaîtra.",
+                )
+              : t(
+                  "Submitted. Refresh to check for a reply.",
+                  "Message envoyé. Actualisez pour voir la réponse.",
+                )}
           </output>
         ) : (
           <p role="alert">
@@ -392,11 +430,12 @@ function MessageLog({
 }) {
   const element = useRef<HTMLDivElement>(null)
   const pinned = useRef(follow)
-  const last = messages.at(-1)
+  // Recheck each layout while pinned. A fresh composer can shrink the
+  // transcript even when the message list is unchanged.
   useLayoutEffect(() => {
-    if (last && pinned.current) scrollToLatest(element.current)
+    if (messages.length && pinned.current) scrollToLatest(element.current)
     return () => scrollToLatest(null)
-  }, [last])
+  })
   return (
     <div
       className="log"
@@ -433,7 +472,7 @@ function Conversation({ thread }: { thread: Thread }) {
         </nav>
       )}
       <Result<Page>
-        key={`${pages.length}-${revision}-${action?.state === "submitted"}`}
+        key={`${pages.length}-${revision}-${turn?.thread === thread.id ? action?.submissions : 0}`}
         read={{ path: "messages", id: thread.id, before }}
       >
         {({ messages, nextBefore }) => (
@@ -483,7 +522,7 @@ function Conversation({ thread }: { thread: Thread }) {
         )}
       </Result>
       {!before && turn?.thread === thread.id && (
-        <Composer reload={() => refresh(revision + 1)} />
+        <Composer key={action?.turnKey} reload={() => refresh(revision + 1)} />
       )}
     </section>
   )

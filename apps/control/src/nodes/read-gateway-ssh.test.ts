@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -23,6 +24,8 @@ import {
 
 const cases = {
   api: "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
+  followups:
+    "operator follow-ups stay on the original login and require a confirmed send",
   dashboard:
     "the dashboard keeps two browser sessions on their approved desktops and clears a switched login",
   chat: "one approved turn per login reaches only the assigned desktop",
@@ -81,7 +84,9 @@ for (const [mode, description] of Object.entries(cases)) {
           const withScreen =
             mode === "desktop" || (mode === "workspace" && owner === "alice")
           const withTurn =
-            mode === "chat" || (mode === "workspace" && owner === "bob")
+            mode === "chat" ||
+            mode === "followups" ||
+            (mode === "workspace" && owner === "bob")
           if (withScreen) {
             mkdirSync(socket)
             chmodSync(socket, 0o1777)
@@ -95,7 +100,11 @@ for (const [mode, description] of Object.entries(cases)) {
           }
           const host = await startNode(
             row,
-            browser ? `dashboard:${owner}` : owner,
+            mode === "followups"
+              ? `followups:${owner}`
+              : browser
+                ? `dashboard:${owner}`
+                : owner,
             undefined,
             withScreen ? socket : undefined,
           )
@@ -198,7 +207,11 @@ for (const [mode, description] of Object.entries(cases)) {
             process.execPath,
             "--no-env-file",
             cli,
-            ...(browser ? [mode === "apps" ? "--dashboard" : `--${mode}`] : []),
+            ...(mode === "followups"
+              ? ["--chat", "--followups"]
+              : browser
+                ? [mode === "apps" ? "--dashboard" : `--${mode}`]
+                : []),
             ...(viewerMode ? [viewer] : []),
             ...(apps ? ["--apps"] : []),
             database,
@@ -228,12 +241,64 @@ for (const [mode, description] of Object.entries(cases)) {
                 mode,
               ],
               {
-                stdout: "inherit",
+                stdout: "pipe",
                 stderr: "inherit",
                 timeout: 60000,
               },
             )
-            expect(await check.exited).toBe(0)
+            try {
+              if (mode === "followups") {
+                // The operator acts only after the browser has read both replies.
+                const progress = check.stdout.getReader()
+                const result = await progress.read()
+                expect(new TextDecoder().decode(result.value).trim()).toBe(
+                  "review",
+                )
+                const ids = approvals.map(
+                  ({ digest, tokenHash, revision, turn }, index) => {
+                    if (!turn) throw Error("Missing initial turn")
+                    const id = crypto.randomUUID().replaceAll("-", "")
+                    const owner = index ? "bob" : "alice"
+                    const textHash = sha256(JSON.stringify(`Merci ${owner}`))
+                    writeFileSync(
+                      join(dir, `.fleet-next-${turn.id}`),
+                      JSON.stringify({
+                        digest,
+                        tokenHash,
+                        revision,
+                        previousId: turn.id,
+                        turn: { ...turn, id, textHash },
+                      }),
+                      { mode: 0o600 },
+                    )
+                    return id
+                  },
+                )
+                child.kill("SIGUSR2")
+                expect(await check.exited).toBe(0)
+                expect(
+                  ids.map((id) => existsSync(join(dir, `.fleet-turn-${id}`))),
+                ).toEqual([true, false])
+                // Every follow-up file stays part of its owner's live authority.
+                const first = approvals[0].turn
+                if (!first) throw Error("Missing initial turn")
+                rmSync(join(dir, `.fleet-next-${first.id}`))
+                const page = (owner: string) =>
+                  fetch(origin, {
+                    headers: {
+                      cookie: `ob_session=${owner}`,
+                      "sec-fetch-site": "none",
+                      "sec-fetch-mode": "navigate",
+                      "sec-fetch-dest": "document",
+                    },
+                  })
+                expect((await page("alice")).status).toBe(403)
+                expect((await page("bob")).status).toBe(200)
+              } else expect(await check.exited).toBe(0)
+            } finally {
+              if (check.exitCode === null) check.kill()
+              await check.exited
+            }
             if (mode === "apps") {
               const cookie = "ob_session=alice"
               const html = await (

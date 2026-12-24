@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Operator-approved fleet chat follow-ups
+
+See [Stage 7j](docs/node-supervision.md#approved-chat-follow-ups). Keep follow-ups opt-in and operator-only. Require a confirmed prior submission, unchanged login, placement, thread and model, a fresh durable receipt and a new browser send key. Never extend the deadline, rearm an uncertain send or grant chat to a viewer. Retain receipt files across restarts. Run the Stage 7i checks plus the follow-up unit and two-profile browser tests. Ship control, web and operator sources together. No migration, image or production startup change.
+
 ## Fleet workspace with separate login permissions
 
 See [Stage 7i](docs/node-supervision.md#fleet-workspace). Only the explicit `--workspace` command serves chat and screen users together. Keep one login per owner and never combine both grants on one account. Require both types on distinct owners. Validate the whole file before reserving any IDs and preserve all receipts even on failed startup. Run Stage 7e and the two-profile workspace exercise. Ship matching control, operator and web sources. No migration, image or normal startup change.

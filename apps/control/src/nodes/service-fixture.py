@@ -13,7 +13,9 @@ import time
 
 
 label = sys.argv[2] if len(sys.argv) > 2 else ""
-dashboard = label.startswith("dashboard:")
+followups = label.startswith("followups:")
+label = label.removeprefix("followups:")
+dashboard = followups or label.startswith("dashboard:")
 label = label.removeprefix("dashboard:")
 owner = label or "alice"
 password = "fixture" + label
@@ -57,7 +59,8 @@ class Service(http.server.BaseHTTPRequestHandler):
             if self.path == "/session":
                 data = [{"id": "ses_demo", "title": label or "Remote history"}]
             elif self.path == "/session/status":
-                data = {"ses_demo": {"type": "busy" if self.server.prompt else "idle"}}
+                busy = self.server.prompt and not (followups and self.server.reply)
+                data = {"ses_demo": {"type": "busy" if busy else "idle"}}
             elif self.path == "/session/ses_demo/message":
                 data = [
                     {"info": {"id": "m1", "role": "user", "sessionID": "ses_demo"},
@@ -68,7 +71,8 @@ class Service(http.server.BaseHTTPRequestHandler):
                 if dashboard:
                     # A duplicate POST must fail the readback check even if
                     # it was refused and left the transcript unchanged.
-                    if getattr(self.server, "attempts", 0) > 1:
+                    expected = 2 if getattr(self.server, "second", None) else 1
+                    if getattr(self.server, "attempts", 0) > expected:
                         return self.send_error(409)
                     data[0]["parts"][0]["text"] = "hello " + owner
                     data[:0] = [
@@ -90,6 +94,9 @@ class Service(http.server.BaseHTTPRequestHandler):
                                 self.server.preview_read.set()
                                 # Deliver the old snapshot after the next heartbeat.
                                 time.sleep(3)
+                        if getattr(self.server, "second", None):
+                            data.append({"info": {"id": "m5", "role": "user", "sessionID": "ses_demo"},
+                                         "parts": self.server.second["parts"]})
                         self.server.readback.set()
             else:
                 return self.send_error(404)
@@ -187,12 +194,14 @@ class Service(http.server.BaseHTTPRequestHandler):
                 return self.send_error(401)
             if dashboard:
                 self.server.attempts = getattr(self.server, "attempts", 0) + 1
-            if self.server.prompt or self.headers.get("Content-Type") != "application/json":
+            second = (followups and owner == "alice" and self.server.reply
+                      and not getattr(self.server, "second", None))
+            if (self.server.prompt and not second) or self.headers.get("Content-Type") != "application/json":
                 return self.send_error(409)
             turn = json.loads(payload)
             text = turn["parts"][0]["text"]
             if dashboard:
-                if text != f"Bonjour {owner} 🌍":
+                if text != (f"Merci {owner}" if second else f"Bonjour {owner} 🌍"):
                     return self.send_error(400)
             elif label == "scheduled":
                 if text != "Scheduled greeting":
@@ -206,7 +215,10 @@ class Service(http.server.BaseHTTPRequestHandler):
             if turn != {"model": {"providerID": "fixture", "modelID": "chat"},
                         "agent": "build", "parts": [{"type": "text", "text": text}]}:
                 return self.send_error(400)
-            self.server.prompt = turn
+            if second:
+                self.server.second = turn
+            else:
+                self.server.prompt = turn
             if dashboard and owner == "bob":
                 # Accept the turn but lose the acknowledgement.
                 self.close_connection = True
