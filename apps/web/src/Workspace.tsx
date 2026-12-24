@@ -2036,6 +2036,10 @@ const READ_ALOUD_KEY = "ob-read-aloud"
 // stay well under the upload cap.
 const MIN_RECORD_MS = 250
 const MAX_RECORD_MS = 180_000
+// The recorder should acknowledge locally. Give batch uploads and provider
+// processing their own budget beyond the built-in providers' 60s timeout.
+const RECORDER_STOP_MS = 5_000
+const BATCH_TRANSCRIPTION_MS = 120_000
 
 // Sent as a normal user turn when a reply died with a provider connection
 // error (internet blip). One auto-retry per dead turn; further retries are
@@ -2270,30 +2274,24 @@ function Composer({
   const [recording, setRecording] = useState(false)
   const [recordMs, setRecordMs] = useState(0)
   const [transcribing, setTranscribing] = useState(false)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const recordStreamRef = useRef<MediaStream | null>(null)
-  const takeRef = useRef<AbortController | null>(null)
+  const takeRef = useRef<{ abort(): void; stop(): void } | null>(null)
   const [partial, setPartial] = useState("")
   const spoken = partial ? `${draft && !/\s$/.test(draft) ? " " : ""}${partial}` : ""
   useLayoutEffect(() => {
     const input = messageInputRef.current
     if (input && partial) input.scrollTop = input.scrollHeight
   }, [partial])
-  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const recordStartRef = useRef(0)
-  const heldMs = useRef(0)
   const clearSpaceKeyUpRef = useRef<(() => void) | null>(null)
 
   // release the microphone if the composer goes away mid-recording
   useLayoutEffect(() => {
+    const cancel = () => takeRef.current?.abort()
+    window.addEventListener("pagehide", cancel)
     return () => {
+      window.removeEventListener("pagehide", cancel)
       clearSpaceKeyUpRef.current?.()
       clearSpaceKeyUpRef.current = null
-      takeRef.current?.abort()
-      if (recordTimerRef.current) clearInterval(recordTimerRef.current)
-      recorderRef.current?.state !== "inactive" && recorderRef.current?.stop()
-      for (const track of recordStreamRef.current?.getTracks() ?? [])
-        track.stop()
+      cancel()
     }
   }, [])
 
@@ -2306,51 +2304,19 @@ function Composer({
     return () => window.clearTimeout(timer)
   }, [sessionId, mobile, running])
 
-  function stopRecording() {
-    const take = takeRef.current
-    if (!take) return
-    if (!recorderRef.current) {
-      take.abort()
-      takeRef.current = null
-      setRecording(false)
-      return
-    }
-    if (!recordStreamRef.current) return
-    heldMs.current = performance.now() - recordStartRef.current
-    if (heldMs.current < MIN_RECORD_MS) {
-      take.abort()
-      if (takeRef.current !== take) return
-    }
-    if (recordTimerRef.current) {
-      clearInterval(recordTimerRef.current)
-      recordTimerRef.current = null
-    }
-    setRecording(false)
-    setTranscribing(true)
-    const recorder = recorderRef.current
-    const stream = recordStreamRef.current
-    recordStreamRef.current = null
-    if (recorder && recorder.state !== "inactive") recorder.stop()
-    for (const track of stream.getTracks()) track.stop()
-    if (take.signal.aborted) {
-      recorderRef.current = null
-      takeRef.current = null
-      setPartial("")
-      setTranscribing(false)
-    }
-  }
-
   async function batchTranscript(chunks: Blob[], signal: AbortSignal, token?: string) {
     if (!chunks.length) return ""
     const mime = chunks[0]?.type || "audio/webm"
     const blob = new Blob(chunks, { type: mime })
     const form = new FormData()
     form.append("audio", blob, mime.includes("mp4") ? "speech.mp4" : "speech.webm")
+    const upload = AbortSignal.any([signal, AbortSignal.timeout(BATCH_TRANSCRIPTION_MS)])
     const response = await fetch("/api/stt", {
-      method: "POST", body: form, signal,
+      method: "POST", body: form, signal: upload,
       headers: token ? { "x-ob-speech-approval": token } : undefined,
     })
     const body = await response.json().catch(() => null)
+    upload.throwIfAborted()
     if (!response.ok) {
       throw new Error(body?.error || `transcription failed (HTTP ${response.status})`)
     }
@@ -2359,13 +2325,11 @@ function Composer({
 
   async function finishRecording(take: AbortController, chunks: Blob[], live: ReturnType<typeof startVoiceStream>) {
     if (take.signal.aborted) return
-    stopRecording()
-    if (take.signal.aborted) return
     const review = reviewedTake.current
     try {
       const final = await live.finish()
       if (take.signal.aborted) return
-      if (!final && review && (!await verifyDashboardSpeech(review.token) || take.signal.aborted)) return
+      if (final === null && review && (!await verifyDashboardSpeech(review.token, take.signal) || take.signal.aborted)) return
       const transcript = final?.trim() ?? await batchTranscript(chunks, take.signal, review?.token)
       if (take.signal.aborted) return
       if (!transcript) {
@@ -2394,7 +2358,7 @@ function Composer({
           })
           if (!allowed || !current()) return
         }
-        if (!await verifyDashboardSpeech(review.token) || !current() || version !== draftVersion.current) return
+        if (!await verifyDashboardSpeech(review.token, take.signal) || !current() || version !== draftVersion.current) return
       }
       appendText(transcript)
     } catch (caught) {
@@ -2412,7 +2376,6 @@ function Composer({
         review?.finish()
         reviewedTake.current = null
         takeRef.current = null
-        recorderRef.current = null
         setPartial("")
         setTranscribing(false)
       }
@@ -2452,7 +2415,7 @@ function Composer({
             void startRecording(review)
             return {
               done: op.done,
-              stop() { if (reviewedTake.current === review) stopRecording() },
+              stop() { if (reviewedTake.current === review) takeRef.current?.stop() },
             }
           },
         }
@@ -2474,17 +2437,39 @@ function Composer({
       document.activeElement.blur()
     }
     const take = new AbortController()
-    takeRef.current = take
-    if (review) take.signal.addEventListener("abort", () => {
-      if (takeRef.current !== take) return
+    const abort = () => take.abort()
+    // Stop during permission or provider verification discards the take.
+    // Each take owns its resources so a late event can't stop its successor.
+    const active = { abort, stop: abort }
+    takeRef.current = active
+    let stream: MediaStream | undefined
+    let recorder: MediaRecorder | undefined
+    let timer: ReturnType<typeof setInterval> | undefined
+    let stopTimer: ReturnType<typeof setTimeout> | undefined
+    function releaseCapture() {
+      clearInterval(timer)
+      const current = recorder
+      const input = stream
+      recorder = undefined
+      stream = undefined
+      try {
+        if (current && current.state !== "inactive") current.stop()
+      } catch {
+        abort()
+      } finally {
+        for (const track of input?.getTracks() ?? []) {
+          track.onended = null
+          track.stop()
+        }
+      }
+    }
+    take.signal.addEventListener("abort", () => {
+      if (takeRef.current !== active) return
+      clearTimeout(stopTimer)
       reviewedTake.current = null
-      review.finish()
+      review?.finish()
       takeRef.current = null
-      if (recordTimerRef.current) clearInterval(recordTimerRef.current)
-      if (recorderRef.current?.state !== "inactive") recorderRef.current?.stop()
-      recorderRef.current = null
-      for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
-      recordStreamRef.current = null
+      releaseCapture()
       setRecording(false)
       setTranscribing(false)
       setPartial("")
@@ -2492,20 +2477,20 @@ function Composer({
     setRecording(true)
     setRecordMs(0)
     try {
-      const stream = await coordinatedCapture({
+      stream = await coordinatedCapture({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
       }, !!review, take.signal)
-      if (take.signal.aborted) {
-        for (const track of stream.getTracks()) track.stop()
-        return
+      if (take.signal.aborted) return releaseCapture()
+      for (const track of stream.getTracks()) {
+        if (track.readyState === "ended") return abort()
+        track.onended = abort
       }
-      recordStreamRef.current = stream
       if (review) {
-        const valid = await verifyDashboardSpeech(review.token)
+        const valid = await verifyDashboardSpeech(review.token, take.signal)
         if (!valid || take.signal.aborted || !canEdit.current || review.sent !== sendVersion.current) {
           take.abort()
           return
@@ -2517,53 +2502,57 @@ function Composer({
         "audio/webm",
         "audio/mp4",
       ].find((type) => MediaRecorder.isTypeSupported(type))
-      const recorder = new MediaRecorder(
+      recorder = new MediaRecorder(
         stream,
         mimeType ? { mimeType, audioBitsPerSecond: 64000 } : undefined,
       )
-      recorderRef.current = recorder
       recorder.addEventListener("dataavailable", (event) => {
-        if (event.data.size > 0) chunks.push(event.data)
+        if (!take.signal.aborted && event.data.size > 0) chunks.push(event.data)
       })
       const live = startVoiceStream(stream, (text) => {
         if (!take.signal.aborted) setPartial(text.trim())
       }, review?.token)
       take.signal.addEventListener("abort", live.cancel, { once: true })
-      if (review) recorder.addEventListener("error", () => {
-        if (takeRef.current === take) take.abort()
-      }, { once: true })
+      let requested = false
+      recorder.addEventListener("error", abort, { once: true })
       recorder.addEventListener("stop", () => {
+        clearTimeout(stopTimer)
+        // The browser can stop the recorder on device or permission loss
+        // before the track's ended event. Never upload that recording.
+        if (!requested) return abort()
         void finishRecording(take, chunks, live)
-      })
+      }, { once: true })
       recorder.start()
-      recordStartRef.current = performance.now()
-      recordTimerRef.current = setInterval(() => {
-        const ms = performance.now() - recordStartRef.current
+      const started = performance.now()
+      active.stop = () => {
+        if (requested || take.signal.aborted) return
+        if (
+          recorder?.state !== "recording" ||
+          stream?.getTracks().some(track => track.readyState === "ended") ||
+          performance.now() - started < MIN_RECORD_MS
+        ) return abort()
+        requested = true
+        setRecording(false)
+        setTranscribing(true)
+        stopTimer = setTimeout(abort, RECORDER_STOP_MS)
+        releaseCapture()
+      }
+      timer = setInterval(() => {
+        const ms = performance.now() - started
         setRecordMs(ms)
-        if (ms >= MAX_RECORD_MS) stopRecording()
+        if (ms >= MAX_RECORD_MS) active.stop()
       }, 200)
     } catch {
       if (take.signal.aborted) return
       take.abort()
-      takeRef.current = null
-      recorderRef.current = null
-      for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
-      recordStreamRef.current = null
-      setRecording(false)
       onError("microphone unavailable — allow mic access for this page")
     }
   }
 
   function toggleRecording() {
-    const active =
-      Boolean(takeRef.current) &&
-      (Boolean(recordStreamRef.current) || !recorderRef.current)
-    if (active) stopRecording()
+    if (takeRef.current) takeRef.current.stop()
     else void startRecording()
   }
-
-  const stopRecordingRef = useRef(stopRecording)
-  stopRecordingRef.current = stopRecording
 
   // While dictating, pressing Space (outside editable fields and overlays)
   // stops recording. Suppress the matching keyup so a focused mic button does
@@ -2591,7 +2580,7 @@ function Composer({
       clearSpaceKeyUpRef.current = clearKeyUp
       window.addEventListener("keyup", onKeyUp, true)
       window.addEventListener("blur", clearKeyUp)
-      stopRecordingRef.current()
+      takeRef.current?.stop()
     }
     window.addEventListener("keydown", onKeyDown, true)
     return () => window.removeEventListener("keydown", onKeyDown, true)
@@ -3279,11 +3268,6 @@ function Composer({
                   // Editing recognized words takes ownership of the displayed
                   // text. Stop dictation so a late correction can't undo it.
                   takeRef.current?.abort()
-                  stopRecording()
-                  takeRef.current = null
-                  recorderRef.current = null
-                  setPartial("")
-                  setTranscribing(false)
                 }
                 setMentionHidden(false)
                 setSlashHidden(false)

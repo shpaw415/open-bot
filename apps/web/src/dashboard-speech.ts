@@ -24,10 +24,10 @@ export function reviewDashboardAction(
   )
 }
 
-export async function verifyDashboardSpeech(token: string) {
+export async function verifyDashboardSpeech(token: string, signal?: AbortSignal) {
   try {
     return (
-      (await approval<{ ok: boolean }>({ op: "verify", token })).ok === true
+      (await approval<{ ok: boolean }>({ op: "verify", token }, signal)).ok === true
     )
   } catch {
     return false
