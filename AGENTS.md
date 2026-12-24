@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Assigned desktop live updates
+
+See [Stage 7c](docs/node-supervision.md#assigned-desktop-live-updates). Share one passive feed per active owner. Return opaque change markers after checking login, assignment and sandbox exclusion. Read content through history. End the feed after the last view expires. Never retry a write. Run the Stage 7b suites plus fleet events, event hub, UI control and the two-profile reply check. Ship matching control, web and operator sources. No migration, image or production change.
+
 ## Assigned desktop chat
 
 See [Stage 7b](docs/node-supervision.md#assigned-desktop-chat). Keep `--chat` separate from both read modes. Require one fresh operator approval for the exact login, placement, thread, text and native model. Reserve each turn ID durably before listening, even when startup might fail. Never retry a lost submission, enqueue locally or wake a desktop. Retain the reservation files across restarts. Run the Stage 7a checks plus prompts and the two-user Chrome send and lost reply checks. Ship matching operator, control, DB and web sources. No migration, image or production change.

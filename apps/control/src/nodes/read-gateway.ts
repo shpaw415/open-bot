@@ -3,6 +3,7 @@ import { sha256 } from "../passwords"
 import { desktopCoordinator } from "./coordinator"
 import { type DesktopNode, desktopInventory } from "./fleet"
 import { type FleetAssets, fleetBrowser } from "./fleet-browser"
+import { fleetEvents } from "./fleet-events"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
 import { binding, unavailable } from "./protocol"
@@ -206,6 +207,10 @@ export function desktopReadGateway(
     // Reserve before listening. A crash or a lost reply cannot rearm a turn.
     claimTurns([...ids])
   }
+  const live = fleetEvents(
+    history.hub,
+    (thread) => !db.sandboxBySession(thread),
+  )
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -250,7 +255,12 @@ export function desktopReadGateway(
           )
         : { request: req, target: url }
       if (!route) return denied()
-      if (route instanceof Response) return route
+      if (route instanceof Response) {
+        const view = req.headers.get("x-ob-view")
+        if (route.status === 204 && url.pathname === "/fleet/session" && view)
+          route.headers.set("x-ob-change", live.pulse(login.userId, view))
+        return route
+      }
       const response = await history.serve(
         route.request,
         route.target,
@@ -258,7 +268,28 @@ export function desktopReadGateway(
         origin,
         () => {},
       )
-      return generationFor(login.userId) ? response : denied()
+      if (!generationFor(login.userId)) return denied()
+      const thread = req.headers.get("x-ob-thread")
+      if (
+        assets &&
+        response.ok &&
+        url.pathname === "/fleet/messages" &&
+        thread &&
+        !req.headers.has("x-ob-before") &&
+        !req.signal.aborted
+      ) {
+        const view = live.open(
+          {
+            kind: "events",
+            userId: login.userId,
+            sessionTokenHash: hash,
+            sessionExpiresAt: entry.expiresAt,
+          },
+          thread,
+        )
+        if (view) response.headers.set("x-ob-view", view)
+      }
+      return response
     },
   })
   const done = Promise.withResolvers<void>()
@@ -266,11 +297,13 @@ export function desktopReadGateway(
     if (retired) return done.promise
     retired = true
     clearInterval(timer)
+    live.sweep(() => false)
     await Promise.all([server.stop(true), coordinator.shutdown()])
     done.resolve()
   }
   const timer = setInterval(() => {
     for (const owner of access.keys()) generationFor(owner)
+    live.sweep((owner) => access.has(owner))
     if (!access.size) void close()
   }, 500)
   return { port: server.port, close, closed: done.promise }

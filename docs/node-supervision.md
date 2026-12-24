@@ -448,6 +448,22 @@ Open the printed loopback port in each approved profile. Select the approved con
 
 For rollback, stop the command, withdraw approvals, keep reservations and reconcile possible sends. Resume read access with a fresh read-only file. Ship matching operator, control, web and DB sources together. No migration, image or normal startup change. Run the Stage 7a checks plus `bun --no-env-file test apps/control/src/nodes/prompts.test.ts`. The Chrome check now runs both browser modes and the API. It exercises two SSH service doubles on one Docker host, including a rejected edit, successful submission, lost acknowledgement and replay refusal. It does not contact a live model.
 
+## Assigned desktop live updates
+
+Stage 7c enables passive updates in [dashboard](#assigned-desktop-dashboard) and [chat](#assigned-desktop-chat) modes. Their approval requirements still apply. Only the latest page of an open conversation participates. Earlier pages, personal memory search and the conversation list remain snapshots. The default API command opens no feed.
+
+After a successful latest-page read, the gateway gives the browser an opaque view key. Visible tabs send it on their existing two-second login check. The [event hub](#dashboard-event-pilot) shares one authenticated SSH stream per active owner. The browser reads history again after connection, reconnection or a matching change. Bursts can merge into one read. Event payloads stay on the controller. Events never trigger submission, desktop startup or memory search.
+
+Each gateway allows 24 active feeds and eight distinct live conversations per owner, leaving SSH capacity for ordinary requests. Views expire after seven seconds without renewal. The half-second authority check detaches the last expired view. Shutdown retires all feeds. When the browser reports **Live updates paused**, displayed history can be stale. Check the assignment and connectivity. A failed background read stops renewal and automatic history requests while login checks continue. Use **Resume updates** to request a fresh snapshot and capacity again. Reconcile any uncertain submission with the operator before another approval.
+
+Ship matching web, control and operator sources with the existing lockfile. No migration, image or production startup change. For rollback stop the gateway and follow the chat rollback rules, including retention of turn reservations. Run the Stage 7b suites and the following checks. The Chrome exercise uses two SSH endpoints on one Docker host and service doubles that send delayed replies. Repeat with real services on separate hosts for live acceptance.
+
+```sh
+bun --no-env-file test apps/control/src/nodes/{fleet-events,event-hub}.test.ts
+bun --no-env-file test apps/control/src/{events,ui-control-server}.test.ts
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
+```
+
 ## Cold desktop handoff
 
 Stage 2a adds a durable reservation and an atomic change of placement to the [trusted scheduler API](../packages/db/src/placement.ts). Only the controller can call it. The database records what the operator verified. It cannot unmount a volume, prove physical exclusion or call a cloud provider. Use one active scheduler and independently verified, disposable pilot workloads. Keep the source machine available for recovery until validation succeeds.

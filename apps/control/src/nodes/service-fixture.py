@@ -80,6 +80,15 @@ class Service(http.server.BaseHTTPRequestHandler):
                 if self.server.prompt:
                     data.append({"info": {"id": "m3", "role": "user", "sessionID": "ses_demo"},
                                  "parts": self.server.prompt["parts"]})
+                    if dashboard:
+                        if self.server.reply:
+                            data.append({"info": {"id": "m4", "role": "assistant", "sessionID": "ses_demo"},
+                                         "parts": [{"type": "text", "text": self.server.reply}]})
+                            if self.server.reply == "Partial reply":
+                                self.server.preview_read.set()
+                                # Deliver the old snapshot after the next heartbeat.
+                                time.sleep(3)
+                        self.server.readback.set()
             else:
                 return self.send_error(404)
             payload = json.dumps(data).encode()
@@ -100,6 +109,17 @@ class Service(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 for part in [b'data: {"type":"file.', b'edited","properties":{"file":"remote"}}\n\n']:
                     self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+                if dashboard and not self.server.reply and self.server.readback.wait(30):
+                    # Allow the initial readback to settle before the assistant replies.
+                    time.sleep(4)
+                    self.server.reply = "Partial reply" if owner == "bob" else "Reply to " + owner
+                    event = {"type": "message.part.updated", "properties": {
+                        "part": {"sessionID": "ses_demo", "type": "text", "text": "private event"}}}
+                    part = b"data: " + json.dumps(event).encode() + b"\n\n"
+                    self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+                    if owner == "bob" and self.server.preview_read.wait(10):
+                        self.server.reply = "Reply to " + owner
+                        self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
                 time.sleep(30)
                 return
             if self.headers.get("Authorization") != "Basic fixture":
@@ -256,4 +276,7 @@ if sys.argv[1] == "4096":
     os.mkfifo(root / "pipe.txt")
 server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Service)
 server.prompt = None
+server.readback = threading.Event()
+server.reply = None
+server.preview_read = threading.Event()
 server.serve_forever()
