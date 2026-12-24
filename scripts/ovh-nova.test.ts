@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -12,6 +12,7 @@ import { instanceStamp } from "./ovh-node-probe"
 import { type NovaPool, ovhFleet } from "./ovh-nova"
 import { demandSampler } from "./scaling-demand"
 import { previewScalingPlan } from "./scaling-plan"
+import type { SpendEvidence } from "./scaling-spend"
 
 const pool: NovaPool = {
   deployment: "approved",
@@ -36,6 +37,26 @@ afterEach(() => {
 function required<T>(value: T | null) {
   if (!value) throw Error("Missing lifecycle")
   return value
+}
+
+function reading(scope: string): SpendEvidence {
+  const observedAt = Date.now()
+  const line = () => ({ accruedMicros: 0, remainingMicros: 0 })
+  return {
+    scope,
+    observedAt,
+    period: new Date(observedAt).toISOString().slice(0, 7),
+    currency: "CAD",
+    fixed: {
+      control: line(),
+      manual: line(),
+      network: line(),
+      storage: line(),
+      backups: line(),
+    },
+    hourlyMicros: 75000,
+    computeMicros: 0,
+  }
 }
 
 function setup() {
@@ -164,6 +185,7 @@ function setup() {
     })
   const fleet = open()
   const queued = {
+    spend: reading(fleet.spendScope()),
     healthyManual,
     current: () => cloud.current,
     demand: { kind: "queued" as const, request: desktop("alice") },
@@ -687,10 +709,240 @@ test("a cancelled wake during Nova inventory cannot commit a create", async () =
     if (url === list) sample({ ...view, pending: [] })
     return undefined
   }
-  await expect(f.fleet.reconcile(sample(view).input, secret)).rejects.toThrow()
+  await expect(
+    f.fleet.reconcile({ ...sample(view).input, spend: f.queued.spend }, secret),
+  ).rejects.toThrow()
   expect(f.writes()).toHaveLength(0)
   expect(f.fleet.status()).toBeNull()
   f.cloud.intercept = () => undefined
-  expect(await f.fleet.reconcile(sample(view).input, secret)).toBe("create")
+  expect(
+    await f.fleet.reconcile(
+      { ...sample(view).input, spend: f.queued.spend },
+      secret,
+    ),
+  ).toBe("create")
   expect(f.writes()).toHaveLength(1)
+})
+
+function billingClock() {
+  const now = spyOn(Date, "now").mockReturnValue(
+    Date.UTC(2028, 1, 29, 23, 59, 30),
+  )
+  cleanup.push(() => now.mockRestore())
+  return now
+}
+
+test("exact retained projections and higher live rates freeze a new purchase at equality", async () => {
+  billingClock()
+  const { fleet, queued, writes } = setup()
+  const { spend } = queued
+  spend.fixed.storage = { accruedMicros: 12000000, remainingMicros: 9000000 }
+  spend.computeMicros = 1000000
+  expect(fleet.spendReport(spend)).toMatchObject({
+    phase: "empty",
+    currency: "CAD",
+    period: "2028-02",
+    budget: "100.000000",
+    alert: "capacity",
+    frozen: true,
+    accrued: "13.000000",
+    projected: "47.000000",
+    withCapacity: "100.000000",
+  })
+  expect(await fleet.reconcile(queued, secret)).toBe("budget")
+  spend.fixed.storage.remainingMicros--
+  spend.hourlyMicros++
+  expect(await fleet.reconcile(queued, secret)).toBe("budget")
+  spend.hourlyMicros = 1
+  expect(fleet.spendReport(spend)).toMatchObject({
+    withCapacity: "99.999999",
+    alert: null,
+    frozen: false,
+    compute: { hourly: "0.075000" },
+  })
+  expect(writes()).toEqual([])
+  expect(await fleet.reconcile(queued, secret)).toBe("create")
+})
+
+test("missing, stale, partial, malformed or foreign spend evidence cannot buy a VM", async () => {
+  billingClock()
+  const { fleet, queued, open, writes } = setup()
+  const { spend } = queued
+  const foreign = open({ ...pool, project: pool.user })
+  for (const invalid of [
+    undefined,
+    { ...spend, period: "2028-03" },
+    { ...spend, currency: "USD" },
+    { ...spend, scope: foreign.spendScope() },
+    { ...spend, observedAt: Date.now() + 1 },
+    { ...spend, observedAt: Date.now() - 60000 },
+    { ...spend, hourlyMicros: 0 },
+    { ...spend, computeMicros: 1.5 },
+    { ...spend, computeMicros: -1 },
+    { ...spend, computeMicros: 2 ** 53 },
+    { ...spend, extra: "hidden" },
+    {
+      ...spend,
+      fixed: {
+        ...spend.fixed,
+        backups: { accruedMicros: NaN, remainingMicros: 1 },
+      },
+    },
+    {
+      ...spend,
+      fixed: { ...spend.fixed, network: undefined },
+    } as unknown as SpendEvidence,
+  ]) {
+    expect(fleet.spendReport(invalid)).toMatchObject({
+      alert: "unavailable",
+      frozen: true,
+    })
+    expect(await fleet.reconcile({ ...queued, spend: invalid }, secret)).toBe(
+      "budget",
+    )
+  }
+  expect(fleet.status()).toBeNull()
+  expect(writes()).toEqual([])
+})
+
+test("an occupied slot is priced through deletion and prior charges survive replacement", async () => {
+  billingClock()
+  const { fleet, queued, idle, proof, open, writes } = setup()
+  const old = queued.spend
+  const fresh = () => ({
+    ...reading(fleet.spendScope()),
+    computeMicros: 64925000,
+  })
+  function active(phase: string) {
+    const report = open().spendReport(fresh())
+    expect(report).toMatchObject({
+      phase,
+      alert: "projected",
+      frozen: true,
+      projected: "100.000000",
+      compute: { accrued: "64.925000", projected: "65.000000" },
+    })
+    for (const id of [
+      old.scope,
+      pool.project,
+      pool.deployment,
+      "alice",
+      fleet.status()?.node,
+    ])
+      if (id) expect(JSON.stringify(report)).not.toContain(id)
+  }
+  expect(await fleet.reconcile(queued, secret)).toBe("create")
+  active("starting")
+  expect(
+    await fleet.reconcile(
+      { ...queued, spend: fresh() },
+      secret,
+      proof("verified"),
+    ),
+  ).toBe("ready")
+  active("ready")
+  expect(
+    await fleet.reconcile(
+      { ...queued, spend: fresh() },
+      secret,
+      proof("verified"),
+    ),
+  ).toBe("keep")
+  expect(
+    await fleet.reconcile(
+      { ...idle, spend: undefined },
+      secret,
+      proof("verified"),
+    ),
+  ).toBe("draining")
+  active("draining")
+  expect(await fleet.reconcile(idle, secret, proof("detached"))).toBe("delete")
+  active("deleting")
+  expect(await fleet.reconcile(idle, secret, proof("deleted"))).toBe("removed")
+  expect(fleet.spendReport(fresh())).toMatchObject({
+    phase: "removed",
+    projected: "99.925000",
+    alert: "capacity",
+  })
+  for (const spend of [old, fresh()])
+    expect(await open().reconcile({ ...queued, spend }, secret)).toBe("budget")
+  expect(writes()).toHaveLength(2)
+})
+
+test("spend approval expires at UTC rollover or withdrawal before the final POST", async () => {
+  const now = billingClock()
+  for (const cut of ["first", "second", "backward"]) {
+    const at = Date.UTC(2028, 1, 29, 23, 59, 30)
+    now.mockReturnValue(at)
+    const { fleet, queued, cloud, writes } = setup()
+    let reads = 0
+    cloud.intercept = (url) => {
+      if (url === list && ++reads === (cut === "first" ? 1 : 2))
+        now.mockReturnValue(cut === "backward" ? at - 1 : at + 30000)
+      return undefined
+    }
+    if (cut === "first") {
+      expect(await fleet.reconcile(queued, secret)).toBe("budget")
+      expect(fleet.status()).toBeNull()
+    } else {
+      await expect(fleet.reconcile(queued, secret)).rejects.toThrow(
+        "creation unresolved",
+      )
+      expect(fleet.status()?.phase).toBe("starting")
+    }
+    expect(writes()).toEqual([])
+  }
+})
+
+test("current UTC month and large sums cannot understate spend", () => {
+  billingClock().mockReturnValue(Date.UTC(2028, 2, 1))
+  const { fleet, queued } = setup()
+  expect(fleet.spendReport(queued.spend)).toMatchObject({
+    withCapacity: "90.800000",
+  })
+  const spend = queued.spend
+  spend.computeMicros = Number.MAX_SAFE_INTEGER
+  spend.fixed.network.accruedMicros = Number.MAX_SAFE_INTEGER
+  expect(fleet.spendReport(spend)).toMatchObject({
+    accrued: "18014398509.481982",
+    alert: "spent",
+    frozen: true,
+  })
+})
+
+test("spending evidence rejects live properties at every level without invoking them", async () => {
+  billingClock()
+  const { fleet, queued, writes } = setup()
+  let reads = 0
+  for (const path of [
+    "timestamp",
+    "fixed",
+    "charge",
+    "amount",
+    "proxy",
+    "hidden",
+  ]) {
+    const spend = reading(fleet.spendScope())
+    const get = () => {
+      reads++
+      return Date.now()
+    }
+    if (path === "timestamp")
+      Object.defineProperty(spend, "observedAt", { get })
+    if (path === "fixed") Object.defineProperty(spend, "fixed", { get })
+    if (path === "charge")
+      Object.defineProperty(spend.fixed, "control", { get })
+    if (path === "amount")
+      Object.defineProperty(spend.fixed.control, "accruedMicros", { get })
+    if (path === "proxy") spend.fixed = new Proxy(spend.fixed, { get })
+    if (path === "hidden") Object.defineProperty(spend, "other", { value: 123 })
+    expect(fleet.spendReport(spend)).toMatchObject({
+      alert: "unavailable",
+      frozen: true,
+    })
+    expect(await fleet.reconcile({ ...queued, spend }, secret)).toBe("budget")
+  }
+  expect(reads).toBe(0)
+  expect(writes()).toEqual([])
+  expect(fleet.status()).toBeNull()
 })

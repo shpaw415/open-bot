@@ -62,6 +62,7 @@ function setup() {
   const creates: Target[] = []
   const deletes: Parameters<FleetAdapter["remove"]>[0][] = []
   const provider: FleetAdapter = {
+    canCreate: () => true,
     async observe() {
       return { state: "empty" }
     },
@@ -660,4 +661,20 @@ test("the authority callback cannot carry a Worker past its deadline", () => {
   const { input } = sample(view)
   crossDeadline = true
   expect(input.current()).toBeFalse()
+})
+
+test("the spend check also fences warm starts and rolls back expired approvals", async () => {
+  const f = setup()
+  f.raw.pool.warm = 1
+  const warm = f.controller()
+  f.provider.canCreate = () => false
+  expect(await warm.reconcile(sample(idle))).toBe("budget")
+  expect(warm.status()).toBeNull()
+  for (const stop of [2, 3]) {
+    let calls = 0
+    f.provider.canCreate = () => ++calls < stop
+    await expect(warm.reconcile(sample(idle))).rejects.toThrow("stale")
+    expect(warm.status()?.phase).toBe(stop === 2 ? undefined : "starting")
+    expect(f.creates).toEqual([])
+  }
 })
