@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,6 +15,7 @@ import {
 import { homedir } from "node:os"
 import { join } from "node:path"
 import {
+  run as execute,
   forcedKeys,
   startListener,
 } from "../apps/control/src/nodes/ssh-test-support"
@@ -23,20 +26,26 @@ import { drillStandby } from "./drill-standby"
 import { binding, destinationPin } from "./fence-controller"
 import { capture, cleanup } from "./fleet-fixture"
 import { handoffStandby } from "./handoff-standby"
+import { promoteStandby } from "./promote-standby"
+import { standbyTree } from "./standby-tree"
 import { observation } from "./standby-witness"
 
 afterEach(() => {
   for (const close of cleanup.splice(0).reverse()) close()
 })
 
-async function fixture(transfer = false) {
+async function fixture(transfer = false, abortInsert = false) {
   const f = capture("managed")
   const target = join(f.scratch, "received")
   if (transfer) {
     const db = new Database(f.database)
-    db.exec(`INSERT INTO sessions VALUES('s','alice','login',7777777777777);
+    db.exec(`INSERT INTO cron_jobs(id,user_id,name,message,kind,created_at,claimed_due_at,next_run_at) VALUES('job','alice','name','private','every',1,100,200);
+        INSERT INTO sessions VALUES('s','alice','login',7777777777777);
         INSERT INTO thread_relay_grants VALUES('g','alice','target','token',1,1,7777777777777,NULL,NULL);
         INSERT INTO thread_relay_grants VALUES('old','bob','target','old',0,1,7777777777777,10,5);`)
+    if (abortInsert)
+      db.exec(`CREATE TRIGGER fail_maintenance BEFORE INSERT ON app_settings
+      WHEN NEW.key GLOB 'standby-maintenance:*' BEGIN SELECT RAISE(ABORT, 'stop'); END`)
     db.close()
   }
   const now = Date.now()
@@ -107,18 +116,43 @@ async function fixture(transfer = false) {
     project: { id: handoff.project },
     expires_at: new Date(now + 180000).toISOString(),
   }
-  writeFileSync(
-    script,
-    [
-      `import { ${transfer ? "transferReply as witnessReply" : "witnessReply"} } from ${JSON.stringify(source)}`,
-      `const send = async (url,init) => {`,
-      `  if (init.method !== "GET") throw Error("Unexpected mutation")`,
-      `  return Response.json(url.includes("/auth/tokens") ? {token:${JSON.stringify(scope)}} : {servers:[${JSON.stringify(server)}]})`,
-      `}`,
-      `console.log(await witnessReply(${JSON.stringify([host, approval, token])},process.env.SSH_ORIGINAL_COMMAND,send))`,
-    ].join("\n"),
-  )
+  function writeWitness(path: string, handler: string, module: string) {
+    writeFileSync(
+      path,
+      [
+        `import { ${handler} as witnessReply } from ${JSON.stringify(module)}`,
+        `const send = async (url,init) => {`,
+        `  if (init.method !== "GET") throw Error("Unexpected mutation")`,
+        `  return Response.json(url.includes("/auth/tokens") ? {token:${JSON.stringify(scope)}} : {servers:[${JSON.stringify(server)}]})`,
+        `}`,
+        `console.log(await witnessReply(${JSON.stringify([host, approval, token])},process.env.SSH_ORIGINAL_COMMAND,send))`,
+      ].join("\n"),
+    )
+  }
+  writeWitness(script, transfer ? "transferReply" : "witnessReply", source)
   forcedKeys(host, `${process.execPath} --no-env-file ${script}`)
+  if (transfer) {
+    const promotion = join(host, "promote.ts")
+    writeWitness(
+      promotion,
+      "promotionReply",
+      join(import.meta.dir, "promotion-witness.ts"),
+    )
+    execute(
+      "/usr/bin/ssh-keygen",
+      "-q",
+      "-t",
+      "ed25519",
+      "-N",
+      "",
+      "-f",
+      join(host, "promote"),
+    )
+    appendFileSync(
+      join(host, "authorized_keys"),
+      `restrict,command="${process.execPath} --no-env-file ${promotion}" ${readFileSync(join(host, "promote.pub"), "utf8")}`,
+    )
+  }
   const pub = readFileSync(join(host, "host.pub"), "utf8")
     .split(" ")
     .slice(0, 2)
@@ -387,16 +421,19 @@ test.skipIf(process.env.TEST_STANDBY_SSH !== "1")(
       expect(await run()).toEqual({ ok: true, status: "held" })
       const pin = destinationPin(f.prefix, f.target)
       const control = join(f.target, "control")
-      expect(readFileSync(join(control, ".standby-hold"), "utf8")).toBe(
-        `${pin}\n`,
-      )
+      expect(
+        JSON.parse(readFileSync(join(control, ".standby-hold"), "utf8")).pin,
+      ).toBe(pin)
+      const transferredTree = standbyTree(f.target)
       expect(readFileSync(join(f.host, "controller.fence"), "utf8")).toEndWith(
-        `transferred ${pin}\n`,
+        `transferred ${pin} ${transferredTree}\n`,
       )
       expect(() => workerSupervisor(control, {})).toThrow(
         "Standby is held offline",
       )
-      expect(readdirSync(control)).not.toContain(".worker-instance.lock")
+      expect(readFileSync(join(control, ".worker-instance.lock"))).toHaveLength(
+        0,
+      )
       const db = new Database(join(control, "open-bot.sqlite"), {
         readonly: true,
       })
@@ -419,6 +456,58 @@ test.skipIf(process.env.TEST_STANDBY_SSH !== "1")(
       ).toBe("private")
       await expect(run()).rejects.toThrow()
       expect(readdirSync(f.scratch)).toEqual(["received"])
+
+      const promote = () => promoteStandby([f.file], undefined, f.id)
+      await expect(promote()).rejects.toThrow()
+      writeFileSync(
+        join(f.host, "check"),
+        JSON.stringify({
+          ...f.plan.handoff,
+          action: "promote",
+          target: f.target,
+        }),
+      )
+      f.receive({ action: "promote", witness: peer })
+      await expect(promote()).rejects.toThrow()
+      f.receive({
+        action: "promote",
+        witness: { ...peer, identity: join(f.host, "promote") },
+      })
+      const lease = lockSidecar(join(control, ".worker-instance.lock"))
+      try {
+        await expect(promote()).rejects.toThrow()
+      } finally {
+        lease.release()
+      }
+      expect(await promote()).toEqual({
+        ok: true,
+        status: "maintenance",
+        pausedJobs: 1,
+      })
+      expect(readFileSync(join(f.host, "controller.fence"), "utf8")).toEndWith(
+        "maintenance\n",
+      )
+      expect(() => workerSupervisor(control, {})).toThrow(
+        "Standby is held offline",
+      )
+      const promoted = new Database(join(control, "open-bot.sqlite"), {
+        readonly: true,
+      })
+      try {
+        expect(
+          promoted
+            .query("SELECT enabled,claimed_due_at,next_run_at FROM cron_jobs")
+            .values(),
+        ).toEqual([[0, 100, 200]])
+        expect(
+          promoted
+            .query("SELECT value FROM app_settings WHERE key=?")
+            .values(`standby-maintenance:${pin}`),
+        ).toEqual([[transferredTree]])
+      } finally {
+        promoted.close()
+      }
+      await expect(promote()).rejects.toThrow()
     } finally {
       await listener.disconnect()
     }
@@ -521,6 +610,159 @@ test("SSH must reply within 20 seconds but the final scan uses the receive deadl
       expect(contacted).toBe(true)
     } finally {
       clock.mockRestore()
+    }
+  }
+})
+
+test("promotion keeps the startup hold and jobs intact on lost acknowledgement, approval withdrawal or volume drift", async () => {
+  for (const fault of ["lost", "withdraw", "volume", "swap", "sidecar"]) {
+    const f = await fixture(true)
+    f.receive()
+    await handoffStandby(
+      f.receiveArgs,
+      async (_, request) => `${observation(request, "transferred")}\n`,
+      f.id,
+    )
+    f.receive({
+      action: "promote",
+      witness: { ...f.plan.witness, identity: join(f.host, "promote") },
+    })
+    const control = join(f.target, "control")
+    const path = join(control, "open-bot.sqlite")
+    let attempts = 0
+    await expect(
+      promoteStandby(
+        [f.file],
+        async (_, request) => {
+          attempts++
+          if (fault === "lost") throw Error("lost")
+          if (fault === "withdraw") f.receive()
+          if (fault === "volume")
+            writeFileSync(
+              join(f.target, "volumes/b/ob-viking-team/marker"),
+              "changed",
+            )
+          if (fault === "swap") {
+            const bytes = readFileSync(path)
+            rmSync(path)
+            writeFileSync(path, bytes)
+          }
+          if (fault === "sidecar")
+            writeFileSync(join(control, ".worker-instance.lock"), "changed")
+          return `${observation(request, "maintenance")}\n`
+        },
+        f.id,
+      ),
+    ).rejects.toThrow()
+    expect(attempts).toBe(1)
+    expect(() => workerSupervisor(control, {})).toThrow(
+      "Standby is held offline",
+    )
+    const db = new Database(path, { readonly: true })
+    try {
+      expect(db.query("SELECT enabled FROM cron_jobs").values()).toEqual([[1]])
+      expect(
+        db
+          .query(
+            "SELECT 1 FROM app_settings WHERE key GLOB 'standby-maintenance:*'",
+          )
+          .get(),
+      ).toBeNull()
+    } finally {
+      db.close()
+    }
+  }
+})
+
+test("promotion must use the transfer witness and a different client key", async () => {
+  const f = await fixture(true)
+  f.receive()
+  await handoffStandby(
+    f.receiveArgs,
+    async (_, r) => `${observation(r, "transferred")}\n`,
+    f.id,
+  )
+  let attempts = 0
+  const run = () =>
+    promoteStandby(
+      [f.file],
+      async (_, r) => {
+        attempts++
+        return `${observation(r, "maintenance")}\n`
+      },
+      f.id,
+    )
+  f.receive({ action: "promote" })
+  await expect(run()).rejects.toThrow()
+  const alternate = readFileSync(join(f.host, "key.pub"), "utf8")
+    .split(" ")
+    .slice(0, 2)
+    .join(" ")
+  writeFileSync(f.plan.witness.knownHosts, `127.0.0.1 ${alternate}\n`)
+  f.receive({
+    action: "promote",
+    witness: { ...f.plan.witness, identity: join(f.host, "promote") },
+  })
+  await expect(run()).rejects.toThrow()
+  expect(attempts).toBe(0)
+})
+
+test("maintenance changes are atomic on insert failure, expiry before commit and expiry after commit", async () => {
+  for (const fault of ["insert", "expiry", "after"]) {
+    const f = await fixture(true, fault === "insert")
+    f.receive()
+    await handoffStandby(
+      f.receiveArgs,
+      async (_, r) => `${observation(r, "transferred")}\n`,
+      f.id,
+    )
+    f.receive({
+      action: "promote",
+      witness: { ...f.plan.witness, identity: join(f.host, "promote") },
+    })
+    const path = join(f.target, "control/open-bot.sqlite")
+    let written = false
+    let contacted = false
+    const clock = spyOn(performance, "now").mockImplementation(() => {
+      if (existsSync(`${path}-journal`)) {
+        written = true
+        if (fault === "expiry") return 120000
+      } else if (written && fault === "after") return 120000
+      return 0
+    })
+    try {
+      await expect(
+        promoteStandby(
+          [f.file],
+          async (_, r) => {
+            contacted = true
+            return `${observation(r, "maintenance")}\n`
+          },
+          f.id,
+        ),
+      ).rejects.toThrow()
+    } finally {
+      clock.mockRestore()
+    }
+    expect(contacted).toBe(true)
+    if (fault !== "insert") expect(written).toBe(true)
+    const db = new Database(path, { readonly: true })
+    try {
+      const committed = fault === "after"
+      expect(
+        db
+          .query("SELECT enabled,claimed_due_at,next_run_at FROM cron_jobs")
+          .values(),
+      ).toEqual([[committed ? 0 : 1, 100, 200]])
+      expect(
+        db
+          .query(
+            "SELECT 1 FROM app_settings WHERE key GLOB 'standby-maintenance:*'",
+          )
+          .values(),
+      ).toHaveLength(committed ? 1 : 0)
+    } finally {
+      db.close()
     }
   }
 })

@@ -1,6 +1,6 @@
 // A separate forced command and key from the read-only drill witness.
 // The local journal is consumed before replying, including on disconnect.
-import { transferOnce } from "./fence-controller"
+import { transitionOnce } from "./fence-controller"
 import type { Transport } from "./nova-session"
 import { check } from "./offline-storage"
 import { observation } from "./standby-witness"
@@ -10,9 +10,14 @@ export async function transferReply(
   request: string,
   send: Transport = fetch,
 ) {
-  const match = /^ob-handoff-v1 ([a-f0-9]{64}) [a-f0-9]{64}$/.exec(request)
+  const match =
+    /^ob-handoff-v2 ([a-f0-9]{64}) ([a-f0-9]{64}) [a-f0-9]{64}$/.exec(request)
   check(match)
-  await transferOnce(args, match[1], send)
+  await transitionOnce(
+    args,
+    { action: "transfer", pin: match[1], tree: match[2] },
+    send,
+  )
   return observation(request, "transferred")
 }
 

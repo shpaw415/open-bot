@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { fields, operatorInput } from "../apps/control/src/nodes/operator-files"
 import { type Peer, sshOptions } from "../apps/control/src/nodes/ssh"
 import { canonical, check, identity } from "./offline-storage"
@@ -24,15 +25,22 @@ export function witnessPeer(path: string, witness: Peer) {
   const line = new TextDecoder("utf-8", { fatal: true })
     .decode(pins.bytes)
     .replace(/\n$/, "")
-  check(
-    line.startsWith(`${address} `) &&
-      ed25519(line.slice(address.length + 1)) !== publicKey(witness.identity),
-  )
+  check(line.startsWith(`${address} `))
+  const host = ed25519(line.slice(address.length + 1))
+  const client = publicKey(witness.identity)
+  check(host !== client)
+  const fingerprint = (blob: string) =>
+    createHash("sha256").update(Buffer.from(blob, "base64")).digest("hex")
   function current() {
     check(key.current() && pins.current())
   }
   current()
-  return { options, current }
+  return {
+    options,
+    current,
+    host: fingerprint(host),
+    client: fingerprint(client),
+  }
 }
 
 export function machine() {
