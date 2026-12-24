@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6h · Standby maintenance promotion.** The [promotion command](#standby-maintenance-promotion) takes database ownership under an independent witness and pauses scheduled work. Ordinary service startup and live acceptance remain closed.
+
 **Stage 6g · One-time standby handoff.** The [receiver](#one-time-standby-handoff) prepares a held standby after a single durable witness transfer. Service activation and live recovery remain open.
 
 **Stage 6f · Cold standby drill.** The [timed exercise](#cold-standby-drill) checks the sealed witness over SSH, reconciles final exports and tests controller database recovery on disposable storage. Live service recovery and promotion remain open.
@@ -790,9 +792,31 @@ bun --no-env-file scripts/handoff-standby.ts /secure/receive.json \
 
 The command verifies the local instance, reconciles the encrypted v2 archive, removes dashboard sessions and revokes outstanding thread relay grants only in the new copy. Nodes stay drained. Workers and sites remain paused. It syncs the tree, asks the witness for the exact handoff and checks the inputs again before publishing without replacement. The witness verifies the old server is still stopped and locked and syncs a `transferred` entry under the existing journal lock. Even a lost SSH reply consumes a recorded transfer. Before requesting transfer the receiver reserves 20 seconds for SSH plus the duration of the preceding source check. The reply must arrive within 20 seconds. The final scan can take longer, provided the receive approval stays valid through the last checks. The receiver verifies the hold, the staged database identity and metadata and the absence of SQLite sidecars before publication.
 
-Exit 0 with `status: held` means the private destination was published. Keep `control/.standby-hold` intact. The matching controller refuses ordinary startup before pending restore, database initialization or Docker access. Keep service units disabled independently. Never boot an older controller against this tree or use an inspection copy to bypass the hold. Protect all retained credentials. Independently verify external memory and vault recovery, rotate service credentials and obtain fresh grants before service activation. Promotion and traffic remain closed.
+Exit 0 with `status: held` means the private destination was published. Keep `control/.standby-hold` intact. The matching controller refuses ordinary startup before pending restore, database initialization or Docker access. Keep service units disabled independently. Never boot an older controller against this tree or use an inspection copy to bypass the hold. Protect all retained credentials. Independently verify external memory and vault recovery, rotate service credentials and obtain fresh grants before service activation. Only the separate maintenance promotion below can take database ownership. Traffic stays closed.
 
 On exit 2, lost contact or interruption assume the transfer may have committed and the directory may exist. Freeze both sides, inspect the journal, destination and any partial scratch data privately. Preserve the original disk, exports and witness. Never truncate or replace the journal, repeat an uncertain transfer, release the hold or restart the original as automatic rollback. Disable the transfer key after the attempt. The separate witness check can still verify the original server. Ship the witness, receiver, control and DB helpers together. No migration or image change. Run the Stage 6f checks plus `TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/workers/supervisor.test.ts`. Local SSH tests use simulated provider responses.
+
+## Standby maintenance promotion
+
+The [promotion command](../scripts/promote-standby.ts) makes the transferred database the sole maintenance copy for recovery work. The original controller stays physically isolated and locked. The standby keeps its startup hold, takes the same Linux lock as ordinary control for the duration of the command and pauses scheduled jobs in its first transaction. It opens no listener, starts no background services and grants no node access.
+
+1. Upgrade both ends **before transfer**. The v2 transfer records a digest of the reconciled tree's Linux file identities, sizes, metadata timestamps and ancestor mount IDs on the independent witness. It creates an empty controller lock file and records the witness host and transfer key fingerprints in the hold before sealing the tree. The promotion command requires the same host key and a different client key. The digest detects local changes under the exclusive storage assumptions above. It cannot establish the integrity of an untrusted host. Use a local filesystem with nanosecond change times. Keep the same mounts, host, destination and files untouched through promotion. A remount, reboot or copy can invalidate the digest. Legacy transfers remain available for fencing checks only. Never retrofit a digest into the journal.
+2. Require a confirmed successful v2 handoff. After an uncertain outcome follow the incident procedure above. Recheck physical isolation and the absence of other writers, inspect the old disk and node exports independently and keep all service units disabled. Disable the transfer key. Do not remove `control/.standby-hold`.
+3. On the witness use a third dedicated key restricted to the [promotion command](../scripts/promotion-witness.ts). Supply a new private approval with the same fields as the transfer approval, `action` set to `promote`, the same exact `target` and a fresh validity window of at most five minutes. Keep cloud credentials on the witness. It checks the recorded destination and tree, repeats the current provider checks, then commits `maintenance` once before replying.
+
+```text
+restrict,command="cd /opt/open-bot && exec /usr/local/bin/bun --no-env-file scripts/promotion-witness.ts /secure/witness/west /secure/authorize-promotion.json /run/private/control.token" ssh-ed25519 REPLACE_WITH_PROMOTION_PUBLIC_KEY
+```
+
+4. Independently issue a new private standby plan with the same fields as the receive plan. Set `action` to `promote`, use the new promotion key and preserve the original binding, destination and witness host key. Start within five minutes of issue. Allow time for both filesystem scans, SSH, database checks and commit. Provision the witness approval close to the request for large fleets.
+
+```sh
+bun --no-env-file scripts/promote-standby.ts /secure/promote.json
+```
+
+Exit 0 reports `status: maintenance` and the number of newly paused jobs. The database records the transferred tree digest under `standby-maintenance:<destination pin>` alongside the job changes. Preserve occurrence claims and receipts. Review overdue jobs individually before any future reactivation. Workers and sites stay paused, nodes stay drained and previous sessions and relay grants remain unusable. The command releases the local lease on exit. Keep the independent fence and startup hold even after success. Live service activation requires separate credential rotation, new grants, verified node routing and release checks.
+
+Disable the promotion key after the attempt. On exit 2, lost contact or interruption assume either or both commits may exist. Freeze both sides, preserve the journal and all database files including sidecars, then independently inspect the witness and database. Never retry an uncertain promotion, edit the journal, roll back to the prior writer or start services automatically. Ship the receiver, both witness commands, promotion tool and matching controller together. No migration or image change. Run the Stage 6g suites including loopback SSH and disconnected recovery. Provider tests use simulated responses.
 
 ## Delivery sequence
 

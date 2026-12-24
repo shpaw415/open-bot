@@ -25,7 +25,7 @@ import { canonical, check, identity, privateDirectory } from "./offline-storage"
 import { label } from "./scaling-plan"
 
 type Approval = {
-  action: "bind" | "stop-and-lock" | "check" | "transfer"
+  action: "bind" | "stop-and-lock" | "check" | "transfer" | "promote"
   issuedAt: number
   expiresAt: number
   deployment: string
@@ -116,7 +116,7 @@ function journal(dir: string, prefix: string, write: boolean) {
         process.getuid &&
         stat.uid === BigInt(process.getuid()) &&
         (stat.mode & 0o7777n) === 0o600n &&
-        stat.size <= 192n,
+        stat.size <= 288n,
     )
     let expected = stat
     function stable() {
@@ -137,26 +137,37 @@ function journal(dir: string, prefix: string, write: boolean) {
     // Either operation can be skipped if the machine is already stopped
     // or locked. A torn record must never be interpreted as a new handoff.
     check(
-      /^(?:stop\n)?(?:lock\n)?(?:sealed\n(?:transferred [a-f0-9]{64}\n)?)?$/.test(
+      /^(?:stop\n)?(?:lock\n)?(?:sealed\n(?:transferred [a-f0-9]{64}(?:\n| [a-f0-9]{64}\n(?:maintenance\n)?))?)?$/.test(
         history,
       ),
     )
     const sealed = history.includes("sealed\n")
     const available = history.endsWith("sealed\n")
+    // A legacy transfer remains inspectable but has no tree identity.
+    const candidate = /transferred ([a-f0-9]{64} [a-f0-9]{64})\n$/.exec(
+      history,
+    )?.[1]
     check(write || sealed)
     function append(
-      mark: "stop" | "lock" | "sealed" | `transferred ${string}`,
+      mark:
+        | "stop"
+        | "lock"
+        | "sealed"
+        | `transferred ${string}`
+        | "maintenance",
     ) {
       stable()
-      check(
-        write &&
-          (available
-            ? /^transferred [a-f0-9]{64}$/.test(mark)
-            : !sealed &&
-              (mark === "sealed" ||
-                (mark === "lock" && !history.includes("lock")) ||
-                (mark === "stop" && !history))),
-      )
+      check(write)
+      if (candidate) check(mark === "maintenance")
+      else if (available)
+        check(/^transferred [a-f0-9]{64} [a-f0-9]{64}$/.test(mark))
+      else
+        check(
+          !sealed &&
+            (mark === "sealed" ||
+              (mark === "lock" && !history.includes("lock")) ||
+              (mark === "stop" && !history)),
+        )
       const data = Buffer.from(`${mark}\n`)
       check(
         writeSync(fd, data, 0, data.length, Number(stat.size)) === data.length,
@@ -165,7 +176,14 @@ function journal(dir: string, prefix: string, write: boolean) {
       expected = fstatSync(fd, { bigint: true })
       stable()
     }
-    return { append, stable, sealed, available, release: lock.release }
+    return {
+      append,
+      stable,
+      sealed,
+      available,
+      candidate,
+      release: lock.release,
+    }
   } catch (error) {
     lock.release()
     throw error
@@ -252,8 +270,8 @@ function bind(dir: string, path: string) {
   return { ok: true, state: "bound" } as const
 }
 
-// Both operators independently pin the absolute destination. Only its
-// digest and a fresh nonce cross the dedicated SSH connection.
+// Both operators independently pin the absolute destination. The request
+// carries its digest, the tree digest and a fresh nonce over pinned SSH.
 export function destinationPin(prefix: string, target: string) {
   check(
     typeof target === "string" &&
@@ -267,14 +285,16 @@ export function destinationPin(prefix: string, target: string) {
     .digest("hex")
 }
 
-function transferBinding(input: unknown, pin: string) {
+type Transition = { action: "transfer" | "promote"; pin: string; tree: string }
+
+function transferBinding(input: unknown, { action, pin }: Transition) {
   const { target, ...approval } = input as Approval & { target: string }
-  const bound = binding(approval, "transfer")
+  const bound = binding(approval, action)
   check(destinationPin(bound.prefix, target) === pin)
   return bound
 }
 
-async function run(args: string[], send: Transport, transfer?: string) {
+async function run(args: string[], send: Transport, transfer?: Transition) {
   const [action, dir, path, secret] = args
   check(process.platform === "linux")
   if (action === "--bind" && args.length === 3) return bind(dir, path)
@@ -292,7 +312,15 @@ async function run(args: string[], send: Transport, transfer?: string) {
   const signal = AbortSignal.timeout(15000)
   const log = journal(dir, prefix, write || !!transfer)
   try {
-    if (transfer) check(log.available && !write)
+    const candidate = transfer && `${transfer.pin} ${transfer.tree}`
+    if (transfer) {
+      check(!write)
+      check(
+        transfer.action === "transfer"
+          ? log.available
+          : log.candidate === candidate,
+      )
+    }
     function current() {
       log.stable()
       const now = Date.now()
@@ -319,7 +347,12 @@ async function run(args: string[], send: Transport, transfer?: string) {
     current()
     if (transfer) {
       check(!operation)
-      log.append(`transferred ${transfer}`)
+      if (transfer.action === "promote") {
+        log.append("maintenance")
+        current()
+        return { ok: true, state: "maintenance" } as const
+      }
+      log.append(`transferred ${candidate}`)
       current()
       return { ok: true, state: "transferred" } as const
     }
@@ -339,14 +372,20 @@ async function run(args: string[], send: Transport, transfer?: string) {
   }
 }
 
-export async function transferOnce(
+export async function transitionOnce(
   args: string[],
-  pin: string,
+  step: Transition,
   send: Transport,
 ) {
-  check(args.length === 3 && /^[a-f0-9]{64}$/.test(pin))
-  const result = await run(["--check", ...args], send, pin)
-  check(result.state === "transferred")
+  check(
+    args.length === 3 &&
+      [step.pin, step.tree].every((id) => /^[a-f0-9]{64}$/.test(id)),
+  )
+  const result = await run(["--check", ...args], send, step)
+  check(
+    result.state ===
+      (step.action === "transfer" ? "transferred" : "maintenance"),
+  )
 }
 
 export async function fenceController(args: string[], send: Transport = fetch) {

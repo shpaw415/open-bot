@@ -15,6 +15,7 @@ import { join } from "node:path"
 import { binding, destinationPin, fenceController } from "./fence-controller"
 import { transferReply } from "./handoff-witness"
 import type { Transport } from "./nova-session"
+import { promotionReply } from "./promotion-witness"
 import { observation, witnessReply } from "./standby-witness"
 
 const cleanup: string[] = []
@@ -490,7 +491,8 @@ test("one fresh sealed transfer across concurrent requests and lost replies, wit
   const { prefix } = binding(f.a, "stop-and-lock")
   const target = "/srv/cold/held"
   const pin = destinationPin(prefix, target)
-  const request = () => `ob-handoff-v1 ${pin} ${"a".repeat(64)}`
+  const tree = "b".repeat(64)
+  const request = () => `ob-handoff-v2 ${pin} ${tree} ${"a".repeat(64)}`
   const paths = [f.witness, f.approval, f.token]
   const receive = (message = request()) => transferReply(paths, message, f.send)
   f.save({ action: "transfer", target })
@@ -514,12 +516,37 @@ test("one fresh sealed transfer across concurrent requests and lost replies, wit
   expect(results.filter((r) => r.status === "fulfilled")).toEqual([
     { status: "fulfilled", value: observation(request(), "transferred") },
   ])
-  expect(readFileSync(f.file, "utf8")).toEndWith(`sealed\ntransferred ${pin}\n`)
+  expect(readFileSync(f.file, "utf8")).toEndWith(
+    `sealed\ntransferred ${pin} ${tree}\n`,
+  )
   const sent = f.calls.length
   await expect(receive()).rejects.toThrow()
   expect(f.calls.length).toBe(sent)
   expect(await f.verify()).toEqual(stopped)
   expect(f.posts()).toHaveLength(0)
+  const promote = (digest = tree) =>
+    promotionReply(
+      paths,
+      `ob-promote-v1 ${pin} ${digest} ${"c".repeat(64)}`,
+      f.send,
+    )
+  await expect(promote()).rejects.toThrow()
+  f.save({ action: "promote", target })
+  await expect(promote("c".repeat(64))).rejects.toThrow()
+  await expect(receive()).rejects.toThrow()
+  f.shutdown(false)
+  await expect(promote()).rejects.toThrow()
+  f.shutdown(true)
+  const attempts = await Promise.allSettled([promote(), promote()])
+  expect(attempts.filter((r) => r.status === "fulfilled")).toHaveLength(1)
+  expect(readFileSync(f.file, "utf8")).toEndWith("maintenance\n")
+  await expect(promote()).rejects.toThrow()
+  expect(await f.verify()).toEqual(stopped)
+  expect(f.posts()).toHaveLength(0)
+  writeFileSync(f.file, `${prefix}sealed\ntransferred ${pin}\n`)
+  expect(await f.verify()).toEqual(stopped)
+  f.save({ action: "promote", target })
+  await expect(promote()).rejects.toThrow()
   writeFileSync(f.file, `${prefix}sealed\ntransferred ${pin}`)
   await expect(f.verify()).rejects.toThrow()
   f.save({ action: "transfer", target })

@@ -22,7 +22,7 @@ import {
   storageMounts,
 } from "./offline-storage"
 
-function requireSettled(database: string) {
+export function requireSettled(database: string) {
   const db = new Database(database, { readonly: true })
   try {
     // A completed dispatch can still have an asynchronous publication.

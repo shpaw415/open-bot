@@ -1,34 +1,19 @@
 // An explicit cold handoff. This command cannot release the startup hold,
 // start services, or alter the original controller or node exports.
 import { Database } from "bun:sqlite"
-import { randomBytes } from "node:crypto"
 import { lstatSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import {
-  fields,
-  operatorFile,
-  operatorInput,
-} from "../apps/control/src/nodes/operator-files"
-import type { Peer } from "../apps/control/src/nodes/ssh"
-import { binding, destinationPin } from "./fence-controller"
+import { operatorInput } from "../apps/control/src/nodes/operator-files"
 import { canonical, check, identity } from "./offline-storage"
 import { recoverFleet, requirePaused } from "./recover-fleet"
 import { probe } from "./register-scaling-nodes"
-import { machine, witnessPeer } from "./standby-ssh"
-import { observation } from "./standby-witness"
+import { standbyPlan } from "./standby-plan"
+import { machine } from "./standby-ssh"
+import { standbyTree } from "./standby-tree"
 
-type Receive = {
-  action: "receive"
-  issuedAt: number
-  expiresAt: number
-  target: string
-  handoff: unknown
-  witness: Peer
-}
-
-function hold(dir: string, pin: string) {
+function hold(dir: string, contents: string) {
   const control = join(dir, "control")
-  writeFileSync(join(control, ".standby-hold"), `${pin}\n`, {
+  writeFileSync(join(control, ".standby-hold"), contents, {
     mode: 0o600,
     flag: "wx",
   })
@@ -57,7 +42,12 @@ function hold(dir: string, pin: string) {
   }
   requirePaused(database)
   const marker = operatorInput(join(control, ".standby-hold"))
-  check(marker.bytes.equals(Buffer.from(`${pin}\n`)))
+  check(marker.bytes.equals(Buffer.from(contents)))
+  // Create the empty controller sidecar before recording filesystem identity.
+  writeFileSync(join(control, ".worker-instance.lock"), "", {
+    mode: 0o600,
+    flag: "wx",
+  })
   const staged = canonical(database)
   return () => {
     const file = canonical(database)
@@ -84,43 +74,9 @@ export async function handoffStandby(
   )
   const [path, database, latest, archive, key, approval, record, ...external] =
     args
-  const input = operatorFile(path)
-  const plan = input.value as Receive
-  fields(plan, [
-    "action",
-    "issuedAt",
-    "expiresAt",
-    "target",
-    "handoff",
-    "witness",
-  ])
-  const { action, issuedAt, expiresAt, target, handoff, witness } = plan
-  const start = Date.now()
-  const mono = performance.now()
-  check(
-    action === "receive" &&
-      Number.isSafeInteger(issuedAt) &&
-      Number.isSafeInteger(expiresAt) &&
-      issuedAt <= start &&
-      start - issuedAt <= 300000 &&
-      expiresAt > start,
-  )
-  const { a, prefix } = binding(handoff, "bind")
-  const pin = destinationPin(prefix, target)
-  const peer = witnessPeer(path, witness)
-  let last = start
-  function current(reserveMs = 0) {
-    peer.current()
-    const now = Date.now()
-    check(
-      input.current() &&
-        now >= last &&
-        Math.max(now, start + performance.now() - mono) + reserveMs < expiresAt,
-    )
-    last = now
-  }
-  check(localId() === a.standby)
-  current()
+  const { pin, host, client, target, archiveSha256, current, commit } =
+    standbyPlan(path, "receive", exchange, localId)
+  let tree: string
   const result = await recoverFleet(
     [
       "--reconcile",
@@ -135,31 +91,18 @@ export async function handoffStandby(
     ],
     {
       mode: "handoff",
-      archiveSha256: a.archiveSha256,
+      archiveSha256,
       prepare(dir) {
         current()
-        return hold(dir, pin)
+        const held = hold(dir, JSON.stringify({ pin, host, client }))
+        tree = standbyTree(dir)
+        return () => {
+          check(standbyTree(dir) === tree)
+          held()
+        }
       },
       async transfer(scanMs) {
-        check(localId() === a.standby)
-        // Reserve the SSH timeout and another pass over the final exports
-        // before asking the witness to spend its one transfer.
-        const timeout = 20000
-        current(timeout + scanMs)
-        const request = `ob-handoff-v1 ${pin} ${randomBytes(32).toString("hex")}`
-        const signal = AbortSignal.timeout(timeout)
-        const sent = performance.now()
-        const wall = Date.now()
-        const reply = await exchange(peer.options, request, signal)
-        check(reply === `${observation(request, "transferred")}\n`)
-        current()
-        check(
-          !signal.aborted &&
-            performance.now() - sent < timeout &&
-            last - wall < timeout,
-        )
-        // The durable transfer is complete. Publication still requires the
-        // receive approval and immutable inputs throughout the final scan.
+        await commit(tree, scanMs)
         return current
       },
     },
