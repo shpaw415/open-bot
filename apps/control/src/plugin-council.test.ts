@@ -39,6 +39,7 @@ import {
   revisionScript,
   verifyReviewTag,
 } from "./plugin-revision"
+import { sessionObservation, type SessionStatusMap } from "./session-state"
 import { guardMessage, handlePlugins } from "./plugins"
 import { handleThreads } from "./threads"
 
@@ -1109,6 +1110,317 @@ async function withReview(
     rmSync(home, { recursive: true, force: true })
   }
 }
+
+const isolated = {
+  providerID: "codex",
+  modelID: "ob-review-v1-codex-gpt-6.2",
+}
+
+// OpenCode 1.19.6 after a large isolated report. The compaction request
+// and its failed assistant are separate from the original review turn.
+function compactedReview(
+  sessionID: string,
+  prompt: string,
+  result: unknown = report,
+) {
+  const created = Date.now() - 2_100_000
+  const model = { ...isolated }
+  const part = (messageID: string) => ({ sessionID, messageID })
+  const assistant = {
+    role: "assistant",
+    sessionID,
+    parentID: "prompt",
+    ...model,
+  }
+  const [userRow, read, answer] = transcript(prompt, result)
+  const original = {
+    info: { role: "user", sessionID, id: "prompt", model },
+    parts: (userRow?.parts ?? []).map((p) => ({ ...p, ...part("prompt") })),
+  }
+  const evidence = {
+    info: { ...assistant, id: "read", finish: "tool-calls" },
+    parts: (read?.parts ?? []).map((p) => ({ ...p, ...part("read") })),
+  }
+  const final = {
+    info: {
+      ...assistant,
+      id: "verdict",
+      finish: "stop",
+      time: { created, completed: created + 10 },
+    },
+    parts: [
+      ...(answer?.parts ?? []).map((p) => ({ ...p, ...part("verdict") })),
+      { ...part("verdict"), type: "step-finish", reason: "stop" },
+    ],
+  }
+  const request = {
+    info: {
+      role: "user",
+      sessionID,
+      id: "compact",
+      time: { created: created + 11 },
+      model,
+    },
+    parts: [
+      {
+        ...part("compact"),
+        type: "compaction",
+        auto: true,
+        overflow: false,
+        tail_start_id: "verdict",
+      },
+    ],
+  }
+  const summary = {
+    info: {
+      ...assistant,
+      id: "summary",
+      parentID: "compact",
+      summary: true,
+      mode: "compaction",
+      agent: "compaction",
+      time: { created: created + 12, completed: created + 13 },
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message:
+              "Codex isolated review failed. Check sign-in and update the desktop image before resuming.",
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+    },
+    parts: [{ ...part("summary"), type: "step-start" }],
+  }
+  const rows = [original, evidence, final, request, summary]
+  return { rows, original, evidence, final, request, summary }
+}
+
+test("#586 only the linked post-stop compaction refusal settles a quiet reviewer", () => {
+  const session = "ses_a"
+  const { rows, final, request, summary } = compactedReview(session, "brief")
+  const resume = "ob-plugin council resume DIR"
+  const observe = (messages: unknown, map: SessionStatusMap | null = {}) =>
+    sessionObservation(map, session, messages, null, resume).state
+  expect(observe(rows)).toBe("idle")
+  expect(observe(rows.slice(-3))).toBe("idle")
+  expect(observe(rows, { [session]: { type: "idle" } })).toBe("idle")
+  expect(observe(rows, { [session]: { type: "busy" } })).toBe("busy")
+  expect(observe(rows, null)).toBe("unknown")
+  expect(sessionObservation({}, session, rows).state).toBe("stalled")
+  // The shared daily guard and direct report validator never opt in.
+  expect(inspectReviewReport(rows, path, 512).ok).toBe(false)
+  const invalid = [
+    compactedReview("ses_b", "brief").rows,
+    [
+      ...rows,
+      { info: { role: "user" }, parts: [{ type: "text", synthetic: true }] },
+    ],
+    [final, summary],
+    [final, request, summary, request, summary],
+  ]
+  const change = (patch: object) => [
+    final,
+    request,
+    { ...summary, info: { ...summary.info, ...patch } },
+  ]
+  for (const bad of [
+    ...invalid,
+    change({ parentID: "prompt" }),
+    change({ modelID: "other" }),
+    change({ error: { name: "AbortError" } }),
+    change({ error: undefined }),
+    change({ time: { created: 1, completed: 2 } }),
+    change({ finish: "stop" }),
+    change({ time: { created: summary.info.time.created } }),
+    [
+      final,
+      request,
+      { ...summary, parts: [...summary.parts, { type: "tool" }] },
+    ],
+    [
+      final,
+      {
+        ...request,
+        parts: [...request.parts, { type: "text", text: "continue" }],
+      },
+      summary,
+    ],
+    ...[
+      { auto: false },
+      { overflow: true },
+      { tail_start_id: "read" },
+      { messageID: "wrong" },
+    ].map((patch) => [
+      final,
+      { ...request, parts: [{ ...request.parts[0], ...patch }] },
+      summary,
+    ]),
+    ...[
+      { finish: "length" },
+      { finish: undefined },
+      { time: {} },
+      { error: {} },
+    ].map((patch) => [
+      { ...final, info: { ...final.info, ...patch } },
+      request,
+      summary,
+    ]),
+    [
+      { ...final, parts: [{ ...final.parts.at(-1), reason: "length" }] },
+      request,
+      summary,
+    ],
+  ])
+    expect(observe(bad)).not.toBe("idle")
+})
+
+test("#586 finish and resume recover the original verdict only with bound evidence and cap room", async () => {
+  await withReview(async ({ db, started, upstreamReads, prompts, dir }) => {
+    const id = started.members[0]?.sessionId
+    if (!id) throw new Error("missing reviewer")
+    const prompt = prompts.get(id) ?? ""
+    db.ensureDesktop({
+      userId: user.id,
+      llmToken: "test",
+      opencodePassword: "test",
+      vikingKey: "test",
+      selectedProvider: null,
+      selectedModel: null,
+      thinkingEffort: null,
+      lastActiveAt: 1,
+    })
+    const pick = (modelId: string) =>
+      db.setThreadModel({
+        userId: user.id,
+        sessionId: id,
+        providerId: "codex",
+        modelId,
+        effort: null,
+      })
+    let review = compactedReview(id, prompt)
+    upstreamReads.messages = (session, rows) =>
+      session === id ? review.rows : rows
+    const finish = () => pluginCouncil(db, user, { action: "finish", path })
+    pick("ob-review-v1-codex-different")
+    await expect(finish()).rejects.toThrow("model_mismatch")
+    pick(isolated.modelID)
+    review = compactedReview(id, "changed brief")
+    await expect(finish()).rejects.toThrow("prompt_mismatch")
+    review = compactedReview(id, prompt, "invalid")
+    await expect(finish()).rejects.toThrow("invalid_json")
+    review = compactedReview(id, prompt)
+    review.evidence.info.parentID = "other"
+    await expect(finish()).rejects.toThrow("compaction_unbound")
+    review = compactedReview(id, prompt)
+    const unbound = [
+      null,
+      { ...review.evidence, parts: [null] },
+      ...[{ sessionID: "other" }, { messageID: "unrelated" }].map((patch) => ({
+        ...review.evidence,
+        parts: [{ ...review.evidence.parts[0], ...patch }],
+      })),
+      {
+        info: { ...review.evidence.info, id: "summary" },
+        parts: [{ ...review.evidence.parts[0], messageID: "summary" }],
+      },
+    ]
+    for (const bad of unbound) {
+      upstreamReads.messages = (session, rows) =>
+        session === id
+          ? [review.original, bad, review.final, review.request, review.summary]
+          : rows
+      await expect(finish()).rejects.toThrow("compaction_unbound")
+    }
+    upstreamReads.messages = (session, rows) =>
+      session === id ? review.rows : rows
+    review.evidence.parts = []
+    await expect(finish()).rejects.toThrow("manifest_not_read")
+    review = compactedReview(id, prompt)
+    review.rows.splice(2, 0, review.original)
+    await expect(finish()).rejects.toThrow("compaction_unbound")
+    review = compactedReview(id, prompt)
+    db.updateDesktopAgentStepCap(user.id, 3)
+    await expect(finish()).rejects.toThrow("step_limit_reached")
+    db.updateDesktopAgentStepCap(user.id, 4)
+    upstreamReads.status = () => null
+    await expect(finish()).rejects.toThrow("status_unverified")
+    upstreamReads.status = () => ({ [id]: { type: "busy" } })
+    await expect(finish()).rejects.toThrow("session_busy")
+    upstreamReads.status = () => ({})
+    await handleDelegationIdle(db, user.id, id)
+    expect(db.threadQueue(user.id, "ses_parent")[0]?.text).toContain(
+      "All 3 members finished",
+    )
+    for (const action of ["finish", "resume"]) {
+      expect(await pluginCouncil(db, user, { action, path })).toMatchObject({
+        approvedAt: expect.any(Number),
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({
+            sessionId: id,
+            status: "approved",
+            messageId: "verdict",
+          }),
+        ]),
+      })
+    }
+    expect(prompts.size).toBe(started.members.length)
+    writeFileSync(join(dir, "changed.ts"), "// new revision")
+    await expect(finish()).rejects.toThrow("stale source review")
+  })
+}, 20000)
+
+test("#586 an already replaced reviewer can recover a compacted rejection without losing other approvals", async () => {
+  await withReview(
+    async ({ db, started, upstreamReads, prompts, verdicts }) => {
+      const old = started.members[0]?.sessionId
+      if (!old) throw new Error("missing reviewer")
+      verdicts.set(old, "invalid")
+      const retry = (await pluginCouncil(db, user, {
+        action: "resume",
+        path,
+      })) as typeof started
+      const id = retry.members[0]?.sessionId
+      if (!id || id === old) throw new Error("missing replacement")
+      db.setThreadModel({
+        userId: user.id,
+        sessionId: id,
+        providerId: "codex",
+        modelId: isolated.modelID,
+        effort: null,
+      })
+      const blocker = "high: invalid permissions"
+      const review = compactedReview(id, prompts.get(id) ?? "", {
+        ...report,
+        verdict: "changes-requested",
+        blockers: [blocker],
+      })
+      upstreamReads.messages = (session, rows) =>
+        session === id ? review.rows : rows
+      const finish = () => pluginCouncil(db, user, { action: "finish", path })
+      await expect(finish()).rejects.toThrow("changes-requested")
+      db.deleteCouncil(started.councilId, user.id)
+      await expect(finish()).rejects.toThrow("changes-requested")
+      expect(
+        await pluginCouncil(db, user, { action: "show", path }),
+      ).toMatchObject({
+        approvedAt: null,
+        savedReports: {
+          Security: {
+            approved: false,
+            sessionId: id,
+            messageId: "verdict",
+            blockers: [blocker],
+          },
+          "Good practices": { approved: true },
+          "UI/UX": { approved: true },
+        },
+      })
+      expect(prompts.size).toBe(started.members.length + 1)
+    },
+  )
+})
 
 function pendingReview(created = Date.now() - 121_000) {
   return { role: "assistant", id: "msg_final", time: { created } }

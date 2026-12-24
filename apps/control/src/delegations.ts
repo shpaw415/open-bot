@@ -544,7 +544,7 @@ export async function recoverCouncilCompletions(
       )
       if (
         row.councilId?.startsWith("plugin-review:") &&
-        reviewPending(tail, row.createdAt) === "stalled"
+        reviewPending(tail, row.subjectSessionId, row.createdAt) === "stalled"
       )
         continue
       const at = lastAssistantCompletedAt(tail)
@@ -932,7 +932,7 @@ async function deliver(
           `/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
         )
         if (review) {
-          const pending = reviewPending(messages, row.createdAt)
+          const pending = reviewPending(messages, sessionId, row.createdAt)
           return pending === null || pending === "stalled"
         }
         return sessionObservation(status, sessionId, messages).running === false
@@ -1085,6 +1085,7 @@ async function subjectSummaries(
         completedAt: lastAssistantCompletedAt(messages),
         pendingReview: reviewPending(
           messages,
+          id,
           watches.find((w) => w.subjectSessionId === id)?.createdAt,
         ),
         activityAt: lastActivityAt(messages),

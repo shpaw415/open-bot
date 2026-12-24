@@ -17,7 +17,7 @@ import {
 } from "./delegations"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import { opencodeExec } from "./docker"
-import { stepLimitReached } from "./effort"
+import { stepLimitReached, turnSteps } from "./effort"
 import { HttpError } from "./http-error"
 import type { ScopeRule } from "./personas"
 import {
@@ -37,6 +37,7 @@ import {
   reviewPending,
   sessionObservation,
 } from "./session-state"
+import { postReviewCompaction, reviewRowsBound } from "./review-compaction"
 import { getTeamConfig } from "./team"
 import { redactSecrets } from "./watchdog-rules"
 
@@ -1097,15 +1098,68 @@ export function fitRound(reports: Round["reports"]) {
   }
 }
 
+// Only a current interactive member can recover a report from a retained
+// session. The daily guard and the general transcript validator stay strict.
+function inspectMemberReport(
+  db: Db,
+  userId: string,
+  member: Member & { messages: unknown },
+  root: string,
+  cap: number,
+): ReviewReportInspection {
+  const { messages, sessionId, role } = member
+  if (!Array.isArray(messages) || !postReviewCompaction(messages, sessionId))
+    return inspectReviewReport(messages, root, cap, role)
+
+  const evidence = messages.slice(0, -2)
+  const prompt = evidence[0]?.info
+  const final = evidence.at(-1).info
+  const model = db.threadModel(userId, sessionId)
+  if (
+    !model ||
+    model.providerId !== final.providerID ||
+    model.modelId !== final.modelID ||
+    !reviewRowsBound(messages, sessionId) ||
+    prompt?.role !== "user" ||
+    prompt.model?.modelID !== final.modelID ||
+    prompt.model?.providerID !== final.providerID ||
+    evidence.slice(1).some((row) => {
+      const info = row?.info
+      return (
+        info?.role !== "assistant" ||
+        info.summary ||
+        info.parentID !== prompt.id ||
+        info.modelID !== final.modelID ||
+        info.providerID !== final.providerID
+      )
+    })
+  )
+    return {
+      ok: false,
+      reason: "compaction_unbound",
+      detail:
+        "review evidence is not bound to the original prompt, session and isolated model",
+    }
+  // stepLimitReached(raw) stops at the compaction user when looking for
+  // the newest assistant. Count the full turn as well, including its summary.
+  if (cap > 0 && (turnSteps(messages) ?? 0) >= cap)
+    return {
+      ok: false,
+      reason: "step_limit_reached",
+      detail: `reviewer hit step cap (${cap})`,
+      messageId: final.id,
+    }
+  return inspectReviewReport(evidence, root, cap, role)
+}
+
 function messageBoundToPrompt(messages: unknown, prompt: string): boolean {
   return (
     Array.isArray(messages) &&
     messages[0]?.info?.role === "user" &&
-    Boolean(
-      messages[0]?.parts?.some(
-        (p: { type: string; text: string }) =>
-          p.type === "text" && p.text === prompt,
-      ),
+    Array.isArray(messages[0]?.parts) &&
+    messages[0].parts.some(
+      (p: { type: string; text: string }) =>
+        p?.type === "text" && p.text === prompt,
     )
   )
 }
@@ -1530,7 +1584,7 @@ async function finish(
         (!live || live === "idle") &&
         Array.isArray(m.messages) &&
         m.messages.length &&
-        reviewPending(m.messages)
+        reviewPending(m.messages, m.sessionId)
         ? [i]
         : []
     })
@@ -1635,12 +1689,7 @@ async function finish(
     if (m.reboundFrom && m.reboundFrom !== m.sessionId) {
       reboundAny = true
     }
-    const inspected = inspectReviewReport(
-      m.messages,
-      source.path,
-      cap,
-      m.role,
-    )
+    const inspected = inspectMemberReport(db, user.id, m, source.path, cap)
     if (!inspected.ok) {
       diagnostics.push({
         role: m.role,

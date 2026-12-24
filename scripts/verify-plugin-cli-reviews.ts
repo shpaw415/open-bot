@@ -163,6 +163,17 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   )
   writeFileSync(`${path}/DIRECTIVE.md`, "directive-marker")
   writeFileSync(`${path}/example.ts`, "// source-marker")
+  // Three batches of actual OpenCode reads cross the isolated model's
+  // compaction threshold on the final report, after the last tool step.
+  const sources = Array.from({ length: 18 }, (_, i) => `src${i}.ts`)
+  for (const [i, file] of sources.entries()) {
+    writeFileSync(
+      `${path}/${file}`,
+      `// section-${i}-marker\n` +
+        `// ${"0123456789".repeat(9)}\n`.repeat(485) +
+        (i === sources.length - 1 ? "// source-marker" : ""),
+    )
+  }
   cpSync("/opt/open-bot/plugin-deps", configDir, { recursive: true })
   cpSync("/tmp/plugin-creator", `${configDir}/skills/plugin-creator`, {
     recursive: true,
@@ -197,13 +208,22 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
         retryDirective = false
         return fixtureResponse(claude, "invalid report")
       }
-      const reject =
-        requestChanges &&
-        body.includes("Independent read-only UI/UX source review")
+      const large =
+        !claude && body.includes("Independent read-only UI/UX source review")
+      if (large) {
+        for (let i = 0; i < sources.length; i += 6) {
+          if (body.includes(`section-${i}-marker`)) continue
+          const reads = sources.slice(i, i + 6).map((file) => ({
+            filePath: `${path}/${file}`,
+          }))
+          return fixtureResponse(false, JSON.stringify({ reads }))
+        }
+      }
+      const reject = requestChanges && large
       const reply = body.includes("source-marker")
         ? {
             verdict: reject ? "changes-requested" : "approve",
-            checked: ["example.ts"],
+            checked: large ? sources : ["example.ts"],
             recommendations: [],
             blockers: reject ? [blocker] : [],
             unverified: [],
@@ -318,16 +338,38 @@ requires_openai_auth = true
         throw new Error("Review did not finish")
       }
       async function verifyStops(
-        members: { sessionId: string }[],
-        reports: { messageId?: string }[],
+        members: { sessionId: string; role: string }[],
+        reports: { messageId?: string; role: string }[],
       ) {
-        for (const { sessionId } of members) {
+        for (const { sessionId, role } of members) {
           const rows = await call(`/session/${sessionId}/message`)
-          const final = rows.at(-1).info
+          const compacted = providerId === "codex" && role === "UI/UX"
+          const final = rows.at(compacted ? -3 : -1).info
+          if (compacted) {
+            const request = rows.at(-2)
+            const summary = rows.at(-1)
+            assert.equal(request.info.role, "user")
+            assert.equal(request.parts.length, 1)
+            assert.equal(request.parts[0].type, "compaction")
+            assert.equal(request.parts[0].auto, true)
+            assert.equal(request.parts[0].tail_start_id, final.id)
+            assert.equal(summary.info.summary, true)
+            assert.equal(summary.info.parentID, request.info.id)
+            assert.equal(summary.info.error?.name, "UnknownError")
+            assert.equal(
+              JSON.parse(summary.info.error.data.message).type,
+              "cli_bridge_error",
+            )
+            assert.ok(final.tokens.input > 200_000)
+          }
           assert.equal(final.role, "assistant")
           assert.equal(final.finish, "stop")
           assert.equal(typeof final.time.completed, "number")
-          assert.ok(final.id && reports.some((r) => r.messageId === final.id))
+          assert.ok(final.id)
+          assert.equal(
+            reports.find((r) => r.role === role)?.messageId,
+            final.id,
+          )
         }
       }
       await waitForMembers(start.members)
@@ -345,7 +387,7 @@ requires_openai_auth = true
       assert.equal(finished.diagnostics.length, 4)
       await verifyStops(finished.members, finished.diagnostics)
       const retries = providerId === "codex" ? 1 : 0
-      assert.equal(calls.length, 8 + 2 * retries)
+      assert.equal(calls.length, 8 + 4 * retries)
       assert.ok(calls.every((c) => c.claude === (providerId === "claude-code")))
       for (const c of calls) {
         assert.deepEqual(c.tools, [])
