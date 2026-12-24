@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6f · Cold standby drill.** The [timed exercise](#cold-standby-drill) checks the sealed witness over SSH, reconciles final exports and tests controller database recovery on disposable storage. Live service recovery and promotion remain open.
+
 **Stage 6e · Standby reconciliation.** [Offline comparison](#standby-reconciliation) requires matching final exports and settled deliveries before publishing a reconciled tree. Promotion and live recovery drills remain open.
 
 **Stage 6d · Hosted controller fencing.** An [independent operator command](#hosted-controller-fencing) stops and locks the original Nova server and checks its current state. It leaves the cold standby offline. Physical exclusion, provider acceptance, reconciliation and promotion remain open.
@@ -696,6 +698,53 @@ The command rechecks generations, revisions, roles and storage on both inventori
 Each volume and media directory must pass a read-only rsync comparison including contents and metadata. Hard link groups must match. A successful run publishes a fresh private tree with nodes drained and Workers and sites paused. It reports `reconciled: true` and `status: offline`. Keep the manifest and checkpoint private. This comparison cannot prove export freshness, physical isolation or external delivery. Recheck the live fence separately. Keep scheduling, node access, provisioning and traffic disabled pending promotion approval.
 
 Exit 2 means refusal. Preserve all evidence, investigate the mismatch, quarantine any partial output and repeat with a new approved recovery set if necessary. Never downgrade the archive or bypass reconciliation. Ship the v2 reader before the writer, including the matching DB package and control helpers. On rollback retain a matching reader for v2 archives. No database migration or image rebuild. Run the Stage 6a and 6c checks, the DB, cron, cron-notices-server, thread-post, thread-queue, companion-tasks and agent-questions suites separately, and workspace type checks.
+
+## Cold standby drill
+
+Use [the drill](../scripts/drill-standby.ts) to time a **disposable** database handoff. Run it on the designated standby with a separately verified final export and encrypted v2 capture. The only allowed network path for this drill is an isolated management link to a trusted independent witness over pinned SSH. Keep all writers fenced and follow the [controller fencing](#hosted-controller-fencing) and [reconciliation](#standby-reconciliation) prerequisites. Keep the standby disconnected from nodes, customer networks and provider credentials. Do not run the control service. Use a dedicated host, authenticated time, private storage and the matching source checkout including migrations under Bun 1.5.0.
+
+1. On the witness, require the sealed journal and a fresh `check` approval for each observation. Configure a dedicated SSH user with a single restricted Ed25519 key, no forwarding and a fixed forced command like the following. Keep the checkout, host key, journal, approval and short-lived Keystone token under independent operator control. Never place the token in an SSH command or on the standby. Use private files as in Stage 6d. Renew the check file and token on the witness between observations if needed.
+
+```text
+restrict,command="cd /opt/open-bot && exec /usr/local/bin/bun --no-env-file scripts/standby-witness.ts /secure/witness/west /secure/check.json /run/private/control.token" ssh-ed25519 REPLACE_WITH_PUBLIC_KEY
+```
+
+2. On the standby, require completed cloud-init with a matching Nova instance UUID. Independently verify the physical standby, network and latest restore point. Install OpenSSH, GNU coreutils and util-linux flock in addition to recovery prerequisites. Pin exactly one verified host key as `ADDRESS ssh-ed25519 BASE64` with no comment. Use `[ADDRESS]:PORT` outside port 22. Use a dedicated unencrypted private client key. Keep both files and the plan private, operator-owned, single-link 0400 or 0600 regular files at canonical absolute paths. Keep scratch separate, operator-owned 0700 and empty on encrypted storage. Allow room for the restore, final snapshots and another control database copy.
+3. Set `handoff` to the complete original bind JSON from Stage 6d. Its immutable identities and archive digest select the handoff. Only the live witness can confirm the seal. All times are integer milliseconds. Record `interruptedAt` at the actual interruption. Set `protectedThrough` to the earliest independently verified cutoff across all required data including external memory and vault recovery. It must be at or before both the interruption and archive creation. Never infer it from archive creation alone. Supply a future expiry and explicit nonnegative recovery and data loss budgets. The example values are placeholders.
+
+```json
+{
+  "action": "drill",
+  "handoff": {},
+  "witness": {
+    "address": "192.0.2.5",
+    "port": 22,
+    "user": "observer",
+    "identity": "/secure/observer",
+    "knownHosts": "/secure/pin"
+  },
+  "protectedThrough": 0,
+  "interruptedAt": 0,
+  "expiresAt": 0,
+  "maxRecoveryMs": 900000,
+  "maxDataLossMs": 60000
+}
+```
+
+4. Run with the same final exports, trusted record and optional external memory evidence as reconciliation.
+
+```sh
+bun --no-env-file scripts/drill-standby.ts /secure/drill.json /srv/isolated/scratch \
+  /mnt/final/control/open-bot.sqlite /run/recovery/current.json \
+  /mnt/backup/fleet.obenc /run/recovery/backup.key \
+  /run/recovery/approval.json /run/recovery/capture.json
+```
+
+The witness checks the current provider state before recovery, immediately before the database exercise and again afterward. Each response must match a new challenge and the exact handoff. Independent physical isolation must continue throughout. The exercise opens a separate disposable database copy under the controller lease, writes a random marker, verifies a competing lock is denied, closes and reopens it, and checks the marker, drainage and quarantine. It rechecks sources and removes scratch data without publishing a tree.
+
+`recoveryMs` includes time from interruption through the end of the drill, including cleanup. `potentialLossMs` is the interval from the supplied cutoff to interruption. Exit 0 requires both targets met. Exit 3 reports a completed rehearsal with a missed target. Exit 2 reports unavailable evidence or failure. Preserve all originals, inspect interrupted scratch work privately and keep both controllers isolated on failure. No result grants promotion. Measure actual service restoration separately through the first successful authorized request and verify external effects independently. A successful drill alone cannot establish production RTO or RPO.
+
+Ship the operator scripts, matching control helpers, DB package and migrations together. No schema or image change. On rollback disable the witness SSH key and retain the seal. Run the Stage 6c disconnected recovery check, the Stage 6d fence suite, `TEST_STANDBY_SSH=1 bun --no-env-file test --timeout 60000 scripts/drill-standby.test.ts` with a local sshd and `bun run typecheck` separately. The SSH test exercises the witness handler on loopback. Both suites use simulated provider responses.
 
 ## Delivery sequence
 

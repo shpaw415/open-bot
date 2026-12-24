@@ -8,7 +8,7 @@ export function instanceStamp(nonce: string, id: string) {
     .digest("hex")
 }
 
-function cloudInit(...args: string[]) {
+export function cloudInit(...args: string[]) {
   const result = Bun.spawnSync(["/usr/bin/cloud-init", ...args], {
     env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" },
     stdin: "ignore",
