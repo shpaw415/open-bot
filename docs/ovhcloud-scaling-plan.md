@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7o · Screen hold monitoring.** The private gateway can [monitor an existing hold](node-supervision.md#screen-hold-monitoring) on the assigned node and retire the affected login on loss. Independent operator approval remains mandatory. Automatic screen allocation and release, general chat, Team desktop integration, interactive plugins, live multi-host trials and production Worker release remain open.
+
 **Stage 7n · Team note discovery.** [Approved Team members](node-supervision.md#team-note-discovery) can browse and search shared OpenViking notes in a mounted project without knowing the name in advance. This uses the supervised Team dashboard. Personal and Team desktop integration, interactive plugins, general chat, automatic screen management, live multi-host trials and production Worker release remain open.
 
 **Stage 7m · Desktop host separation.** Run the [multi-node preflight](node-supervision.md#desktop-host-separation) on the exact desktop inventory before the two-user trial. It rejects duplicate Linux or Docker identities across named nodes. The local SSH exercise verifies rejection on one host. Separate OVHcloud VMs, end-to-end workloads, general chat, interactive plugins, automatic screen management, Team desktop access and production Worker release still need validation or implementation.

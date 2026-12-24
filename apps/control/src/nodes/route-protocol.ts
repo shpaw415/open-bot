@@ -7,6 +7,7 @@ import {
 } from "./protocol"
 
 export const services = {
+  hold: { role: "agent", port: null },
   uploads: { role: "agent", port: null },
   files: { role: "agent", port: null },
   page: { role: "agent", port: 4740 },
@@ -44,7 +45,7 @@ export function routeCommand(row: Assignment, service: Service) {
 // The operator pins the service in the forced command for each route key.
 export function parseRoute(line: string, allowed: string) {
   const match =
-    /^ob-stream-v1 ([a-f0-9]{64}) ([23]) (chat|screen|memory|files|uploads|preview|page) ([a-f0-9-]{36})(?: ([1-9][0-9]{0,4}))?$/.exec(
+    /^ob-stream-v1 ([a-f0-9]{64}) ([23]) (chat|screen|memory|hold|files|uploads|preview|page) ([a-f0-9-]{36})(?: ([1-9][0-9]{0,4}))?$/.exec(
       line,
     )
   if (!match || !validService(allowed) || allowed !== match[3])

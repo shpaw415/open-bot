@@ -98,8 +98,11 @@ test("gateway readers cannot write and see logout without migrating or creating 
 })
 
 test("the operator must approve a particular login, assignment, current revision and bounded window", async () => {
-  const { db, start, approval, bob, save, cleanup } = setup()
+  const { db, args, start, approval, bob, save, cleanup } = setup()
   try {
+    await expect(
+      serveDesktopFleet(args, assets, { monitorHolds: true }),
+    ).rejects.toThrow()
     for (const value of [
       [],
       [approval, approval],
@@ -818,7 +821,7 @@ test("read-only workspace access survives retirement of the screen and chat logi
 })
 
 test("interactive access requires a trusted viewer and a fresh, matching exclusive hold", async () => {
-  const { db, args, approval, save, cleanup } = setup()
+  const { db, args, host, approval, save, cleanup } = setup()
   const root = join(args[0], "..", "viewer")
   const script = join(root, "core/rfb.js")
   const screen = { id: "a".repeat(32), thread: "ses_demo", display: 2 }
@@ -857,6 +860,26 @@ test("interactive access requires a trusted viewer and a fresh, matching exclusi
     await expect(
       serveDesktopFleet(args, assets, { chat: true, viewer: root }),
     ).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, assets, { viewer: root, monitorHolds: true }),
+    ).rejects.toThrow()
+    const services = host.grants[0].services
+    writeFileSync(
+      args[1],
+      JSON.stringify([
+        {
+          ...host,
+          grants: [
+            {
+              ...host.grants[0],
+              services: { ...services, hold: "/keys/hold" },
+            },
+          ],
+        },
+      ]),
+    )
+    await expect(start()).rejects.toThrow()
+    writeFileSync(args[1], JSON.stringify([host]))
     symlinkSync(script, join(root, "vendor/alias.js"))
     await expect(start()).rejects.toThrow()
     rmSync(join(root, "vendor/alias.js"))
