@@ -2315,10 +2315,19 @@ async function destroyDesktopInner(userId: string) {
   await sh(["docker", "network", "rm", n.network], undefined, 30_000)
 }
 
-export async function desktopPhase(userId: string) {
-  const n = names(userId)
+export async function desktopPhase(
+  userId: string,
+  inventory?: (userId: string) => string | undefined,
+) {
   if (starting.has(userId)) return phaseDuringStart(startingWarm.has(userId))
-  if (await isRunning(n.opencode)) return "running" as const
+  if (inventory) {
+    const state = inventory(userId)
+    if (state === "running") return "running" as const
+    if (state === undefined || state === "exited" || state === "created")
+      return "sleeping" as const
+    // Keep Docker's exact Running verdict for transitional states.
+  }
+  if (await isRunning(names(userId).opencode)) return "running" as const
   return "sleeping" as const
 }
 

@@ -134,6 +134,7 @@ export type UsageEvent = {
 
 export type UsageGroup = {
   userId: string
+  email: string | null
   kind: string
   day: number
   promptTokens: number
@@ -2439,8 +2440,28 @@ function databaseClient(
         .get()
       return row ?? null
     },
-    getUserQuotas(): UserQuota[] {
-      return orm.select().from(userQuotas).orderBy(asc(userQuotas.userId)).all()
+    teamQuotaRows(since: number) {
+      // A range scan on usage_user_time per account keeps historical rows
+      // out of this report. Preserve accounts with no usage or desktop.
+      return orm
+        .select({
+          userId: users.id,
+          email: users.email,
+          weeklyTokens: userQuotas.weeklyTokens,
+          used: sql<number>`coalesce((
+            select sum(${usageEvents.totalTokens}) from ${usageEvents}
+            where ${usageEvents.userId} = ${users.id}
+              and ${usageEvents.createdAt} >= ${since}
+          ), 0)`,
+          memoryMb: desktops.memoryMb,
+          diskGb: desktops.diskGb,
+          cpuCores: desktops.cpuCores,
+        })
+        .from(users)
+        .leftJoin(userQuotas, eq(userQuotas.userId, users.id))
+        .leftJoin(desktops, eq(desktops.userId, users.id))
+        .orderBy(users.email)
+        .all()
     },
     setUserQuota(userId: string, weeklyTokens: number | null) {
       const updatedAt = Date.now()
@@ -6463,6 +6484,8 @@ function databaseClient(
       const rows = orm
         .select({
           userId: usageEvents.userId,
+          // Resolve the label once per group, after the time and account filters.
+          email: sql<string | null>`(select email from users where id = ${usageEvents.userId})`,
           kind: usageEvents.kind,
           day,
           promptTokens: sum(usageEvents.promptTokens),
@@ -6483,6 +6506,7 @@ function databaseClient(
         .all()
       return rows.map((row) => ({
         userId: String(row.userId),
+        email: row.email,
         kind: String(row.kind),
         day: Number(row.day),
         promptTokens: Number(row.promptTokens),

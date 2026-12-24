@@ -3771,6 +3771,15 @@ async function api(
       hub,
       holdOpen,
       rpInfoFor(req, url, db).origin,
+      () => {
+        const current = userFrom(req, db)
+        return (
+          current?.id === user.id &&
+          current.role === "admin" &&
+          !current.disabled &&
+          !current.mustChangePassword
+        )
+      },
     )
   }
   if (url.pathname === "/api/invites" && req.method === "POST") {
