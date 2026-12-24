@@ -74,7 +74,7 @@ export function desktopHistory(
     progress?: ProgressGrant
     power?: PowerApproval
     files?: FileApproval
-    pages?: true
+    pages?: true | "interactive"
     previews?: true
     prompts?: true
     memory?: true
@@ -93,7 +93,7 @@ export function desktopHistory(
     : undefined
   const generationFor = wake?.readyGeneration ?? selectGeneration
   const pages = options?.pages
-    ? pagePilot(db, coordinator, generationFor)
+    ? pagePilot(db, coordinator, generationFor, options.pages === "interactive")
     : undefined
   const preview = options?.previews
     ? previewPilot(db, coordinator, generationFor)

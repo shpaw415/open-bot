@@ -10,12 +10,16 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { openDatabaseReader } from "@open-bot/db"
+import { emptyAppliedLog, openDatabaseReader } from "@open-bot/db"
+import { parsePluginManifest } from "@open-bot/plugin-kit"
+import { runtimeDigest } from "../../../../packages/plugin-build/src/runtime"
 import { fleetViewer } from "../../../../scripts/fleet-viewer"
 import { serveDesktopFleet } from "../../../../scripts/serve-desktop-fleet"
+import { snapshotRoot } from "../plugin-revision"
 import { account, personalMemory } from "./event-test-support"
 import { fixture, fleetFixture } from "./fixture.test-support"
-import { installPage } from "./page-test-support"
+import { installPage, reactPageManifest } from "./page-test-support"
+import { pageInstallationActive } from "./pages"
 import { binding } from "./protocol"
 import { desktopReadGateway } from "./read-gateway"
 
@@ -1022,6 +1026,27 @@ test("app grants require an explicit browser option, dedicated page key and exac
       { ...approval, app: { ...app, scriptSha256: "a".repeat(64) } },
     ]
     await expect(start(interactive)).rejects.toThrow()
+    const pins = {
+      runtimeDigest,
+      revision: "c".repeat(64),
+      server: "d".repeat(64),
+    }
+    const reactApp = { ...interactive[0].app, react: pins }
+    await expect(
+      start([{ ...approval, app: { ...app, react: pins } }]),
+    ).rejects.toThrow()
+    for (const react of [
+      null,
+      {},
+      { ...pins, revision: [] },
+      { ...pins, server: "short" },
+      { ...pins, runtimeDigest: "C".repeat(64) },
+      { ...pins, html: app.sha256 },
+    ]) {
+      await expect(
+        start([{ ...approval, app: { ...reactApp, react } }], "interactive"),
+      ).rejects.toThrow()
+    }
     await expect(start(interactive, "interactive", false)).rejects.toThrow()
     await expect(start(valid, "interactive")).rejects.toThrow()
     for (const scriptSha256 of [
@@ -1047,11 +1072,97 @@ test("app grants require an explicit browser option, dedicated page key and exac
       ).rejects.toThrow()
     }
     expect(checks).toBe(0)
+    await expect(
+      start([{ ...approval, app: reactApp }], "interactive"),
+    ).rejects.toThrow()
+    expect(checks).toBe(1)
+    checks = 0
     await expect(start(interactive, "interactive")).rejects.toThrow()
     expect(checks).toBe(1)
     checks = 0
     await expect(start(valid)).rejects.toThrow()
     expect(checks).toBe(1)
+  } finally {
+    cleanup()
+  }
+})
+
+test("React frames require the exact known builder, installed receipt and current checkout review", () => {
+  const { db, cleanup } = setup()
+  try {
+    const receipt = {
+      runtime: "react-v1" as const,
+      runtimeDigest,
+      html: "a".repeat(64),
+      server: "b".repeat(64),
+      revision: "c".repeat(64),
+    }
+    expect(parsePluginManifest(JSON.stringify(reactPageManifest)).ok).toBe(true)
+    const app = installPage(db, reactPageManifest)
+    const active = () =>
+      pageInstallationActive(db, "alice", { ...app, reactUi: receipt })
+    expect(active()).toBe(false)
+    db.setInstalledPluginApplied("alice", "report", {
+      ...emptyAppliedLog(),
+      reactUi: receipt,
+    })
+    expect(active()).toBe(true)
+    expect(pageInstallationActive(db, "alice", app)).toBe(false)
+    for (const field of ["runtimeDigest", "html", "server", "revision"]) {
+      db.setInstalledPluginApplied("alice", "report", {
+        ...emptyAppliedLog(),
+        reactUi: { ...receipt, [field]: "f".repeat(64) },
+      })
+      expect(active()).toBe(false)
+    }
+    const unknown = { ...receipt, runtimeDigest: "e".repeat(64) }
+    db.setInstalledPluginApplied("alice", "report", {
+      ...emptyAppliedLog(),
+      reactUi: unknown,
+    })
+    expect(
+      pageInstallationActive(db, "alice", { ...app, reactUi: unknown }),
+    ).toBe(false)
+    const local = installPage(db, reactPageManifest, "report", "alice", "local")
+    const localActive = () =>
+      pageInstallationActive(db, "alice", { ...local, reactUi: receipt })
+    db.setInstalledPluginApplied("alice", "report", {
+      ...emptyAppliedLog(),
+      reactUi: receipt,
+    })
+    expect(localActive()).toBe(false)
+    const reviewed = {
+      snapshot: `${snapshotRoot}/tmp123`,
+      revision: receipt.revision,
+    }
+    // A damaged persisted review may be missing a required field.
+    const incomplete = { ...reviewed }
+    Reflect.deleteProperty(incomplete, "snapshot")
+    for (const review of [
+      incomplete,
+      { ...reviewed, revision: "old" },
+      { ...reviewed, ownerSelected: true },
+      { ...reviewed, snapshot: "" },
+      { ...reviewed, snapshot: `${snapshotRoot}/tmp123/other` },
+    ]) {
+      db.setInstalledPluginApplied("alice", "report", {
+        ...emptyAppliedLog(),
+        reactUi: receipt,
+        review,
+      })
+      expect(localActive()).toBe(false)
+    }
+    db.setInstalledPluginApplied("alice", "report", {
+      ...emptyAppliedLog(),
+      reactUi: receipt,
+      review: reviewed,
+    })
+    expect(localActive()).toBe(true)
+    const plain = installPage(db)
+    expect(
+      pageInstallationActive(db, "alice", { ...plain, reactUi: receipt }),
+    ).toBe(false)
+    expect(pageInstallationActive(db, "alice", plain)).toBe(false)
   } finally {
     cleanup()
   }

@@ -619,6 +619,34 @@ Ship matching control, web and operator sources. No migration, image or producti
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="${REVIEWED_AGENT_IMAGE_ID:?}" TEST_NODE_SCREEN_IMAGE="${REVIEWED_COMPUTER_IMAGE_ID:?}" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts -t "interactive apps"
 ```
 
+## Installed React apps
+
+Stage 7s extends [interactive fleet apps](#interactive-fleet-apps) to self-contained private `react-v1` app tabs at `/`. Use the same personal loopback command, five-minute login limit, dedicated page key and explicit **Run app** step. Keep static reports on `--apps`. The fleet listener never installs, builds or starts a plugin. It provides no bridge, data API, device access or navigation service. Choose an app that works offline with disposable data.
+
+1. Review the [React installation](plugin-react.md), including the compiled HTML, source revision, server and runtime catalog. Verify the deployed files and the read-only process on the assigned desktop independently. It must return the exact prebuilt HTML on an unauthenticated root GET, without injection or templating, within the 2 MiB page limit. Control checks the returned document and the recorded installation receipt. The receipt alone cannot attest to a running process.
+2. Compare the installed `applied.reactUi` receipt to the approved build. For a local checkout require a council-approved snapshot under `/home/agent/.open-bot/reviewed-plugins/` with a matching `applied.review.revision`. Owner-selected snapshots are ineligible. Keep the usual installation ID, frame revision, plugin and tab fields. Set `app.sha256` to the verified `html` digest. For `app.scriptSha256` use the Stage 7r calculation with the generated module tag, replacing the regular expression with `/<script type="module">([\s\S]*?)<\/script>/g`. Include all license text and whitespace. Add the following `react` field inside `app`, using the three lowercase SHA-256 values from the verified receipt.
+
+```json
+{
+  "react": {
+    "runtimeDigest": "REPLACE_WITH_COMPILER_CATALOG_DIGEST",
+    "revision": "REPLACE_WITH_APPROVED_REVISION",
+    "server": "REPLACE_WITH_SERVER_DIGEST"
+  }
+}
+```
+
+3. Launch through `--dashboard --interactive-apps`. The browser receives only the frame binding and the script policy. Unknown builders, mismatched receipts and loss of the checkout review invalidate access. Stop the listener and withdraw approvals before any update. For rollback restart with fresh approvals for ordinary pages only.
+
+Ship matching control and operator sources with the existing Stage 7r dashboard. No compiler change, migration, image rebuild or normal startup change. Run the Stage 7r checks and these suites separately with Bun 1.5.0. Use the same Chrome and Playwright setup and confirm the React case executes. Two profiles run distinct compiled React counters via simulated page servers on one Docker host. Live installations on separate hosts still need acceptance.
+
+```sh
+bun --no-env-file test --timeout 60000 packages/plugin-build
+bun --no-env-file test --timeout 60000 apps/control/src/plugin-react.test.ts
+bun --no-env-file test --timeout 60000 apps/web/src/plugin-react.render.test.tsx
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="${REVIEWED_AGENT_IMAGE_ID:?}" TEST_NODE_SCREEN_IMAGE="${REVIEWED_COMPUTER_IMAGE_ID:?}" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts -t "installed React apps"
+```
+
 ## Fleet workspace
 
 Stage 7i lets different users work through one private [dashboard](#assigned-desktop-dashboard) at the same time. Use the same isolated loopback controller, preflight, disposable personal accounts, trusted profiles and private files. Keep the existing single-mode commands for fleets that need only one type of access.

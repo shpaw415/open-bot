@@ -19,7 +19,9 @@ followups = review or label.startswith("followups:")
 label = label.removeprefix("followups:")
 interactive = label.startswith("interactive:")
 label = label.removeprefix("interactive:")
-dashboard = interactive or followups or label.startswith("dashboard:")
+react = label.startswith("react:")
+label = label.removeprefix("react:")
+dashboard = react or interactive or followups or label.startswith("dashboard:")
 label = label.removeprefix("dashboard:")
 owner = label or "alice"
 password = "fixture" + label
@@ -48,7 +50,9 @@ class Service(http.server.BaseHTTPRequestHandler):
             payload = ("<!doctype html><p>" + page_label * 12000 + "</p>").encode()
             if dashboard and port == 4740:
                 payload = f"<!doctype html><p>Report for {owner}</p><script>document.body.textContent='unsafe'</script>".encode()
-                if interactive:
+                if react:
+                    payload = (workspace / "report.html").read_bytes()
+                elif interactive:
                     script = f'document.querySelector("button").onclick=()=>document.querySelector("output").textContent="{owner} clicked"'
                     payload += f"<button>Count</button><output>Ready</output><script>{script}</script>".encode()
             self.send_response(200)

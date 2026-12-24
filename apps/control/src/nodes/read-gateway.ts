@@ -137,6 +137,7 @@ export async function desktopReadGateway(
     if (!session || session.userId !== grant.owner) throw unavailable()
     if (withApp) {
       const app = approval.app
+      const react = apps === "interactive" && app && Object.hasOwn(app, "react")
       fields(app, [
         "pluginId",
         "installId",
@@ -144,11 +145,13 @@ export async function desktopReadGateway(
         "tabId",
         "sha256",
         ...(apps === "interactive" ? ["scriptSha256"] : []),
+        ...(react ? ["react"] : []),
       ])
+      const { react: pins, ...page } = app
       if (
         !grant.routes.has("page") ||
         expiresAt > now + 300_000 ||
-        !Object.values(app).every(
+        !Object.values(page).every(
           (value) =>
             typeof value === "string" && value.trim() && value.length <= 128,
         ) ||
@@ -156,7 +159,20 @@ export async function desktopReadGateway(
         (apps === "interactive" && !/^[a-f0-9]{64}$/.test(app.scriptSha256))
       )
         throw unavailable()
-      reports.set(grant.owner, { ...app })
+      if (react) {
+        fields(pins, ["runtimeDigest", "revision", "server"])
+        if (
+          !Object.values(pins).every(
+            (value) =>
+              typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
+          )
+        )
+          throw unavailable()
+        // The reviewed HTML bytes must match both the installation receipt
+        // and the complete response fetched from the assigned node.
+        page.reactUi = { runtime: "react-v1", html: page.sha256, ...pins }
+      }
+      reports.set(grant.owner, page)
     }
     if (withScreen) {
       const screen = approval.screen
@@ -272,7 +288,7 @@ export async function desktopReadGateway(
   })
   const history = desktopHistory(db, coordinator, generationFor, {
     memory: true,
-    pages: apps ? true : undefined,
+    pages: apps || undefined,
     viewer: viewer?.files,
     prompts: claimTurns ? true : undefined,
   })

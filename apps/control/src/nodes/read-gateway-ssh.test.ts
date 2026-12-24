@@ -11,10 +11,14 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { emptyAppliedLog } from "@open-bot/db"
+import { buildReact, mount } from "../../../../packages/plugin-build/src"
 import { sha256 } from "../passwords"
+import { PLUGIN_UI_FILE_NAME } from "../plugin-artifact"
+import { reactReceipt } from "../plugin-react"
 import { account, personalMemory } from "./event-test-support"
 import { fleetFixture } from "./fixture.test-support"
-import { installPage } from "./page-test-support"
+import { installPage, reactPageManifest } from "./page-test-support"
 import { binding } from "./protocol"
 import { desktopReadGateway } from "./read-gateway"
 import {
@@ -46,7 +50,48 @@ function attachments(owner: string) {
   ]
 }
 
+// Compile the trusted test source with the published builder. Only its
+// completed document crosses the disposable agent's existing page route.
+function reactReport(owner: string) {
+  const content = `import { useState } from "react"
+    import { createRoot } from "react-dom/client"
+    function Report() {
+      const [message, set] = useState("Ready")
+      return <><p>Report for ${owner}</p><button onClick={() => set("${owner} clicked")}>Count</button><output>{message}</output></>
+    }
+    createRoot(document.getElementById("root")).render(<Report />)`
+  const html = buildReact(
+    [
+      { source: "ui/index.html", content: mount, exec: false },
+      { source: "ui/main.tsx", content, exec: false },
+    ],
+    "ui/index.html",
+  )
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1]
+  if (!script) throw Error("Missing compiled module")
+  const receipt = reactReceipt(reactPageManifest, [
+    {
+      name: "server.ts",
+      content: 'export default () => new Response(Bun.file("ui.html"))',
+      exec: false,
+    },
+    { name: PLUGIN_UI_FILE_NAME, content: html, exec: false },
+  ])
+  const { runtimeDigest, server, revision } = receipt
+  return {
+    html,
+    receipt,
+    approval: {
+      react: { runtimeDigest, server, revision },
+      sha256: sha256(html),
+      scriptSha256: sha256(script),
+    },
+  }
+}
+
 const cases = {
+  react:
+    "installed React apps run their approved bundles and retire on receipt changes",
   interactive:
     "interactive apps execute only their own pinned script and lose state on hide",
   review:
@@ -65,10 +110,11 @@ const cases = {
 }
 
 for (const [mode, description] of Object.entries(cases)) {
+  const interactive = mode === "interactive" || mode === "react"
   const viewerMode = mode === "desktop" || mode === "workspace"
   test.skipIf(
     process.env.TEST_NODE_DOCKER !== "1" ||
-      ((viewerMode || mode === "interactive") &&
+      ((viewerMode || interactive) &&
         (!process.env.TEST_NODE_SCREEN_IMAGE ||
           !process.env.TEST_NODE_AGENT_IMAGE)) ||
       (mode !== "api" && process.env.TEST_FLEET_BROWSER !== "1"),
@@ -76,7 +122,6 @@ for (const [mode, description] of Object.entries(cases)) {
     description,
     async () => {
       const browser = mode !== "api"
-      const interactive = mode === "interactive"
       const apps = mode === "apps" || interactive || viewerMode
       const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
       const database = join(dir, "control.sqlite")
@@ -150,6 +195,7 @@ for (const [mode, description] of Object.entries(cases)) {
             })
           const withApp =
             mode === "apps" || interactive || (viewerMode && owner === "alice")
+          const bundle = mode === "react" ? reactReport(owner) : undefined
           const script = `document.querySelector("button").onclick=()=>document.querySelector("output").textContent="${owner} clicked"`
           const report = `<!doctype html><p>Report for ${owner}</p><script>document.body.textContent='unsafe'</script>`
           if (withApp)
@@ -165,13 +211,21 @@ for (const [mode, description] of Object.entries(cases)) {
             ...(withApp
               ? {
                   app: {
-                    ...installPage(db, undefined, "report", owner),
-                    sha256: sha256(
-                      interactive
-                        ? `${report}<button>Count</button><output>Ready</output><script>${script}</script>`
-                        : report,
+                    ...installPage(
+                      db,
+                      bundle ? reactPageManifest : undefined,
+                      "report",
+                      owner,
                     ),
-                    ...(interactive ? { scriptSha256: sha256(script) } : {}),
+                    ...(bundle?.approval ??
+                      (interactive
+                        ? {
+                            sha256: sha256(
+                              `${report}<button>Count</button><output>Ready</output><script>${script}</script>`,
+                            ),
+                            scriptSha256: sha256(script),
+                          }
+                        : { sha256: sha256(report) })),
                   },
                 }
               : {}),
@@ -202,6 +256,27 @@ for (const [mode, description] of Object.entries(cases)) {
           })
           store.started(row.node, row.generation)
           docker("start", host.memory, host.agent, host.screen)
+          if (bundle) {
+            db.setInstalledPluginApplied(owner, "report", {
+              ...emptyAppliedLog(),
+              reactUi: bundle.receipt,
+            })
+            const write = Bun.spawnSync(
+              [
+                "/usr/bin/docker",
+                "--host=unix:///var/run/docker.sock",
+                "exec",
+                "-i",
+                host.agent,
+                "/usr/bin/python3",
+                "-IS",
+                "-c",
+                "import sys; open('/home/agent/workspace/report.html','xb').write(sys.stdin.buffer.read())",
+              ],
+              { stdin: Buffer.from(bundle.html), timeout: 15000 },
+            )
+            expect(write.exitCode).toBe(0)
+          }
         }
         const marker = "/home/agent/.open-bot/vnc/ses_demo.hold"
         const aliceExec = (...args: string[]) =>
@@ -499,6 +574,7 @@ for (const [mode, description] of Object.entries(cases)) {
                 (await post("/fleet/app", { cookie: "ob_session=bob" })).status,
               ).toBe(403)
               expect(body).not.toContain("scriptSha256")
+              expect(body).not.toContain("runtimeDigest")
               expect((await post("/fleet/send")).status).toBe(403)
               expect((await post("/fleet/screen")).status).toBe(403)
               const { frameUrl } = await (await post("/fleet/app")).json()
@@ -518,8 +594,18 @@ for (const [mode, description] of Object.entries(cases)) {
                 refused.headers.get("content-security-policy"),
               ).toStartWith("sandbox;")
               expect(await refused.text()).toContain("Select Refresh")
-              db.setInstalledPluginEnabled("alice", "report", false)
-              db.setInstalledPluginEnabled("alice", "report", true)
+              if (mode === "react") {
+                const receipt = db.installedPlugin("alice", "report")?.applied
+                  .reactUi
+                if (!receipt) throw Error("missing React receipt")
+                db.setInstalledPluginApplied("alice", "report", {
+                  ...emptyAppliedLog(),
+                  reactUi: { ...receipt, server: sha256("replacement") },
+                })
+              } else {
+                db.setInstalledPluginEnabled("alice", "report", false)
+                db.setInstalledPluginEnabled("alice", "report", true)
+              }
               expect((await post("/fleet/session")).status).toBe(403)
               expect((await load(cookie)).status).toBe(403)
             }
