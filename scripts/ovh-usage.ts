@@ -1,4 +1,4 @@
-import { readJson } from "./ovh-nova"
+import { readJson } from "./nova-session"
 import type { SpendEvidence } from "./scaling-spend"
 
 export type UsageConfig = {

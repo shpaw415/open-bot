@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6d · Hosted controller fencing.** An [independent operator command](#hosted-controller-fencing) stops and locks the original Nova server and checks its current state. It leaves the cold standby offline. Physical exclusion, provider acceptance, reconciliation and promotion remain open.
+
 **Stage 6c · Offline fleet recovery.** The [recovery command](#offline-fleet-recovery) rebuilds and verifies a paused tree on a clean host. A disconnected Linux container exercises this path. An independent off-host drill, standby promotion and live acceptance remain open.
 
 **Stage 6b · Offline fleet capture.** [Encrypted capture](#offline-fleet-capture) combines standalone database snapshots, media and approved node exports.
@@ -609,6 +611,67 @@ Exit 2 means refusal. Quarantine any partial output or private `.capture-*` dire
 ```sh
 TEST_FLEET_RECOVERY=1 TEST_FLEET_RECOVERY_IMAGE="$REVIEWED_IMAGE_ID" \
   bun --no-env-file test --timeout 60000 scripts/recover-fleet.test.ts
+```
+
+## Hosted controller fencing
+
+**Running `--fence` can take the whole instance offline.** Use [the command](../scripts/fence-controller.ts) only in an approved maintenance window or an authorized disaster recovery exercise. It targets the dedicated regional control project from the [Terraform deployment](../deploy/ovhcloud/control.tf). The pool adapter and normal control startup never invoke it. Other topologies need an independent physical fence.
+
+Prepare a cold standby outside this project on separately approved capacity. Keep its network, credentials, attached storage and boot services isolated. Verify its machine UUID independently and identify the latest trusted [capture](#offline-fleet-capture). Use a third, trusted Linux host as the witness with an exclusive local filesystem supporting durable sync and flock. Keep this host, its storage, its time source and the control project credential independent of both controllers and their backups. Designate one authoritative directory per handoff. Never clone it, reset it or open a second handoff for the same deployment.
+
+On the witness use a trusted matching checkout with workspace dependencies installed, Bun 1.5.0 and `/usr/bin/flock`. Run every command from the repository root. Before draining, run `bun --no-env-file test scripts/fence-controller.test.ts` without live credentials. The CLI depends on control helpers and plugin-kit. Keep witness time synchronized. It requests cache revalidation, rejects nonzero or malformed cache ages and checks any response date within 15 seconds of its clock.
+
+Before stopping the old machine, close admission and pause and drain all reachable writers. Block other provisioning, administrative and automatic restart paths, including Terraform. Revoke the old controller's access to node supervisors, routing, storage and provider operations independently. Verify that only the witness operator can change the server state. Protect any newer data on the original disk. Never attach that disk to the standby during this procedure.
+
+Use a dedicated project-scoped Keystone token with access to the complete regional inventory and permission to stop and lock only the intended controller. Verify provider policy in advance. Nova 2.9 must expose lock state, task state, VM and power state, and the single retained volume with deletion disabled. The [Nova API](https://docs.openstack.org/api-ref/compute/#lock-server-lock-action) permits administrator intervention even with a lock. A stale provider view or a partitioned hypervisor can also mislead the operator. Require separate confirmation of physical power and network or storage isolation throughout failover. Refuse promotion whenever the evidence is incomplete.
+
+Use canonical paths under trusted parents. Prepare a private 0700 parent directory. Keep the new witness directory separate from the approval and token. Store each input in a separate operator-owned 0400 or 0600 regular file with a single link. The token file contains just the token with an optional final LF. Use an approval JSON of at most 64 KiB. Set `issuedAt` and `expiresAt` to current Unix milliseconds with a validity interval of at most five minutes. The sample timestamps are placeholders. Pin the token user in `user`, the Terraform server owner's project user ID in `creator`, the control project in `project` and the trusted ciphertext digest in `archiveSha256`.
+
+```json
+{
+  "action": "bind",
+  "issuedAt": 0,
+  "expiresAt": 0,
+  "deployment": "example",
+  "region": "GRA11",
+  "project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "user": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "creator": "cccccccccccccccccccccccccccccccc",
+  "instance": "11111111-1111-4111-8111-111111111111",
+  "volume": "22222222-2222-4222-8222-222222222222",
+  "standby": "33333333-3333-4333-8333-333333333333",
+  "archiveSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+}
+```
+
+1. With `action` set to `bind`, initialize the durable handoff once. This step has no network access. It pins the approved identities and archive. It cannot verify the standby or the archive itself.
+
+```sh
+bun --no-env-file scripts/fence-controller.ts --bind /secure/witness/west /secure/bind.json
+```
+
+2. After independent review, use a fresh approval with `action` set to `stop-and-lock`. Keep every identity and the archive digest unchanged. Each invocation uses a new Keystone and Nova observation with a 15-second deadline. It sends at most one [stop](https://docs.openstack.org/api-ref/compute/#stop-server-os-stop-action) or lock request. The command records intent durably before sending. An accepted request returns exit 3 and `pending`. Check the provider operation independently and run the same command again once it has settled. The command skips steps already observed as complete. It seals the handoff only after observing the sole matching controller stopped, powered down, idle and locked.
+
+```sh
+bun --no-env-file scripts/fence-controller.ts --fence /secure/witness/west /secure/fence.json /run/private/control.token
+```
+
+3. For each subsequent observation use a fresh approval with `action` set to `check`. The read-only check requires the sealed record and repeats the provider checks. Exit 0 with `stopped-and-locked` describes that observation only. No output, approval or journal entry authorizes startup.
+
+```sh
+bun --no-env-file scripts/fence-controller.ts --check /secure/witness/west /secure/check.json /run/private/control.token
+```
+
+Exit 2 indicates refusal or uncertainty. Preserve the journal after every interruption, including a lost acknowledgement. No stop or lock request is replayed. Inspect the actual server and all outstanding actions independently before proceeding. If the operation did complete, a fresh observation can advance the handoff. If a record is missing, torn or stale, freeze the operation for independent recovery. For rollback retain the original disk, witness, approvals and recovery set. Keep both controllers isolated. Never unlock or restart as automatic compensation.
+
+Continue with [offline recovery](#offline-fleet-recovery) and reconciliation of every placement, mount, claim, receipt and outstanding provider action before considering promotion. Keep the public, Worker and scaling gates closed. Ship the matching checkout and dependencies together, including the shared Nova transport. No migration or image build. Run the following suites separately under Bun 1.5.0. They use simulated provider responses and local Docker and SSH fixtures. Live Nova behavior requires a separately authorized drill.
+
+```sh
+bun --no-env-file test scripts/fence-controller.test.ts
+bun --no-env-file test scripts/ovh-usage.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" \
+  bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
+bun run typecheck
 ```
 
 ## Delivery sequence
