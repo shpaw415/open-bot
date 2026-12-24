@@ -11,6 +11,7 @@ export type DictationSocket = {
 
 const active = new Set<string>()
 const bytesPerSecond = 24000 * 2
+const maxTranscriptChars = 65_536
 const join = (...parts: string[]) => parts.map(s => s.trim()).filter(Boolean).join(" ")
 
 function endpoint(config: SttConfig, language: string) {
@@ -33,7 +34,7 @@ function endpoint(config: SttConfig, language: string) {
 }
 
 function string(value: unknown) {
-  if (typeof value !== "string") throw new Error("invalid provider message")
+  if (typeof value !== "string" || value.length > maxTranscriptChars) throw new Error("invalid provider message")
   return value
 }
 
@@ -89,8 +90,11 @@ export function openDictation(
     deadline(15_000)
     if (client.send('{"type":"ready"}') <= 0) fail()
   }
+  let lastPartial: string | undefined
   function snapshot(text: string, final = false) {
-    if (phase === "connecting" || (final && phase !== "finishing") || text.length > 65536) return fail()
+    if (phase === "connecting" || (final && phase !== "finishing") || text.length > maxTranscriptChars) return fail()
+    if (!final && text === lastPartial) return
+    lastPartial = text
     if (client.send(JSON.stringify({ type: final ? "done" : "partial", text })) <= 0) return fail()
     if (final) {
       close()
@@ -103,6 +107,7 @@ export function openDictation(
   // release races a pause. Commit order, not completion order, orders turns.
   type Turn = { text: string; final: boolean }
   const turns = new Map<string, Turn>()
+  let turnChars = 0
   // Transcription can race the acknowledgement that establishes audio order.
   // Keep only validated updates, bounded even for repeated empty deltas.
   const early = new Map<string, Turn[]>()
@@ -123,13 +128,17 @@ export function openDictation(
   }
   function applyUpdate(turn: Turn, update: Turn) {
     if (turn.final) return fail()
+    // Bound retained text before concatenation. A trimmed snapshot can hide
+    // arbitrarily many leading and trailing spaces across multiple turns.
+    const replace = update.final || config.model === "whisper-1"
+    turnChars += update.text.length - (replace ? turn.text.length : 0)
+    if (turnChars > maxTranscriptChars) return fail()
     turn.final = update.final
-    if (update.final || config.model === "whisper-1") turn.text = update.text
-    else turn.text += update.text
+    turn.text = replace ? update.text : turn.text + update.text
     publishTurns()
   }
   function append(data: Uint8Array) {
-    const pcm = Buffer.from(data)
+    const pcm = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
     send({ type: "input_audio_buffer.append", audio: pcm.toString("base64") })
     pendingBytes += pcm.length
     for (let i = 0; i < pcm.length; i += 2) {
@@ -188,7 +197,7 @@ export function openDictation(
           const queued = early.get(id) ?? []
           if (queued.at(-1)?.final || (!queued.length && early.size >= 32)) return fail()
           queuedChars += update.text.length
-          if (++queuedUpdates > 1024 || queuedChars > 131072) return fail()
+          if (++queuedUpdates > 1024 || queuedChars > maxTranscriptChars * 2) return fail()
           queued.push(update)
           early.set(id, queued)
         }

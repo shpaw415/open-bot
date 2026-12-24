@@ -463,7 +463,7 @@ export async function handleAdmin(
       user.byKind[row.kind] = slot
       bucket.set(row.userId, user)
     }
-    return json({
+    return Response.json({
       days,
       totals,
       subscriptionUsage: readTeamSubscriptionUsage(db),
@@ -479,7 +479,7 @@ export async function handleAdmin(
             byKind: user.byKind,
           })),
         })),
-    })
+    }, { headers: { "cache-control": "no-store" } })
   }
   if (url.pathname === "/api/admin/invites" && req.method === "GET") {
     return json({ invites: db.listInvites() })

@@ -1,12 +1,17 @@
-import { expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync } from "node:fs"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase, type User } from "@open-bot/db"
 
-process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "ob-snapshots-"))
+const dataDir = mkdtempSync(join(tmpdir(), "ob-snapshots-"))
+process.env.DATA_DIR = dataDir
 
-const db: Db = openDatabase(join(process.env.DATA_DIR, "bot.sqlite"))
+const db: Db = openDatabase(join(dataDir, "bot.sqlite"))
+afterAll(() => {
+  db.close()
+  rmSync(dataDir, { recursive: true, force: true })
+})
 
 const {
   ADOPT_MAX,
@@ -21,6 +26,7 @@ const {
   adoptionDone,
   collectTargets,
   deleteSessionMedia,
+  deleteUserMedia,
   mediaCapMb,
   mediaManifest,
   pruneWorkspaceMedia,
@@ -473,5 +479,145 @@ test("adoptSessionMedia queues per user and reads a target once", async () => {
     expect(mediaManifest(db, "u1", "s-queue")).toHaveLength(1)
   } finally {
     server.stop(true)
+  }
+})
+
+test("an over-cap snapshot keeps previous entries and can still be filed in the independent vault", async () => {
+  const hits = { count: 0 }
+  const large = new Uint8Array(1024 * 1024 + 1)
+  large.set(png)
+  const server = contentServer(large, hits)
+  const target = {
+    messageId: "oversized-message",
+    path: "/home/agent/workspace/large.png",
+    kind: "image" as const,
+  }
+  const cap = db.getSetting(MEDIA_CAP_KEY)
+  try {
+    const base = `http://127.0.0.1:${server.port}`
+    db.setSetting(MEDIA_CAP_KEY, "0")
+    await snapshotOne(db, "u1", "large", base, {}, target)
+    expect(hits.count).toBe(0)
+    db.setSetting(MEDIA_CAP_KEY, "1")
+    db.createWorkspaceMedia({
+      id: "prior",
+      userId: "u1",
+      sessionId: "large",
+      messageId: "prior",
+      path: "/home/agent/workspace/prior.png",
+      mime: "image/png",
+      bytes: 100,
+      width: null,
+      height: null,
+      createdAt: 1,
+    })
+    await snapshotOne(db, "u1", "large", base, {}, target, {
+      albumTitle: "Large",
+    })
+    pruneWorkspaceMedia(db)
+    expect(
+      db.workspaceMediaForSession("u1", "large").map((row) => row.id),
+    ).toEqual(["prior"])
+    expect(
+      db.mediaItemByMessagePath(target.messageId, target.path)?.bytes,
+    ).toBe(large.length)
+    expect(hits.count).toBe(1)
+  } finally {
+    db.setSetting(MEDIA_CAP_KEY, cap ?? "512")
+    server.stop(true)
+  }
+})
+
+test("deleting one thread cancels its pending source and queued adoption without affecting other threads or databases", async () => {
+  const hits = { count: 0 }
+  const server = contentServer(png, hits)
+  const uid = "queued-delete"
+  const another = openDatabase(":memory:")
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const target = {
+    messageId: "deleted-message",
+    path: "/home/agent/workspace/late.png",
+    kind: "image" as const,
+  }
+  const source = async () => ({ base: server.url.origin, auth: {} })
+  let queuedStarted = false
+  try {
+    adoptSessionMedia(db, uid, "deleted", [target], async () => {
+      entered.resolve()
+      await resume.promise
+      return source()
+    })
+    await entered.promise
+    adoptSessionMedia(db, uid, "deleted", [target], async () => {
+      queuedStarted = true
+      return source()
+    })
+    adoptSessionMedia(
+      db,
+      uid,
+      "kept",
+      [{ ...target, messageId: "kept-message" }],
+      source,
+    )
+    adoptSessionMedia(another, uid, "deleted", [target], source)
+    deleteSessionMedia(db, uid, "deleted")
+    resume.resolve()
+    await adoptionDone(uid)
+    expect(queuedStarted).toBe(false)
+    expect(hits.count).toBe(2)
+    expect(mediaManifest(db, uid, "deleted")).toHaveLength(0)
+    expect(mediaManifest(db, uid, "kept")).toHaveLength(1)
+    expect(mediaManifest(another, uid, "deleted")).toHaveLength(1)
+  } finally {
+    resume.resolve()
+    deleteUserMedia(db, uid)
+    deleteUserMedia(another, uid)
+    another.close()
+    server.stop(true)
+  }
+})
+
+test("user cleanup cancels an active snapshot stream before either store can be repopulated", async () => {
+  const uid = "active-delete"
+  let cancelled = false
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        new TextEncoder().encode(
+          JSON.stringify({
+            type: "binary",
+            encoding: "base64",
+            content: png.toString("base64"),
+          }),
+        ),
+      )
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const get = spyOn(globalThis, "fetch").mockResolvedValue(new Response(body))
+  try {
+    const target = {
+      messageId: "active-message",
+      path: "/home/agent/workspace/active.png",
+      kind: "image" as const,
+    }
+    const read = snapshotOne(db, uid, "active", "http://desktop", {}, target, {
+      albumTitle: "Active",
+    })
+    await Bun.sleep(0)
+    expect(body.locked).toBe(true)
+    deleteUserMedia(db, "unrelated")
+    expect(cancelled).toBe(false)
+    deleteUserMedia(db, uid)
+    await read
+    expect(cancelled).toBe(true)
+    expect(body.locked).toBe(false)
+    expect(mediaManifest(db, uid, "active")).toHaveLength(0)
+    expect(db.mediaAlbumBySession(uid, "active")).toBeNull()
+  } finally {
+    get.mockRestore()
   }
 })

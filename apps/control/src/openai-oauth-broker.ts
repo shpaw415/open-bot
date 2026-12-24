@@ -1,4 +1,5 @@
 import type { Db } from "@open-bot/db"
+import { readBoundedJson } from "./body-limit"
 import { getTeamOpencodeAuth, teamMode } from "./team"
 import { readUsage, type TokenUsage, teeUsage } from "./usage"
 
@@ -178,15 +179,41 @@ export function getTeamOpenAiOauth(db: Db): TeamOpenAiOauth | null {
   }
 }
 
-export function setTeamOpenAiOauth(
-  db: Db,
-  token: Omit<TeamOpenAiOauth, "capturedAt"> & { capturedAt?: number },
-): TeamOpenAiOauth {
+// Explicit reconnects replace the grant even if the account and timestamp
+// match. Token rotation keeps it. Never cache the credentials as a cache key.
+type BrokerState = {
+  grant: AbortController
+  pending?: Promise<TeamOpenAiOauth>
+}
+const brokers = new WeakMap<Db, BrokerState>()
+
+function brokerState(db: Db) {
+  let state = brokers.get(db)
+  if (!state) {
+    state = { grant: new AbortController() }
+    brokers.set(db, state)
+  }
+  return state
+}
+
+export function teamOpenAiGrant(db: Db): AbortSignal {
+  return brokerState(db).grant.signal
+}
+
+function invalidateGrant(db: Db) {
+  brokers.get(db)?.grant.abort()
+  brokers.delete(db)
+  catalogs.delete(db)
+  db.setSetting("sub_usage_state:team", "")
+  db.setSetting("sub_usage_latches:team", "")
+}
+
+function saveTeamOpenAiOauth(db: Db, token: TeamOpenAiOauth): TeamOpenAiOauth {
   const stored: TeamOpenAiOauth = {
     refresh: token.refresh,
     access: token.access,
     expires: token.expires,
-    capturedAt: token.capturedAt ?? Date.now(),
+    capturedAt: token.capturedAt,
     ...(token.accountId ? { accountId: token.accountId } : {}),
     ...(token.refreshedAt !== undefined
       ? { refreshedAt: token.refreshedAt }
@@ -197,11 +224,20 @@ export function setTeamOpenAiOauth(
   return stored
 }
 
+export function setTeamOpenAiOauth(
+  db: Db,
+  token: Omit<TeamOpenAiOauth, "capturedAt"> & { capturedAt?: number },
+): TeamOpenAiOauth {
+  invalidateGrant(db)
+  return saveTeamOpenAiOauth(db, {
+    ...token,
+    capturedAt: token.capturedAt ?? Date.now(),
+  })
+}
+
 export function clearTeamOpenAiOauth(db: Db): void {
   db.setSetting(OPENAI_OAUTH_KEY, "")
-  db.setSetting("sub_usage_state:team", "")
-  db.setSetting("sub_usage_latches:team", "")
-  catalogs.delete(db)
+  invalidateGrant(db)
 }
 
 export function teamOpenAiOauthPublic(
@@ -251,7 +287,8 @@ const catalogs = new WeakMap<
 >()
 
 async function loadCodexCatalog(db: Db): Promise<CodexCatalog> {
-  const signal = AbortSignal.timeout(5000)
+  const grant = teamOpenAiGrant(db)
+  const signal = AbortSignal.any([grant, AbortSignal.timeout(5000)])
   // Refresh is shared with live prompts. Bound our wait, never cancel a
   // rotating refresh token exchange on behalf of a catalog reader.
   const token = await Promise.race([
@@ -262,6 +299,7 @@ async function loadCodexCatalog(db: Db): Promise<CodexCatalog> {
       })
     }),
   ])
+  if (grant.aborted) throw grantChanged()
   const headers = buildUpstreamHeaders(new Headers(), token)
   headers.set("accept", "application/json")
   // Match the OpenCode client version: the service omits newer models for
@@ -274,8 +312,12 @@ async function loadCodexCatalog(db: Db): Promise<CodexCatalog> {
       redirect: "error",
     },
   )
-  if (!response.ok) throw new Error("Codex catalog unavailable")
-  const body: unknown = await response.json()
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {})
+    throw new Error("Codex catalog unavailable")
+  }
+  const body = await readBoundedJson(response, 8 * 1024 * 1024)
+  if (grant.aborted) throw grantChanged()
   if (!isObject(body) || !Array.isArray(body.models))
     throw new Error("Invalid Codex catalog")
   const catalog: CodexCatalog = new Map()
@@ -348,10 +390,8 @@ export function modelEfforts(
   return levels ? variants.filter((level) => levels.has(level)) : variants
 }
 
-let inflightRefresh: Promise<TeamOpenAiOauth> | null = null
-
-export function resetOpenAiRefreshForTests() {
-  inflightRefresh = null
+function grantChanged() {
+  return new OpenAiOauthBrokerError(401, "Team OpenAI OAuth session changed.")
 }
 
 type RefreshOptions = {
@@ -380,46 +420,30 @@ export async function getFreshOpenAiAccess(
   if (!expired && !staleForced) {
     return current
   }
-  if (inflightRefresh) {
-    const awaited = await inflightRefresh
-    if (
-      options.forceAfterAccess === undefined ||
-      awaited.access !== options.forceAfterAccess
-    ) {
-      return awaited
-    }
-  }
+  const state = brokerState(db)
+  if (state.pending) return state.pending
   const run = (async () => {
-    const latest = getTeamOpenAiOauth(db)
-    if (!latest) {
-      throw new OpenAiOauthBrokerError(
-        401,
-        "Team OpenAI OAuth is not configured.",
-      )
-    }
-    const stillNeedsRefresh =
-      !latest.access ||
-      latest.expires <= now() + REFRESH_SKEW_MS ||
-      (options.forceAfterAccess !== undefined &&
-        latest.access === options.forceAfterAccess)
-    if (!stillNeedsRefresh) return latest
-
     const fetchImpl = options.fetchImpl ?? fetch
     const issuer = (options.issuer ?? OPENAI_OAUTH_ISSUER).replace(/\/+$/, "")
     const response = await fetchImpl(`${issuer}/oauth/token`, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.any([
+        state.grant.signal,
+        AbortSignal.timeout(30_000),
+      ]),
       headers: {
         "content-type": "application/x-www-form-urlencoded",
         "user-agent": "opencode/open-bot",
       },
       body: new URLSearchParams({
         grant_type: "refresh_token",
-        refresh_token: latest.refresh,
+        refresh_token: current.refresh,
         client_id: OPENAI_OAUTH_CLIENT_ID,
       }).toString(),
     })
     if (!response.ok) {
-      const detail = (await response.text().catch(() => "")).slice(0, 240)
+      void response.body?.cancel().catch(() => {})
       if (response.status === 400 || response.status === 401) {
         throw new OpenAiOauthBrokerError(
           401,
@@ -428,14 +452,15 @@ export async function getFreshOpenAiAccess(
       }
       throw new OpenAiOauthBrokerError(
         502,
-        `OpenAI OAuth token refresh failed (${response.status}${detail ? `: ${detail}` : ""})`,
+        `OpenAI OAuth token refresh failed (${response.status})`,
       )
     }
-    const data = (await response.json()) as {
-      access_token?: unknown
-      refresh_token?: unknown
-      id_token?: unknown
-      expires_in?: unknown
+    const data = await readBoundedJson(response, 256 * 1024).catch(() => null)
+    if (!isObject(data)) {
+      throw new OpenAiOauthBrokerError(
+        502,
+        "Invalid OpenAI OAuth refresh response",
+      )
     }
     const access =
       typeof data.access_token === "string" ? data.access_token.trim() : ""
@@ -448,7 +473,7 @@ export async function getFreshOpenAiAccess(
     const refresh =
       typeof data.refresh_token === "string" && data.refresh_token.trim()
         ? data.refresh_token.trim()
-        : latest.refresh
+        : current.refresh
     const expiresIn =
       typeof data.expires_in === "number" && Number.isFinite(data.expires_in)
         ? data.expires_in
@@ -458,22 +483,29 @@ export async function getFreshOpenAiAccess(
         ? extractAccountIdFromJwt(data.id_token)
         : undefined) ??
       extractAccountIdFromJwt(access) ??
-      latest.accountId
+      current.accountId
     const refreshedAt = now()
-    return setTeamOpenAiOauth(db, {
+    const latest = getTeamOpenAiOauth(db)
+    if (
+      brokers.get(db) !== state ||
+      latest?.refresh !== current.refresh ||
+      latest.access !== current.access
+    )
+      throw grantChanged()
+    return saveTeamOpenAiOauth(db, {
       refresh,
       access,
       expires: refreshedAt + expiresIn * 1000,
       accountId,
-      capturedAt: latest.capturedAt,
+      capturedAt: current.capturedAt,
       refreshedAt,
     })
   })()
-  inflightRefresh = run
+  state.pending = run
   try {
     return await run
   } finally {
-    if (inflightRefresh === run) inflightRefresh = null
+    delete state.pending
   }
 }
 
@@ -625,6 +657,12 @@ export async function handleOpenAiBroker(
       { status: 401 },
     )
   }
+  const grant = teamOpenAiGrant(db)
+  function requireCurrent(response?: Response) {
+    if (!grant.aborted && openaiOauthBrokerActive(db)) return
+    void response?.body?.cancel().catch(() => {})
+    throw grantChanged()
+  }
   let raw: unknown
   try {
     raw = await req.json()
@@ -653,24 +691,31 @@ export async function handleOpenAiBroker(
   const fetchImpl = options.fetchImpl ?? fetch
   const endpoint = options.endpoint ?? CODEX_RESPONSES_ENDPOINT
 
-  const forward = async (token: TeamOpenAiOauth) =>
-    fetchImpl(endpoint, {
+  const forward = (token: TeamOpenAiOauth) => {
+    requireCurrent()
+    return fetchImpl(endpoint, {
       method: "POST",
+      redirect: "error",
       headers: buildUpstreamHeaders(req.headers, token),
       body: encodedBody,
-      signal: req.signal,
+      signal: AbortSignal.any([req.signal, grant]),
     })
+  }
 
   try {
+    requireCurrent()
     let token = await getFreshOpenAiAccess(db, options)
     let upstream = await forward(token)
+    requireCurrent(upstream)
     if (upstream.status === 401) {
-      await upstream.body?.cancel().catch(() => {})
+      void upstream.body?.cancel().catch(() => {})
+      requireCurrent()
       token = await getFreshOpenAiAccess(db, {
         ...options,
         forceAfterAccess: token.access,
       })
       upstream = await forward(token)
+      requireCurrent(upstream)
     }
     try {
       options.onRateLimitHeaders?.(upstream.headers)
@@ -709,6 +754,7 @@ export async function handleOpenAiBroker(
       })
     }
     const text = await upstream.text()
+    requireCurrent()
     const { response, error } = collectResponsesFromSse(text)
     if (response) {
       recordUsage(readUsage(response))
@@ -747,9 +793,8 @@ export async function handleOpenAiBroker(
         { status: error.status },
       )
     }
-    const message = error instanceof Error ? error.message : "upstream failed"
     return Response.json(
-      { error: { message, type: "server_error" } },
+      { error: { message: "upstream failed", type: "server_error" } },
       { status: 502 },
     )
   }

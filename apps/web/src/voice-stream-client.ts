@@ -2,6 +2,9 @@ import { voiceWorklet } from './voice-stream-worklet'
 
 const MIN_HOLD_MS = 700
 const SAMPLE_RATE = 24_000
+// Each WebSocket frame triggers a fresh approval check on the host. Batch at
+// the source so we also avoid extra transfers and allocations in the browser.
+const FRAME_MS = 100
 // Allow discovery and transport overhead beyond the server's 10s/15s limits.
 const SETUP_MS = 13_000
 const FINAL_MS = 18_000
@@ -97,6 +100,7 @@ export function startVoiceStream(
     if (performance.now() - started > CAPTURE_SLACK_MS) return cancel()
     node = new AudioWorkletNode(context, 'voice-pcm', {
       channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 0,
+      processorOptions: { frameSamples: SAMPLE_RATE * FRAME_MS / 1000 },
     })
     node.onprocessorerror = cancel
     node.port.onmessageerror = cancel
@@ -110,7 +114,7 @@ export function startVoiceStream(
         phase = 'flushed'
         stopCapture()
       } else if (data instanceof ArrayBuffer && data.byteLength) {
-        if (!samples && performance.now() - started > CAPTURE_SLACK_MS + 20) return cancel()
+        if (!samples && performance.now() - started > CAPTURE_SLACK_MS + FRAME_MS) return cancel()
         samples += data.byteLength / 2
         // Never discard the start of a sentence to make room for newer PCM.
         bytes += data.byteLength

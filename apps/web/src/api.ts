@@ -498,13 +498,14 @@ export function fetchQuota(): Promise<QuotaState> {
   return api<QuotaState>("/api/quota")
 }
 
-export function fetchSubscriptionUsage(): Promise<SubscriptionUsageResponse> {
-  return api<SubscriptionUsageResponse>("/api/subscription-usage")
+export function fetchSubscriptionUsage(signal?: AbortSignal): Promise<SubscriptionUsageResponse> {
+  return api<SubscriptionUsageResponse>("/api/subscription-usage", { signal })
 }
 
-export function refreshSubscriptionUsage(): Promise<SubscriptionUsageResponse> {
+export function refreshSubscriptionUsage(signal?: AbortSignal): Promise<SubscriptionUsageResponse> {
   return api<SubscriptionUsageResponse>("/api/subscription-usage/refresh", {
     method: "POST",
+    signal,
   })
 }
 

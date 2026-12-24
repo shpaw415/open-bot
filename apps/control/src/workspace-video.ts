@@ -1,46 +1,20 @@
-import { workspaceBytes } from "./workspace-bytes"
+import { WORKSPACE_LIMITS, workspaceBytes } from "./workspace-bytes"
+import { workspaceMediaPath } from "./workspace-path"
 
-const WORKSPACE = "/home/agent/workspace/"
 const VIDEO_EXT = /\.(mp4|webm)$/i
-const MAX_VIDEO_BYTES = 100 * 1024 * 1024
 
 export const VIDEO_REPLY =
   "When you generate a video, save it under /home/agent/workspace and include ![short description](/home/agent/workspace/name.mp4) in the final message. The chat embeds that video. Never overwrite a file you already showed in chat — when regenerating, save the result under a NEW filename (e.g. name-v2.mp4) and embed that. Do not paste base64 or only name the path."
 
 export function workspaceVideoPath(raw: string): string | null {
-  let path = raw.trim()
-  if (!path || path.includes("\0") || path.includes("\\")) return null
-  if (path.startsWith("file://")) {
-    try {
-      const url = new URL(path)
-      if (url.protocol !== "file:") return null
-      path = decodeURIComponent(url.pathname)
-    } catch {
-      return null
-    }
-  } else {
-    if (path.includes("?") || path.includes("#")) return null
-    try {
-      path = decodeURIComponent(path)
-    } catch {
-      return null
-    }
-  }
-  if (!path.startsWith(WORKSPACE)) return null
-  const rest = path.slice(WORKSPACE.length)
-  if (!rest) return null
-  const segments = rest.split("/")
-  if (segments.some((seg) => seg === "" || seg === "." || seg === ".."))
-    return null
-  if (!VIDEO_EXT.test(rest)) return null
-  return `${WORKSPACE}${rest}`
+  return workspaceMediaPath(raw, VIDEO_EXT)
 }
 
 export function decodeWorkspaceVideo(payload: unknown): {
   bytes: Uint8Array
   mime: string
 } | null {
-  const bytes = workspaceBytes(payload, MAX_VIDEO_BYTES)
+  const bytes = workspaceBytes(payload, WORKSPACE_LIMITS.video)
   if (!bytes) return null
   const mime = videoMime(bytes)
   if (!mime) return null

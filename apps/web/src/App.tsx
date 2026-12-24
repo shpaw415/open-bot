@@ -10,6 +10,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -929,12 +930,18 @@ function Shell({
   const { rail, setRailPersisted } = useRailPreference()
   const navPaperRef = useRef<HTMLDivElement | null>(null)
 
+  // Reset before child effects request usage, and cancel reads on sign-out.
+  useLayoutEffect(() => {
+    if (!me.id) return
+    resetSubscriptionUsageStore()
+    return resetSubscriptionUsageStore
+  }, [me.id])
+
   // The notice center is session- and account-scoped: a new sign-in must
   // start from an empty list, never the previous account's entries.
   useEffect(() => {
     if (!me.id) return
     clearNotices()
-    resetSubscriptionUsageStore()
     setActiveNotice(null)
     // …and the previous account's notification policy decides nothing either:
     // this account's copy answers at once, the server's follows.

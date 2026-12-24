@@ -41,7 +41,7 @@ import {
 import { EventHub } from "./events"
 import { sessionBusyTracker } from "./session-busy"
 import { refreshPacks } from './pack-sync'
-import { setFileWatchSink } from "./file-watch"
+import { setFileWatchSink, stopFileWatches } from "./file-watch"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { accountSweep, backgroundInventory } from "./maintenance"
 import { startModelCatalogRefresh } from "./model-refresh"
@@ -121,6 +121,7 @@ async function shutdown(): Promise<never> {
   const results = await Promise.allSettled([
     ...servers.map(async (server) => server.stop(true)),
     Promise.resolve().then(() => sites?.close()),
+    stopFileWatches(),
     workers.shutdown(),
   ])
   if (results.some((result) => result.status === "rejected")) {
@@ -324,8 +325,8 @@ void backgroundInventory().then(syncDesktopObservers).catch(console.error)
 // which also adopts the servers a control-plane restart left running.
 startPluginPageSupervisor(db, hub)
 void sweepPageServers(hub).catch(() => {})
-setFileWatchSink((userId, files) => {
-  hub.emit(userId, { type: "project.files", properties: { files } })
+setFileWatchSink((userId, properties) => {
+  hub.emit(userId, { type: "project.files", properties })
 })
 sites = await configuredSites(db)
 if (exiting) await exiting

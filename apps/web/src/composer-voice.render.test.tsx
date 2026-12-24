@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test"
 import { act, useState } from "react"
 import type { Root } from "react-dom/client"
 import { QuestionsProvider } from "./AgentQuestions"
@@ -36,13 +36,15 @@ const realMediaDevices = Object.getOwnPropertyDescriptor(
 )
 const realPerformanceNow = performance.now.bind(performance)
 
-type FakeRecorderInstance = {
+type FakeRecorderInstance = EventTarget & {
   state: "inactive" | "recording"
   startCalls: number
   stopCalls: number
+  stop(): void
 }
 
 const recorders: FakeRecorderInstance[] = []
+let track: { kind: string; readyState: string; stop(): void; onended: (() => void) | null }
 let trackStopCount = 0
 let sttRequests = 0
 let sttResponseText = "bonjour le monde"
@@ -121,16 +123,14 @@ function installFakes() {
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: {
-      getUserMedia: async () =>
-        ({
-          getTracks: () => [
-            {
-              stop: () => {
-                trackStopCount++
-              },
-            },
-          ],
-        }) as unknown as MediaStream,
+      getUserMedia: async () => {
+        const audio = {
+          kind: "audio", readyState: "live", onended: null,
+          stop() { trackStopCount++; this.readyState = "ended" },
+        }
+        track = audio
+        return { getTracks: () => [audio] } as unknown as MediaStream
+      },
     },
   })
 
@@ -356,6 +356,126 @@ describe("Chat composer click-to-talk and Space-to-stop", () => {
     await act(async () => { op.stop(); await op.done })
     expect(input()?.value).toBe("")
     expect(trackStopCount).toBe(1)
+  })
+
+  for (const failure of ["track ended", "stop before ended event", "recorder error", "unexpected stop", "pagehide"]) {
+    test(`${failure} discards the take without uploading and permits a new recording`, async () => {
+      const { mic, input } = await mountWorkspace()
+      await act(async () => { mic()?.click() })
+      nowOffset += 900
+      const first = recorders[0]
+      await act(async () => {
+        if (failure === "track ended") track.onended?.()
+        else if (failure === "stop before ended event") {
+          track.readyState = "ended"
+          mic()?.click()
+        }
+        else if (failure === "recorder error") first.dispatchEvent(new Event("error"))
+        else if (failure === "unexpected stop") first.stop()
+        else window.dispatchEvent(new Event("pagehide"))
+      })
+      expect(sttRequests).toBe(0)
+      expect(input()?.value).toBe("")
+      expect(first.stopCalls).toBe(1)
+      expect(trackStopCount).toBe(1)
+      expect(track.onended).toBeNull()
+      await act(async () => { mic()?.click() })
+      await act(async () => { first.dispatchEvent(new Event("stop")) })
+      expect(recorders[1]?.state).toBe("recording")
+      expect(sttRequests).toBe(0)
+    })
+  }
+
+  for (const fault of ["throws", "stalls"]) {
+    test(`recorder.stop that ${fault} releases the microphone and cannot submit late data`, async () => {
+      const { mic } = await mountWorkspace()
+      jest.useFakeTimers()
+      try {
+        await act(async () => { mic()?.click() })
+        const first = recorders[0]
+        first.stop = () => {
+          first.stopCalls++
+          if (fault === "throws") throw Error("recorder unavailable")
+          first.state = "inactive"
+        }
+        await act(async () => { jest.advanceTimersByTime(900); mic()?.click() })
+        expect(first.stopCalls).toBe(1)
+        expect(trackStopCount).toBe(1)
+        if (fault === "stalls") await act(async () => { jest.advanceTimersByTime(5000) })
+        await act(async () => { mic()?.click() })
+        expect(recorders[1]?.state).toBe("recording")
+        await act(async () => {
+          first.dispatchEvent(new Event("stop"))
+          window.dispatchEvent(new Event("pagehide"))
+        })
+        expect(trackStopCount).toBe(2)
+        expect(sttRequests).toBe(0)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+  }
+
+  test("a batch upload deadline prevents a late transcript and unblocks the next recording", async () => {
+    const { mic, input } = await mountWorkspace()
+    await act(async () => { mic()?.click() })
+    nowOffset += 900
+    const deadline = new AbortController()
+    const timer = spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal)
+    const fetch = globalThis.fetch
+    const late = Promise.withResolvers<Response>()
+    let upload: AbortSignal | null | undefined
+    globalThis.fetch = (async (path: RequestInfo | URL, init?: RequestInit) => {
+      if (path !== "/api/stt") return fetch(path, init)
+      upload = init?.signal
+      return late.promise
+    }) as typeof globalThis.fetch
+    try {
+      await act(async () => { mic()?.click() })
+      expect(timer).toHaveBeenCalledWith(120_000)
+      expect(upload?.aborted).toBe(false)
+      await act(async () => {
+        deadline.abort(new DOMException("Timeout", "TimeoutError"))
+        late.resolve(Response.json({ text: "too late" }))
+      })
+      expect(upload?.aborted).toBe(true)
+      expect(input()?.value).toBe("")
+      await act(async () => { mic()?.click() })
+      expect(recorders[1]?.state).toBe("recording")
+    } finally {
+      timer.mockRestore()
+    }
+  })
+
+  test("pagehide cancels the in-flight approval and discards its late response", async () => {
+    reviewed = true
+    const { input } = await mountWorkspace()
+    const [chat] = chats
+    const fetch = globalThis.fetch
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    let signal: AbortSignal | null | undefined
+    globalThis.fetch = (async (path: RequestInfo | URL, init?: RequestInit) => {
+      if (path === "/api/dashboard-actions") {
+        signal = init?.signal
+        await pending
+      }
+      return fetch(path, init)
+    }) as typeof globalThis.fetch
+    let op!: DashboardOperation
+    await act(async () => {
+      op = chat.prepare({action:"chat.dictate"}).start(new AbortController().signal, "approved")
+    })
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"))
+      release()
+    })
+    expect(signal?.aborted).toBe(true)
+    await op.done
+    expect(trackStopCount).toBe(1)
+    expect(recorders).toBeEmpty()
+    expect(sttRequests).toBe(0)
+    expect(input()?.value).toBe("")
   })
 
   test("click once starts recording and stays recording across pointerup; click again stops and transcribes", async () => {

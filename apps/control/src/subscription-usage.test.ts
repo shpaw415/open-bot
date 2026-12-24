@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,6 +18,7 @@ import {
   captureTeamOpenAiRateLimitHeaders,
   evaluateWindowAlerts,
   readSubscriptionUsage,
+  readTeamSubscriptionUsage,
   recordPersonalSubscriptionSnapshots,
   refreshTeamOpenAiUsage,
 } from "./subscription-usage"
@@ -183,6 +184,214 @@ describe("subscription-usage parsers", () => {
 
 describe("subscription alert latching & persistence", () => {
   const now = Date.UTC(2026, 11, 18, 12, 0, 0)
+
+  test("only known counters are retained and a late poll cannot undo a reset or deletion", async () => {
+    const db = openDatabase(join(makeTempDir(), "desktop.sqlite"))
+    try {
+      db.createUser({
+        id: "alice",
+        email: "alice@example.org",
+        passwordHash: "hash",
+        role: "user",
+        createdAt: now,
+        mustChangePassword: false,
+        disabled: false,
+      })
+      db.ensureDesktop({
+        userId: "alice",
+        llmToken: "old",
+        opencodePassword: "pw",
+        vikingKey: "vk",
+        selectedProvider: null,
+        selectedModel: null,
+        thinkingEffort: null,
+        lastActiveAt: now,
+      })
+      const snapshot = parseClaudeRateLimitPayload(
+        { five_hour: { utilization: 0.97 } },
+        now,
+      )
+      if (!snapshot?.fiveHour) throw Error("missing fixture window")
+      const future = { ...snapshot, observedAt: Number.MAX_SAFE_INTEGER }
+      expect(
+        recordPersonalSubscriptionSnapshots(
+          db,
+          "alice",
+          [future],
+          undefined,
+          now,
+        ),
+      ).toEqual([])
+      expect(db.getSetting("sub_usage_state:alice")).toBeNull()
+      db.setSetting(
+        "sub_usage_state:alice",
+        JSON.stringify({ "claude-code": future }),
+      )
+      const raw = {
+        ...snapshot,
+        label: "private",
+        detail: "private",
+        error: "private",
+        fiveHour: { ...snapshot.fiveHour, detail: "private" },
+      }
+      const notices = recordPersonalSubscriptionSnapshots(
+        db,
+        "alice",
+        [raw],
+        undefined,
+        now,
+      )
+      expect(notices[0]?.label).toBe("Claude Code")
+      expect(notices[0]?.observedAt).toBe(now)
+      expect(db.getSetting("sub_usage_state:alice")).not.toContain("private")
+      db.setSetting(
+        "sub_usage_state:alice",
+        JSON.stringify({
+          "claude-code": raw,
+          other: { ...raw, provider: "other" },
+          codex: { ...raw, provider: "codex", scope: "team" },
+        }),
+      )
+      const cached = await readSubscriptionUsage(db, "alice", undefined, {
+        now,
+        desktopPhaseFn: async () => "sleeping",
+      })
+      expect(cached.items).toHaveLength(1)
+      expect(JSON.stringify(cached)).not.toContain("private")
+      for (const reset of [true, false]) {
+        recordPersonalSubscriptionSnapshots(db, "alice", [raw], undefined, now)
+        expect(db.getSetting("sub_usage_latches:alice")).toBeTruthy()
+        const result = await readSubscriptionUsage(db, "alice", undefined, {
+          now,
+          desktopPhaseFn: async () => "running",
+          fetchDesktopFn: async () => {
+            if (reset) {
+              db.resetDesktopState("alice")
+              db.rotateDesktopTokens("alice", {
+                llmToken: "new",
+                opencodePassword: "pw",
+                vikingKey: "vk",
+              })
+            } else db.deleteUser("alice")
+            return [snapshot]
+          },
+        })
+        expect(result.items).toEqual([])
+        expect(db.getSetting("sub_usage_state:alice")).toBeNull()
+        expect(db.getSetting("sub_usage_latches:alice")).toBeNull()
+      }
+    } finally {
+      db.close()
+    }
+  })
+
+  test("reports are private to the active session even when it expires during collection", async () => {
+    const docker = await import("./docker")
+    const { createServer } = await import("./server")
+    const { sha256 } = await import("./passwords")
+    const db = openDatabase(":memory:")
+    const phase = spyOn(docker, "desktopPhase").mockResolvedValue("sleeping")
+    const server = createServer(db, {} as never, "127.0.0.1", {} as never, {
+      port: 0,
+    })
+    try {
+      db.createUser({
+        id: "a",
+        email: "a@example.org",
+        role: "admin",
+        passwordHash: "unused",
+        createdAt: 1,
+        mustChangePassword: false,
+        disabled: false,
+      })
+      db.createSession({
+        id: "s",
+        userId: "a",
+        tokenHash: sha256("fixture"),
+        expiresAt: Date.now() + 60_000,
+      })
+      const report = (path: string, method = "GET") =>
+        server.fetch(
+          new Request(new URL(path, server.url), {
+            method,
+            headers: { cookie: "ob_session=fixture" },
+          }),
+        )
+      for (const result of [
+        await report("/api/subscription-usage"),
+        await report("/api/subscription-usage/refresh", "POST"),
+        await report("/api/admin/usage"),
+      ]) {
+        expect(result.status).toBe(200)
+        expect(result.headers.get("cache-control")).toBe("no-store")
+      }
+      phase.mockImplementationOnce(async () => {
+        db.deleteUserSessions("a")
+        return "sleeping"
+      })
+      const expired = await report("/api/subscription-usage")
+      expect(expired.status).toBe(401)
+      expect(await expired.json()).toEqual({ error: "unauthorized" })
+    } finally {
+      phase.mockRestore()
+      server.stop(true)
+      db.close()
+    }
+  })
+
+  test("replacement drops old snapshots, latches, cooldowns and late team replies", async () => {
+    const db = openDatabase(join(makeTempDir(), "replacement.sqlite"))
+    try {
+      db.setSetting("team_config", JSON.stringify({ mode: "team" }))
+      const grant = {
+        refresh: "r",
+        access: "a",
+        expires: now + 3600_000,
+        capturedAt: now,
+      }
+      setTeamOpenAiOauth(db, grant)
+      captureTeamOpenAiRateLimitHeaders(
+        db,
+        new Headers({ "x-codex-primary-used-percent": "99" }),
+        undefined,
+        now,
+      )
+      expect(readTeamSubscriptionUsage(db, now)).toHaveLength(1)
+      expect(db.getSetting("sub_usage_latches:team")).toBeTruthy()
+      const late = Promise.withResolvers<Response>()
+      const started = Promise.withResolvers<void>()
+      const poll = (reply: () => Promise<Response>) =>
+        refreshTeamOpenAiUsage(db, undefined, {
+          now: () => now,
+          fetchImpl: reply as unknown as typeof fetch,
+        })
+      const old = poll(() => {
+        started.resolve()
+        return late.promise
+      })
+      await started.promise
+      setTeamOpenAiOauth(db, { ...grant, access: "next" })
+      expect(readTeamSubscriptionUsage(db, now)).toEqual([])
+      expect(db.getSetting("sub_usage_latches:team")).toBe("")
+      late.resolve(Response.json({ primary_window: { used_percent: 99 } }))
+      expect(await old).toBeNull()
+      expect(readTeamSubscriptionUsage(db, now)).toEqual([])
+      const current = await poll(async () =>
+        Response.json({ primary_window: { used_percent: 20 } }),
+      )
+      expect(current?.fiveHour?.usedPercent).toBe(20)
+      setTeamOpenAiOauth(db, grant)
+      expect(
+        await poll(async () => Response.json({
+          primary_window: { used_percent: 95 },
+          extra: "x".repeat(262145),
+        })),
+      ).toBeNull()
+      expect(readTeamSubscriptionUsage(db, now)).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
 
   test("fires once at <= 5% remaining, suppresses repeats in same cycle, resets on new resetsAt or >10% recovery", () => {
     const snap = (rem5h: number, resetsAt: number) => ({

@@ -20,6 +20,9 @@ export async function readBoundedBytes(
   if (lengthHeader !== null) {
     const declared = Number(lengthHeader)
     if (Number.isFinite(declared) && declared > maxBytes) {
+      // A rejected upstream response still owns the connection. Leave
+      // incoming requests to the server so it can return the 413.
+      if (req instanceof Response) void req.body?.cancel().catch(() => {})
       throw new HttpError(413, message, code)
     }
   }
@@ -28,7 +31,8 @@ export async function readBoundedBytes(
   const cancel = () => {
     void reader.cancel().catch(() => undefined)
   }
-  signal?.addEventListener("abort", cancel, { once: true })
+  if (signal?.aborted) cancel()
+  else signal?.addEventListener("abort", cancel, { once: true })
   const chunks: Uint8Array[] = []
   let total = 0
   try {
@@ -40,7 +44,8 @@ export async function readBoundedBytes(
       if (!value || value.byteLength === 0) continue
       total += value.byteLength
       if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined)
+        if (req instanceof Response) cancel()
+        else await reader.cancel().catch(() => undefined)
         throw new HttpError(413, message, code)
       }
       chunks.push(value)
