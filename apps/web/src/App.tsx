@@ -1706,7 +1706,7 @@ function Shell({
     }
     if (route.view === "admin") {
       return me.role === "admin" ? (
-        <Admin meId={me.id} />
+        <Admin key={me.id} meId={me.id} scalingPilot={me.scalingPilot} />
       ) : (
         <Box className="ob-scroll" sx={{ p: 2 }}>
           <Alert severity="error">Administration réservée aux admins</Alert>

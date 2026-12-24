@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Scaling administration pilot
+
+See [Stage 5j](docs/ovhcloud-scaling-plan.md#scaling-administration). Bind the isolated loopback server and controller to the same DB instance. Start paused and keep resume operator-only. Never return guest or provider identifiers. Run the scaling, admin, dashboard, DB and type checks in the guide. Ship control, web, DB package and pilot scripts together. No migration, image rebuild or production activation.
+
 ## OVHcloud spending controls
 
 See [Stage 5i](docs/ovhcloud-scaling-plan.md#spending-controls). Require fresh, independently reconciled spending evidence for every new VM, including warm capacity. A budget freeze must preserve active work and verified removal. Run Nova, fleet, plan and type checks. Ship the pilot scripts together. No migration or production change.

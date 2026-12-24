@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 5j · Scaling administration.** The [isolated controller](#scaling-administration) connects the demand sampler, spending checks and Nova adapter to an optional Admin → Scaling tab. The dashboard can inspect aggregate readings and pause automation. Only the operator can resume. Live billing and scheduler sources, individual desktop progress and physical acceptance remain open.
+
 **Stage 5i · Spending controls.** The [spend monitor](#spending-controls) prices the managed VM through confirmed removal and requires fresh spending evidence before a new Nova purchase. It reports alerts to the trusted caller. Automated billing collection, live scheduler wiring, administrator and desktop views and physical acceptance remain open.
 
 **Stage 5h · Queue demand and memory pressure.** The [demand sampler](#queue-demand-and-memory-pressure) converts trusted scheduler snapshots into inputs for the isolated controller. It measures capacity waits, applies live memory limits and tracks continuous idle time. Live scheduler integration, administrator and desktop progress views, spend monitoring and physical acceptance checks remain open.
@@ -193,7 +195,7 @@ bun run typecheck
 
 ## OVHcloud Nova pilot
 
-The [operator library](../scripts/ovh-nova.ts) connects the [one-machine controller](#one-machine-scaling-pilot) to OVHcloud Public Cloud. **Calling `reconcile` can incur charges or delete a VM.** Setup, production control and the dashboard never call it. Tests inject a simulated HTTP service. No live cloud trial has been performed.
+The [operator library](../scripts/ovh-nova.ts) connects the [one-machine controller](#one-machine-scaling-pilot) to OVHcloud Public Cloud. **Calling `reconcile` can incur charges or delete a VM.** Setup and production control leave it disabled. The pilot dashboard can observe and pause the isolated controller but cannot call Nova directly. Tests inject a simulated HTTP service. No live cloud trial has been performed.
 
 ### Before enabling a trial
 
@@ -365,6 +367,27 @@ Stage 5i adds [spending evidence](../scripts/scaling-spend.ts) to the [Nova pilo
 The `spent`, `projected` and `capacity` alerts indicate a threshold reached by actual charges, the current forecast or the reserve for one VM, respectively. Equality freezes all new purchases, including warm starts. Missing, stale, mismatched or invalid data produces `unavailable` and also freezes purchases. Continue observing existing work and follow the usual verified drain and deletion rules. A freeze never forces eviction. If approval expires after intent commit, follow [inventory recovery](#inventory-and-recovery). Never replay a purchase.
 
 Run `bun --no-env-file test --timeout 60000 scripts/{ovh-nova,scale-fleet,scaling-plan}.test.ts` and `bun run typecheck`. The [Nova fixture](../scripts/ovh-nova.test.ts) uses invented rates and simulated transport. Ship the pilot scripts together. Stop purchases and reconcile all outstanding operations before rollback. Keep provisioning off on older versions without these checks. No migration or image change.
+
+## Scaling administration
+
+Stage 5j provides [scalingPilot](../scripts/scaling-pilot.ts) for an isolated, trusted process. It starts paused on each launch. Never connect a production dashboard, expose a public listener or start a second controller. Calling `tick` after resume can incur charges or delete the dedicated VM. Keep every [Nova prerequisite](#before-enabling-a-trial), independent proof and spending check in force.
+
+1. Use one migrated pilot DB from `openDatabase`. Give the same object to `scalingPilot(db, planText, config, bootstrap, waits)` and the [loopback server](../apps/control/src/server.ts). Supply the approved [bootstrap](#replacement-node-bootstrap) and the two [queue thresholds](#queue-demand-and-memory-pressure). Hold the exclusive controller lease and fence all previous writers before startup. Use the integrated controller as the only provisioning path.
+2. Pass only `scalingPilot: controller.admin` in the options to `createServer` on `127.0.0.1`. Log in as an instance administrator at the exact loopback origin. The [Scaling tab](../apps/web/src/admin/Scaling.tsx) shows the journal phase, last outcome, number of healthy manual hosts, lowest available memory, waits, delay reasons and projected monthly spending. The phase reflects the journal, which may require provider reconciliation. Check the last outcome before relying on readiness. The server rechecks authority on each poll. It expires readings at the earliest displayed job deadline, host freshness limit or spend expiry. The tab polls every four seconds and hides expired figures between polls. A lifecycle change requires new spending evidence.
+3. After an independent operator review of identity, inventory and outstanding intents, call `controller.resume()` locally. Collect a new [spending reading](#spending-controls) for `controller.spendScope()` and call `await controller.tick(snapshot, token, spend, proof)` with each fresh scheduler snapshot. Use `controller.status()` for the internal operation binding. Skip purchases without valid spending evidence. Serialize checks and invalidate the live sample on any change. The pilot supplies no background scheduler or billing collector. Keep keys, tokens, private proofs and placement inputs out of the dashboard and logs.
+4. Use **Pause automation** for an emergency stop. The server immediately withdraws authority for future scaling operations and resets idle tracking. It preserves running workloads and the operation journal. A request already sent may complete. Wait for the check to settle, fence previous senders and follow [inventory recovery](#inventory-and-recovery) before a local resume. A failure to confirm the pause requires an independent operator check. Never retry a purchase based on a dashboard result.
+
+The [admin endpoint](../apps/control/src/nodes/scaling-admin.ts) accepts authenticated reads and an empty same-origin pause request only. The dashboard cannot provision, delete, bypass the automatic drain safeguards or grant spending authority. To roll back, pause, verify the journal and provider inventory independently, stop the pilot and remove the server option. Keep migration 0065. Ship web, control, DB package and operator scripts together. No image change.
+
+Run these checks separately with Bun 1.5.0. The tests simulate Nova traffic and use disposable SQLite databases and loopback sessions.
+
+```sh
+bun --no-env-file test --timeout 60000 scripts/{ovh-nova,scale-fleet,scaling-plan}.test.ts
+bun --no-env-file test apps/control/src/nodes/scaling-admin.test.ts
+bun --no-env-file test apps/web/src/admin/Scaling.render.test.tsx
+bun --no-env-file test --timeout 60000 packages/db/src
+bun run typecheck
+```
 
 ## Delivery sequence
 

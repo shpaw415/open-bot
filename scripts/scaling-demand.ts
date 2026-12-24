@@ -47,6 +47,7 @@ function candidates(pending: Pending[], at: number, waits: Waits) {
   const requests: PlacementRequest[] = []
   const generations = new Set<string>()
   let deadlineLimit = Infinity
+  let displayLimit = Infinity
   for (const item of pending) {
     if (item.reason !== "capacity") continue
     const { request, enteredAt, capacitySince, deadline } = item
@@ -68,6 +69,9 @@ function candidates(pending: Pending[], at: number, waits: Waits) {
         ? Math.min(deadline, enteredAt + workerLimits.deadlineMs)
         : deadline
     if (at >= end) continue
+    // Even a job below its purchase threshold contributes to the display.
+    // Its expiry must not block unrelated, eligible work.
+    displayLimit = Math.min(displayLimit, end)
     const age = Math.floor(at - capacitySince)
     const stats = waiting[kind]
     stats.count++
@@ -80,7 +84,7 @@ function candidates(pending: Pending[], at: number, waits: Waits) {
     requests.push(structuredClone(request))
     deadlineLimit = Math.min(deadlineLimit, end)
   }
-  return { waiting, requests, deadlineLimit }
+  return { waiting, requests, deadlineLimit, displayLimit }
 }
 
 export function demandSampler(
@@ -133,10 +137,14 @@ export function demandSampler(
       return id
     })
     check(new Set(healthyManual).size === healthyManual.length)
-    const { requests, waiting, deadlineLimit } = candidates(pending, at, {
-      sandboxWaitMs,
-      workerWaitMs,
-    })
+    const { requests, waiting, deadlineLimit, displayLimit } = candidates(
+      pending,
+      at,
+      {
+        sandboxWaitMs,
+        workerWaitMs,
+      },
+    )
     let demand: Demand = { kind: "blocked" }
     if (requests.length) {
       demand = { kind: "queue", requests, manual: structuredClone(manual) }
@@ -186,6 +194,6 @@ export function demandSampler(
     check(valid())
     lastObservation = observedAt
     const input: ScaleSample = { demand, healthyManual, current: valid }
-    return { input, waiting }
+    return { input, waiting, displayUntil: Math.min(displayLimit, validUntil) }
   }
 }
