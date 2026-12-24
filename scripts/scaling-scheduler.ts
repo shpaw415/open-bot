@@ -307,8 +307,8 @@ function scalingQueue(...args: Parameters<typeof scalingPilot>) {
         const result = db.scaling.atomic(() => {
           requireCurrent(sample.current())
           requireCurrent(!denial(job))
-          // Placement sorts by node ID. Try manual capacity separately so
-          // a managed node cannot win merely by sorting first.
+          // Keep manual capacity first even when a managed host would
+          // have less contention or a lower node ID.
           const local = assess(request, sample.manual)
           const node =
             local.reason === "capacity" && sample.managed

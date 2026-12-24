@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7h · Worker placement during desktop startup.** [The scheduler](#worker-placement-during-desktop-startup) now separates new Worker calls and desktop starts when a suitable alternative exists. The private order gateway keeps its approved destinations.
+
 **Stage 7g · HTTPS orders during startup.** The [gateway startup check](node-supervision.md#order-gateway-startup-check) runs the private Worker API through TLS and SSH while a separate desktop starts on the same Docker host. It records delivery times and checks for duplicate execution. Live multi-host load and release validation remain open.
 
 **Stage 7f · Worker orders during desktop sleep.** An isolated [order gateway](node-supervision.md#assigned-order-gateway) accepts one approved Open Bot API event over private HTTPS. Two assigned Workers process the order while the owner's desktop stays asleep. The test uses one Docker host. General chat, interactive apps, Team access through the fleet dashboard, automatic screen management, production Worker release and live multi-host acceptance remain open.
@@ -489,6 +491,23 @@ Run the Stage 5l suites plus the following under Bun 1.5.0 with a pinned Worker 
 TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-bootstrap.test.ts
 TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/register-scaling-nodes.test.ts
 bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
+bun run typecheck
+```
+
+## Worker placement during desktop startup
+
+A desktop wake on the same Docker host can overlap the entire ten-second Open Bot API Worker deadline. For predictable separation, register a manual host with only `worker` in its capacity kinds and verify it through the [monitored pilot](#live-host-memory). This preference operates within the existing manual-first policy. A fitting manual host still wins over a managed VM. Sharing a host alone never triggers a purchase.
+
+For new unpinned calls, placement checks readiness, region, role, drain state and available resources before ranking the remaining hosts. It prefers hosts that cannot run desktops, then hosts with no desktops or only confirmed sleeping or stopped desktops, then hosts with running desktops. A pending or uncertain desktop transition places the host last. This includes the destination of a reserved desktop move, even after the source stops. The busiest desktop state on a host determines its rank. New unpinned desktops prefer hosts with no outstanding Worker calls. A confirmed stop ends the preference penalty, while resources stay reserved until removal. Ties use ascending node ID.
+
+The [service grant](#scheduled-service-grants) still needs independent approval for the chosen host. Existing assignments, wakes of previously placed desktops, storage pins and [private order gateway](node-supervision.md#assigned-order-gateway) targets stay fixed. The scheduler cannot guarantee latency on one host. Preserve the deadline and reconcile uncertain effects without retrying them automatically.
+
+Ship the DB package and scheduler together. Rollback restores the previous selection order for new placements. No schema, image or public route changes. Run these checks separately using the reviewed local Worker image and the [gateway prerequisites](node-supervision.md#assigned-order-gateway). Verify latency on separate physical hosts before rollout.
+
+```sh
+bun --no-env-file test packages/db/src/placement.test.ts apps/control/src/desktop-placement.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/order-gateway.test.ts
 bun run typecheck
 ```
 

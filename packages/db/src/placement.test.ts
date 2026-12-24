@@ -45,6 +45,123 @@ function job(workload: string): PlacementRequest {
   }
 }
 const ready = ["b", "a"]
+
+function mixedFleet() {
+  const { store } = setup()
+  for (const id of ready)
+    store.register({ ...node, id, kinds: ["desktop", "worker", "sandbox"] })
+  store.quota("desktop", 3, 1)
+  store.quota("worker", 3, 1)
+  const worker = { ...job("call"), kind: "worker" as const, volumes: [] }
+  return { store, worker }
+}
+
+test("Workers prefer settled desktops over transitions and idle hosts over running desktops", () => {
+  const { store, worker } = mixedFleet()
+  const { placement } = store.reserve(job("alice"), ["a"])
+  expect(store.assess(worker, ready)).toBe("b")
+  store.reserve(job("bob"), ["b"])
+  store.started("b", "wake-bob")
+  expect(store.assess(worker, ready)).toBe("b")
+  store.observe("a", placement.generation, "running", "partial")
+  expect(store.assess(worker, ready)).toBe("b")
+  store.started("a", placement.generation)
+  expect(store.assess(worker, ready)).toBe("a")
+  const sleep = store.desktopIntent(placement, "sleeping")
+  expect(store.assess(worker, ready)).toBe("b")
+  store.observe("a", sleep.generation, "sleeping", "sleeping", sleep.revision)
+  expect(store.assess(worker, ready)).toBe("a")
+  store.desktopIntent(sleep, "running")
+  expect(store.reserve(worker, ready).placement.node).toBe("b")
+  store.drain("b", true)
+  expect(store.reserve(worker, ["a"])).toMatchObject({
+    created: false,
+    placement: { node: "b" },
+  })
+})
+
+test("a pending start outweighs a confirmed sleep regardless of reservation order", () => {
+  for (const first of ["sleep", "start"]) {
+    const { store, worker } = mixedFleet()
+    store.reserve(job("alice"), ["a"])
+    store.started("a", "wake-alice")
+    const small = (name: string) => ({
+      ...job(name),
+      cpuMillis: 1000,
+      memoryMiB: 2048,
+      diskMiB: 250,
+    })
+    if (first === "start") store.reserve(small("carol"), ["b"])
+    const { placement } = store.reserve(small("bob"), ["b"])
+    const sleep = store.desktopIntent(placement, "sleeping")
+    store.observe("b", sleep.generation, "sleeping", "sleeping", sleep.revision)
+    if (first === "sleep") {
+      expect(store.assess(worker, ready)).toBe("b")
+      store.reserve(small("carol"), ["b"])
+    }
+    expect(store.assess(worker, ["b"])).toBe("b")
+    expect(store.assess(worker, ready)).toBe("a")
+  }
+})
+
+test("Workers avoid a reserved desktop destination until cancellation even after source stop", () => {
+  const { store, worker } = mixedFleet()
+  store.register({ ...node, id: "source" })
+  store.reserve({ ...job("alice"), volumes: ["home", "tools"] }, ["source"])
+  store.stop("source", "wake-alice")
+  store.stopped("source", "wake-alice")
+  const move = {
+    owner: "alice",
+    generation: "move-alice",
+    source: "wake-alice",
+    node: "source",
+    destination: "a",
+    revision: 0,
+    home: "home",
+    usrLocal: "tools",
+    personalMemory: null,
+  }
+  store.reserveMove(move, ready)
+  expect(store.assess(worker, ready)).toBe("b")
+  expect(store.assess(worker, ["a"])).toBe("a")
+  store.cancelMove({ ...move, destinationUnused: true })
+  expect(store.assess(worker, ready)).toBe("a")
+})
+
+test("Worker preference cannot override pins, readiness or capacity", () => {
+  const { store, worker } = mixedFleet()
+  store.register({ ...node, id: "c", kinds: ["worker"] })
+  const all = [...ready, "c"]
+  expect(store.assess(worker, all)).toBe("c")
+  store.reserve(job("alice"), ["a"])
+  expect(store.assess({ ...worker, pinnedNode: "a" }, all)).toBe("a")
+  store.drain("c", true)
+  expect(store.assess(worker, all)).toBe("b")
+  expect(store.assess(worker, ["a"])).toBe("a")
+  expect(() => store.assess({ ...worker, cpuMillis: 2001 }, ["a"])).toThrow(
+    "capacity",
+  )
+  store.quota("sandbox", 1, 1)
+  expect(store.assess({ ...worker, kind: "sandbox" }, ready)).toBe("a")
+  store.drain("b", true)
+  expect(store.reserve(worker, all).placement.node).toBe("a")
+})
+
+test("new desktops avoid unsettled Worker calls without releasing stopped reservations", () => {
+  const { store, worker } = mixedFleet()
+  store.reserve(worker, ["a"])
+  const desktop = job("alice")
+  expect(store.assess(desktop, ready)).toBe("b")
+  store.started("a", worker.generation)
+  expect(store.assess({ ...desktop, pinnedNode: "a" }, ready)).toBe("a")
+  expect(store.assess(desktop, ready)).toBe("b")
+  store.stop("a", worker.generation)
+  expect(store.assess(desktop, ready)).toBe("b")
+  store.stopped("a", worker.generation)
+  expect(store.assess({ ...desktop, cpuMillis: 2001 }, ready)).toBe("b")
+  expect(store.reserve(desktop, ready).placement.node).toBe("a")
+})
+
 test("pending reservations replay across database handles", () => {
   const { store, path, open } = setup()
   store.register(node)

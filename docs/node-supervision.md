@@ -550,6 +550,8 @@ bun run typecheck
 
 ## Order gateway startup check
 
+The [Stage 7h scheduler](ovhcloud-scaling-plan.md#worker-placement-during-desktop-startup) can place new unpinned Worker calls away from desktop wakes. This exercise deliberately keeps its approved intake and ledger on the shared host. To isolate those calls, approve separate Worker capacity and peers before reserving the gateway. Never redirect an issued grant.
+
 Stage 7g exercises the [private gateway](#assigned-order-gateway) during a separate disposable desktop wake. Run on a trusted Stage 7f host with the [Stage 4e](#assigned-worker-loss) desktop and OpenViking images. Use the same reviewed Worker image ID. Run each exercise separately. No changes to ingress, deployment authority, images or schema are required.
 
 ```sh

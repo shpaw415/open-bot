@@ -2234,6 +2234,60 @@ function serviceFixture(live?: { peer: Peer; image: string }) {
   return { ...f, login, call, peer, plan, free }
 }
 
+function startSmallDesktop({ db, free }: ReturnType<typeof serviceFixture>) {
+  free()
+  // Leave room for one Worker even with this desktop pending.
+  const desktop = desktopPlacement(
+    { userId: "small", cpuCores: 1, memoryMb: 1024 },
+    {
+      home: "small-home",
+      usrLocal: "small-usr",
+      personalMemory: null,
+      region: pool.region,
+      pinnedNode: null,
+      diskMiB: 512,
+    },
+    "small-wake",
+  )
+  db.placement.reserve(desktop, ["local"])
+}
+
+test("scheduled Workers still prefer fitting manual capacity during a wake over a ready VM", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const f = serviceFixture()
+  const { controller, call, lease, tick, peer, writes } = f
+  const ticket = controller.enqueueWorker(call, 128, lease)
+  expect(await tick()).toBe("blocked")
+  clock.mockReturnValue(1600)
+  expect(await tick()).toBe("create")
+  startSmallDesktop(f)
+  expect(await tick(true)).toBe("ready")
+  expect(ticket.reserveWorker(() => peer).assignment.node).toBe("local")
+  expect(writes()).toHaveLength(1)
+})
+
+test("scheduled Workers avoid a desktop wake and require the chosen peer before committing", async () => {
+  const f = serviceFixture()
+  const { controller, db, call, peer, lease, entries, tick, writes } = f
+  startSmallDesktop(f)
+  db.placement.stop("second", "second-wake")
+  db.placement.removed("second", "second-wake")
+  const ticket = controller.enqueueWorker(call, 128, lease)
+  expect(await tick()).toBe("blocked")
+  expect(() => ticket.reserveWorker(() => peer)).toThrow()
+  expect(db.placement.active()).toHaveLength(1)
+  const grant = ticket.reserveWorker((node) => {
+    expect(node).toBe("second")
+    return { ...peer, address: entries[1].peer.address }
+  })
+  expect(grant.assignment).toMatchObject({
+    node: "second",
+    pinnedNode: "second",
+  })
+  expect(writes()).toHaveLength(0)
+})
+
 test("service tickets bind a Worker grant to the approved host and original invocation deadline", async () => {
   const clock = spyOn(performance, "now").mockReturnValue(1000)
   cleanup.push(() => clock.mockRestore())
