@@ -59,6 +59,7 @@ import {
 import { handleDeskFrame } from "./desk-frames"
 import { desktopModeEnabled, desktopRequestCheck } from "./desktop-lease"
 import type { desktopHistory } from "./nodes/history"
+import { type ScalingAdmin, scalingAdmin } from "./nodes/scaling-admin"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
@@ -1710,11 +1711,15 @@ export function createServer(
     idleTimeout?: number
     sites?: SiteService
     historyPilot?: ReturnType<typeof desktopHistory>
+    scalingPilot?: ScalingAdmin
     workerPilot?: WorkerPilot
     uiControl?: UiControlHub
     uiControlSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"]
   } = {},
 ) {
+  const scaling = options.scalingPilot
+  if (scaling && (scaling.db !== db || hostname !== "127.0.0.1"))
+    throw new Error("Scaling requires its own loopback pilot server")
   const history = options.historyPilot
   if (history && (history.db !== db || history.hub !== hub || hostname !== "127.0.0.1"))
     throw new Error("Desktop history requires its own loopback pilot server")
@@ -1786,6 +1791,10 @@ export function createServer(
             onRateLimitHeaders: (headers) =>
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
+        }
+        if (url.pathname === "/api/admin/scaling" || url.pathname === "/api/admin/scaling/pause") {
+          const cookie = readCookie(req)
+          return scalingAdmin(scaling, req, url, cookie ? sha256(cookie) : "", server.port ?? 0)
         }
         // Classic reads the install list before opening a tab. Use its
         // passive path so the pilot never starts updates or local probes.
@@ -1937,6 +1946,7 @@ export function createServer(
             uiSessionLookup,
             ai,
             history?.wake?.phase,
+            !!scaling,
           )
           if (result?.ok && ["PUT", "DELETE", "POST"].includes(req.method) &&
               /^\/api\/(keys|image|video|model3d|system1|voice|watchdog\/config|viking|admin\/team(?:\/(?:keys|import))?)$/.test(url.pathname)) {
@@ -2514,6 +2524,7 @@ async function api(
   uiSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"],
   ai?: AiConfig,
   assignedPhase?: (owner: string) => "sleeping" | "starting" | "running",
+  scalingPilot = false,
 ) {
   if (url.pathname === "/api/health") return json({ ok: true })
   if (url.pathname === "/api/auth/config" && req.method === "GET") {
@@ -3677,6 +3688,7 @@ async function api(
       twoFactorEnabled: twoFactorEnabled(db, user.id),
       language: instanceLanguage(db),
       desktopModeV1: desktopModeEnabled(),
+      ...(scalingPilot && user.role === "admin" && !user.disabled && !user.mustChangePassword ? { scalingPilot: true } : {}),
       setup: setupMe(db, user),
       agentStepCap: desktop?.agentStepCap ?? null,
       agentStepCapDefault: DEFAULT_AGENT_STEP_CAP,
@@ -3688,7 +3700,7 @@ async function api(
             thinkingEffort: desktop.thinkingEffort,
           }
         : null,
-    }, 200, assignedPhase ? { "cache-control": "no-store" } : undefined)
+    }, 200, assignedPhase || scalingPilot ? { "cache-control": "no-store" } : undefined)
   }
   if (url.pathname === "/api/quota" && req.method === "GET") {
     return json(resolveQuota(db, user.id, Date.now()))

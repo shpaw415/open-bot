@@ -1,9 +1,14 @@
-import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
-import { scalingJournal } from "../packages/db/src/scaling"
+import type { scalingJournal } from "../packages/db/src/scaling"
 import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
-import { type FleetAdapter, type ScaleSample, scaleFleet } from "./scale-fleet"
+import {
+  type FleetAdapter,
+  type FleetConnection,
+  fleetJournal,
+  type ScaleSample,
+  scaleFleet,
+} from "./scale-fleet"
 import { label, previewScalingPlan } from "./scaling-plan"
 import { type SpendEvidence, spendMonitor } from "./scaling-spend"
 
@@ -390,7 +395,7 @@ function nova(
 
 // Isolated, trusted operator process only. Do not export the raw mutators.
 export function ovhFleet(
-  db: Database,
+  db: FleetConnection,
   text: string,
   config: NovaPool,
   bootstrap: NovaBootstrap | null = null,
@@ -406,7 +411,7 @@ export function ovhFleet(
   const deployment =
     "ovh-" +
     createHash("sha256").update(JSON.stringify(policy)).digest("base64url")
-  const journal = scalingJournal(db)
+  const journal = fleetJournal(db)
   const monitor = spendMonitor(previewScalingPlan(text), deployment)
   function reconcile(
     sample: ScaleSample & { spend?: SpendEvidence },
@@ -422,7 +427,7 @@ export function ovhFleet(
       pool,
       token,
       structuredClone(proof),
-      () => !db.inTransaction && authorized(),
+      () => !journal.inTransaction && authorized(),
       send,
       journal,
       boot,

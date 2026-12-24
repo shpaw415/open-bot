@@ -78,6 +78,7 @@ import {
 
 import { hostingStore } from "./hosting"
 import { placementStore } from "./placement"
+import { scalingJournal } from "./scaling"
 import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
@@ -1392,6 +1393,9 @@ function databaseClient(sqlite: Database, path: string) {
   return {
     workers,
     placement: placementStore(sqlite),
+    get scaling() {
+      return scalingJournal(sqlite)
+    },
     sites: siteStore(sqlite),
     hosting: hostingStore(sqlite),
     objects: objectStore(sqlite, path),

@@ -83,6 +83,13 @@ function group(request: PlacementRequest) {
   }
 }
 
+export type FleetConnection =
+  | Database
+  | { scaling: ReturnType<typeof scalingJournal> }
+export function fleetJournal(source: FleetConnection) {
+  return "scaling" in source ? source.scaling : scalingJournal(source)
+}
+
 export function fleetPolicy(
   deployment: string,
   plan: ReturnType<typeof previewScalingPlan>,
@@ -95,7 +102,7 @@ export function fleetPolicy(
 // Isolated controller only. Nothing here grants access to a workload, runs
 // a queued request or authorizes reuse of a machine after a restore.
 export function scaleFleet(
-  sqlite: Database,
+  source: FleetConnection,
   text: string,
   deployment: string,
   provider: FleetAdapter,
@@ -112,7 +119,7 @@ export function scaleFleet(
     throw stale()
   const pool = plan.pool
   const policy = fleetPolicy(deployment, plan)
-  const journal = scalingJournal(sqlite)
+  const journal = fleetJournal(source)
   const capacity = { region: plan.region, ...pool.capacity }
   const target = (row: Lifecycle): Target => ({
     node: row.node,
@@ -270,7 +277,7 @@ export function scaleFleet(
   }
 
   async function reconcile(input: ScaleSample) {
-    if (sqlite.inTransaction) throw stale()
+    if (journal.inTransaction) throw stale()
     const { current } = input
     const sample = {
       current,
@@ -279,7 +286,7 @@ export function scaleFleet(
         demand: input.demand,
       }),
     }
-    if (current() !== true || sqlite.inTransaction) throw stale()
+    if (current() !== true || journal.inTransaction) throw stale()
     const previous = journal.latest()
     if (previous && previous.phase !== "removed" && previous.policy !== policy)
       throw stale()
@@ -289,7 +296,7 @@ export function scaleFleet(
       ),
     )
     if (
-      sqlite.inTransaction ||
+      journal.inTransaction ||
       (provider.beforeCommit && provider.beforeCommit() !== true)
     )
       throw stale()
@@ -308,7 +315,7 @@ export function scaleFleet(
     if (typeof decision === "string") return decision
     // Only the transaction that inserted the intent may dispatch it. An
     // uncertain response leaves the slot occupied for inventory reconciliation.
-    if (current() !== true || sqlite.inTransaction) throw stale()
+    if (current() !== true || journal.inTransaction) throw stale()
     if (decision.action === "create") {
       if (provider.canCreate(previous) !== true) throw stale()
       await provider.create(decision.target)

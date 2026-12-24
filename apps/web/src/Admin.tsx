@@ -4,11 +4,11 @@ import Button from "@shpaw415/mui-lite/Button"
 import { type ReactNode, useEffect, useState } from "react"
 import "./admin-help.css"
 import { PeopleTab } from "./admin/PeopleTab"
+import { Scaling } from "./admin/Scaling"
 import { TeamTab } from "./admin/TeamTab"
-import { TeamPacks } from './TeamPacks'
 import type { AdminUser, DayWindow, Invite, UsageBody } from "./admin/types"
-import { UsageTab } from "./admin/UsageTab"
 import { Updates } from "./admin/Updates"
+import { UsageTab } from "./admin/UsageTab"
 import { api } from "./api"
 import { searchParam, usePaneNav } from "./back-nav"
 import { Chip } from "./chip"
@@ -16,6 +16,7 @@ import { Improvements } from "./Improvements"
 import {
   BarChartIcon,
   ChecklistIcon,
+  CloudIcon,
   ContentCopyIcon,
   DownloadIcon,
   PersonIcon,
@@ -23,9 +24,16 @@ import {
 } from "./icons"
 import { PARAM_ADMIN_TAB } from "./routes"
 import Stack from "./stack"
+import { TeamPacks } from "./TeamPacks"
 import { formatTokenCount } from "./team"
 
-type AdminTab = "people" | "usage" | "improvements" | "team" | "updates"
+type AdminTab =
+  | "people"
+  | "usage"
+  | "improvements"
+  | "team"
+  | "updates"
+  | "scaling"
 
 const ADMIN_TABS: { value: AdminTab; label: string; icon: ReactNode }[] = [
   { value: "people", label: "People", icon: <PersonIcon /> },
@@ -33,6 +41,7 @@ const ADMIN_TABS: { value: AdminTab; label: string; icon: ReactNode }[] = [
   { value: "improvements", label: "Improvements", icon: <ChecklistIcon /> },
   { value: "team", label: "Team", icon: <WorkIcon /> },
   { value: "updates", label: "Updates", icon: <DownloadIcon /> },
+  { value: "scaling", label: "Scaling", icon: <CloudIcon /> },
 ]
 
 function adminTabOf(value: string): AdminTab | null {
@@ -41,14 +50,21 @@ function adminTabOf(value: string): AdminTab | null {
     : null
 }
 
-export function Admin({ meId }: { meId: string }) {
+export function Admin({
+  meId,
+  scalingPilot,
+}: {
+  meId: string
+  scalingPilot?: boolean
+}) {
   // The active admin section rides ?tab= like every other app screen:
   // Back/Forward and reload restore it; "people" stays the bare default.
   const paneNav = usePaneNav()
   const { pushSearch } = paneNav
   const locationSearch = paneNav.search
   const tabParam = adminTabOf(searchParam(locationSearch, PARAM_ADMIN_TAB))
-  const tab = tabParam ?? "people"
+  const tab =
+    tabParam === "scaling" && !scalingPilot ? "people" : (tabParam ?? "people")
   useEffect(() => {
     if (tab === "team") setTeamMounted(true)
   }, [tab])
@@ -350,6 +366,7 @@ export function Admin({ meId }: { meId: string }) {
       ) : null}
       {tab === "improvements" ? <Improvements /> : null}
       {tab === "updates" ? <Updates /> : null}
+      {tab === "scaling" && scalingPilot ? <Scaling /> : null}
       {teamMounted || tab === "team" ? (
         <Stack
           spacing={1.5}
@@ -378,7 +395,9 @@ export function Admin({ meId }: { meId: string }) {
           )}
         </div>
         <nav aria-label="Administration">
-          {ADMIN_TABS.map((entry) => (
+          {ADMIN_TABS.filter(
+            (entry) => scalingPilot || entry.value !== "scaling",
+          ).map((entry) => (
             <button
               key={entry.value}
               type="button"

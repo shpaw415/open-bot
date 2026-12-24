@@ -95,6 +95,9 @@ export function scalingJournal(sqlite: Database) {
   }
 
   return {
+    get inTransaction() {
+      return sqlite.inTransaction
+    },
     latest,
     held,
     // Exclude managed nodes, including drained tombstones, so a forgotten

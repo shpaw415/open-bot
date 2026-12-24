@@ -11,6 +11,7 @@ import { type NovaBootstrap, prepareBootstrap } from "./ovh-bootstrap"
 import { instanceStamp } from "./ovh-node-probe"
 import { type NovaPool, ovhFleet } from "./ovh-nova"
 import { demandSampler } from "./scaling-demand"
+import { scalingPilot } from "./scaling-pilot"
 import { previewScalingPlan } from "./scaling-plan"
 import type { SpendEvidence } from "./scaling-spend"
 
@@ -63,7 +64,8 @@ function setup() {
   const root = mkdtempSync(join(tmpdir(), "ob-nova-"))
   cleanup.push(() => rmSync(root, { recursive: true, force: true }))
   const path = join(root, "db.sqlite")
-  openDatabase(path).close()
+  const control = openDatabase(path)
+  cleanup.push(() => control.close())
   const db = new Database(path)
   cleanup.push(() => db.close())
   const raw = JSON.parse(
@@ -183,6 +185,16 @@ function setup() {
       expect(options).toContain(bootstrap.address)
       return cloud.probe(request)
     })
+  const pilot = () =>
+    scalingPilot(
+      control,
+      text,
+      pool,
+      bootstrap,
+      { sandboxWaitMs: 1000, workerWaitMs: 500 },
+      send,
+      async (_options, request) => cloud.probe(request),
+    )
   const fleet = open()
   const queued = {
     spend: reading(fleet.spendScope()),
@@ -206,6 +218,7 @@ function setup() {
   }
   const writes = () => calls.filter((c) => c.init.method !== "GET")
   return {
+    pilot,
     open,
     bootstrap,
     text,
@@ -945,4 +958,181 @@ test("spending evidence rejects live properties at every level without invoking 
   expect(reads).toBe(0)
   expect(writes()).toEqual([])
   expect(fleet.status()).toBeNull()
+})
+
+function pilotView(f: ReturnType<typeof setup>) {
+  const observedAt = performance.now()
+  return {
+    observedAt,
+    manual: f.queued.healthyManual.map((id) => ({ id, availableMiB: 8192 })),
+    current: f.queued.current,
+    idle: null,
+    pending: [
+      { reason: "policy" as const },
+      { reason: "database" as const },
+      {
+        reason: "capacity" as const,
+        request: f.queued.demand.request,
+        enteredAt: observedAt,
+        capacitySince: observedAt,
+        deadline: observedAt + 10000,
+      },
+    ],
+  }
+}
+
+test("the pilot exposes only bounded aggregate observations and starts paused on every restart", async () => {
+  const f = setup()
+  const controller = f.pilot()
+  const { admin, resume, tick } = controller
+  const spend = reading(controller.spendScope())
+  expect(admin.view().paused).toBeTrue()
+  await expect(tick(pilotView(f), secret, spend)).rejects.toThrow()
+  expect(f.calls).toHaveLength(0)
+  resume()
+  expect(
+    await tick(pilotView(f), secret, { ...spend, computeMicros: 100000000 }),
+  ).toBe("budget")
+  const status = admin.view()
+  expect(status).toMatchObject({
+    paused: false,
+    busy: false,
+    phase: "empty",
+    result: "budget",
+    reading: {
+      hosts: 2,
+      minAvailableMiB: 8192,
+      waiting: { desktop: { count: 1 } },
+      blocked: { policy: 1, database: 1 },
+      costs: { alert: "spent", currency: "CAD", budget: "100.000000" },
+    },
+  })
+  for (const value of [
+    "alice",
+    "local",
+    "second",
+    secret,
+    spend.scope,
+    pool.project,
+  ])
+    expect(JSON.stringify(status)).not.toContain(value)
+  if (status.reading) status.reading.hosts = 999
+  expect(admin.view().reading?.hosts).toBe(2)
+  expect(await tick(pilotView(f), secret, spend)).toBe("create")
+  expect(admin.view()).toMatchObject({
+    phase: "starting",
+    reading: { costs: null },
+  })
+  expect(f.pilot().admin.view()).toMatchObject({
+    paused: true,
+    phase: "starting",
+    reading: null,
+  })
+  const fresh = reading(controller.spendScope())
+  expect(await tick(pilotView(f), secret, fresh)).toBe("starting")
+  expect(admin.view().reading?.costs).toMatchObject({ alert: null })
+  admin.pause()
+  expect(admin.view()).toMatchObject({ paused: true, reading: null })
+  expect(f.writes()).toHaveLength(1)
+})
+
+test("pause before or after intent fences the purchase and cannot race operator resume", async () => {
+  for (const cut of [1, 2]) {
+    const f = setup()
+    const { admin, tick, resume, spendScope } = f.pilot()
+    const spend = reading(spendScope())
+    let lists = 0
+    f.cloud.intercept = (url) => {
+      if (url === list && ++lists === cut) {
+        admin.pause()
+        expect(admin.view()).toMatchObject({ paused: true, busy: true })
+        expect(resume).toThrow()
+      }
+      return undefined
+    }
+    resume()
+    const pending = tick(pilotView(f), secret, spend)
+    await expect(tick(pilotView(f), secret, spend)).rejects.toThrow(
+      "unavailable",
+    )
+    await expect(pending).rejects.toThrow()
+    expect(lists).toBe(cut)
+    expect(f.writes()).toHaveLength(0)
+    expect(admin.view()).toMatchObject({
+      paused: true,
+      busy: false,
+      result: "failed",
+      phase: cut === 1 ? "empty" : "starting",
+    })
+  }
+})
+
+test("a subthreshold Worker expires on screen without blocking another purchase", async () => {
+  const f = setup()
+  const clock = spyOn(performance, "now").mockReturnValue(1000)
+  cleanup.push(() => clock.mockRestore())
+  const pilot = f.pilot()
+  pilot.resume()
+  const snapshot = pilotView(f)
+  const worker = {
+    reason: "capacity" as const,
+    enteredAt: 1000,
+    capacitySince: 1000,
+    deadline: 1050,
+    request: {
+      ...f.queued.demand.request,
+      kind: "worker" as const,
+      generation: "worker",
+      workload: "worker",
+      volumes: [],
+      cpuMillis: 2000,
+      memoryMiB: 512,
+    },
+  }
+  const input = { ...snapshot, pending: [worker] }
+  const spend = reading(pilot.spendScope())
+  expect(await pilot.tick(input, secret, spend)).toBe("blocked")
+  expect(pilot.admin.view().reading).toMatchObject({
+    validForMs: 50,
+    waiting: { worker: { count: 1 } },
+  })
+  clock.mockReturnValue(1050)
+  expect(pilot.admin.view().reading).toBeNull()
+  f.cloud.intercept = (url) => {
+    if (url === list) clock.mockReturnValue(1200)
+    return undefined
+  }
+  expect(
+    await pilot.tick(
+      {
+        ...pilotView(f),
+        pending: [...snapshot.pending, { ...worker, deadline: 1100 }],
+      },
+      secret,
+      spend,
+    ),
+  ).toBe("create")
+  expect(pilot.admin.view().reading).toBeNull()
+})
+
+test("a revoked or failing observation stays hidden until fresh evidence arrives", async () => {
+  const f = setup()
+  const pilot = f.pilot()
+  pilot.resume()
+  for (const throws of [false, true]) {
+    let live = true
+    const snapshot = {
+      ...pilotView(f),
+      current: () => {
+        if (!live && throws) throw Error(secret)
+        return live
+      },
+    }
+    expect(await pilot.tick(snapshot, secret)).toBe("budget")
+    expect(pilot.admin.view().reading).not.toBeNull()
+    live = false
+    expect(pilot.admin.view().reading).toBeNull()
+    live = true
+    expect(pilot.admin.view().reading).toBeNull()
+  }
 })

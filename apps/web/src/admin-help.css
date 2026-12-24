@@ -75,8 +75,13 @@
   background: var(--ob-accent-btn);
   color: var(--ob-accent-btn-text);
 }
+@container (width >= 700px) {
+  .ob-admin-inner > nav:has(button:nth-child(6)) {
+    grid-template-columns: 1fr 1fr 1.5fr 1fr 1fr 1fr;
+  }
+}
 @container (width < 700px) {
-  .ob-admin-inner > nav button:last-child {
+  .ob-admin-inner > nav button:last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
   .ob-admin-inner > nav {
@@ -237,4 +242,29 @@
 .ob-release-steps [aria-current] span {
   background: var(--ob-accent-btn);
   color: var(--ob-accent-btn-text);
+}
+
+.ob-scaling-queues {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+  margin-block: 14px;
+}
+
+.ob-scaling-queues > div {
+  padding: 14px;
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+}
+
+.ob-scaling-costs {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
+.ob-scaling-costs dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }

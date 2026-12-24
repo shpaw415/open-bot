@@ -143,7 +143,7 @@ export function spendMonitor(plan: Plan, deployment: string) {
         accrued: decimal(accrued),
         projected: decimal(projected),
         withCapacity: decimal(withCapacity),
-      }
+      } as const
       // Do not let a clock correction renew this approval during inventory.
       let last = now
       let allowed = !occupied && !report.frozen
