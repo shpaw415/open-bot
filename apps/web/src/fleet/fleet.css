@@ -183,6 +183,13 @@ article p {
     flex-shrink: 0;
   }
 }
+.report iframe {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: white;
+}
+.report,
 .desktop {
   max-width: none;
   padding: 1rem;
@@ -205,7 +212,7 @@ article p {
   min-height: 0;
   overflow: hidden;
 }
-@media (max-width: 30rem) {
+@media (max-width: 44rem) {
   header nav {
     flex-wrap: wrap;
   }

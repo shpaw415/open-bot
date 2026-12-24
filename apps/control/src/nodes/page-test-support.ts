@@ -28,10 +28,11 @@ export function installPage(
   db: Db,
   manifest: unknown = pageManifest,
   pluginId = "report",
+  owner = "alice",
 ) {
   db.createInstalledPlugin({
-    id: "report-install",
-    userId: "alice",
+    id: owner === "alice" ? "report-install" : `report-install-${owner}`,
+    userId: owner,
     pluginId,
     version: "1.0.0",
     manifest: JSON.stringify(manifest),
@@ -40,7 +41,7 @@ export function installPage(
     createdAt: 1,
     updatedAt: 1,
   })
-  const row = db.installedPlugin("alice", pluginId)
+  const row = db.installedPlugin(owner, pluginId)
   if (!row?.frameRevision) throw Error("missing plugin revision")
   return {
     pluginId: row.pluginId,

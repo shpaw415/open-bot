@@ -11,7 +11,9 @@ import { join } from "node:path"
 import { sha256 } from "../passwords"
 import { account, personalMemory } from "./event-test-support"
 import { fleetFixture } from "./fixture.test-support"
+import { installPage } from "./page-test-support"
 import { binding } from "./protocol"
+import { desktopReadGateway } from "./read-gateway"
 import {
   desktopEntry,
   docker,
@@ -19,7 +21,7 @@ import {
   startNode,
 } from "./ssh-test-support"
 
-for (const mode of ["api", "dashboard", "chat", "desktop"])
+for (const mode of ["api", "dashboard", "chat", "desktop", "apps"])
   test.skipIf(
     process.env.TEST_NODE_DOCKER !== "1" ||
       (mode === "desktop" &&
@@ -27,15 +29,18 @@ for (const mode of ["api", "dashboard", "chat", "desktop"])
           !process.env.TEST_NODE_AGENT_IMAGE)) ||
       (mode !== "api" && process.env.TEST_FLEET_BROWSER !== "1"),
   )(
-    mode === "desktop"
-      ? "interactive Linux desktops render and accept input only for their assigned login"
-      : mode === "chat"
-        ? "one approved turn per login reaches only the assigned desktop"
-        : mode === "dashboard"
-          ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
-          : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
+    mode === "apps"
+      ? "installed reports stay sandboxed on their assigned desktops"
+      : mode === "desktop"
+        ? "interactive Linux desktops render and accept input only for their assigned login"
+        : mode === "chat"
+          ? "one approved turn per login reaches only the assigned desktop"
+          : mode === "dashboard"
+            ? "the dashboard keeps two browser sessions on their approved desktops and clears a switched login"
+            : "the read gateway CLI serves two approved logins, isolates withdrawal and stops on inventory replacement",
     async () => {
       const browser = mode !== "api"
+      const apps = mode === "apps" || mode === "desktop"
       const dir = mkdtempSync(join(tmpdir(), "ob-gateway-"))
       const database = join(dir, "control.sqlite")
       const path = join(dir, "nodes.json")
@@ -85,12 +90,29 @@ for (const mode of ["api", "dashboard", "chat", "desktop"])
             mode === "desktop" ? socket : undefined,
           )
           hosts.push(host)
-          nodes.push(desktopEntry(row, host))
+          const entry = desktopEntry(row, host)
+          const withApp =
+            mode === "apps" || (mode === "desktop" && owner === "alice")
+          if (withApp)
+            Object.assign(entry.grants[0].services, {
+              page: join(host.dir, "page"),
+            })
+          nodes.push(entry)
           approvals.push({
             digest: binding(row),
             revision: row.revision,
             tokenHash: login.sessionTokenHash,
             expiresAt: login.sessionExpiresAt,
+            ...(withApp
+              ? {
+                  app: {
+                    ...installPage(db, undefined, "report", owner),
+                    sha256: sha256(
+                      `<!doctype html><p>Report for ${owner}</p><script>document.body.textContent='unsafe'</script>`,
+                    ),
+                  },
+                }
+              : {}),
             ...(mode === "desktop"
               ? {
                   screen: {
@@ -115,6 +137,45 @@ for (const mode of ["api", "dashboard", "chat", "desktop"])
           store.started(row.node, row.generation)
           docker("start", host.memory, host.agent, host.screen)
         }
+        if (mode === "apps") {
+          // Bob only has read access. Withdraw his login while Alice waits
+          // for the SSH probes. No reservation may be spent on a partial start.
+          const bob = account(db, "bob", "temporary")
+          let claimed = false
+          const pending = desktopReadGateway(
+            db,
+            nodes,
+            [
+              {
+                ...approvals[0],
+                turn: {
+                  id: "a".repeat(32),
+                  thread: "ses_demo",
+                  providerID: "fixture",
+                  modelID: "chat",
+                  textHash: "b".repeat(64),
+                },
+              },
+              {
+                digest: binding(second),
+                revision: second.revision,
+                tokenHash: bob.sessionTokenHash,
+                expiresAt: bob.sessionExpiresAt,
+              },
+            ],
+            () => true,
+            { script: "", style: "" },
+            {
+              apps: true,
+              claimTurns: () => {
+                claimed = true
+              },
+            },
+          )
+          db.deleteSession("temporary")
+          await expect(pending).rejects.toThrow()
+          expect(claimed).toBe(false)
+        }
         account(db, "alice", "other")
         const before = store.active()
         writeFileSync(path, JSON.stringify(nodes), { mode: 0o600 })
@@ -128,8 +189,9 @@ for (const mode of ["api", "dashboard", "chat", "desktop"])
             process.execPath,
             "--no-env-file",
             cli,
-            ...(browser ? [`--${mode}`] : []),
+            ...(browser ? [mode === "apps" ? "--dashboard" : `--${mode}`] : []),
             ...(mode === "desktop" ? [viewer] : []),
+            ...(apps ? ["--apps"] : []),
             database,
             path,
             access,
@@ -163,6 +225,65 @@ for (const mode of ["api", "dashboard", "chat", "desktop"])
               },
             )
             expect(await check.exited).toBe(0)
+            if (mode === "apps") {
+              const cookie = "ob_session=alice"
+              const html = await (
+                await fetch(origin, {
+                  headers: {
+                    cookie,
+                    "sec-fetch-mode": "navigate",
+                    "sec-fetch-dest": "document",
+                    "sec-fetch-site": "none",
+                  },
+                })
+              ).text()
+              const key =
+                html.match(/name="ob-fleet" content="([^"]+)"/)?.[1] ?? ""
+              const body = decodeURIComponent(
+                html.match(/name="ob-app" content="([^"]+)"/)?.[1] ?? "",
+              )
+              const post = (path: string, extra: Record<string, string> = {}) =>
+                fetch(origin + path, {
+                  method: "POST",
+                  headers: {
+                    cookie,
+                    origin,
+                    "sec-fetch-site": "same-origin",
+                    "content-type": "application/json",
+                    "x-ob-fleet": key,
+                    ...extra,
+                  },
+                  body,
+                })
+              expect((await post("/api/pages/frame")).status).toBe(403)
+              expect(
+                (await post("/fleet/app", { "x-ob-fleet": "wrong" })).status,
+              ).toBe(403)
+              expect(
+                (await post("/fleet/app", { cookie: "ob_session=bob" })).status,
+              ).toBe(403)
+              const { frameUrl } = await (await post("/fleet/app")).json()
+              expect(frameUrl).toMatch(/^\/api\/pages\/_frame\//)
+              const load = (cookie: string) =>
+                fetch(origin + frameUrl, {
+                  headers: {
+                    cookie,
+                    "sec-fetch-site": "same-origin",
+                    "sec-fetch-dest": "iframe",
+                    "sec-fetch-mode": "navigate",
+                  },
+                })
+              const refused = await load("ob_session=bob")
+              expect(refused.status).toBe(401)
+              expect(
+                refused.headers.get("content-security-policy"),
+              ).toStartWith("sandbox;")
+              expect(await refused.text()).toContain("Select Refresh")
+              db.setInstalledPluginEnabled("alice", "report", false)
+              db.setInstalledPluginEnabled("alice", "report", true)
+              expect((await post("/fleet/session")).status).toBe(403)
+              expect((await load(cookie)).status).toBe(403)
+            }
           } else {
             const headers = (owner: string) => ({
               origin,

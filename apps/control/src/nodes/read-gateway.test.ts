@@ -14,7 +14,9 @@ import { openDatabaseReader } from "@open-bot/db"
 import { serveDesktopFleet } from "../../../../scripts/serve-desktop-fleet"
 import { account, personalMemory } from "./event-test-support"
 import { fixture } from "./fixture.test-support"
+import { installPage } from "./page-test-support"
 import { binding } from "./protocol"
+import { desktopReadGateway } from "./read-gateway"
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "ob-read-"))
@@ -93,7 +95,7 @@ test("gateway readers cannot write and see logout without migrating or creating 
   }
 })
 
-test("the operator must approve a particular login, assignment, current revision and bounded window", () => {
+test("the operator must approve a particular login, assignment, current revision and bounded window", async () => {
   const { db, start, approval, bob, save, cleanup } = setup()
   try {
     for (const value of [
@@ -108,16 +110,16 @@ test("the operator must approve a particular login, assignment, current revision
       [{ ...approval, expiresAt: Date.now() + 3600000 }],
     ]) {
       save(value)
-      expect(start).toThrow()
+      await expect(start()).rejects.toThrow()
     }
     save([approval])
     db.setSetting("team_config", JSON.stringify({ mode: "team" }))
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
     db.setSetting("team_config", "{}")
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
     db.setSetting("team_config", JSON.stringify({ mode: "personal" }))
     db.forcePasswordReset("alice")
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
   } finally {
     cleanup()
   }
@@ -125,7 +127,7 @@ test("the operator must approve a particular login, assignment, current revision
 
 test("only loopback dashboard reads can reach the gateway", async () => {
   const { start, cleanup, db } = setup()
-  const gateway = start()
+  const gateway = await start()
   const origin = `http://127.0.0.1:${gateway.port}`
   const headers = { origin, cookie: "ob_session=alice" }
   const url = `${origin}/api/opencode/session`
@@ -176,7 +178,7 @@ test("sleep, expiry and approval replacement retire even an idle gateway", async
     const { start, cleanup, save, approval, store, row } = setup()
     if (change === "expire")
       save([{ ...approval, expiresAt: Date.now() + 350 }])
-    const gateway = start()
+    const gateway = await start()
     try {
       if (change === "sleep") store.desktopIntent(row, "sleeping")
       if (change === "replace") save([])
@@ -210,7 +212,10 @@ test("the executable redacts even malformed approval files", () => {
 
 test("only the approved browser tab can use the dashboard, with no API fallback", async () => {
   const { args, db, cleanup } = setup()
-  const gateway = serveDesktopFleet(args, { script: "script", style: "style" })
+  const gateway = await serveDesktopFleet(args, {
+    script: "script",
+    style: "style",
+  })
   try {
     const origin = `http://127.0.0.1:${gateway.port}`
     const cookie = "ob_session=alice"
@@ -296,12 +301,14 @@ test("only the approved browser tab can use the dashboard, with no API fallback"
 
 test("a standby hold stops both gateway modes and blocks reopening", async () => {
   const { args, start, cleanup } = setup()
-  const gateway = start()
+  const gateway = await start()
   try {
     writeFileSync(join(args[0], "..", ".standby-hold"), "held")
     await gateway.closed
-    expect(start).toThrow()
-    expect(() => serveDesktopFleet(args, { script: "", style: "" })).toThrow()
+    await expect(start()).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, { script: "", style: "" }),
+    ).rejects.toThrow()
   } finally {
     await gateway.close()
     cleanup()
@@ -317,11 +324,11 @@ const reviewed = {
 }
 const assets = { script: "", style: "" }
 
-test("chat needs a distinct reviewed text grant and never broadens a read gateway", () => {
+test("chat needs a distinct reviewed text grant and never broadens a read gateway", async () => {
   const { args, approval, save, cleanup } = setup()
-  const chat = () => serveDesktopFleet(args, assets, true)
+  const chat = () => serveDesktopFleet(args, assets, { chat: true })
   try {
-    expect(chat).toThrow()
+    await expect(chat()).rejects.toThrow()
     for (const turn of [
       null,
       { ...reviewed, id: "../bad" },
@@ -333,14 +340,16 @@ test("chat needs a distinct reviewed text grant and never broadens a read gatewa
       { ...reviewed, attachments: [] },
     ]) {
       save([{ ...approval, turn }])
-      expect(chat).toThrow()
+      await expect(chat()).rejects.toThrow()
     }
     save([{ ...approval, turn: reviewed, expiresAt: Date.now() + 400000 }])
-    expect(chat).toThrow()
+    await expect(chat()).rejects.toThrow()
     save([{ ...approval, turn: reviewed }])
-    expect(() => serveDesktopFleet(args)).toThrow()
-    expect(() => serveDesktopFleet(args, assets)).toThrow()
-    expect(() => serveDesktopFleet(args, undefined, true)).toThrow()
+    await expect(serveDesktopFleet(args)).rejects.toThrow()
+    await expect(serveDesktopFleet(args, assets)).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, undefined, { chat: true }),
+    ).rejects.toThrow()
     expect(existsSync(join(args[0], "..", `.fleet-turn-${reviewed.id}`))).toBe(
       false,
     )
@@ -352,10 +361,10 @@ test("chat needs a distinct reviewed text grant and never broadens a read gatewa
 test("a turn is reserved before listening and stays spent across restart and approval replacement", async () => {
   const { args, approval, save, cleanup } = setup()
   save([{ ...approval, turn: reviewed }])
-  const start = () => serveDesktopFleet(args, assets, true)
-  const gateway = start()
+  const start = () => serveDesktopFleet(args, assets, { chat: true })
+  const gateway = await start()
   try {
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
     const origin = `http://127.0.0.1:${gateway.port}`
     const cookie = "ob_session=alice"
     const shell = await (
@@ -395,7 +404,7 @@ test("a turn is reserved before listening and stays spent across restart and app
     expect((await send()).status).toBe(400)
     save([{ ...approval, turn: reviewed }])
     await gateway.closed
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
   } finally {
     await gateway.close()
     cleanup()
@@ -405,7 +414,7 @@ test("a turn is reserved before listening and stays spent across restart and app
 test("database aliases cannot reopen a reserved turn or bypass a hold", async () => {
   const { args, database, start, approval, save, cleanup } = setup()
   save([{ ...approval, turn: reviewed }])
-  const gateway = serveDesktopFleet(args, assets, true)
+  const gateway = await serveDesktopFleet(args, assets, { chat: true })
   try {
     const dir = join(database, "..")
     const other = join(dir, "other")
@@ -413,17 +422,21 @@ test("database aliases cannot reopen a reserved turn or bypass a hold", async ()
     const alias = join(dir, "alias")
     symlinkSync(dir, alias)
     const reopen = (path: string) =>
-      serveDesktopFleet([path, ...args.slice(1)], assets, true)
-    expect(() => reopen(join(alias, "control.sqlite"))).toThrow(
+      serveDesktopFleet([path, ...args.slice(1)], assets, { chat: true })
+    await expect(reopen(join(alias, "control.sqlite"))).rejects.toThrow(
       "Invalid controller database path",
     )
     const copy = join(other, "control.sqlite")
     linkSync(database, copy)
     await gateway.closed
-    expect(() => reopen(copy)).toThrow("Invalid controller database path")
-    expect(() => reopen(database)).toThrow("Invalid controller database path")
+    await expect(reopen(copy)).rejects.toThrow(
+      "Invalid controller database path",
+    )
+    await expect(reopen(database)).rejects.toThrow(
+      "Invalid controller database path",
+    )
     save([approval])
-    expect(start).toThrow("Invalid controller database path")
+    await expect(start()).rejects.toThrow("Invalid controller database path")
   } finally {
     await gateway.close()
     cleanup()
@@ -435,15 +448,15 @@ test("interactive access requires a trusted viewer and a fresh, matching exclusi
   const root = join(args[0], "..", "viewer")
   const script = join(root, "core/rfb.js")
   const screen = { id: "a".repeat(32), thread: "ses_demo", display: 2 }
-  const start = () => serveDesktopFleet(args, assets, false, root)
+  const start = () => serveDesktopFleet(args, assets, { viewer: root })
   try {
     mkdirSync(join(root, "core"), { recursive: true, mode: 0o700 })
     mkdirSync(join(root, "vendor"), { mode: 0o700 })
     writeFileSync(join(root, "vnc.html"), "unused", { mode: 0o600 })
     writeFileSync(script, "trusted", { mode: 0o600 })
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
     save([{ ...approval, screen }])
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
     const row = {
       userId: "alice",
       sessionId: screen.thread,
@@ -462,17 +475,21 @@ test("interactive access requires a trusted viewer and a fresh, matching exclusi
       { turn: reviewed },
     ]) {
       save([{ ...approval, screen, ...change }])
-      expect(start).toThrow()
+      await expect(start()).rejects.toThrow()
     }
     save([{ ...approval, screen }])
-    expect(() => serveDesktopFleet(args)).toThrow()
-    expect(() => serveDesktopFleet(args, assets)).toThrow()
-    expect(() => serveDesktopFleet(args, assets, true)).toThrow()
-    expect(() => serveDesktopFleet(args, assets, true, root)).toThrow()
+    await expect(serveDesktopFleet(args)).rejects.toThrow()
+    await expect(serveDesktopFleet(args, assets)).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, assets, { chat: true }),
+    ).rejects.toThrow()
+    await expect(
+      serveDesktopFleet(args, assets, { chat: true, viewer: root }),
+    ).rejects.toThrow()
     symlinkSync(script, join(root, "vendor/alias.js"))
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
     rmSync(join(root, "vendor/alias.js"))
-    const gateway = start()
+    const gateway = await start()
     try {
       const origin = `http://127.0.0.1:${gateway.port}`
       const cookie = "ob_session=alice"
@@ -537,7 +554,51 @@ test("interactive access requires a trusted viewer and a fresh, matching exclusi
     } finally {
       await gateway.close()
     }
-    expect(start).toThrow()
+    await expect(start()).rejects.toThrow()
+  } finally {
+    cleanup()
+  }
+})
+
+test("app grants require an explicit browser option, dedicated page key and exact bounded fields", async () => {
+  const { db, args, approval, cleanup } = setup()
+  const app = { ...installPage(db), sha256: "f".repeat(64) }
+  try {
+    const inventory = await Bun.file(args[1]).json()
+    // Stop a well-formed grant at the first live authority check, before
+    // any network operation. Malformed grants must fail before that point.
+    let checks = 0
+    const current = () => {
+      checks++
+      return false
+    }
+    const start = (entries: unknown[], enabled = true, browser = true) =>
+      desktopReadGateway(
+        db,
+        inventory,
+        entries,
+        current,
+        browser ? assets : undefined,
+        { apps: enabled },
+      )
+    const valid = [{ ...approval, app }]
+    await expect(start(valid)).rejects.toThrow()
+    inventory[0].grants[0].services.page = "/keys/page"
+    await expect(start(valid, false)).rejects.toThrow()
+    await expect(start(valid, true, false)).rejects.toThrow()
+    for (const change of [
+      { app: null },
+      { app: { ...app, port: 4740 } },
+      { app: { ...app, sha256: "invalid" } },
+      { app: { ...app, installId: 42 } },
+      { app: { ...app, tabId: "" } },
+      { expiresAt: Date.now() + 310000 },
+    ]) {
+      await expect(start([{ ...approval, app, ...change }])).rejects.toThrow()
+    }
+    expect(checks).toBe(0)
+    await expect(start(valid)).rejects.toThrow()
+    expect(checks).toBe(1)
   } finally {
     cleanup()
   }

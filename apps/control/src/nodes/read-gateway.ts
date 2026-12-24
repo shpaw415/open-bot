@@ -6,9 +6,11 @@ import { type FleetAssets, fleetBrowser } from "./fleet-browser"
 import { fleetEvents } from "./fleet-events"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
+import { type PageInstallation, pageInstallationActive } from "./pages"
 import { binding, unavailable } from "./protocol"
 import { desktopRoutes } from "./routes"
 import type { ScreenSocket } from "./screen-socket"
+import { unavailableReport } from "./static-frame"
 
 const lifetime = 15 * 60_000
 
@@ -31,17 +33,24 @@ function sessionHash(req: Request) {
 
 // Only the operator can bind a dashboard login to a reviewed placement.
 // Replacing either file retires this listener. No in-process grant refresh.
-export function desktopReadGateway(
+export async function desktopReadGateway(
   db: Db,
   nodes: DesktopNode[],
   approvals: unknown,
   current: () => boolean,
   assets?: FleetAssets,
-  claimTurns?: (ids: string[]) => void,
-  viewer?: {
-    files: ReadonlyMap<string, Uint8Array>
-    claim: (ids: string[]) => void
-  },
+  {
+    claimTurns,
+    viewer,
+    apps,
+  }: {
+    claimTurns?: (ids: string[]) => void
+    viewer?: {
+      files: ReadonlyMap<string, Uint8Array>
+      claim: (ids: string[]) => void
+    }
+    apps?: boolean
+  } = {},
 ) {
   const { grants, lookup } = desktopInventory(db.placement, nodes)
   if (
@@ -51,8 +60,9 @@ export function desktopReadGateway(
     approvals.length > grants.size
   )
     throw unavailable()
-  if (((claimTurns || viewer) && !assets) || (viewer && claimTurns))
+  if (((claimTurns || viewer || apps) && !assets) || (viewer && claimTurns))
     throw unavailable()
+  const reports = new Map<string, PageInstallation & { sha256: string }>()
   const screens = new Map<
     string,
     { id: string; thread: string; display: number }
@@ -88,6 +98,7 @@ export function desktopReadGateway(
   for (const approval of approvals) {
     const withTurn = claimTurns && approval && Object.hasOwn(approval, "turn")
     const withScreen = viewer && approval && Object.hasOwn(approval, "screen")
+    const withApp = apps && approval && Object.hasOwn(approval, "app")
     fields(approval, [
       "digest",
       "revision",
@@ -95,6 +106,7 @@ export function desktopReadGateway(
       "expiresAt",
       ...(withTurn ? ["turn"] : []),
       ...(withScreen ? ["screen"] : []),
+      ...(withApp ? ["app"] : []),
     ])
     const { digest, revision, tokenHash, expiresAt } = approval
     const grant = grants.get(digest)
@@ -111,6 +123,21 @@ export function desktopReadGateway(
       throw unavailable()
     const session = db.sessionByHash(tokenHash)
     if (!session || session.userId !== grant.owner) throw unavailable()
+    if (withApp) {
+      const app = approval.app
+      fields(app, ["pluginId", "installId", "frameRevision", "tabId", "sha256"])
+      if (
+        !grant.routes.has("page") ||
+        expiresAt > now + 300_000 ||
+        !Object.values(app).every(
+          (value) =>
+            typeof value === "string" && value.trim() && value.length <= 128,
+        ) ||
+        !/^[a-f0-9]{64}$/.test(app.sha256)
+      )
+        throw unavailable()
+      reports.set(grant.owner, app)
+    }
     if (withScreen) {
       const screen = approval.screen
       fields(screen, ["id", "thread", "display"])
@@ -153,6 +180,9 @@ export function desktopReadGateway(
       const row = grant && db.placement.activeByGeneration(grant.generation)
       const user = db.userById(owner)
       const session = db.sessionByHash(entry.tokenHash)
+      // All services share the login, including final prompt authorization
+      // while a turn is in flight. Do not wait for the next browser pulse.
+      const report = reports.get(owner)
       const team = db.getSetting("team_config")
       const now = Date.now()
       if (
@@ -171,7 +201,8 @@ export function desktopReadGateway(
         binding(row) === entry.digest &&
         row.desired === "running" &&
         row.observed === "running" &&
-        credentials(owner) === entry.credentials
+        credentials(owner) === entry.credentials &&
+        (!report || pageInstallationActive(db, owner, report))
       )
         return grant.generation
     } catch {
@@ -184,6 +215,7 @@ export function desktopReadGateway(
     if (!generationFor(owner)) throw unavailable()
 
   const coordinator = desktopCoordinator(db.placement, {
+    probeOnly: true,
     approved: (node, digest) => {
       const grant = grants.get(digest)
       return (
@@ -199,7 +231,8 @@ export function desktopReadGateway(
       if (
         service !== "chat" &&
         service !== "memory" &&
-        !(viewer && service === "screen")
+        !(apps && service === "page") &&
+        !((viewer || apps) && service === "screen")
       )
         throw unavailable()
       const peer = lookup(node, digest).routes.get(service)
@@ -216,9 +249,45 @@ export function desktopReadGateway(
   })
   const history = desktopHistory(db, coordinator, generationFor, {
     memory: true,
+    pages: apps ? true : undefined,
     viewer: viewer?.files,
     prompts: claimTurns ? true : undefined,
   })
+  const pages = history.pages
+  if (pages) {
+    if (!reports.size) throw unavailable()
+    // Four independent readiness passes at most. No lifecycle calls or
+    // reservations while any app login is still waiting for its probes.
+    const pending = reports.keys()
+    async function probe() {
+      for (const owner of pending) {
+        const generation = generationFor(owner)
+        if (!generation) throw unavailable()
+        await coordinator.ensure({ owner, generation })
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: 4 }, probe))
+    } catch {
+      await coordinator.shutdown()
+      throw unavailable()
+    }
+    // Read-only logins can expire or be withdrawn during another owner's
+    // probes. Revalidate the complete set before spending any reservations.
+    for (const owner of access.keys())
+      if (!generationFor(owner)) throw unavailable()
+    for (const [owner, report] of reports) {
+      const generation = generationFor(owner)
+      const login = access.get(owner)
+      if (!login || !generation) throw unavailable()
+      pages.approve({
+        ...report,
+        owner,
+        generation,
+        tokenHash: login.tokenHash,
+      })
+    }
+  }
   const screen = history.screen
   if (viewer && screen) {
     const ids = new Set<string>()
@@ -241,8 +310,8 @@ export function desktopReadGateway(
     if (!ids.size) throw unavailable()
     viewer.claim([...ids])
   }
-  // An interactive login ends with its hold, even if it has no socket open.
-  // Never silently downgrade a stale desktop tab to a read-only session.
+  // Losing a bound installation or exclusive hold retires that login,
+  // including while the user is viewing another tab.
   function activeLogin(owner: string) {
     if (!generationFor(owner)) return false
     if (!screens.has(owner) || screen?.activeThread(owner)) return true
@@ -327,6 +396,23 @@ export function desktopReadGateway(
           listener.upgrade(req, { data }),
         )
       }
+      if (pages && url.pathname.startsWith("/api/pages/_frame/")) {
+        if (
+          req.method !== "GET" ||
+          req.headers.get("sec-fetch-site") !== "same-origin" ||
+          req.headers.get("sec-fetch-mode") !== "navigate" ||
+          req.headers.get("sec-fetch-dest") !== "iframe"
+        )
+          return denied()
+        const frame = await pages.serve(
+          req,
+          url,
+          hash,
+          listener.port ?? 0,
+          () => {},
+        )
+        return frame.ok ? frame : unavailableReport(req, frame.status)
+      }
       const route = assets
         ? fleetBrowser(
             assets,
@@ -336,6 +422,7 @@ export function desktopReadGateway(
             origin,
             history.pendingPrompt?.(login.userId),
             screens.get(login.userId)?.thread,
+            reports.get(login.userId),
           )
         : { request: req, target: url }
       if (!route) return denied()
@@ -345,6 +432,14 @@ export function desktopReadGateway(
           route.headers.set("x-ob-change", live.pulse(login.userId, view))
         return route
       }
+      if (pages && url.pathname === "/fleet/app")
+        return pages.serve(
+          req,
+          route.target,
+          hash,
+          listener.port ?? 0,
+          () => {},
+        )
       if (screen && url.pathname === "/fleet/screen")
         return screen.serve(
           req,

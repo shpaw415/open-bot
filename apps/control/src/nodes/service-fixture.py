@@ -40,6 +40,8 @@ class Service(http.server.BaseHTTPRequestHandler):
                 return self.send_error(403)
             page_label = "Test 🌍" if port == 4700 else "Plugin 🌍"
             payload = ("<!doctype html><p>" + page_label * 12000 + "</p>").encode()
+            if dashboard and port == 4740:
+                payload = f"<!doctype html><p>Report for {owner}</p><script>document.body.textContent='unsafe'</script>".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))

@@ -8,11 +8,53 @@ import {
   staticFramePilot,
 } from "./static-frame"
 
-type Installation = {
+export type PageInstallation = {
   pluginId: string
   tabId: string
   installId: string
   frameRevision: string
+}
+
+export function pageInstallationActive(
+  db: Db,
+  owner: string,
+  { pluginId, installId, frameRevision, tabId }: PageInstallation,
+) {
+  if (
+    pagesOrigin() ||
+    !/^[a-z0-9][a-z0-9-]{1,62}$/.test(pluginId) ||
+    !installId ||
+    !tabId ||
+    !/^[a-f0-9]{32}$/.test(frameRevision)
+  )
+    return false
+  const row = db.installedPlugin(owner, pluginId)
+  if (
+    !row?.enabled ||
+    row.applied?.worker !== undefined ||
+    row.id !== installId ||
+    row.frameRevision !== frameRevision
+  )
+    return false
+  const manifest = row.manifest as PluginManifest
+  const { pages, tabs } = manifest.dashboard ?? {}
+  return (
+    manifest.id === pluginId &&
+    manifest.worker === undefined &&
+    typeof pages?.entry === "string" &&
+    !!pages.entry.trim() &&
+    (pages.public === undefined || pages.public === false) &&
+    pages.publicRoutes === undefined &&
+    pages.uiRuntime === undefined &&
+    pages.ui === undefined &&
+    Array.isArray(tabs) &&
+    tabs.some(
+      (tab) =>
+        tab?.kind === "app" &&
+        tab.id === tabId &&
+        (tab.path === undefined || tab.path === "/"),
+    )
+  )
 }
 
 // Classic only. Never register this capability in the local page proxy or
@@ -22,7 +64,7 @@ export function pagePilot(
   coordinator: FrameController,
   select: (owner: string) => string | null,
 ) {
-  const frame = staticFramePilot<Installation>(db, coordinator, select, {
+  const frame = staticFramePilot<PageInstallation>(db, coordinator, select, {
     service: "page",
     endpoint: "/api/pages/frame",
     prefix: "/api/pages/_frame/",
@@ -33,43 +75,7 @@ export function pagePilot(
       path.startsWith("/api/pages/") ||
       path.startsWith("/api/desk-frames/") ||
       /^\/api\/plugins\/installed\/[^/]+\/page(?:\/|$)/.test(path),
-    valid(owner, { pluginId, installId, frameRevision, tabId }) {
-      if (
-        pagesOrigin() ||
-        !/^[a-z0-9][a-z0-9-]{1,62}$/.test(pluginId) ||
-        !installId ||
-        !tabId ||
-        !/^[a-f0-9]{32}$/.test(frameRevision)
-      )
-        return false
-      const row = db.installedPlugin(owner, pluginId)
-      if (
-        !row?.enabled ||
-        row.applied?.worker !== undefined ||
-        row.id !== installId ||
-        row.frameRevision !== frameRevision
-      )
-        return false
-      const manifest = row.manifest as PluginManifest
-      const { pages, tabs } = manifest.dashboard ?? {}
-      return (
-        manifest.id === pluginId &&
-        manifest.worker === undefined &&
-        typeof pages?.entry === "string" &&
-        !!pages.entry.trim() &&
-        (pages.public === undefined || pages.public === false) &&
-        pages.publicRoutes === undefined &&
-        pages.uiRuntime === undefined &&
-        pages.ui === undefined &&
-        Array.isArray(tabs) &&
-        tabs.some(
-          (tab) =>
-            tab?.kind === "app" &&
-            tab.id === tabId &&
-            (tab.path === undefined || tab.path === "/"),
-        )
-      )
-    },
+    valid: (owner, binding) => pageInstallationActive(db, owner, binding),
     async mint(input, { binding }) {
       // Require a matching shell that keeps the iframe sandboxed across
       // navigations and never attaches the ordinary Classic host bridge.
@@ -108,7 +114,7 @@ export function pagePilot(
   })
   return {
     ...frame,
-    approve(approval: FrameApproval & Installation) {
+    approve(approval: FrameApproval & PageInstallation) {
       const { pluginId, installId, frameRevision, tabId } = approval
       return frame.approve(approval, {
         pluginId,
