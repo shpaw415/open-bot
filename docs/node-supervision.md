@@ -592,6 +592,33 @@ bun --no-env-file test apps/control/src/nodes/{coordinator,read-gateway,preview,
 TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts
 ```
 
+## Interactive fleet apps
+
+Stage 7r runs a self-contained app from a private installed plugin on an assigned desktop. Use only trusted operator-reviewed code and disposable data. A calculator or a filter over a fixed local table fits this mode. Keep ordinary reports on `--apps`. The interactive mode is exclusive to `--dashboard` and cannot grant chat submission or screen access.
+
+1. Follow the [app report](#assigned-app-reports) procedure for installation, preflight, login, five-minute expiry and the separate private page key. In this mode the reviewed root document may contain one inline script. Use UTF-8 and LF line endings. Review the exact HTML, CSS and JavaScript, including all dependencies. Exclude external resources, network access, navigation, messages to other windows, storage, device access and sensitive inputs. Never rely on the sandbox alone to contain untrusted code.
+2. Keep the entire HTML digest in `app.sha256`. Add `app.scriptSha256` to every app approval. Use the lowercase hexadecimal SHA-256 of the exact inline source, including whitespace between the script tags and excluding the tags themselves. Leave read-only logins without an app field. The example below measures a reviewed local document with one literal script element. Compare the deployed bytes independently before approving.
+
+```sh
+bun --no-env-file -e '
+  const bytes = await Bun.file("report.html").bytes()
+  const html = new TextDecoder("utf-8", {fatal:true}).decode(bytes)
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+  if (scripts.length !== 1 || html.includes("\r")) throw Error("Check the script and line endings")
+  const hash = data => new Bun.CryptoHasher("sha256").update(data).digest("hex")
+  console.log({sha256:hash(bytes),scriptSha256:hash(scripts[0][1])})
+'
+bun --no-env-file scripts/serve-desktop-fleet.ts --dashboard --interactive-apps /srv/pilot/control.sqlite /srv/pilot/inventory.json /srv/pilot/interactive-approvals.json
+```
+
+3. Select **App** and then **Run app**. Control verifies the full document before delivery. The browser enforces the script hash in the frame’s content security policy. A mismatched script stays blocked even if the document hash matches. The frame has an opaque origin and no Open Bot bridge. It receives no permission for forms, popups, network fetches or desktop control. It cannot save app state through the dashboard. Hiding the browser tab, changing tabs in the dashboard or refreshing discards the frame. Launch again explicitly. Withdrawing access clears an open view on the next login check. Already delivered content cannot be recalled.
+
+Ship matching control, web and operator sources. No migration, image or production startup change. For rollback stop the listener, close the profiles, revoke approvals and use fresh scriptless reports. Run the Stage 7e tests and `bun run typecheck`. With the same pinned images, Playwright and Chrome, confirm the following case executes. It uses two disposable SSH endpoints on one Docker host. Verify real applications on separate hosts before rollout.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_FLEET_BROWSER=1 TEST_NODE_AGENT_IMAGE="${REVIEWED_AGENT_IMAGE_ID:?}" TEST_NODE_SCREEN_IMAGE="${REVIEWED_COMPUTER_IMAGE_ID:?}" bun --no-env-file test --timeout 90000 apps/control/src/nodes/read-gateway-ssh.test.ts -t "interactive apps"
+```
+
 ## Fleet workspace
 
 Stage 7i lets different users work through one private [dashboard](#assigned-desktop-dashboard) at the same time. Use the same isolated loopback controller, preflight, disposable personal accounts, trusted profiles and private files. Keep the existing single-mode commands for fleets that need only one type of access.

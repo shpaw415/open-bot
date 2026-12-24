@@ -63,7 +63,7 @@ export function fleetBrowser(
     fileCount?: number
   } | null,
   screen?: string | null,
-  app?: PageInstallation,
+  app?: PageInstallation & { scriptSha256?: string },
 ): Response | { request: Request; target: URL } | null {
   const headers = req.headers
   const site = headers.get("sec-fetch-site")
@@ -81,6 +81,7 @@ export function fleetBrowser(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="ob-fleet" content="${key}">
 ${assets.team ? '<meta name="ob-team" content="notes">' : ""}
+${app?.scriptSha256 ? '<meta name="ob-interactive-app" content="1">' : ""}
 ${app ? `<meta name="ob-app" content="${encodeURIComponent(JSON.stringify({ pluginId: app.pluginId, staticFrame: { version: 1, installId: app.installId, frameRevision: app.frameRevision, tabId: app.tabId } }))}">` : ""}
 ${screen ? `<meta name="ob-screen" content="${encodeURIComponent(screen)}">` : ""}
 ${turn ? `<meta name="ob-turn" content="${encodeURIComponent(JSON.stringify(turn))}">` : ""}<title>Open Bot</title>

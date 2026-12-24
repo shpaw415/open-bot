@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7r · Interactive fleet apps.** The [personal dashboard](node-supervision.md#interactive-fleet-apps) can run a reviewed, self-contained private app from each assigned desktop. Both the document and the script are pinned. The original reports remain scriptless. Apps requiring a host bridge, server calls or an installed UI runtime, general chat, Team chat and screens, automatic screen management, multi-host acceptance and production Worker release remain open.
+
 **Stage 7q · Live chat review.** After a confirmed personal message, users can [request review of the next draft](node-supervision.md#live-chat-review) in the same dashboard. The operator can approve exact text in a private terminal without preparing another file. General chat without per-message operator approval, Team chat and screens, interactive plugins, automatic screen management, separate-host acceptance and production Worker release remain open.
 
 **Stage 7p · Team project files.** The [supervised Team dashboard](node-supervision.md#team-project-files) can read approved text files through the current member’s assigned desktop alongside shared OpenViking notes. Team chat and screens, general personal chat, interactive plugins, automatic screen allocation and release, multi-host acceptance and production Worker release remain open.

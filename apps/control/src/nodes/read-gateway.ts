@@ -55,7 +55,7 @@ export async function desktopReadGateway(
       files: ReadonlyMap<string, Uint8Array>
       claim: (ids: string[]) => void
     }
-    apps?: boolean
+    apps?: boolean | "interactive"
   } = {},
 ) {
   const { grants, lookup } = desktopInventory(db.placement, nodes)
@@ -67,6 +67,7 @@ export async function desktopReadGateway(
   )
     throw unavailable()
   if (
+    (apps === "interactive" && (viewer || claimTurns)) ||
     (monitorHolds && !viewer) ||
     (followups && !claimTurns) ||
     (review && (!claimTurns || workspace || followups)) ||
@@ -74,7 +75,10 @@ export async function desktopReadGateway(
     workspace !== Boolean(viewer && claimTurns)
   )
     throw unavailable()
-  const reports = new Map<string, PageInstallation & { sha256: string }>()
+  const reports = new Map<
+    string,
+    PageInstallation & { sha256: string; scriptSha256?: string }
+  >()
   const screens = new Map<
     string,
     { id: string; thread: string; display: number }
@@ -133,7 +137,14 @@ export async function desktopReadGateway(
     if (!session || session.userId !== grant.owner) throw unavailable()
     if (withApp) {
       const app = approval.app
-      fields(app, ["pluginId", "installId", "frameRevision", "tabId", "sha256"])
+      fields(app, [
+        "pluginId",
+        "installId",
+        "frameRevision",
+        "tabId",
+        "sha256",
+        ...(apps === "interactive" ? ["scriptSha256"] : []),
+      ])
       if (
         !grant.routes.has("page") ||
         expiresAt > now + 300_000 ||
@@ -141,10 +152,11 @@ export async function desktopReadGateway(
           (value) =>
             typeof value === "string" && value.trim() && value.length <= 128,
         ) ||
-        !/^[a-f0-9]{64}$/.test(app.sha256)
+        !/^[a-f0-9]{64}$/.test(app.sha256) ||
+        (apps === "interactive" && !/^[a-f0-9]{64}$/.test(app.scriptSha256))
       )
         throw unavailable()
-      reports.set(grant.owner, app)
+      reports.set(grant.owner, { ...app })
     }
     if (withScreen) {
       const screen = approval.screen
@@ -495,7 +507,21 @@ export async function desktopReadGateway(
           listener.port ?? 0,
           () => {},
         )
-        return frame.ok ? frame : unavailableReport(req, frame.status)
+        if (!frame.ok) return unavailableReport(req, frame.status)
+        // Only this dedicated listener can enable a reviewed script. The
+        // page pilot has already verified the complete document and login.
+        if (apps === "interactive") {
+          const pin = reports.get(login.userId)?.scriptSha256
+          if (!pin || !activeLogin(login.userId))
+            return unavailableReport(req, 403)
+          const digest = Buffer.from(pin, "hex").toString("base64")
+          frame.headers.set(
+            "content-security-policy",
+            `sandbox allow-scripts; default-src 'none'; script-src 'sha256-${digest}'; script-src-attr 'none'; worker-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
+          )
+          frame.headers.set("x-dns-prefetch-control", "off")
+        }
+        return frame
       }
       const chain = chains.get(login.userId)
       const pending = turns.has(login.userId)
