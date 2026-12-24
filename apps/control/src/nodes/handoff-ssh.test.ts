@@ -128,6 +128,39 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
           value,
           path,
         )
+      const inventory = join(dir, "fleet.json")
+      const approval = join(dir, "check.json")
+      const args = [database, inventory, approval]
+      const script = join(
+        import.meta.dir,
+        "../../../../scripts/verify-desktop-handoff.ts",
+      )
+      const save = (value: unknown) =>
+        writeFileSync(approval, JSON.stringify(value), { mode: 0o600 })
+      const thread = "ses_demo"
+      const transcript = crypto.randomUUID()
+      const seed = (agent: string, text: string) => {
+        const file = "/pilot/home/conversation"
+        write(agent, file, text)
+        docker("exec", "--user", "0:0", agent, "chmod", "644", file)
+      }
+      seed(host.agent, transcript)
+      writeFileSync(inventory, JSON.stringify([original]), { mode: 0o600 })
+      save({
+        digest: binding(placement),
+        revision: placement.revision,
+        thread,
+        expiresAt: Date.now() + 120000,
+      })
+      const capture = Bun.spawn(
+        [process.execPath, "--no-env-file", script, "--capture-chat", ...args],
+        { stdout: "pipe", stderr: "pipe", timeout: 35000 },
+      )
+      expect(await capture.exited).toBe(0)
+      expect(await new Response(capture.stderr).text()).toBe("")
+      const output = await new Response(capture.stdout).text()
+      expect(output).toMatch(/^\{"ok":true,"chatSha256":"[0-9a-f]{64}"\}\n$/)
+      const { chatSha256 } = JSON.parse(output)
       const workspace = crypto.randomUUID()
       const memory = `Open Bot handoff ${crypto.randomUUID()}`
       write(host.agent, "/pilot/home/marker", workspace)
@@ -298,9 +331,6 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       })
       const entry = desktopEntry(replacement, host)
       const grant = entry.grants[0]
-      const inventory = join(dir, "fleet.json")
-      const approval = join(dir, "check.json")
-      const args = [database, inventory, approval]
       writeFileSync(
         inventory,
         JSON.stringify([
@@ -324,28 +354,41 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         workspaceSha256: sha256(workspace),
         memorySha256: sha256(memory),
       }
-      const save = (value: unknown) =>
-        writeFileSync(approval, JSON.stringify(value), { mode: 0o600 })
       const before = store.active()
-      async function cli(exit: number) {
-        const script = join(
-          import.meta.dir,
-          "../../../../scripts/verify-desktop-handoff.ts",
-        )
+      async function cli(exit: number, withChat = false) {
         const child = Bun.spawn(
-          [process.execPath, "--no-env-file", script, ...args],
+          [
+            process.execPath,
+            "--no-env-file",
+            script,
+            ...(withChat ? ["--with-chat"] : []),
+            ...args,
+          ],
           { stdout: "pipe", stderr: "pipe", timeout: 30000 },
         )
         expect(await child.exited).toBe(exit)
         expect(await new Response(child.stderr).text()).toBe("")
         expect(await new Response(child.stdout).text()).toBe(
           exit === 0
-            ? '{"ok":true}\n'
+            ? withChat
+              ? '{"ok":true,"chat":true}\n'
+              : '{"ok":true}\n'
             : '{"ok":false,"error":"handoff unavailable"}\n',
         )
       }
       save(check)
       await cli(0)
+      await cli(2, true)
+      save({ ...check, thread, chatSha256 })
+      await cli(2)
+      await cli(0, true)
+      seed(host.agent, crypto.randomUUID())
+      await cli(2, true)
+      seed(host.agent, transcript)
+      for (const field of ["workspaceSha256", "memorySha256"]) {
+        save({ ...check, thread, chatSha256, [field]: sha256("missing") })
+        await cli(2, true)
+      }
       save({ ...check, memorySha256: sha256("missing") })
       await cli(2)
       save({ ...check, workspaceSha256: sha256("missing") })

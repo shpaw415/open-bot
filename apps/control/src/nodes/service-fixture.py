@@ -82,6 +82,12 @@ class Service(http.server.BaseHTTPRequestHandler):
                     {"info": {"id": "m2", "role": "assistant", "sessionID": "ses_demo"},
                      "parts": [{"type": "tool", "state": {"output": "x" * 100000}}]},
                 ]
+                conversation = Path("/pilot/home/conversation")
+                if conversation.is_file():
+                    data[0]["info"]["summary"] = {"diffs": []}
+                    data[0]["parts"][0]["text"] = conversation.read_text()
+                    data[1]["info"].update(parentID="m1", finish="stop", time={"completed": 3})
+                    data[1]["parts"] = [{"type": "text", "text": "received"}]
                 if dashboard:
                     # A duplicate POST must fail the readback check even if
                     # it was refused and left the transcript unchanged.
