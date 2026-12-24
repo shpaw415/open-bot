@@ -68,6 +68,8 @@ export async function serveDesktopFleet(
   args: string[],
   assets?: FleetAssets,
   {
+    reviewSignal,
+    separateHosts,
     monitorHolds,
     chat,
     review,
@@ -76,6 +78,8 @@ export async function serveDesktopFleet(
     viewer,
     apps,
   }: {
+    reviewSignal?: AbortSignal
+    separateHosts?: boolean
     monitorHolds?: boolean
     chat?: boolean
     review?: ReviewDraft
@@ -102,6 +106,7 @@ export async function serveDesktopFleet(
       fleet.nodes,
       access.value,
       () =>
+        !reviewSignal?.aborted &&
         originalPath() &&
         fleet.current() &&
         access.current() &&
@@ -110,6 +115,8 @@ export async function serveDesktopFleet(
         }),
       assets,
       {
+        separateHosts,
+        inspectionSignal: reviewSignal,
         monitorHolds,
         apps,
         review,
@@ -146,6 +153,8 @@ if (import.meta.main) {
   let terminal: ReturnType<typeof terminalReview> | undefined
   try {
     const args = process.argv.slice(2)
+    const separateHosts = args[0] === "--separate-hosts"
+    if (separateHosts) args.shift()
     const workspace = args[0] === "--workspace"
     const chat = args[0] === "--chat"
     const desktop = workspace || args[0] === "--desktop"
@@ -170,6 +179,7 @@ if (import.meta.main) {
       args,
       dashboard ? await dashboardAssets() : undefined,
       {
+        separateHosts,
         workspace,
         chat,
         viewer,
@@ -177,11 +187,15 @@ if (import.meta.main) {
         monitorHolds,
         followups,
         review: terminal?.review,
+        reviewSignal: stopReview.signal,
       },
     )
     const stop = () => void gateway.close()
-    if (stopReview.signal.aborted) stop()
-    else stopReview.signal.addEventListener("abort", stop, { once: true })
+    if (stopReview.signal.aborted) {
+      await gateway.close()
+      throw new Error("Review terminal closed")
+    }
+    stopReview.signal.addEventListener("abort", stop, { once: true })
     if (followups) process.on("SIGUSR2", gateway.extend)
     process.once("SIGHUP", stop)
     process.once("SIGINT", stop)

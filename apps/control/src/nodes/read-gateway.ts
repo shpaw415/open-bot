@@ -15,6 +15,7 @@ import { fleetReview, type ReviewDraft } from "./fleet-review"
 import { desktopHistory } from "./history"
 import { fields } from "./operator-files"
 import { type PageInstallation, pageInstallationActive } from "./pages"
+import { inspectDesktopGrants } from "./preflight"
 import { nativePromptTarget, plainPromptEligible } from "./prompts"
 import { binding, unavailable } from "./protocol"
 import { desktopRoutes } from "./routes"
@@ -40,6 +41,8 @@ export async function desktopReadGateway(
   current: () => boolean,
   assets?: FleetAssets,
   {
+    inspectionSignal,
+    separateHosts = false,
     monitorHolds = false,
     claimTurns,
     workspace = false,
@@ -48,6 +51,8 @@ export async function desktopReadGateway(
     viewer,
     apps,
   }: {
+    inspectionSignal?: AbortSignal
+    separateHosts?: boolean
     monitorHolds?: boolean
     workspace?: boolean
     followups?: boolean
@@ -430,6 +435,35 @@ export async function desktopReadGateway(
       if (!activeLogin(owner)) throw unavailable()
   }
   async function start() {
+    if (separateHosts) {
+      recheck()
+      // An unused inventory entry must neither count as another host nor
+      // trigger an SSH connection. Recheck every login before claiming IDs.
+      const approved = new Map(
+        [...grants].filter(
+          ([digest, grant]) => access.get(grant.owner)?.digest === digest,
+        ),
+      )
+      const results = await inspectDesktopGrants(
+        {
+          activeByGeneration: db.placement.activeByGeneration,
+          password: (owner) =>
+            activeLogin(owner)
+              ? (db.desktop(owner)?.opencodePassword ?? null)
+              : null,
+        },
+        approved,
+        current,
+        true,
+        inspectionSignal,
+      )
+      if (
+        results.length !== approvalsCount ||
+        results.some((status) => status !== "ready")
+      )
+        throw unavailable()
+      recheck()
+    }
     if (monitorHolds) {
       const pending = screens.entries()
       async function supervise() {

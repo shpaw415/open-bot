@@ -27,16 +27,38 @@ export async function inspectDesktops(
   current: () => boolean,
   separateHosts = false,
 ) {
-  const { grants, lookup } = desktopInventory(db, inventory)
+  return inspectDesktopGrants(
+    db,
+    desktopInventory(db, inventory).grants,
+    current,
+    separateHosts,
+  )
+}
+
+// Gateways use the peers already pinned by desktopInventory, restricted to
+// their approved logins. Never reread the inventory after asynchronous setup.
+export async function inspectDesktopGrants(
+  db: Inspection,
+  grants: ReturnType<typeof desktopInventory>["grants"],
+  current: () => boolean,
+  separateHosts: boolean,
+  signal?: AbortSignal,
+) {
   if (!grants.size || grants.size > 32) throw unavailable()
-  if (separateHosts && inventory.length < 2) throw unavailable()
+  if (
+    separateHosts &&
+    new Set(Array.from(grants.values(), (grant) => grant.node)).size < 2
+  )
+    throw unavailable()
   const nonce = separateHosts ? randomBytes(32).toString("hex") : null
   const observations: {
     node: string
     stamps: ReturnType<typeof parseHostReply>
   }[] = []
   const routes = desktopRoutes(db, (node, digest, service) => {
-    const peer = lookup(node, digest).routes.get(service)
+    const grant = grants.get(digest)
+    if (!grant || grant.node !== node) throw unavailable()
+    const peer = grant.routes.get(service)
     if (!peer) throw unavailable()
     return peer
   })
@@ -46,6 +68,7 @@ export async function inspectDesktops(
     function authorized() {
       const row = db.activeByGeneration(generation)
       return (
+        !signal?.aborted &&
         !!password &&
         !!row &&
         row.revision === revision &&
@@ -64,7 +87,7 @@ export async function inspectDesktops(
         stage = "inspect"
         const request = command(row, "inspect").line
         const line = nonce ? `${request} hosts ${nonce}` : request
-        const reply = await sshExchange(grant.lifecycle)(line)
+        const reply = await sshExchange(grant.lifecycle, signal)(line)
         if (nonce)
           observations.push({
             node: grant.node,

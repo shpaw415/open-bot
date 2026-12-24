@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { emptyAppliedLog } from "@open-bot/db"
 import { buildReact, mount } from "../../../../packages/plugin-build/src"
+import { serveDesktopFleet } from "../../../../scripts/serve-desktop-fleet"
 import { sha256 } from "../passwords"
 import { PLUGIN_UI_FILE_NAME } from "../plugin-artifact"
 import { reactReceipt } from "../plugin-react"
@@ -403,11 +404,44 @@ for (const [mode, description] of Object.entries(cases)) {
         else if (viewerMode) command = "--desktop"
         else if (mode === "chat" || liveReview || mode === "followups")
           command = "--chat"
+        // Exercise the startup gate in the mixed browser session. The second
+        // identity is synthetic because these SSH endpoints share one daemon.
+        const separateHosts = mode === "workspaceReview"
+        if (separateHosts) {
+          hosts[1].authorize("key", true)
+          // Close the review terminal during inspection. Omit app grants so
+          // no earlier app readiness check can mask a late cancellation.
+          const stop = new AbortController()
+          const trial = join(dir, "review.json")
+          writeFileSync(
+            trial,
+            JSON.stringify(approvals.map(({ app: _app, ...login }) => login)),
+            { mode: 0o600 },
+          )
+          const opening = serveDesktopFleet(
+            [database, path, trial],
+            { script: "", style: "" },
+            {
+              separateHosts,
+              workspace,
+              viewer,
+              monitorHolds: true,
+              review: async () => false,
+              reviewSignal: stop.signal,
+            },
+          )
+          stop.abort()
+          await expect(opening).rejects.toThrow()
+          expect(
+            readdirSync(dir).filter((name) => name.startsWith(".fleet-")),
+          ).toBeEmpty()
+        }
         const child = Bun.spawn(
           [
             process.execPath,
             "--no-env-file",
             cli,
+            ...(separateHosts ? ["--separate-hosts"] : []),
             ...(browser ? [command] : []),
             ...(viewerMode ? [viewer, "--monitor-holds"] : []),
             ...(liveReview ? ["--review"] : []),
