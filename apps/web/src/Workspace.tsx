@@ -349,7 +349,11 @@ import {
   type SessionStatus,
   ThreadBusyIndicator,
 } from "./thread-busy"
-import { expandFolder, parseCollapsedFolders } from "./thread-folders"
+import {
+  expandFolder,
+  groupThreads,
+  parseCollapsedFolders,
+} from "./thread-folders"
 import { publishThreadInfos } from "./thread-info"
 import { dropQueueItem, isQueueItemGone, reviewedMessage } from "./thread-queue"
 import {
@@ -1331,21 +1335,29 @@ const ThreadsPanel = memo(function ThreadsPanel({
   // recomputes at a lower priority so a big list can never block typing.
   const deferredThreadQuery = useDeferredValue(threadQuery)
   const query = deferredThreadQuery.trim().toLowerCase()
-  const matchesQuery = (item: SessionInfo) =>
-    !query ||
-    threadTitle(item).toLowerCase().includes(query) ||
-    personaLabel(item.id).toLowerCase().includes(query)
-  const dirNameById = useMemo(
-    () => new Map(dirs.map((dir) => [dir.id, dir.name])),
-    [dirs],
+  const groups = useMemo(
+    () => groupThreads(sessions, dirs, threadDirMap, THREADS_UI.listTitle),
+    [sessions, dirs, threadDirMap],
   )
+  const visibleGroups = useMemo(() => {
+    const all = Array.from(groups.values())
+    if (!query) return all
+    return all.flatMap((group) => {
+      const items = group.items.filter(
+        (item) =>
+          threadTitle(item).toLowerCase().includes(query) ||
+          personaLabel(item.id).toLowerCase().includes(query),
+      )
+      return items.length ? [{ ...group, items }] : []
+    })
+  }, [groups, query, personaLabel])
   const visibleDrafts = useMemo(() => {
     if (!query) return drafts
     return drafts.filter((item) => {
       const title = (threadDraftTitle(item) || THREAD.untitled).toLowerCase()
       const persona = personaName(item.personaId).toLowerCase()
       const dirName = item.dirId
-        ? (dirNameById.get(item.dirId) ?? "").toLowerCase()
+        ? (groups.get(item.dirId)?.label ?? "").toLowerCase()
         : ""
       return (
         title.includes(query) ||
@@ -1353,36 +1365,15 @@ const ThreadsPanel = memo(function ThreadsPanel({
         dirName.includes(query)
       )
     })
-  }, [drafts, query, personaName, dirNameById])
-  const groups = useMemo(() => {
-    const sections: {
-      key: string
-      label: string
-      dir?: ThreadDirInfo
-      items: SessionInfo[]
-    }[] = [{ key: "", label: THREADS_UI.listTitle, items: [] }]
-    for (const dir of dirs)
-      sections.push({ key: dir.id, label: dir.name, dir, items: [] })
-    for (const item of sessions) {
-      const dirId = threadDirMap[item.id]
-      const group =
-        dirId && dirs.some((dir) => dir.id === dirId)
-          ? sections.find((section) => section.key === dirId)
-          : sections[0]
-      ;(group ?? sections[0]).items.push(item)
-    }
-    return sections
-  }, [sessions, dirs, threadDirMap])
+  }, [drafts, query, personaName, groups])
+  // Folder activity includes threads hidden by the current search.
   const groupActivity = useMemo(() => {
-    const counts: Record<
-      string,
-      { unread: number; busy: number; busySince?: number }
-    > = {}
-    for (const group of groups) counts[group.key] = { unread: 0, busy: 0 }
-    for (const group of groups) {
+    type Activity = { unread: number; busy: number; busySince?: number }
+    const counts = new Map<string, Activity>()
+    for (const group of groups.values()) {
+      const entry: Activity = { unread: 0, busy: 0 }
+      counts.set(group.key, entry)
       for (const item of group.items) {
-        const entry = counts[group.key]
-        if (!entry) continue
         if (unread.has(item.id) && !(item.id === sessionId && !document.hidden))
           entry.unread += 1
         if (busySince.has(item.id)) {
@@ -1678,7 +1669,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
               </div>
               {visibleDrafts.map((item) => {
                 const title = threadDraftTitle(item) || THREAD.untitled
-                const dirLabel = item.dirId ? dirNameById.get(item.dirId) : ""
+                const dirLabel = item.dirId ? groups.get(item.dirId)?.label : ""
                 const pending = isDraftPendingSync(item.id)
                 const draftContext = [
                   personaName(item.personaId),
@@ -1784,15 +1775,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
         ) : (
           <List dense disablePadding>
             {sessions.length > 0 &&
-              groups.map((group) => {
+              visibleGroups.map((group) => {
               const isCollapsed = collapsed.has(group.key)
               const dir = group.dir
-              const activity = groupActivity[group.key] ?? {
-                unread: 0,
-                busy: 0,
-              }
-              const visibleItems = group.items.filter(matchesQuery)
-              if (query && visibleItems.length === 0) return null
+              const activity = groupActivity.get(group.key)
               const project = dir?.project ?? null
               const projectIsLocal = Boolean(
                 project &&
@@ -1827,13 +1813,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
                     ? `Projet d’équipe : ${project.name} (archivé · lecture seule)`
                     : `Projet d’équipe (mémoire partagée) : ${project.name}`
                 : ""
-              const countLabel = `${visibleItems.length} conversation${visibleItems.length > 1 ? "s" : ""}`
+              const countLabel = `${group.items.length} conversation${group.items.length > 1 ? "s" : ""}`
               const toggleAriaLabel = `${isCollapsed ? "Déplier" : "Replier"} ${group.label} (${countLabel}${projectTooltip ? ` · ${projectTooltip}` : ""})`
               const renderedItems = isCollapsed
                 ? null
-                : (query ? visibleItems : group.items).map((item) =>
-                    renderRow(item),
-                  )
+                : group.items.map(renderRow)
               return (
                 <Box
                   key={group.key || "unfiled"}
@@ -1884,7 +1868,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                           {group.label}
                         </span>
                         <span className="ob-folder-count" aria-hidden>
-                          {visibleItems.length}
+                          {group.items.length}
                         </span>
                       </span>
                       {project ? (
@@ -1914,6 +1898,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                       ) : null}
                     </button>
                     {isCollapsed &&
+                    activity &&
                     (activity.unread > 0 || activity.busy > 0) ? (
                       <div className="ob-folder-status">
                         {activity.unread > 0 ? (
@@ -1986,9 +1971,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
             })}
             {query &&
             visibleDrafts.length === 0 &&
-            groups.every(
-              (group) => group.items.filter(matchesQuery).length === 0,
-            ) ? (
+            visibleGroups.length === 0 ? (
               <Typography variant="body2" color="textSecondary" sx={{ p: 1.5 }}>
                 Aucune conversation chargée ne correspond à « {threadQuery.trim()} ».
               </Typography>
@@ -4002,6 +3985,21 @@ export function Workspace({
   const [personas, setPersonas] = useState<PersonaInfo[]>([])
   const [personasLoaded, setPersonasLoaded] = useState(false)
   const [threadPersona, setThreadPersona] = useState<Record<string, string>>({})
+  const personaName = useMemo(() => {
+    const names = new Map<string, string>()
+    // The first entry wins, as in the persona picker (built-ins come first).
+    for (const { id, name } of personas) {
+      if (!names.has(id)) names.set(id, name)
+    }
+    return (id: string | undefined) =>
+      !id || id === "assistant"
+        ? "Assistant"
+        : names.get(id) ?? BUILTIN_PERSONA_NAMES[id] ?? id
+  }, [personas])
+  const personaLabel = useCallback(
+    (id: string) => personaName(threadPersona[id]),
+    [threadPersona, personaName],
+  )
   const [newPersonaId, setNewPersonaId] = useState(
     () => initialDraft?.personaId || "assistant",
   )
@@ -4618,7 +4616,6 @@ export function Workspace({
   // What a plugin page opened beside this chat is told about the open
   // conversation: its title, persona, folder, active team project (own
   // binding or inherited from its folder) and whether a turn runs.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: threadTitle and personaName read the state listed here; binding them would republish every render
   useEffect(() => {
     const dirById = new Map(dirs.map((d) => [d.id, d] as const))
     publishThreadInfos(
@@ -4655,11 +4652,10 @@ export function Workspace({
     sessions,
     threadPersona,
     sessionStatus,
-    personas,
+    personaName,
     dirs,
     threadDirMap,
     threadProjectMap,
-    vikingShared,
     sandboxBySession,
   ])
   const pluginRenderers = useMemo(() => {
@@ -5354,18 +5350,6 @@ export function Workspace({
     [sessions, sessionStatus, delegations],
   )
   const busyIds = useMemo(() => new Set(busySince.keys()), [busySince])
-  const personaLabel = useCallback(
-    (id: string) => {
-      const pid = threadPersona[id]
-      if (!pid || pid === "assistant") return "Assistant"
-      return (
-        personas.find((item) => item.id === pid)?.name ??
-        BUILTIN_PERSONA_NAMES[pid] ??
-        pid
-      )
-    },
-    [threadPersona, personas],
-  )
   const bubbleKeys = useMemo(
     () =>
       shown.map(
@@ -7844,15 +7828,6 @@ export function Workspace({
       })
   }, [sessionId, chatPickRevision, reconnects])
 
-  function personaName(id: string | undefined): string {
-    if (!id || id === "assistant") return "Assistant"
-    return (
-      personas.find((item) => item.id === id)?.name ??
-      BUILTIN_PERSONA_NAMES[id] ??
-      id
-    )
-  }
-
   /**
    * The blank composer's secondary picks (Assistant / Dossier), applied when
    * the first send creates the session — the same server contract the old
@@ -9018,7 +8993,7 @@ export function Workspace({
                   sessionId={sessionId}
                   loading={sessionsLoading}
                   loadError={threadsError}
-                  onRetryLoad={() => void loadThreads()}
+                  onRetryLoad={loadThreads}
                   mobile={mobile}
                   mid={(midWidth || chatNarrow) && !mobile}
                   open={threadsOpen}

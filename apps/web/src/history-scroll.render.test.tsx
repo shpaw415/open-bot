@@ -5,8 +5,8 @@ import { join } from "node:path"
 import { act, useState } from "react"
 import type { Root } from "react-dom/client"
 import { QuestionsProvider } from "./AgentQuestions"
-import type { Me } from "./api"
 import { AppHeader } from "./AppHeader"
+import type { Me } from "./api"
 import { PaneNavContext, patchSearch } from "./back-nav"
 import { ConversationsProvider } from "./conversations"
 import { PluginsProvider } from "./plugin-ui"
@@ -294,6 +294,58 @@ describe("history list scroll box", () => {
 
     const pill = () => document.querySelector(".ob-header .ob-thread-deletion")
     const confirm = ".ob-thread-delete-confirm button:last-child"
+
+    test("unrelated workspace renders skip history rows and filtering follows titles and personas", async () => {
+      let reads = 0
+      const fetchOther = globalThis.fetch
+      globalThis.fetch = (async (input, init) => {
+        const response = await fetchOther(input, init)
+        if (String(input) === "/api/opencode/session") {
+          response.json = async () =>
+            SESSIONS.map((item) => ({
+              ...item,
+              time: {
+                created: item.time.created,
+                get updated() {
+                  reads++
+                  return item.time.updated
+                },
+              },
+            }))
+        }
+        return response
+      }) as typeof fetch
+      await mountWithJob()
+      expect(reads).toBeGreaterThan(0)
+      reads = 0
+      await act(async () => root?.render(<Harness />))
+      expect(reads).toBe(0)
+
+      const input = document.querySelector<HTMLInputElement>(
+        ".ob-history-panel input[type=search]",
+      )
+      assert(input)
+      const filter = async (text: string) => {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            "value",
+          )?.set?.call(input, text)
+          input.dispatchEvent(new Event("input", { bubbles: true }))
+        })
+        return Array.from(
+          document.querySelectorAll(".ob-thread-title"),
+          (node) => node.textContent,
+        )
+      }
+      expect(await filter("  CREATOR  ")).toEqual([SESSIONS[0].title])
+      expect(await filter("deuxième")).toEqual([SESSIONS[1].title])
+      expect(await filter("not found")).toEqual([])
+      expect(
+        document.querySelector(".ob-history-panel")?.textContent,
+      ).toContain("Aucune conversation chargée")
+      expect(await filter("")).toEqual([SESSIONS[1].title, SESSIONS[0].title])
+    })
 
     test("bulk deletion leaves the chat usable and continues after leaving the page", async () => {
       const { requests, finish } = await mountWithJob()

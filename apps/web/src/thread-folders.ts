@@ -25,3 +25,28 @@ export function expandFolder(
   next.delete(key)
   return next
 }
+
+// Insertion order keeps the unfiled section first, followed by every folder
+// (including empty ones). A stale assignment falls back to unfiled.
+export function groupThreads<
+  T extends { id: string },
+  D extends { id: string; name: string },
+>(
+  sessions: readonly T[],
+  dirs: readonly D[],
+  assignments: Readonly<Record<string, string>>,
+  unfiledLabel: string,
+) {
+  type Group = { key: string; label: string; dir?: D; items: T[] }
+  const unfiled: Group = { key: "", label: unfiledLabel, items: [] }
+  const groups = new Map<string, Group>([["", unfiled]])
+  for (const dir of dirs) {
+    const key = dir.id
+    groups.set(key, { key, label: dir.name, dir, items: [] })
+  }
+  for (const session of sessions) {
+    const group = groups.get(assignments[session.id]) ?? unfiled
+    group.items.push(session)
+  }
+  return groups
+}
