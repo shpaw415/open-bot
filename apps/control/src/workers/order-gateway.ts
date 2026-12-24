@@ -12,7 +12,12 @@ type Reservation = Parameters<ReturnType<typeof assignedOrderPilot>["reserve"]>
 export function reserveOrderGateway(
   db: Db,
   hub: EventHub,
-  { service, origin, owner }: Pick<WorkerPilot, "service" | "origin" | "owner">,
+  {
+    service,
+    origin,
+    owner,
+    audit,
+  }: Pick<WorkerPilot, "service" | "origin" | "owner" | "audit">,
   request: Reservation[0],
   destinations: Reservation[1],
 ) {
@@ -25,6 +30,7 @@ export function reserveOrderGateway(
     owner,
     proxyIp: "127.0.0.1",
     assignedOrders: pilot,
+    audit,
     // Receipt reads need the original approval too, including after a
     // slow upload or a wait behind another delivery.
     checkOrder(input) {

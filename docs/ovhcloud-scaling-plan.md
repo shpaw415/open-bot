@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7g · HTTPS orders during startup.** The [gateway startup check](node-supervision.md#order-gateway-startup-check) runs the private Worker API through TLS and SSH while a separate desktop starts on the same Docker host. It records delivery times and checks for duplicate execution. Live multi-host load and release validation remain open.
+
 **Stage 7f · Worker orders during desktop sleep.** An isolated [order gateway](node-supervision.md#assigned-order-gateway) accepts one approved Open Bot API event over private HTTPS. Two assigned Workers process the order while the owner's desktop stays asleep. The test uses one Docker host. General chat, interactive apps, Team access through the fleet dashboard, automatic screen management, production Worker release and live multi-host acceptance remain open.
 
 **Stage 7e · Installed app reports.** The [fleet dashboard](node-supervision.md#assigned-app-reports) can show a reviewed static tab from an installed private plugin on each assigned desktop. This option works alongside chat or Linux desktop access. Interactive apps, Worker API integration, general chat, automatic screen management, Team and live multi-host acceptance remain open.

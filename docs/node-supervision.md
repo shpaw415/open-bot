@@ -548,6 +548,22 @@ TEST_WORKER_ISOLATION=1 bun --no-env-file test --timeout 60000 scripts/worker-is
 bun run typecheck
 ```
 
+## Order gateway startup check
+
+Stage 7g exercises the [private gateway](#assigned-order-gateway) during a separate disposable desktop wake. Run on a trusted Stage 7f host with the [Stage 4e](#assigned-worker-loss) desktop and OpenViking images. Use the same reviewed Worker image ID. Run each exercise separately. No changes to ingress, deployment authority, images or schema are required.
+
+```sh
+bun --no-env-file test scripts/gateway-evidence.test.ts scripts/worker-e2e/contracts.test.ts
+bun --no-env-file scripts/bench-worker-desktop.ts --gateway-overlap
+bun --no-env-file scripts/bench-worker-desktop.ts --assigned-overlap
+```
+
+The first startup command provisions one stopped desktop fixture for the order owner before waking the other desktop. After Docker reports the new agent running, it starts all five gateway tests. Both HTTPS cases verify the owner’s placement binding and inspect the same three container IDs and start times. The parent retains the lifecycle keys, verifies all three containers still have their initial created state after the wake and removes the fixture. A cleanup failure fails the exercise while preserving any earlier delivery error. The tests include setup, failure handling, two private Nginx HTTPS exercises and cleanup. They must finish before the initial wake completes. The order owner's desktop stays asleep. The other desktop must finish starting and shared memory must respond. The second startup command checks the two original broker cases separately.
+
+Inspect `offsetMs` for the delay from wake to test launch, `ordersMs` for the whole child run and `startupMs` for the full wake. The gateway report also records each initial request's server time in milliseconds, HTTP status, last stage and deepest dispatch attempted. A depth of zero means no dispatch, one means intake and two means ledger. It does not prove the runner received the call. Each scenario must have one successful two-hop write at `notified` and one successful duplicate at `lookup` with zero dispatches. The tests require the duplicate to wait for the writer, check one receipt and reject its release after approval withdrawal or admin demotion.
+
+On failure, look for the last recorded stage and dispatch depth. A 503 near the ten-second deadline warrants checking node and Docker latency. The status alone cannot establish timeout or rule out a commit. Keep the delivery limit unchanged and follow [order recovery](#assigned-order-broker). Treat partial measurements as failure diagnostics only. The parent reads two private measurement files of at most 1 KiB each from the disposable directory. It discards child logs. Keep credentials, request bodies and receipt values private. This one-host check does not establish a capacity or latency guarantee.
+
 ## Cold desktop handoff
 
 Stage 2a adds a durable reservation and an atomic change of placement to the [trusted scheduler API](../packages/db/src/placement.ts). Only the controller can call it. The database records what the operator verified. It cannot unmount a volume, prove physical exclusion or call a cloud provider. Use one active scheduler and independently verified, disposable pilot workloads. Keep the source machine available for recovery until validation succeeds.
