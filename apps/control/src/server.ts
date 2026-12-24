@@ -258,6 +258,7 @@ import {
 import {
   agentPreviewDaemon,
   mintPreviewFrame,
+  previewAccess,
   proxyPreviewFrame,
 } from "./preview"
 import {
@@ -2756,9 +2757,15 @@ async function api(
       if (passwordChangeBlocked(agent, url.pathname))
         return json({ error: "password change required" }, 403)
       holdOpen?.()
+      const active = previewAccess(db, agent.id, null)
       const body = await readJson(req)
-      return mintPreviewFrame(db, agent, String(body.sessionId ?? ""), () =>
-        agentPreviewDaemon(db, agent),
+      return mintPreviewFrame(
+        db,
+        agent,
+        String(body.sessionId ?? ""),
+        () => agentPreviewDaemon(db, agent),
+        active,
+        req.signal,
       )
     }
   }
@@ -3873,16 +3880,21 @@ async function api(
     )
   }
   if (url.pathname === "/api/preview/frame" && req.method === "POST") {
+    const active = previewAccess(db, user.id, sha256(readCookie(req)))
     const body = await readJson(req)
-    const desktop = await ensure(user, db)
     return mintPreviewFrame(
       db,
       user,
       String(body.sessionId ?? ""),
-      async () => ({
-        base: await opencodeBase(user.id),
-        headers: basic(desktop.opencodePassword),
-      }),
+      async () => {
+        const desktop = await ensure(user, db)
+        return {
+          base: await opencodeBase(user.id),
+          headers: basic(desktop.opencodePassword),
+        }
+      },
+      active,
+      req.signal,
     )
   }
   const deskLifecycle = /^\/api\/desk-frames\/(renew|retire|embed)$/.test(

@@ -129,7 +129,7 @@ function mintedRequest(
   session = "ses_1",
   headers: Record<string, string> | null = null,
 ) {
-  const minted = mintPreviewToken(user, session)
+  const minted = mintPreviewToken(user, session, () => true)
   const req = frameRequest(`/api/preview/frame/${minted.token}/`, headers ?? {})
   return { req, url: new URL(req.url), token: minted.token }
 }
@@ -419,7 +419,7 @@ describe("preview frame cors", () => {
 
 describe("preview tokens", () => {
   test("slides the expiry and rejects an expired token", () => {
-    const minted = mintPreviewToken("user", "ses_1", 1_000)
+    const minted = mintPreviewToken("user", "ses_1", () => true, 1_000)
     expect(minted.token.length).toBeGreaterThanOrEqual(43)
     expect(parsePreviewFramePath(minted.frameUrl)?.token).toBe(minted.token)
     expect(minted.frameUrl).toBe(`/api/preview/frame/${minted.token}/`)
@@ -427,13 +427,24 @@ describe("preview tokens", () => {
     expect(touchPreviewToken(minted.token, minted.expiresAt + 1)).toBeNull()
   })
 
+  test("sliding one token leaves older expiries at the front of the sweep", () => {
+    const active = () => true
+    const first = mintPreviewToken("user", "ses_1", active, 1)
+    const second = mintPreviewToken("user", "ses_2", active, 2)
+    touchPreviewToken(first.token, 100)
+    mintPreviewToken("user", "ses_3", active, second.expiresAt)
+    expect(previewGrantCount()).toBe(2)
+    expect(touchPreviewToken(first.token, second.expiresAt)).toBeTruthy()
+    expect(touchPreviewToken(second.token, second.expiresAt)).toBeNull()
+  })
+
   test("an expired grant is dropped on the next mint", () => {
     const now = Date.now()
-    mintPreviewToken("user", "ses_1", now)
-    mintPreviewToken("user", "ses_2", now)
+    mintPreviewToken("user", "ses_1", () => true, now)
+    mintPreviewToken("user", "ses_2", () => true, now)
     expect(previewGrantCount()).toBe(2)
     // A mint after both expired keeps the new grant only.
-    const fresh = mintPreviewToken("user", "ses_3", now + PREVIEW_TTL_MS + 1)
+    const fresh = mintPreviewToken("user", "ses_3", () => true, now + PREVIEW_TTL_MS + 1)
     expect(previewGrantCount()).toBe(1)
     expect(
       touchPreviewToken(fresh.token, now + PREVIEW_TTL_MS + 2)?.sessionId,
@@ -953,7 +964,7 @@ describe("preview wake", () => {
     ]
     timeouts.length = 0
     for (const [label, init] of cases) {
-      const minted = mintPreviewToken("user", "ses_1")
+      const minted = mintPreviewToken("user", "ses_1", () => true)
       const req = frameRequest(`/api/preview/frame/${minted.token}/`, {}, init)
       const res = await proxyPreview(req, new URL(req.url), fakeServer(), {
         wake,
@@ -1907,6 +1918,7 @@ describe("mintPreviewFrame", () => {
         asked += 1
         return daemon
       },
+      () => true,
     )
     expect(asked).toBe(0)
     expect(res.status).toBe(400)
@@ -1922,6 +1934,7 @@ describe("mintPreviewFrame", () => {
       user,
       "../x",
       async () => daemon,
+      () => true,
     )
     expect(res.status).toBe(400)
     expect(await bodyJson(res)).toEqual({
@@ -1937,6 +1950,7 @@ describe("mintPreviewFrame", () => {
       "ses_1",
       async () =>
         Response.json({ error: "desktop is not running" }, { status: 409 }),
+      () => true,
     )
     expect(refused.status).toBe(409)
     expect(await bodyJson(refused)).toEqual({ error: "desktop is not running" })
@@ -1949,6 +1963,7 @@ describe("mintPreviewFrame", () => {
         base: (await startDaemon({})).base,
         headers: {},
       }),
+      () => true,
     )
     expect(missing.status).toBe(404)
     expect(await bodyJson(missing)).toEqual({
@@ -2224,4 +2239,269 @@ test("nested plugin frames keep sibling API and asset URLs under the tool", () =
   const base = new URL(html.match(/<base href="([^"]+)"/)?.[1] ?? url, url)
   expect(new URL("api", base).pathname).toBe(`${prefix}/tools/demo/api`)
   expect(html).toContain(`src="${prefix}/logo"`)
+})
+
+describe("preview grant and request lifetime", () => {
+  async function dashboardFrame() {
+    armHttpFakes()
+    const login = await fetch(`${httpBase}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: alice.email,
+        password: "correct horse battery",
+      }),
+    })
+    const cookie = login.headers.get("set-cookie")?.split(";")[0]
+    expect(cookie).toBeTruthy()
+    const response = await mint(null, "ses_a", cookie)
+    const { frameUrl } = (await response.json()) as { frameUrl: string }
+    return { cookie, frameUrl }
+  }
+
+  test("dashboard logout retires its frame without retiring another login or the desktop relay", async () => {
+    const first = await dashboardFrame()
+    const second = await dashboardFrame()
+    const relay = (await (
+      await mint("token-alice@example.com", "ses_a")
+    ).json()) as { frameUrl: string }
+    const read = (frame: { frameUrl: string }) =>
+      fetch(httpBase + frame.frameUrl)
+    expect((await read(first)).status).toBe(200)
+    const logout = await fetch(`${httpBase}/api/auth/logout`, {
+      method: "POST",
+      headers: { cookie: first.cookie ?? "" },
+    })
+    expect(logout.status).toBe(200)
+    const expired = await read(first)
+    expect(expired.status).toBe(401)
+    expect(expired.headers.get(FRAME_ANSWER_HEADER)).toBe("error")
+    expect((await read(second)).status).toBe(200)
+    expect((await read(relay)).status).toBe(200)
+  })
+
+  test("a desktop change while minting cannot hand out a live frame", async () => {
+    armHttpFakes()
+    const tokens = httpDb.desktop(alice.id)
+    if (!tokens) throw Error("desktop missing")
+    fakes.opencodeExec = () => {
+      httpDb.rotateDesktopTokens(alice.id, {
+        llmToken: "replacement",
+        opencodePassword: tokens.opencodePassword,
+        vikingKey: tokens.vikingKey,
+      })
+      return { code: 0, stdout: REGISTRY_ENTRY, stderr: "" }
+    }
+    try {
+      expect((await mint("token-alice@example.com", "ses_a")).status).toBe(401)
+      expect(previewGrantCount()).toBe(0)
+    } finally {
+      httpDb.rotateDesktopTokens(alice.id, {
+        llmToken: tokens.llmToken,
+        opencodePassword: tokens.opencodePassword,
+        vikingKey: tokens.vikingKey,
+      })
+    }
+  })
+
+  test("a delayed response cannot deliver after account disablement, or revive its frame later", async () => {
+    armHttpFakes()
+    const { frameUrl } = (await (
+      await mint("token-alice@example.com", "ses_a")
+    ).json()) as { frameUrl: string }
+    const remote = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        httpDb.setDisabled(alice.id, true)
+        return new Response("stale")
+      },
+    })
+    servers.push(remote)
+    fakes.endpoint = () => remote.url.origin
+    try {
+      const response = await fetch(httpBase + frameUrl)
+      expect(response.status).toBe(401)
+      expect(await response.text()).toBe("preview expired")
+    } finally {
+      httpDb.setDisabled(alice.id, false)
+    }
+    expect((await fetch(httpBase + frameUrl)).status).toBe(401)
+  })
+
+  test("a stream drops data after revocation and releases its upstream", async () => {
+    armHttpFakes()
+    const { frameUrl } = (await (
+      await mint("token-alice@example.com", "ses_a")
+    ).json()) as { frameUrl: string }
+    let send = (_value: string) => {}
+    const remote = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              send = (value) =>
+                controller.enqueue(new TextEncoder().encode(value))
+              send("first")
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+    servers.push(remote)
+    fakes.endpoint = () => remote.url.origin
+    const req = frameRequest(frameUrl)
+    const response = await proxyPreview(req, new URL(req.url), fakeServer())
+    const reader = response?.body?.getReader()
+    expect(new TextDecoder().decode((await reader?.read())?.value)).toBe(
+      "first",
+    )
+    httpDb.setDisabled(alice.id, true)
+    try {
+      send("after")
+      expect((await reader?.read())?.done).toBe(true)
+    } finally {
+      httpDb.setDisabled(alice.id, false)
+      await reader?.cancel()
+    }
+  })
+
+  test("revocation releases idle HTML and CSS rewrites before delivery", async () => {
+    let active = true
+    const ready = Promise.withResolvers<void>()
+    const stopped = Promise.withResolvers<void>()
+    const types = ["text/html", "text/css"]
+    let started = 0
+    let aborted = 0
+    const remote = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        req.signal.addEventListener("abort", () => {
+          if (++aborted === types.length) stopped.resolve()
+        })
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("first bytes"))
+            if (++started === types.length) ready.resolve()
+          },
+        }), { headers: { "content-type": new URL(req.url).pathname.slice(1) } })
+      },
+    })
+    servers.push(remote)
+    fakes.endpoint = () => remote.url.origin
+    fakes.opencodeExec = () => ({ code: 0, stdout: REGISTRY_ENTRY, stderr: "" })
+    const { frameUrl } = mintPreviewToken("user", "ses_1", () => active)
+    const loading = types.map((type) => {
+      const req = frameRequest(frameUrl + type)
+      return proxyPreview(req, new URL(req.url), fakeServer())
+    })
+    await ready.promise
+    await Bun.sleep(50)
+    active = false
+    await stopped.promise
+    const results = await Promise.all(loading)
+    expect(results.map((res) => res?.status)).toEqual([401, 401])
+    expect(previewGrantCount()).toBe(0)
+  })
+
+  test("WebSocket activity cannot extend a disabled account's frame", async () => {
+    armHttpFakes()
+    const { frameUrl } = (await (
+      await mint("token-alice@example.com", "ses_a")
+    ).json()) as { frameUrl: string }
+    const req = frameRequest(frameUrl, { upgrade: "websocket" })
+    let activity: (() => unknown) | undefined
+    await proxyPreview(req, new URL(req.url), {
+      upgrade(_req, options) {
+        activity = options.data.onActivity
+        return true
+      },
+    })
+    expect(activity?.()).toBe(true)
+    httpDb.setDisabled(alice.id, true)
+    try {
+      expect(activity?.()).toBe(false)
+    } finally {
+      httpDb.setDisabled(alice.id, false)
+    }
+  })
+
+  test("an interrupted POST never launches a restart or submits again", async () => {
+    const port = await closedPort()
+    const methods: string[] = []
+    fakes.endpoint = () => `http://127.0.0.1:${port}`
+    fakes.opencodeExec = (_id, args) => {
+      methods.push(args[0])
+      return { code: 0, stdout: REGISTRY_ENTRY, stderr: "" }
+    }
+    const { url } = mintedRequest()
+    const response = await proxyPreview(
+      new Request(url, { method: "POST" }),
+      url,
+      fakeServer(),
+    )
+    expect(response?.status).toBe(502)
+    expect(methods).toEqual(["cat"])
+  })
+
+  test("aborting a caller cancels a pending fetch without reviving its upstream", async () => {
+    const stop = new AbortController()
+    let restarts = 0
+    let abandoned = false
+    const remote = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        stop.abort()
+        await Promise.race([
+          Bun.sleep(250),
+          new Promise<void>((done) =>
+            req.signal.addEventListener("abort", () => {
+              abandoned = true
+              done()
+            }),
+          ),
+        ])
+        return new Response("late")
+      },
+    })
+    servers.push(remote)
+    fakes.endpoint = () => remote.url.origin
+    fakes.opencodeExec = (_id, args) => {
+      if (args[0] !== "cat") restarts++
+      return { code: 0, stdout: REGISTRY_ENTRY, stderr: "" }
+    }
+    const { url } = mintedRequest()
+    const response = await proxyPreview(
+      new Request(url, { signal: stop.signal }),
+      url,
+      fakeServer(),
+    )
+    expect(response?.status).toBe(499)
+    await Bun.sleep(30)
+    expect(abandoned).toBe(true)
+    expect(restarts).toBe(0)
+  })
+
+  test("one concurrent page load shares a cold registry read", async () => {
+    const { url } = mintedRequest()
+    let reads = 0
+    fakes.opencodeExec = async () => {
+      reads++
+      await Bun.sleep(10)
+      return { code: 0, stdout: REGISTRY_ENTRY, stderr: "" }
+    }
+    fakes.endpoint = () => upstream.base
+    const responses = await Promise.all(
+      Array.from({ length: 24 }, () =>
+        proxyPreview(new Request(url), url, fakeServer()),
+      ),
+    )
+    expect(responses.every((res) => res?.ok)).toBe(true)
+    expect(reads).toBe(1)
+  })
 })
