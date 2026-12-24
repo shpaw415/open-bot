@@ -173,7 +173,7 @@ const CONFIG_TAB_KEYWORDS: Record<string, string[]> = {
   media: ["image", "video", "3d", "generation"],
   voice: ["voix", "dictée", "lecture", "stt", "tts", "speech"],
   language: ["langue", "language", "locale", "traduction", "i18n"],
-  personas: ["personnalites", "assistants", "personas", "personnalites"],
+  personas: ["personnalites", "assistants", "personas"],
   "team-projects": ["team projects", "company projects", "shared projects", "projets partagés", "openviking"],
   skills: ["competences", "skills"],
   plugins: ["applications", "extensions", "marketplace", "boutique"],
@@ -199,9 +199,9 @@ export function searchAppEntries(
   }))
 }
 
-/** Titles/personas of the account's conversations (already filtered upstream). */
+/** Titles of visible conversations only. */
 export function searchThreadEntries(
-  sessions: { id: string; title?: string; updatedAt?: number }[],
+  sessions: { id: string; title?: string }[],
 ): SearchEntry[] {
   return sessions.map((session) => ({
     id: `thread:${session.id}`,
@@ -234,25 +234,27 @@ export function normalizeSearchText(text: string): string {
 
 /**
  * Match score: lower wins. null = no match.
- * 0 prefix · 1 word-start · 2 substring/keyword — over title, then hint
- * and keywords (aliases score like the substring tier to avoid burying
- * the real title match).
+ * 0 title prefix · 1 word or keyword prefix · 2 substring or hint.
  */
 export function scoreSearchEntry(
   query: string,
   entry: SearchEntry,
 ): number | null {
-  const q = normalizeSearchText(query.trim())
+  return scoreNormalized(normalizeSearchText(query.trim()), entry)
+}
+
+function scoreNormalized(q: string, entry: SearchEntry): 0 | 1 | 2 | null {
   if (!q) return null
   const title = normalizeSearchText(entry.title)
   if (title.startsWith(q)) return 0
-  if (title.split(/[\s/:-]+/).some((word) => word.startsWith(q))) return 1
-  if (title.includes(q)) return 2
+  if (title.includes(q)) {
+    return title.split(/[\s/:-]+/).some((word) => word.startsWith(q)) ? 1 : 2
+  }
   const hint = entry.hint ? normalizeSearchText(entry.hint) : ""
   if (hint.includes(q)) return 2
   for (const keyword of entry.keywords ?? []) {
     const normalized = normalizeSearchText(keyword)
-    if (normalized === q || normalized.startsWith(q)) return 1
+    if (normalized.startsWith(q)) return 1
     if (normalized.includes(q)) return 2
   }
   return null
@@ -270,26 +272,33 @@ export function runSearch(
   entries: SearchEntry[],
   limit = 24,
 ): SearchGroup[] {
-  const scored: { entry: SearchEntry; score: number }[] = []
+  const q = normalizeSearchText(query.trim())
+  if (!q || limit <= 0) return []
+
+  // Only three scores exist. Keep ties in source order and bound each
+  // tier by the visible result limit, even for a very common title.
+  type Tiers = [SearchEntry[], SearchEntry[], SearchEntry[]]
+  const groups = new Map<SearchGroupId, Tiers>()
   for (const entry of entries) {
-    const score = scoreSearchEntry(query, entry)
-    if (score != null) scored.push({ entry, score })
+    let tiers = groups.get(entry.group)
+    if (tiers && tiers[0].length >= limit) continue
+    const score = scoreNormalized(q, entry)
+    if (score == null) continue
+    if (!tiers) {
+      tiers = [[], [], []]
+      groups.set(entry.group, tiers)
+    }
+    if (tiers[score].length < limit) tiers[score].push(entry)
   }
-  scored.sort((a, b) => a.score - b.score)
-  const groups = new Map<SearchGroupId, SearchEntry[]>()
-  for (const { entry } of scored) {
-    const list = groups.get(entry.group)
-    if (list) list.push(entry)
-    else groups.set(entry.group, [entry])
-  }
+
   const out: SearchGroup[] = []
   let remaining = limit
   for (const id of GROUP_ORDER) {
-    const items = groups.get(id)
-    if (!items?.length) continue
-    const sliced = items.slice(0, remaining)
-    out.push({ id, label: SEARCH_GROUP_LABELS[id], items: sliced })
-    remaining -= sliced.length
+    const tiers = groups.get(id)
+    if (!tiers) continue
+    const items = tiers.flat().slice(0, remaining)
+    out.push({ id, label: SEARCH_GROUP_LABELS[id], items })
+    remaining -= items.length
     if (remaining <= 0) break
   }
   return out

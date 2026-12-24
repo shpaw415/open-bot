@@ -78,7 +78,6 @@ import {
   restartOpencode,
   spawnCliLogin,
   spawnLogin,
-  spawnProjectShell,
   startDesktop,
   startError,
   stopDesktop,
@@ -397,6 +396,7 @@ import {
   revokeUiControlUser,
   UiControlHub,
 } from "./ui-control-hub"
+import { projectTerminal } from "./project-terminal"
 import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
 import {
   handleTwoFactor,
@@ -603,16 +603,6 @@ type LoginSocket = {
   rows: number
 }
 
-type TermSocket = {
-  kind: "term"
-  userId: string
-  path: string
-  cols: number
-  rows: number
-  proc: ReturnType<typeof spawnProjectShell> | null
-  done: boolean
-}
-
 type EventsSocket = EventsSocketData
 
 type SocketData =
@@ -620,7 +610,7 @@ type SocketData =
   | RoomSocket
   | ProxySocket
   | LoginSocket
-  | TermSocket
+  | ReturnType<typeof projectTerminal>
   | EventsSocket
   | DictationSocket
   | CompanionSocket
@@ -2051,10 +2041,7 @@ export function createServer(
           openLogin(ws)
           return
         }
-        if (ws.data.kind === "term") {
-          openTerm(ws)
-          return
-        }
+        if (ws.data.kind === "term") return ws.data.open(ws)
         const data = ws.data
         if (data.onActivity?.() === false) {
           safeCloseSocket(ws, 1008, "revoked")
@@ -2104,11 +2091,23 @@ export function createServer(
             // Already closed.
           }
         }, PROXY_WS_CONNECT_TIMEOUT_MS)
+        const stillActive = () => {
+          if (data.onActivity?.() !== false) return true
+          safeCloseSocket(ws, 1008, "revoked")
+          try {
+            upstream.close()
+          } catch {
+            // Already closed.
+          }
+          return false
+        }
         upstream.addEventListener("open", () => {
           clearConnectTimer()
           const pending = data.queue
           data.queue = []
           data.queueBytes = 0
+          // Access can change while the upstream handshake is in flight.
+          if (!stillActive()) return
           for (const item of pending) {
             try {
               upstream.send(item)
@@ -2124,15 +2123,7 @@ export function createServer(
           }
         })
         upstream.addEventListener("message", (event) => {
-          if (data.onActivity?.() === false) {
-            safeCloseSocket(ws, 1008, "revoked")
-            try {
-              upstream.close()
-            } catch {
-              // Already closed.
-            }
-            return
-          }
+          if (!stillActive()) return
           try {
             ws.send(event.data)
           } catch {
@@ -2196,10 +2187,7 @@ export function createServer(
           writeLogin(ws, message)
           return
         }
-        if (ws.data.kind === "term") {
-          writeTerm(ws, message)
-          return
-        }
+        if (ws.data.kind === "term") return ws.data.message(message)
         if (ws.data.onActivity?.() === false) {
           safeCloseSocket(ws, 1008, "revoked")
           try {
@@ -2262,10 +2250,7 @@ export function createServer(
           closeLogin(ws)
           return
         }
-        if (ws.data.kind === "term") {
-          closeTerm(ws)
-          return
-        }
+        if (ws.data.kind === "term") return ws.data.close()
         if (ws.data.connectTimer) {
           clearTimeout(ws.data.connectTimer)
           ws.data.connectTimer = null
@@ -7558,6 +7543,10 @@ async function termUpgrade(
 ) {
   const user = userFrom(req, db)
   if (!user) return json({ error: "unauthorized" }, 401)
+  if (
+    user.disabled || user.mustChangePassword ||
+    !sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db))
+  ) return json({ error: "forbidden" }, 403)
   const match = url.pathname.match(/^\/api\/projects\/([^/]+)\/terminal$/)
   if (!match) return json({ error: "not found" }, 404)
   const project = resolveUserProject(
@@ -7566,90 +7555,22 @@ async function termUpgrade(
     decodeURIComponent(match[1] ?? ""),
   )
   if (!project) return json({ error: "not found" }, 404)
-  await ensure(user, db)
-  db.touchDesktop(user.id)
-  const ok = server.upgrade(req, {
-    data: {
-      kind: "term",
-      userId: user.id,
-      path: project.path,
-      cols: ttySizeOr(url.searchParams.get("cols"), 80),
-      rows: ttySizeOr(url.searchParams.get("rows"), 24),
-      proc: null,
-      done: false,
-    },
-  })
-  return ok ? undefined : new Response("upgrade failed", { status: 400 })
-}
-
-function openTerm(ws: Bun.ServerWebSocket<SocketData>) {
-  const data = ws.data
-  if (data.kind !== "term") return
-  try {
-    data.proc = spawnProjectShell(data.userId, {
-      cwd: data.path,
-      cols: data.cols,
-      rows: data.rows,
-      onData(chunk) {
-        try {
-          ws.send(chunk)
-        } catch {
-          // socket already closed
-        }
-      },
-    })
-  } catch (error) {
-    data.done = true
-    ws.send(
-      ttyExitFrame(1, error instanceof Error ? error.message : "shell failed"),
-    )
-    ws.close()
-    return
-  }
-  const proc = data.proc
-  if (!proc) return
-  void proc.exited.then((code) => {
-    if (data.done) return
-    data.done = true
-    try {
-      ws.send(ttyExitFrame(code))
-      ws.close()
-    } catch {
-      // socket already closed
-    }
-  })
-}
-
-function writeTerm(
-  ws: Bun.ServerWebSocket<SocketData>,
-  message: string | Buffer,
-) {
-  const data = ws.data
-  if (data.kind !== "term") return
-  const terminal = data.proc?.terminal
-  if (!terminal || data.done) return
-  if (typeof message === "string") {
-    const resize = parseTtyControl(message)
-    if (resize) terminal.resize(resize.cols, resize.rows)
-    return
-  }
-  terminal.write(new Uint8Array(message))
-}
-
-function closeTerm(ws: Bun.ServerWebSocket<SocketData>) {
-  const data = ws.data
-  if (data.kind !== "term") return
-  data.done = true
-  try {
-    data.proc?.kill()
-  } catch {
-    // already exited
-  }
-  try {
-    data.proc?.terminal.close()
-  } catch {
-    // already closed
-  }
+  const sessionHash = sha256(readCookie(req))
+  const desktop = await ensure(user, db)
+  const data = projectTerminal(
+    db,
+    user.id,
+    sessionHash,
+    desktop.llmToken,
+    project,
+    ttySizeOr(url.searchParams.get("cols"), 80),
+    ttySizeOr(url.searchParams.get("rows"), 24),
+  )
+  if (req.signal.aborted || !data.current())
+    return json({ error: "terminal unavailable" }, 403)
+  return server.upgrade(req, { data })
+    ? undefined
+    : new Response("upgrade failed", { status: 400 })
 }
 
 async function finishLogin(session: LoginSession) {

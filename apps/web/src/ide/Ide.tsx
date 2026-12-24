@@ -331,7 +331,6 @@ export function Ide({
   const [panelTab, setPanelTab] = useState<PanelTab>("terminal")
   const [panelHeight, setPanelHeight] = useState(280)
   const [termStarted, setTermStarted] = useState(false)
-  const [termEpoch, setTermEpoch] = useState(0)
 
   const stateRef = useRef({ active, draft, saved, project, saving })
   stateRef.current = { active, draft, saved, project, saving }
@@ -1464,7 +1463,10 @@ export function Ide({
                     >
                       <IconAction
                         label="Kill terminal"
-                        onClick={() => setTermEpoch((epoch) => epoch + 1)}
+                        onClick={() => {
+                          setTermStarted(false)
+                          setPanelOpen(false)
+                        }}
                       >
                         <DeleteIcon width={15} height={15} />
                       </IconAction>
@@ -1501,7 +1503,6 @@ export function Ide({
                       }}
                     >
                       <ProjectTerminal
-                        key={termEpoch}
                         project={project}
                         active={panelOpen && panelTab === "terminal"}
                       />

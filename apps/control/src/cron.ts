@@ -4,6 +4,7 @@ import {
   type CronNotice,
   type CronRunKind,
   type Db,
+  type Desktop,
   DEFAULT_AGENT_STEP_CAP,
 } from "@open-bot/db"
 import {
@@ -618,12 +619,6 @@ export function publishedSummary(
   return best ? clip(best.text) : null
 }
 
-function sessionBusy(status: unknown, sessionId: string): boolean {
-  if (!status || typeof status !== "object") return false
-  const row = (status as Record<string, { type?: string }>)[sessionId]
-  return Boolean(row?.type && row.type !== "idle")
-}
-
 function noticeText(input: {
   summary: string | null
   sessionMissing: boolean
@@ -641,10 +636,7 @@ async function readPublish(
   afterMs: number,
   question?: AgentQuestion,
 ) {
-  const session = await fetch(`${base}/session/${sessionId}`, {
-    headers,
-    signal: AbortSignal.timeout(10_000),
-  })
+  const session = await opencodeStatus(`${base}/session/${sessionId}`, headers)
   if (session.status === 404)
     return {
       missing: true,
@@ -655,20 +647,14 @@ async function readPublish(
       received: false,
     }
   if (!session.ok) throw new Error("cannot verify automation session")
-  const [statusRes, messageRes] = await Promise.all([
-    fetch(`${base}/session/status`, {
-      headers,
-      signal: AbortSignal.timeout(10_000),
-    }),
-    fetch(`${base}/session/${sessionId}/message`, {
-      headers,
-      signal: AbortSignal.timeout(10_000),
-    }),
+  // Ordinary polls need only the newest message. Keep the whole turn for
+  // answer receipts. Guard verification reads its full transcript separately.
+  const tail = question ? "" : "?limit=1"
+  const [statusMap, messages] = await Promise.all([
+    readOpencodeJson(`${base}/session/status`, headers),
+    readOpencodeJson(`${base}/session/${sessionId}/message${tail}`, headers),
   ])
-  const status = statusRes.ok
-    ? parseSessionStatusMap(await statusRes.json())
-    : null
-  const messages = messageRes.ok ? await messageRes.json() : null
+  const status = parseSessionStatusMap(statusMap)
   if (!status || !Array.isArray(messages))
     throw new Error("cannot verify automation turn")
   // Only replies following this exact answer count. Timestamps alone can
@@ -696,7 +682,7 @@ async function readPublish(
   return {
     missing: false,
     empty: messages.length === 0,
-    busy: sessionBusy(status, sessionId),
+    busy: (status[sessionId]?.type ?? "idle") !== "idle",
     received: receipt >= 0,
     messageId:
       finished && typeof last.info.id === "string" ? last.info.id : null,
@@ -706,7 +692,7 @@ async function readPublish(
 
 const settling = new Set<string>()
 
-async function opencodeJson(
+async function opencodeRequest(
   url: string,
   headers: Record<string, string>,
   init?: RequestInit,
@@ -714,11 +700,26 @@ async function opencodeJson(
   const res = await fetch(url, {
     ...init,
     headers,
+    redirect: "error",
     signal: AbortSignal.timeout(
       init?.method && init.method !== "GET" ? 30_000 : 10_000,
     ),
   })
+  if (!res.ok) void res.body?.cancel().catch(() => {})
   return res
+}
+
+// Status checks never need the body. Do not hold the sweep open for
+// a desktop that streams indefinitely or stalls during teardown.
+async function opencodeStatus(...args: Parameters<typeof opencodeRequest>) {
+  const res = await opencodeRequest(...args)
+  if (res.ok) void res.body?.cancel().catch(() => {})
+  return res
+}
+
+async function readOpencodeJson(url: string, headers: Record<string, string>) {
+  const res = await opencodeRequest(url, headers)
+  return res.ok ? res.json().catch(() => null) : null
 }
 
 // Session-create POST body. Kept pure so tests can assert the exact wire
@@ -751,17 +752,32 @@ export async function createSession(
   permission?: ScopeRule[] | null,
   agent?: string | null,
 ) {
-  const created = await opencodeJson(`${base}/session`, headers, {
+  return createSessionFromBody(
+    base,
+    headers,
+    sessionCreateBody(title, parentID, permission, agent),
+  )
+}
+
+async function createSessionFromBody(
+  base: string,
+  headers: Record<string, string>,
+  request: Record<string, unknown>,
+  checkCurrent?: () => void,
+) {
+  checkCurrent?.()
+  const created = await opencodeRequest(`${base}/session`, headers, {
     method: "POST",
-    body: JSON.stringify(sessionCreateBody(title, parentID, permission, agent)),
+    body: JSON.stringify(request),
   })
   if (!created.ok) throw new Error(`session create failed (${created.status})`)
   const body = (await created.json()) as { id?: string }
   if (!body.id) throw new Error("session create returned no id")
-  if (!parentID) {
-    await opencodeJson(`${base}/session/${body.id}`, headers, {
+  if (!request.parentID) {
+    checkCurrent?.()
+    await opencodeStatus(`${base}/session/${body.id}`, headers, {
       method: "PATCH",
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title: request.title }),
     })
   }
   return body.id
@@ -772,7 +788,7 @@ async function sessionLive(
   headers: Record<string, string>,
   sessionId: string,
 ) {
-  const check = await opencodeJson(`${base}/session/${sessionId}`, headers)
+  const check = await opencodeStatus(`${base}/session/${sessionId}`, headers)
   if (check.status === 404) return false
   if (!check.ok)
     throw new Error(`Cannot verify delivery thread (${check.status})`)
@@ -784,10 +800,11 @@ async function ensureDeliveryThread(
   headers: Record<string, string>,
   sessionId: string | null,
   title: string,
+  checkCurrent: () => void,
 ) {
   if (sessionId && (await sessionLive(base, headers, sessionId)))
     return sessionId
-  return createSession(base, headers, title)
+  return createSessionFromBody(base, headers, { title }, checkCurrent)
 }
 
 // Plugin publish guards keep one cron job per plugin (ownership sweeps,
@@ -806,9 +823,12 @@ async function deleteSessionWithScreen(
   base: string,
   headers: Record<string, string>,
   sessionId: string,
+  checkCurrent?: () => void,
 ) {
+  checkCurrent?.()
   await stopThreadScreen(db, userId, sessionId).catch(() => {})
-  await opencodeJson(`${base}/session/${sessionId}`, headers, {
+  checkCurrent?.()
+  await opencodeStatus(`${base}/session/${sessionId}`, headers, {
     method: "DELETE",
   })
 }
@@ -825,6 +845,7 @@ export async function ensureGuardDeliveryThread(
   userId: string,
   base: string,
   headers: Record<string, string>,
+  checkCurrent?: () => void,
 ): Promise<string> {
   const jobs = guardJobs(db, userId)
   const byCreated = [...jobs].sort((a, b) => b.createdAt - a.createdAt)
@@ -837,9 +858,15 @@ export async function ensureGuardDeliveryThread(
     }
   }
   if (!adopted) {
-    adopted = await createSession(base, headers, GUARD_THREAD_TITLE)
+    adopted = await createSessionFromBody(
+      base,
+      headers,
+      { title: GUARD_THREAD_TITLE },
+      checkCurrent,
+    )
   } else {
-    await opencodeJson(`${base}/session/${adopted}`, headers, {
+    checkCurrent?.()
+    await opencodeStatus(`${base}/session/${adopted}`, headers, {
       method: "PATCH",
       body: JSON.stringify({ title: GUARD_THREAD_TITLE }),
     })
@@ -850,11 +877,17 @@ export async function ensureGuardDeliveryThread(
       .filter((sid): sid is string => Boolean(sid) && sid !== adopted),
   )) {
     if (await sessionLive(base, headers, sid)) {
-      await deleteSessionWithScreen(db, userId, base, headers, sid).catch(
-        () => {},
-      )
+      await deleteSessionWithScreen(
+        db,
+        userId,
+        base,
+        headers,
+        sid,
+        checkCurrent,
+      ).catch(() => {})
     }
   }
+  checkCurrent?.()
   for (const job of jobs) {
     if (job.sessionId !== adopted) db.setCronSession(job.id, adopted)
   }
@@ -899,7 +932,7 @@ async function postCronResult(
   name: string,
   summary: string,
 ) {
-  const posted = await opencodeJson(
+  const posted = await opencodeStatus(
     `${base}/session/${sessionId}/prompt_async`,
     headers,
     {
@@ -921,7 +954,7 @@ async function deleteRunSession(
   sessionId: string,
 ) {
   await stopThreadScreen(db, userId, sessionId)
-  await opencodeJson(`${base}/session/${sessionId}`, headers, {
+  await opencodeStatus(`${base}/session/${sessionId}`, headers, {
     method: "DELETE",
   })
 }
@@ -984,6 +1017,7 @@ async function resumeCronRun(
   q: AgentQuestion,
   base: string,
   headers: Record<string, string>,
+  pending: () => boolean,
   hub?: EventHub,
 ) {
   const { userId, runSessionId } = notice
@@ -1029,7 +1063,7 @@ async function resumeCronRun(
     notice.createdAt,
     q,
   )
-  if (check.busy) return
+  if (check.busy || !pending()) return
   if (lesson) {
     try {
       const prompt = approvedLesson(
@@ -1060,12 +1094,12 @@ async function resumeCronRun(
     return
   }
   if (!db.transitionQuestion(q.id, "answered", "sending")) return
-  const response = await opencodeJson(
+  const response = await opencodeStatus(
     `${base}/session/${runSessionId}/prompt_async`,
     headers,
     { method: "POST", body: JSON.stringify(body) },
   )
-  if (!response.ok) return // verify the transcript on the next sweep
+  if (!response.ok || !pending()) return // verify the transcript on the next sweep
   db.transitionQuestion(q.id, "sending", "resumed")
   await postCronResult(
     base,
@@ -1120,6 +1154,8 @@ export async function resolveGuardAnswerNow(
   }
 }
 
+const deliveryCancelled = new Error("Notice or desktop changed during delivery")
+
 async function settleCronNotice(
   db: Db,
   notice: CronNotice,
@@ -1136,8 +1172,16 @@ async function settleCronNotice(
     if (q?.state === "pending") return { done: true, busy: false }
     const account = db.userById(current.userId)
     const desktop = db.desktop(current.userId)
-    if (!account || account.disabled || !desktop)
-      throw new Error("account unavailable")
+    const stop = { done: true, busy: false }
+    if (!account || account.disabled || !desktop) return stop
+    // A spent one-shot can legitimately outlive its job. The pending notice
+    // and the same live desktop, not the job row, authorize delivery.
+    const pending = () =>
+      db.cronNoticeById(current.id)?.summary === null &&
+      liveDesktop(db, desktop)
+    const checkPending = () => {
+      if (!pending()) throw deliveryCancelled
+    }
     if (
       q &&
       !current.runSessionId &&
@@ -1151,6 +1195,7 @@ async function settleCronNotice(
         hub,
         guardSessionOps,
       )
+      if (!pending()) return stop
       if (outcome.pending) return { done: false, busy: true }
       const deliverySessionId = outcome.deliveryThreadId ?? q.threadId
       db.settleCronNotice(current.id, outcome.summary, deliverySessionId)
@@ -1177,8 +1222,9 @@ async function settleCronNotice(
       }
       await wakeDesktop(db, current.userId)
       const base = await endpoint(current.userId, "opencode", 4096)
+      if (!pending()) return stop
       if (q.state === "answered")
-        await resumeCronRun(db, current, q, base, headers, hub)
+        await resumeCronRun(db, current, q, base, headers, pending, hub)
       else if (current.runSessionId) {
         const check = await readPublish(
           base,
@@ -1187,6 +1233,7 @@ async function settleCronNotice(
           current.createdAt,
           q,
         )
+        if (!pending()) return stop
         if (check.received) {
           if (db.transitionQuestion(q.id, "sending", "resumed"))
             await postCronResult(
@@ -1244,6 +1291,7 @@ async function settleCronNotice(
           })
     if (decision === "wait") return { done: false, busy }
     if (!desktopUp) {
+      if (!pending()) return stop
       await wakeDesktop(db, current.userId)
       desktopUp = true
       await readRun()
@@ -1262,11 +1310,14 @@ async function settleCronNotice(
       if (busy) return { done: false, busy }
     }
 
+    if (!pending()) return stop
+
     // Path A read-only Plugin Guard reviewer completion: verify the full
     // read-only transcript, clean up the temporary session & viewDir, and
     // atomically convert the notice into a pending Attention Center question.
     if (guardReview && current.runSessionId) {
       const base = await endpoint(current.userId, "opencode", 4096)
+      if (!pending()) return stop
       const issue = {
         id: guardReview.issueId,
         hits: guardReview.hits,
@@ -1282,7 +1333,7 @@ async function settleCronNotice(
       try {
         if (timedOut && busy) {
           // Best-effort abort before deletion; never trust a still-busy transcript.
-          await opencodeJson(
+          await opencodeStatus(
             `${base}/session/${encodeURIComponent(current.runSessionId)}/abort`,
             headers,
             { method: "POST" },
@@ -1299,18 +1350,19 @@ async function settleCronNotice(
         } else {
           let messages: unknown = null
           if (!missing) {
-            const res = await opencodeJson(
+            messages = await readOpencodeJson(
               `${base}/session/${encodeURIComponent(current.runSessionId)}/message`,
               headers,
             )
-            if (res.ok) messages = await res.json().catch(() => null)
           }
           const verified = verifyReadOnlyTranscript(
             messages,
             guardReview.checkoutPath,
             DEFAULT_AGENT_STEP_CAP,
           )
-          const parsed = verified.ok ? parseGuardReview(verified.finalText) : null
+          const parsed = verified.ok
+            ? parseGuardReview(verified.finalText)
+            : null
           if (verified.ok && parsed) {
             proposal = buildGuardQuestionSpec({
               pluginId: guardReview.pluginId,
@@ -1340,6 +1392,7 @@ async function settleCronNotice(
             current.userId,
             base,
             headers,
+            checkPending,
           )
         }
       } finally {
@@ -1356,6 +1409,7 @@ async function settleCronNotice(
           )
       }
       const now = Date.now()
+      if (!pending()) return stop
       const created = db.finishGuardReview(current.id, current.userId, {
         id: crypto.randomUUID(),
         userId: current.userId,
@@ -1384,6 +1438,7 @@ async function settleCronNotice(
       ? questionRecord(stopped)
       : noticeText({ summary, sessionMissing: missing })
     const base = await endpoint(current.userId, "opencode", 4096)
+    if (!pending()) return stop
     const job = db.cronJobById(current.jobId, current.userId)
     let delivery: string
     if (job && GUARD_JOB_RE.test(job.name)) {
@@ -1392,6 +1447,7 @@ async function settleCronNotice(
         current.userId,
         base,
         headers,
+        checkPending,
       )
     } else {
       delivery = await ensureDeliveryThread(
@@ -1399,10 +1455,11 @@ async function settleCronNotice(
         headers,
         job?.sessionId ?? current.deliverySessionId ?? null,
         current.jobName,
+        checkPending,
       )
-      if (job && delivery !== job.sessionId) db.setCronSession(job.id, delivery)
     }
-    if (!db.cronNoticeById(current.id)) return { done: true, busy: false }
+    if (!pending()) return stop
+    if (job && delivery !== job.sessionId) db.setCronSession(job.id, delivery)
     if (!stopped && text.startsWith(ASK_MARKER)) {
       const spec = parseQuestion(text)
       if (spec && messageId && !GUARD_JOB_RE.test(current.jobName)) {
@@ -1443,7 +1500,11 @@ async function settleCronNotice(
       text = "Demande de décision invalide. Aucune autorisation accordée."
     }
     await postCronResult(base, headers, delivery, current.jobName, text)
+    // An accepted post must be receipted even if the account was disabled
+    // in flight. Otherwise the next sweep would deliver it again.
+    if (db.cronNoticeById(current.id)?.summary !== null) return stop
     db.settleCronNotice(current.id, text, delivery)
+    if (!liveDesktop(db, desktop)) return stop
     // Keep a no-summary run session (#129): deleting it destroys the only
     // evidence of the finished work and any chance to recover the result.
     if (
@@ -1477,6 +1538,9 @@ async function settleCronNotice(
       },
     })
     return { done: true, busy }
+  } catch (error) {
+    if (error !== deliveryCancelled) throw error
+    return { done: true, busy: false }
   } finally {
     settling.delete(notice.id)
   }
@@ -1547,6 +1611,15 @@ export async function settleCronNotices(db: Db, hub?: EventHub) {
   }
 }
 
+function liveDesktop(db: Db, desktop: Desktop) {
+  const live = db.desktop(desktop.userId)
+  return (
+    live?.llmToken === desktop.llmToken &&
+    live.opencodePassword === desktop.opencodePassword &&
+    db.userById(desktop.userId)?.disabled === false
+  )
+}
+
 const firingJobs = new Set<string>()
 
 /** Run a due job and publish into its thread. Returns an error message or null. */
@@ -1560,20 +1633,19 @@ export async function fireCronJob(
   if (firingJobs.has(fireKey))
     return "Automation already running or awaiting a decision"
   const now = Date.now()
-  const dispatchId = manual
-    ? null
-    : db.claimCronOccurrence(
-        job,
-        now,
-        job.kind === "at" ? null : nextRunMs(job, now),
-      )
+  const nextRunAt = manual
+    ? job.nextRunAt
+    : job.kind === "at"
+      ? null
+      : nextRunMs(job, now)
+  const dispatchId = manual ? null : db.claimCronOccurrence(job, now, nextRunAt)
   if (!manual && !dispatchId) return "Scheduled occurrence is no longer due"
   firingJobs.add(fireKey)
   let interrupted = true
   try {
     const result = db.hasActiveCronRun(job.id, job.userId)
       ? "Automation already running or awaiting a decision"
-      : await dispatchCronJob(db, job, hub)
+      : await dispatchCronJob(db, job, dispatchId, nextRunAt, hub)
     interrupted = false
     return result
   } finally {
@@ -1582,16 +1654,35 @@ export async function fireCronJob(
   }
 }
 
-async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
+async function dispatchCronJob(
+  db: Db,
+  job: CronJob,
+  dispatchId: string | null,
+  nextRunAt: number | null,
+  hub?: EventHub,
+) {
+  // A schedule can be replaced while the desktop wakes or a script runs.
+  // Only the original dispatch may submit work, publish, retry or spend it.
+  const expected = { ...job }
+  const desktop = db.desktop(job.userId)
+  const current = () =>
+    db.ownsCronDispatch(expected, dispatchId, nextRunAt) &&
+    !!desktop &&
+    liveDesktop(db, desktop)
+  const changed = "Automation or desktop changed during dispatch"
+  function checkCurrent() {
+    if (!current()) throw new Error(changed)
+  }
   let postStarted = false
   let error: string | null = null
   try {
     const account = db.userById(job.userId)
     if (!account || account.disabled) throw new Error("account unavailable")
-    const desktop = db.desktop(job.userId)
     if (!desktop) throw new Error("desktop record missing")
+    checkCurrent()
     const isGuard = GUARD_JOB_RE.test(job.name)
     const guardIssue = isGuard ? await fetchNextGuardIssue(db, job) : undefined
+    if (isGuard) checkCurrent()
     if (guardIssue === null) {
       db.recordCronRun(job.id, null)
       hub?.emit(job.userId, { type: "cron.changed" })
@@ -1612,6 +1703,7 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
       resolveUserSharedProjectMounts(db, job.userId),
       auth.mode,
     )
+    checkCurrent()
     db.touchDesktop(job.userId)
     const headers = {
       authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
@@ -1619,13 +1711,15 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
     }
     const base = await endpoint(job.userId, "opencode", 4096)
 
+    checkCurrent()
     // A deferred thread post (#285) delivers into an existing session under
     // its own skip rules; none of the run kinds below apply to it. On a
     // null return the job is spent and its outcome notice outlives the row.
     if (job.runKind === "post") {
       postStarted = true
-      error = await fireDeferredPost(db, job, base, headers, hub)
-      if (!error) db.deleteCronJob(job.id, job.userId, { keepNotices: true })
+      error = await fireDeferredPost(db, job, base, headers, checkCurrent, hub)
+      if (!error && current())
+        db.deleteCronJob(job.id, job.userId, { keepNotices: true })
       hub?.emit(job.userId, { type: "cron.changed" })
       return error
     }
@@ -1633,10 +1727,20 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
     // Created lazily: a quiet auto run (no sentinel, no error) must not
     // resurrect a thread the user deleted.
     const ensureThread = async () => {
-      if (GUARD_JOB_RE.test(job.name)) {
+      checkCurrent()
+      if (isGuard) {
         try {
-          return await ensureGuardDeliveryThread(db, job.userId, base, headers)
+          const sid = await ensureGuardDeliveryThread(
+            db,
+            job.userId,
+            base,
+            headers,
+            checkCurrent,
+          )
+          expected.sessionId = sid
+          return sid
         } catch {
+          checkCurrent()
           // Consolidation is best effort; a transient opencode hiccup
           // delivers per-job this run and retries the merge next fire.
         }
@@ -1646,13 +1750,19 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
         headers,
         job.sessionId,
         job.name,
+        checkCurrent,
       )
-      if (sid !== job.sessionId) db.setCronSession(job.id, sid)
+      checkCurrent()
+      if (sid !== job.sessionId) {
+        db.setCronSession(job.id, sid)
+        expected.sessionId = sid
+      }
       return sid
     }
 
     if (guardIssue) {
       const thread = await ensureThread()
+      checkCurrent()
       const slug = guardSlug(job.name)
       const reviewModel = slug ? nativeReviewModel(db, account) : null
       const source =
@@ -1667,23 +1777,23 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
         let runSessionId: string | undefined
         try {
           viewDir = await materializeReviewView(job.userId, nonce, source)
-          runSessionId = await createSession(
+          runSessionId = await createSessionFromBody(
             base,
             headers,
-            `worker: guard-review ${slug}`,
-            undefined,
-            reviewPermissions(source.path, viewDir),
+            sessionCreateBody(
+              `worker: guard-review ${slug}`,
+              undefined,
+              reviewPermissions(source.path, viewDir),
+            ),
+            checkCurrent,
           )
           noteCronRunSession(runSessionId)
-          if (
-            db.cronJobById(job.id, job.userId)?.name !== job.name ||
-            db.hasActiveCronRun(job.id, job.userId)
-          ) {
+          if (!current() || db.hasActiveCronRun(job.id, job.userId)) {
             await deleteRunSession(db, job.userId, base, headers, runSessionId)
             if (viewDir) await discardReviewView(job.userId, viewDir)
             return "Automation already running or awaiting a decision"
           }
-          const promptRes = await opencodeJson(
+          const promptRes = await opencodeStatus(
             `${base}/session/${encodeURIComponent(runSessionId)}/prompt_async`,
             headers,
             {
@@ -1702,10 +1812,7 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
           )
           if (!promptRes.ok)
             throw new Error(`guard review prompt failed (${promptRes.status})`)
-          if (
-            db.cronJobById(job.id, job.userId)?.name !== job.name ||
-            db.hasActiveCronRun(job.id, job.userId)
-          ) {
+          if (!current() || db.hasActiveCronRun(job.id, job.userId)) {
             await deleteRunSession(db, job.userId, base, headers, runSessionId)
             if (viewDir) await discardReviewView(job.userId, viewDir)
             return "Automation already running or awaiting a decision"
@@ -1758,11 +1865,13 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
       }
 
       // Path B: toolless fallback (missing checkout, manifest mismatch, CLI-only provider, or Path A setup error)
+      checkCurrent()
       const proposal = await fallbackGuardProposal(
         job,
         guardIssue,
         desktop.llmToken,
       )
+      checkCurrent()
       const guardQuestion = queueGuardDecision(db, job, thread, proposal)
       db.recordCronRun(job.id, null)
       hub?.emit(job.userId, {
@@ -1792,6 +1901,7 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
       const ran = interpretScriptRun(
         await opencodeScript(job.userId, job.script, SCRIPT_TIMEOUT_MS),
       )
+      checkCurrent()
       if (
         runKind === "script" ||
         scriptBlocksAgent(ran) ||
@@ -1799,7 +1909,9 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
       ) {
         const text = scriptThreadText(ran)
         const deliverySessionId = await ensureThread()
+        checkCurrent()
         await postCronResult(base, headers, deliverySessionId, job.name, text)
+        checkCurrent()
         error = scriptJobError(ran)
         // The thread still records a successful empty run, but it has no
         // output to announce to the next visitor.
@@ -1856,6 +1968,7 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
       // fires instead of allocating a fresh display (and an LRU victim) per
       // run, which could evict a thread the user is actively watching.
       const rootSessionId = await ensureThread()
+      checkCurrent()
       const runSessionId = await createSession(
         base,
         headers,
@@ -1864,9 +1977,21 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
         personaRuleset,
       )
       noteCronRunSession(runSessionId)
+      const cancelBeforeSubmit = async () => {
+        if (liveDesktop(db, desktop))
+          await deleteRunSession(
+            db,
+            job.userId,
+            base,
+            headers,
+            runSessionId,
+          ).catch(() => {})
+        return changed
+      }
       const noticeId = crypto.randomUUID()
       let approvalQuestion: ReturnType<typeof db.createAgentQuestion> | null =
         null
+      if (!current()) return cancelBeforeSubmit()
       if (approval) {
         if (db.hasActiveCronRun(job.id, job.userId)) {
           await deleteRunSession(db, job.userId, base, headers, runSessionId)
@@ -1909,7 +2034,8 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
           scriptExit,
         })
         await applyThinkingEffort(db, job.userId, runBody)
-        const prompt = await opencodeJson(
+        if (!current()) return cancelBeforeSubmit()
+        const prompt = await opencodeStatus(
           `${base}/session/${runSessionId}/prompt_async`,
           headers,
           {
@@ -1922,6 +2048,7 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
           throw new Error(`prompt failed (${prompt.status})`)
         }
       }
+      checkCurrent()
       db.createCronNotice({
         id: noticeId,
         userId: job.userId,
@@ -1956,6 +2083,7 @@ async function dispatchCronJob(db: Db, job: CronJob, hub?: EventHub) {
       else void watchCronPublish(db, noticeId, hub)
     }
   } catch (caught) {
+    if (!current()) return changed
     error = caught instanceof Error ? caught.message : "cron run failed"
     // Once delivery has started it owns its retry budget. A bookkeeping
     // failure afterwards must not trigger another attempt.

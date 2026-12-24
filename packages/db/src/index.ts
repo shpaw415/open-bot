@@ -1480,6 +1480,36 @@ function databaseClient(
           .get() ?? null
       )
     },
+    // Terminal traffic can be frequent. Validate the session and personal
+    // working directory in one indexed read, without loading provider data.
+    projectTerminalAuthorized(
+      userId: string,
+      sessionHash: string,
+      desktopToken: string,
+      personalProjectId: string | null,
+      path: string,
+      now: number,
+    ) {
+      return Boolean(
+        sqlite
+          .query(`
+            SELECT 1 FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            JOIN desktops d ON d.user_id = u.id
+            WHERE s.token_hash = ? AND s.expires_at > ? AND u.id = ?
+              AND u.disabled = 0 AND u.must_change_password = 0
+              AND d.llm_token = ?
+              AND (? IS NULL OR EXISTS (
+                SELECT 1 FROM projects p
+                WHERE p.id = ? AND p.user_id = u.id AND p.path = ?
+              ))
+          `)
+          .get(
+            sessionHash, now, userId, desktopToken,
+            personalProjectId, personalProjectId, path,
+          ),
+      )
+    },
     deleteSession(id: string) {
       orm.delete(sessions).where(eq(sessions.id, id)).run()
     },
@@ -4801,22 +4831,35 @@ function databaseClient(
           .get(),
       )
     },
-    // A scheduled post has no next occurrence until a safe retry is saved.
-    // Recheck both the claim and the job snapshot before remote I/O.
-    ownsDeferredPost(job: CronJob, dispatchId: string) {
+    // A scheduled claim advances the next occurrence before waking the
+    // desktop. A manual run has no claim and keeps the original schedule.
+    ownsCronDispatch(
+      job: CronJob,
+      dispatchId: string | null,
+      nextRunAt: number | null,
+    ) {
       const row = orm
         .select()
         .from(cronJobs)
-        .where(
-          and(eq(cronJobs.id, job.id), eq(cronJobs.dispatchId, dispatchId)),
-        )
+        .where(eq(cronJobs.id, job.id))
         .get()
       return (
         !!row &&
-        row.runKind === "post" &&
-        row.kind === "at" &&
-        row.claimedDueAt === job.nextRunAt &&
-        isDeepStrictEqual(mapCronJob(row), { ...job, nextRunAt: null })
+        row.dispatchId === dispatchId &&
+        (dispatchId === null || row.claimedDueAt === job.nextRunAt) &&
+        isDeepStrictEqual(mapCronJob(row), {
+          ...job,
+          targetSessionId: job.targetSessionId ?? null,
+          nextRunAt,
+        })
+      )
+    },
+    ownsDeferredPost(job: CronJob, dispatchId: string) {
+      return (
+        !!dispatchId &&
+        job.runKind === "post" &&
+        job.kind === "at" &&
+        this.ownsCronDispatch(job, dispatchId, null)
       )
     },
     finishCronDispatch(job: CronJob, dispatchId: string, interrupted = false) {
@@ -5589,6 +5632,31 @@ function databaseClient(
           AND p.plugin_id = ? AND p.enabled = 1 AND p.frame_revision = ?
       `)
           .get(sessionHash, now, userId, pluginId, revision),
+      )
+    },
+    // After a public route and its secret have been approved, keep that
+    // decision bound to the same install. The revision rotates on every
+    // manifest replacement and enablement change. Avoid materializing the
+    // manifest or desktop credentials on each WebSocket frame.
+    publicWebhookActive(
+      userId: string,
+      pluginId: string,
+      installId: string,
+      revision: string | undefined,
+      approvedToken: string | null,
+    ) {
+      if (!revision) return false
+      return Boolean(
+        sqlite
+          .query(`
+        SELECT 1 FROM installed_plugins p
+        JOIN users u ON u.id = p.user_id
+        JOIN desktops d ON d.user_id = u.id
+        WHERE p.user_id = ? AND p.plugin_id = ? AND p.id = ?
+          AND p.enabled = 1 AND p.frame_revision = ? AND p.webhook_token IS ?
+          AND u.disabled = 0
+      `)
+          .get(userId, pluginId, installId, revision, approvedToken),
       )
     },
     saveChatRendererFiles(installId: string, files: Map<string, string>) {

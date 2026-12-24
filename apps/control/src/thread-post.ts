@@ -509,11 +509,15 @@ async function runDeferredPost(
   base: string,
   headers: Record<string, string>,
   target: string,
+  checkCurrent: () => void,
 ): Promise<DeferredPostOutcome> {
   const session = await fetch(`${base}/session/${encodeURIComponent(target)}`, {
     headers,
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   })
+  void session.body?.cancel().catch(() => {})
+  checkCurrent()
   // Only a definite 404 means the session is gone; anything else retries.
   if (session.status === 404) return { kind: "skipped", reason: "session_gone" }
   if (!session.ok) throw new Error(`session read failed (${session.status})`)
@@ -521,35 +525,44 @@ async function runDeferredPost(
     fetchSessionStatusMap(base, headers),
     fetch(`${base}/session/${encodeURIComponent(target)}/message`, {
       headers,
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     }),
   ])
-  if (!messageRes.ok)
+  if (!messageRes.ok) {
+    void messageRes.body?.cancel().catch(() => {})
     throw new Error(`message list failed (${messageRes.status})`)
+  }
   const messages: unknown = await messageRes.json().catch(() => null)
+  checkCurrent()
   if (!Array.isArray(messages)) throw new Error("message list unreadable")
   if (newestTurnIsPost(messages, job.message)) {
     rearmSubject(db, job.userId, target)
     return { kind: "delivered" }
   }
-  // A member that asked the user and stopped is not stalled: the answer
-  // resumes it, and a relaunch here would talk over that answer.
-  if (waitingQuestion(db, job.userId, target))
-    return { kind: "skipped", reason: "waiting_for_user" }
+  // Keep the observed council IDs even if closing a council also removes
+  // the membership and watch while we prepare the member's screen.
   const councilIds = memberCouncilIds(db, job.userId, target)
   const observed = sessionObservation(statusMap, target, messages)
-  const decision = deferredPostDecision({
-    sessionExists: true,
-    councilClosed: [...councilIds].some((id) =>
-      councilClosed(db, job.userId, id),
-    ),
-    busy: observed.running,
-    newestTurnAt: newestTurnAt(messages),
-    scheduledAt: job.createdAt,
-  })
-  if (decision === "unverified")
-    throw new Error("member transcript carries no timestamps")
-  if (decision.kind === "skipped") return decision
+  const latest = newestTurnAt(messages)
+  function eligibility(): DeferredPostOutcome {
+    if (waitingQuestion(db, job.userId, target))
+      return { kind: "skipped", reason: "waiting_for_user" }
+    const decision = deferredPostDecision({
+      sessionExists: true,
+      councilClosed: [...councilIds].some((id) =>
+        councilClosed(db, job.userId, id),
+      ),
+      busy: observed.running,
+      newestTurnAt: latest,
+      scheduledAt: job.createdAt,
+    })
+    if (decision === "unverified")
+      throw new Error("member transcript carries no timestamps")
+    return decision
+  }
+  const initial = eligibility()
+  if (initial.kind === "skipped") return initial
   const promptBody = await threadPostBody(
     db,
     job.userId,
@@ -557,15 +570,21 @@ async function runDeferredPost(
     job.message,
     threadModelChoice(db.threadModel(job.userId, target)),
   )
+  checkCurrent()
+  const ready = eligibility()
+  if (ready.kind === "skipped") return ready
   const posted = await fetch(
     `${base}/session/${encodeURIComponent(target)}/prompt_async`,
     {
       method: "POST",
       headers,
       body: JSON.stringify(promptBody),
+      redirect: "error",
       signal: AbortSignal.timeout(30_000),
     },
   )
+  void posted.body?.cancel().catch(() => {})
+  checkCurrent()
   if (!posted.ok) throw new Error(`prompt failed (${posted.status})`)
   // The relaunched turn must wake the coordinator again when it goes idle.
   rearmSubject(db, job.userId, target)
@@ -611,6 +630,7 @@ export async function fireDeferredPost(
   job: CronJob,
   base: string,
   headers: Record<string, string>,
+  checkCurrent: () => void,
   hub?: EventHub,
   now = Date.now(),
 ): Promise<string | null> {
@@ -618,13 +638,15 @@ export async function fireDeferredPost(
   let outcome: DeferredPostOutcome
   try {
     outcome = target
-      ? await runDeferredPost(db, job, base, headers, target)
+      ? await runDeferredPost(db, job, base, headers, target, checkCurrent)
       : { kind: "skipped", reason: "no_target" }
   } catch (caught) {
+    checkCurrent()
     const error =
       caught instanceof Error ? caught.message : "deferred post failed"
     return deferredPostFailure(db, job, error, hub, now)
   }
+  checkCurrent()
   // A failed receipt must never re-arm a prompt that already went out.
   try {
     recordDeferredPostOutcome(db, job, target, outcome, hub, now)

@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
+  fetchSessionStatusMap,
   parseSessionStatusMap,
   type SessionStatusMap,
   sessionObservation,
@@ -89,5 +90,34 @@ test("#576 only plugin reviews require a complete stop before reporting idle", (
       },
     ]
     expect(sessionObservation(map, "m", final, null, resume).state).toBe("idle")
+  }
+})
+
+test("each rejected desktop status read releases its body before retry", async () => {
+  let released = 0
+  const send = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            released++
+            return new Promise<void>(() => {})
+          },
+        }),
+        { status: 503 },
+      ),
+    )
+    .mockResolvedValueOnce(Response.json({ run: { type: "busy" } }))
+  try {
+    expect(await fetchSessionStatusMap("http://status.test", {})).toEqual({
+      run: { type: "busy" },
+    })
+    expect(released).toBe(1)
+    expect(send.mock.calls.map(([, init]) => init?.redirect)).toEqual([
+      "error",
+      "error",
+    ])
+  } finally {
+    send.mockRestore()
   }
 })

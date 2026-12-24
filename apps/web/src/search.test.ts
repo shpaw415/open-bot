@@ -161,3 +161,22 @@ describe("search — keyboard selection", () => {
     expect(moveSearchSelection(0, 1, 0)).toBe(-1)
   })
 })
+
+test("late title matches displace weaker hits without changing tie or group order", () => {
+  const rows: SearchEntry[] = [
+    ...Array.from({ length: 60 }, (_, i) => ({
+      id: `weak${i}`,
+      title: "quartzel",
+      group: "threads" as const,
+    })),
+    { id: "project", title: "tzel", group: "projects" },
+    { id: "word", title: "new tzel", group: "threads" },
+    { id: "a", title: "Tzel", group: "threads" },
+    { id: "b", title: "tzél followup", group: "threads" },
+    { id: "nav", title: "quartzel", group: "nav" },
+  ]
+  expect(
+    flattenSearchGroups(runSearch(" tzel ", rows, 5)).map((row) => row.id),
+  ).toEqual(["nav", "a", "b", "word", "weak0"])
+  expect(runSearch("tzel", rows, 0)).toEqual([])
+})
