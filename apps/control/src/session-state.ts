@@ -1,4 +1,5 @@
 import { councilResumeLine } from "./plugin-review-state"
+import { postReviewCompaction } from "./review-compaction"
 
 export const STARTING_GRACE_MS = 120_000
 export type SessionStatusMap = Record<string, { type: string }>
@@ -67,8 +68,13 @@ export function turnStateFromMessages(
 // A quiet reviewer can still be between the streamed text and the final
 // message update. A partial stop is not a completed review, even on daemons
 // that leave explicit idle entries. Errors and cuts keep their own diagnostics.
-export function reviewPending(messages: unknown, briefAt?: number | null) {
+export function reviewPending(
+  messages: unknown,
+  sessionId: string,
+  briefAt?: number | null,
+) {
   if (!Array.isArray(messages)) return "unknown"
+  if (postReviewCompaction(messages, sessionId)) return null
   const info = messages.at(-1)?.info
   if (!info) return "starting"
   if (
@@ -114,7 +120,7 @@ export function sessionObservation(
     }
   }
   if (resume && (!live || live === "idle")) {
-    const pending = reviewPending(messages, briefAt)
+    const pending = reviewPending(messages, id, briefAt)
     if (pending) {
       const state = map ? pending : "unknown"
       return {
@@ -123,6 +129,10 @@ export function sessionObservation(
         source: state === "unknown" ? ("none" as const) : ("messages" as const),
       }
     }
+    // The generic turn walk stops at the compaction user message. A
+    // verified quiet reviewer with a terminal report is already settled.
+    if (map && !live)
+      return { state: "idle", running: false, source: "messages" as const }
   }
   if (live)
     return { state: live, running: live !== "idle", source: "live" as const }
