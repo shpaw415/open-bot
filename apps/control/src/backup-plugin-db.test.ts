@@ -28,7 +28,7 @@ esac`,
       import {pluginDatabasePath,sharedPluginDbDir,handlePluginDb,stopPluginDatabases} from './plugin-db'
       const dir=process.env.DATA_DIR, user='alice', id='20260101T000000Z-abcd'
       const database={tables:[{name:'notes',columns:[{name:'id',type:'integer',primaryKey:true}]}]}
-      const db={getSetting:()=>null,setSetting(){},userById:()=>({email:'test@example.com'}),
+      const db={assertLocalBackup(){},getSetting:()=>null,setSetting(){},userById:()=>({email:'test@example.com'}),
         installedPlugin:()=>({enabled:true,manifest:{dashboard:{database}}})}
       const opts={id,db,userIds:[user],trigger:'manual',includeControlDb:false}
       const path=pluginDatabasePath(user,'notes')
@@ -60,6 +60,53 @@ esac`,
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+test("local backup fails before capture or publication when a fleet appears", () => {
+  fixture(`
+    const {openDatabase}=await import("@open-bot/db")
+    const live=openDatabase(dir+"/open-bot.sqlite")
+    const register=()=>live.scaling.next(null,{phase:"starting",policy:"pending"})
+    const run=(includeControlDb)=>createBackup({...opts,db:live,includeControlDb})
+    const local=live.assertLocalBackup
+    let checks=0
+    live.assertLocalBackup=()=>{
+      if (++checks===2) register()
+      local()
+    }
+    await assert.rejects(run(true),/Registered fleet/)
+    assert.equal(checks,2)
+    live.assertLocalBackup=local
+    await assert.rejects(run(false),/Registered fleet/)
+    await assert.rejects(run(true),/Registered fleet/)
+    assert.equal(existsSync(backupRoot()+"/"+id),false)
+    assert.equal(existsSync(backupRoot()+"/.staging-"+id),false)
+    await assert.rejects(restoreUserVolumes(id,user),/Registered fleet/)
+    assert.throws(()=>restoreControlDbSnapshot(id),/Registered fleet/)
+    assert.equal(existsSync(dir+"/mutations"),false)
+    live.close()
+  `)
+})
+
+test("registration during a plugin-only restore preserves the newer database", () => {
+  fixture(`
+    const {openDatabase}=await import("@open-bot/db")
+    const live=openDatabase(dir+"/open-bot.sqlite")
+    await push(1)
+    const m=await createBackup(opts)
+    m.users[0].volumes=[]
+    save(m)
+    await push(2)
+    let called=false
+    await assert.rejects(restoreUserVolumes(id,user,async()=>{
+      called=true
+      live.scaling.next(null,{phase:"starting",policy:"pending"})
+    }),/Registered fleet/)
+    assert.equal(called,true)
+    assert.equal((await state()).cursor,2)
+    assert.equal(existsSync(dir+"/mutations"),false)
+    live.close()
+  `)
+})
 
 test("live WAL snapshot replaces later writes, workers and mirror bindings", () => {
   fixture(`

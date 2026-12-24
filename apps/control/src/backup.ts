@@ -11,7 +11,11 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
-import { type Db, pauseWorkerSnapshot } from "@open-bot/db"
+import {
+  assertLocalBackupFile,
+  type Db,
+  pauseWorkerSnapshot,
+} from "@open-bot/db"
 import {
   createDecryptStream,
   decryptBuffer,
@@ -24,9 +28,9 @@ import {
   verifyEncryptedFileComplete,
 } from "./backup-crypto"
 import {
+  checkControlLedgers,
   checkFile,
   checkLedgerInventory,
-  checkControlLedgers,
   checkSqlite,
   installPlugins,
   type PluginSnapshot,
@@ -1472,6 +1476,11 @@ async function verifyTarArchive(
   assertSafeTarListing(listing, Boolean(options?.useLocalTar))
 }
 
+function assertLocalTarget(dir = dataDir) {
+  const path = join(dir, "open-bot.sqlite")
+  if (lstatSync(path, { throwIfNoEntry: false })) assertLocalBackupFile(path)
+}
+
 export async function restoreVolumeFromFile(
   volume: string,
   filePath: string,
@@ -1485,7 +1494,9 @@ export async function restoreVolumeFromFile(
   if (!options?.skipVerify) {
     await verifyTarArchive(filePath, options)
   }
+  assertLocalTarget()
   await docker(["volume", "create", volume])
+  assertLocalTarget()
   await streamFromFile(
     [
       "docker",
@@ -1584,6 +1595,7 @@ async function snapshotControlDb(
   } finally {
     live.close()
   }
+  assertLocalBackupFile(tmp)
   pauseWorkerSnapshot(tmp)
   const gz = Bun.gzipSync(readFileSync(tmp))
   rmSync(tmp, { force: true })
@@ -1609,6 +1621,7 @@ export async function restoreSharedVikingVolume(
   passphrase?: string | null,
   beforeRestore?: () => Promise<void>,
 ): Promise<boolean> {
+  assertLocalTarget()
   const manifest = readManifest(id)
   if (!manifest?.sharedViking) return false
   const entry = manifest.sharedViking
@@ -1623,6 +1636,7 @@ export async function restoreSharedVikingVolume(
     expectedSha256: entry.sha256,
     passphrase,
   })
+  assertLocalTarget()
   await beforeRestore?.()
   await restoreVolumeFromFile(teamVikingNames().volume, filePath, {
     expectedBytes: entry.bytes,
@@ -1640,6 +1654,7 @@ export async function restoreSharedProjectVolume(
   beforeRestore?: () => Promise<void>,
 ): Promise<boolean> {
   if (!SLUG_PATTERN.test(slug)) throw new Error("Invalid shared project slug")
+  assertLocalTarget()
   const manifest = readManifest(id)
   const entry = manifest?.sharedProjects?.find((p) => p.slug === slug)
   if (!entry) return false
@@ -1654,6 +1669,7 @@ export async function restoreSharedProjectVolume(
     expectedSha256: entry.sha256,
     passphrase,
   })
+  assertLocalTarget()
   await beforeRestore?.()
   await restoreVolumeFromFile(entry.volume, filePath, {
     expectedBytes: entry.bytes,
@@ -1668,6 +1684,7 @@ export async function stageMediaRestoreArchives(
   id: string,
   passphrase?: string | null,
 ) {
+  assertLocalTarget()
   const manifest = readManifest(id)
   if (!manifest) throw new Error(`backup ${id} not found`)
   const dir = join(backupRoot(), id)
@@ -1735,6 +1752,7 @@ export function restoreControlDbSnapshot(
   id: string,
   passphrase?: string | null,
 ) {
+  assertLocalTarget()
   const manifest = readManifest(id)
   if (!manifest?.controlDb) throw new Error(`backup ${id} has no control db`)
   const dir = join(backupRoot(), id)
@@ -1763,6 +1781,7 @@ export function restoreControlDbSnapshot(
       : raw
     writeFileSync(tmp, gunzipBounded(gz), { mode: 0o600 })
     checkSqlite(tmp)
+    assertLocalBackupFile(tmp)
     checkControlLedgers(tmp)
     rmSync(shared, { recursive: true, force: true })
     if (stage) renameSync(stage, shared)
@@ -1793,8 +1812,13 @@ function swapStagedDir(dir: string, name: string) {
 export function applyPendingRestore(dir = dataDir): boolean {
   const restore = join(dir, "open-bot.sqlite.restore")
   if (!existsSync(restore)) return false
+  assertLocalTarget(dir)
+  assertLocalBackupFile(restore)
   pauseWorkerSnapshot(restore)
-  checkControlLedgers(restore, dir === dataDir ? undefined : join(dir, "plugin-db"))
+  checkControlLedgers(
+    restore,
+    dir === dataDir ? undefined : join(dir, "plugin-db"),
+  )
   const live = join(dir, "open-bot.sqlite")
   // Clear stale .pre-restore sidecars so old WAL/SHM never pair with a new DB copy.
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -1901,6 +1925,8 @@ export async function createBackup(
       totalBytes: 0,
     }
     try {
+      // A local Docker lookup silently skips absent remote volumes.
+      options.db.assertLocalBackup()
       if (options.includeControlDb) {
         const control = await snapshotControlDb(
           join(staging, "control.sqlite.gz"),
@@ -2041,6 +2067,8 @@ export async function createBackup(
         }
         manifest.users.push(entry)
       }
+      // Registration during an archive invalidates even a partial backup.
+      options.db.assertLocalBackup()
       if (warnings.length > 0) manifest.warnings = warnings
       manifest.finishedAt = Date.now()
       writeFileSync(
@@ -2134,6 +2162,7 @@ export async function restoreUserVolumes(
   beforeRestore?: () => Promise<void>,
   passphrase?: string | null,
 ) {
+  assertLocalTarget()
   const manifest = readManifest(id)
   const entry = manifest?.users.find((user) => user.userId === userId)
   if (!entry) throw new Error("Invalid backup manifest or missing user")
@@ -2163,7 +2192,9 @@ export async function restoreUserVolumes(
   const stage = stagePlugins(dir, entry.pluginDbs, userId, passphrase)
   async function restore() {
     if (!stage && !volumes.length) return []
-    if (stage) checkLedgerInventory(stage, userId, join(dataDir, "open-bot.sqlite"))
+    if (stage)
+      checkLedgerInventory(stage, userId, join(dataDir, "open-bot.sqlite"))
+    assertLocalTarget()
     await beforeRestore?.()
     const restored: string[] = []
     for (const { volume, file, bytes, sha256 } of volumes) {
@@ -2176,6 +2207,8 @@ export async function restoreUserVolumes(
       restored.push(volume)
     }
     if (stage) {
+      // Plugin-only restores never pass through the Docker volume guard.
+      assertLocalTarget()
       installPlugins(stage, pluginDbDir(userId))
       restored.push("plugin-db")
     }

@@ -30,6 +30,7 @@ esac`,
       import {restoreDesktopVolumes, resetDesktop, startFactoryReset} from './reset'
       let paused = 0, cancelled = 0
       const db = {
+        assertLocalBackup() {},
         clearThreadDeletion(id) {assert.equal(id, "test"); cancelled++},
         atomic(fn) { return fn() }, workers: {pause(id) {assert.equal(id,"test"); paused++}},
         getSetting: () => JSON.stringify({keepLocal:1}), setSetting() {},
@@ -69,6 +70,29 @@ test("keepLocal=1 retains source through extraction and releases it afterward", 
     assert.match(readFileSync(dir+'/restored','utf8'), /archive/)
     assert.equal(readdirSync(backupRoot()).length,2)
     assert.deepEqual(pruneLocalBackups(1),[source])
+  `)
+})
+
+test("skipping the local backup cannot reset a registered fleet", () => {
+  fixture(`
+    db.assertLocalBackup=()=>{ throw Error("Registered fleet") }
+    await assert.rejects(resetDesktop(db,"test",{backup:false}), /Registered fleet/)
+    const op=startFactoryReset(db,{emit(){}},'test',{backup:false})
+    await Bun.sleep(5)
+    assert.equal(op.state,'failed')
+    assert.match(op.error,/Registered fleet/)
+    assert.equal(existsSync(dir+'/actions'), false)
+  `)
+})
+
+test("registration during factory cleanup prevents deletion of control data", () => {
+  fixture(`
+    const {factoryResetControl}=await import('./reset')
+    db.desktopUserIds=()=>[]
+    db.assertLocalBackup=()=>{
+      if(existsSync(dir+'/actions')) throw Error('Registered fleet')
+    }
+    await assert.rejects(factoryResetControl(db),/Registered fleet/)
   `)
 })
 

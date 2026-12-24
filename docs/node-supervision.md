@@ -1049,7 +1049,7 @@ Stage 5b connects the [setup preview](ovhcloud-scaling-plan.md#preview-capacity-
 restrict,command="/opt/bun/bin/bun --no-env-file /opt/open-bot/scripts/scaling-node.ts /srv/pilot/grant.json" ssh-ed25519 REPLACE_WITH_PUBLIC_KEY
 ```
 
-5. Run the read-only check first. After reviewing it, point registration at an existing isolated control database initialized with the current schema. Stop competing controllers, back up the database and keep its path stable. Registration repeats all checks. Neither operation migrates a database.
+5. Run the read-only check first. After reviewing it, point registration at an existing isolated control database initialized with the current schema. Stop competing controllers and keep the database path stable. Before registration, verify an independent recovery set for control and all retained data. Registration blocks single-host backups, including scheduled backups, restores and resets. Read [fleet backup inventory](ovhcloud-scaling-plan.md#fleet-backup-inventory) first. Registration repeats all checks. Neither operation migrates a database.
 
 ```sh
 bun --no-env-file scripts/register-scaling-nodes.ts --check /srv/pilot/plan.json /srv/pilot/inventory.json

@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6a · Fleet backup inventory.** The [offline preflight](#fleet-backup-inventory) checks registered nodes, mounted desktop and Team storage, memory recovery requirements and reserved Worker ledgers. Single-host backups and restores reject fleet databases. Consistent archive capture, clean-host restore and standby promotion remain open.
+
 **Stage 5p · Project usage.** The [optional billing check](#project-usage) raises spending estimates using both OVHcloud project totals. The operator still supplies current rates and full independent estimates, verifies activity outside Docker and proves detachment. Live billing and multi-host acceptance remain open.
 
 **Stage 5o · Verified scale-in.** The [monitored controller](#verified-scale-in) checks Docker activity and placement history before draining a managed VM. It repeats the probe before deletion. Independent proof of storage detachment and activity outside Docker, automated billing and physical acceptance remain open.
@@ -512,6 +514,55 @@ const usage = {
 4. The controller reads both totals together before SSH with a five-second timeout when it has valid operator evidence. Budget freezes leave existing placements and verified removal available. On missing costs, verify account access, billing period, reporting lag and clock before retrying with fresh evidence. Never replay an uncertain purchase. Keep emergency pause and [inventory recovery](#inventory-and-recovery) available. Changing billing policy requires pausing, reconciling outstanding operations and rebuilding the controller.
 
 Ship the controller scripts together. No migration, image refresh or production activation. On rollback pause purchases and keep the journal and independent spending checks. Run the Stage 5o suites plus `bun --no-env-file test scripts/ovh-usage.test.ts` and the Nova suite separately with Bun 1.5.0. Both provider APIs are simulated. Confirm actual reporting intervals, period boundaries, quote and invoices independently before live use.
+
+## Fleet backup inventory
+
+Run [the source check](../scripts/backup-fleet.ts) on a trusted Linux recovery host before capturing an offline fleet. The ordinary backup path inspects one Docker daemon and can skip a missing volume. Registration now blocks that path, including scheduled and pre-reset backups. A pending VM intent also blocks it. The single-host control restore checks both databases before swapping them. Keep a verified independent recovery copy before registering a fleet. Desktop and factory resets also refuse fleet databases, even when backup is deselected. Never clear the registry or discard a journal to make a local restore pass. If the live DB cannot be read, stop and preserve it with its sidecars for offline recovery.
+
+1. Pause automation, close admission and fence every writer, including control, background jobs, external clients and node supervisors. Confirm sleeping or stopped desktops, release completed service reservations and resolve all transfers and provider operations independently. Keep registration offline during all single-host backup, restore and reset operations. The additional registry checks cannot undo a destructive command already sent. Keep the real control DB and its matching `plugin-db` tree together, including any SQLite sidecars. Ensure exclusive access throughout. The reader opens existing databases read-only and checks for control commits during inspection. SQLite may use shared-memory sidecars.
+2. Prepare an empty operator-owned directory and a subdirectory for each current node, all mode 0700. Use trusted parent directories and read-only mounts with `nosuid,nodev,noexec`. Mount each verified offline export at `ROOT/NODE/VOLUME` under its opaque storage ID. Verify the physical host, snapshot identity and roles independently. Use canonical absolute paths. Keep the exports outside the control tree and separate from recovery credentials and approval. Give the database and approval one link each. The [storage checks](node-supervision.md#offline-storage-copy) require a nonempty regular file in every export, no additional mounts below it, no directory aliases or external hard links and no device files. Resolve empty volumes independently. Never create placeholder data.
+3. Create a private JSON approval (owner only, 0400 or 0600, at most 64 KiB). Include every manual host, even drained or idle hosts. For the ready managed VM replace both nulls with its exact machine ID and policy digest. Omit retired VMs. Include every desktop record, even for disabled users. For an unassigned desktop set both generation and revision to null. Verify role mappings independently for ordinary placements, which store only a sorted set of IDs. The check also compares recorded Team roles and committed move roles.
+4. Include every retained Team project once, even if archived or unmounted. Set `managedMemory` to the node holding `ob-viking-team` when present. Shared mode permits `personalMemory: null` when a user has no private index. For active external Team memory supply the lowercase SHA-256 digest of a separately verified recovery record in `externalRecovery`. The check validates its form only. Keep the external backup, provider credentials and vault recovery material independently protected. Reconcile any historical or unregistered volumes separately.
+
+```json
+{
+  "root": "/srv/recovery/exports",
+  "nodes": [
+    {"id": "a", "machine": null, "policy": null},
+    {"id": "b", "machine": null, "policy": null}
+  ],
+  "desktops": [
+    {"owner": "alice", "node": "a", "generation": "alice-1", "revision": 1,
+     "home": "alice-home", "usrLocal": "alice-tools", "personalMemory": "alice-memory"}
+  ],
+  "projects": [{"projectId": "alpha", "node": "b", "volume": "ob-proj-alpha"}],
+  "managedMemory": null,
+  "externalRecovery": null
+}
+```
+
+```sh
+bun --no-env-file scripts/backup-fleet.ts --check /srv/recovery/control/open-bot.sqlite /srv/recovery/approval.json
+```
+
+Success reports counts and whether external memory is required. Exit 2 reports a generic refusal. The check requires the Worker reservation table and checks every reserved private ledger for SQLite integrity, the expected table, receipt key and fingerprint column. Unclaimed ledgers and unused reservations with no file require separate reconciliation. Never synthesize an empty ledger. The check cannot verify physical exclusion, prove file contents or create an archive. Keep the fleet offline for capture and separate restoration tests covering control, media, plugins, receipts, memory and the inspected volumes. Continue to hold live deployment and standby promotion.
+
+Ship DB, control and the operator tools together. No migration or image rebuild. On rollback keep all writers and local backup schedules stopped on the fleet, retain the full registry and use an independently verified recovery set. Run the following suites separately under Bun 1.5.0 plus the [disposable transfer checks](node-supervision.md#disposable-transfer-exercise) with the pinned images.
+
+```sh
+bun --no-env-file test --timeout 60000 scripts/backup-fleet.test.ts
+bun --no-env-file test scripts/ob-backup.test.ts
+bun --no-env-file test scripts/ob-reset.test.ts
+bun --no-env-file test apps/web/src/backup-recovery.render.test.tsx
+bun --no-env-file test --timeout 60000 packages/db/src
+for suite in backup backup-api backup-crypto backup-plugin-db reset team-desktop-placement; do
+  bun --no-env-file test --timeout 60000 "apps/control/src/$suite.test.ts" || exit 1
+done
+for suite in deployments lifecycle; do
+  TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 "apps/control/src/workers/$suite.test.ts" || exit 1
+done
+bun run typecheck
+```
 
 ## Delivery sequence
 
