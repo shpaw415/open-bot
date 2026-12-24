@@ -75,7 +75,11 @@ export async function startNode(
         ...(i === 1
           ? [
               ...(displaySocket
-                ? ["--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m"]
+                ? [
+                    "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m",
+                    "--tmpfs=/home/agent/.open-bot/vnc:rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700",
+                    "--tmpfs=/run/open-bot/screens:rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700",
+                  ]
                 : []),
               "--tmpfs=/home/agent/workspace:rw,nosuid,nodev,noexec,size=2m,uid=1000,gid=1000,mode=0700",
               "--user=1000:1000",
@@ -119,6 +123,7 @@ export async function startNode(
       "memory",
       "screen",
       "files",
+      "hold",
       "uploads",
       "preview",
       "page",
@@ -140,6 +145,7 @@ export async function startNode(
       "memory",
       "screen",
       "files",
+      "hold",
       "uploads",
       "preview",
       "page",

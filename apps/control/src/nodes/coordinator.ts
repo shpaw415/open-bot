@@ -279,12 +279,7 @@ export function desktopCoordinator(store: Db["placement"], policy: Policy) {
     authorized,
   }: Route) {
     const request = { owner, generation }
-    if (
-      service === "files" ||
-      service === "uploads" ||
-      service === "preview" ||
-      service === "page"
-    )
+    if (service !== "chat" && service !== "memory" && service !== "screen")
       throw unavailable() // Dedicated adapters only.
     if (signal.aborted || authorized() !== true) throw unavailable()
     const { row, digest, key } = target(request)

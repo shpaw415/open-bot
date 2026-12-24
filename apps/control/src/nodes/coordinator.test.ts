@@ -101,6 +101,13 @@ test("startup, manual and scheduled work repair once and check all assigned serv
   stream.close()
 })
 
+test("a hold monitor cannot wake a desktop or use generic application streams", async () => {
+  const { client, commands, streams } = setup()
+  await expect(client.open({ ...access, service: "hold" })).rejects.toThrow()
+  expect(commands).toEqual([])
+  expect(streams).toEqual([])
+})
+
 test("bad readiness responses never admit a caller or cause a second launch", async () => {
   const { client, commands, control, streams } = setup()
   for (const reply of [

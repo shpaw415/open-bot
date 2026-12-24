@@ -528,13 +528,19 @@ async function verify(origin) {
       await pixel(bob, [255, 255, 0])
       await pixel(alice, [0, 255, 0])
       assert.deepEqual(await bob.evaluate(() => window.blocked), [])
-    }
-    assert.equal(await visibility(alice, true), true)
-    if (process.argv[3] === "desktop" || workspace)
+      process.stdout.write("release\n")
+      await alice.getByText(/Access ended/).waitFor({ timeout: 8000 })
       assert.equal(await alice.locator("canvas").count(), 0)
-    await alice.context().addCookies([cookie("bob")])
-    assert.equal(await visibility(alice, false), true)
-    await alice.getByText(/Access ended/).waitFor()
+      await bob.locator(".viewer canvas").click()
+      await bob.keyboard.press("a")
+      await pixel(bob, [0, 255, 0])
+    } else {
+      assert.equal(await visibility(alice, true), true)
+      if (workspace) assert.equal(await alice.locator("canvas").count(), 0)
+      await alice.context().addCookies([cookie("bob")])
+      assert.equal(await visibility(alice, false), true)
+      await alice.getByText(/Access ended/).waitFor()
+    }
     assert.doesNotMatch(
       await alice.locator("body").innerText(),
       /alice|bob|salut/,

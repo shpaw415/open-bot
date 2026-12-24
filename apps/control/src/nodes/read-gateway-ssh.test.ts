@@ -132,6 +132,10 @@ for (const [mode, description] of Object.entries(cases)) {
           )
           hosts.push(host)
           const entry = desktopEntry(row, host)
+          if (withScreen)
+            Object.assign(entry.grants[0].services, {
+              hold: join(host.dir, "hold"),
+            })
           if (mode === "followups")
             Object.assign(entry.grants[0].services, {
               uploads: join(host.dir, "uploads"),
@@ -183,6 +187,37 @@ for (const [mode, description] of Object.entries(cases)) {
           })
           store.started(row.node, row.generation)
           docker("start", host.memory, host.agent, host.screen)
+        }
+        const marker = "/home/agent/.open-bot/vnc/ses_demo.hold"
+        const aliceExec = (...args: string[]) =>
+          docker("exec", hosts[0].agent, ...args)
+        if (mode === "desktop") {
+          // A symlink to an empty file is not an exclusive hold. No login
+          // should be spent when one of the two initial probes fails.
+          aliceExec("mv", marker, `${marker}.real`)
+          aliceExec("ln", "-s", `${marker}.real`, marker)
+          let claimed = false
+          await expect(
+            desktopReadGateway(
+              db,
+              nodes,
+              approvals,
+              () => true,
+              { script: "", style: "" },
+              {
+                apps: true,
+                monitorHolds: true,
+                viewer: {
+                  files: new Map([["vnc.html", new Uint8Array()]]),
+                  claim: () => {
+                    claimed = true
+                  },
+                },
+              },
+            ),
+          ).rejects.toThrow()
+          expect(claimed).toBeFalse()
+          aliceExec("mv", "-f", `${marker}.real`, marker)
         }
         if (mode === "apps") {
           // Bob only has read access. Withdraw his login while Alice waits
@@ -241,7 +276,7 @@ for (const [mode, description] of Object.entries(cases)) {
               : browser
                 ? [mode === "apps" ? "--dashboard" : `--${mode}`]
                 : []),
-            ...(viewerMode ? [viewer] : []),
+            ...(viewerMode ? [viewer, "--monitor-holds"] : []),
             ...(apps ? ["--apps"] : []),
             database,
             path,
@@ -259,6 +294,15 @@ for (const [mode, description] of Object.entries(cases)) {
           expect(output).toMatch(/^\{"port":\d+\}\n$/)
           const origin = `http://127.0.0.1:${JSON.parse(output).port}`
           if (browser) {
+            const page = (owner: string) =>
+              fetch(origin, {
+                headers: {
+                  cookie: `ob_session=${owner}`,
+                  "sec-fetch-site": "none",
+                  "sec-fetch-mode": "navigate",
+                  "sec-fetch-dest": "document",
+                },
+              })
             const check = Bun.spawn(
               [
                 "node",
@@ -317,18 +361,50 @@ for (const [mode, description] of Object.entries(cases)) {
                 const first = approvals[0].turn
                 if (!first) throw Error("Missing initial turn")
                 rmSync(join(dir, `.fleet-next-${first.id}`))
-                const page = (owner: string) =>
-                  fetch(origin, {
-                    headers: {
-                      cookie: `ob_session=${owner}`,
-                      "sec-fetch-site": "none",
-                      "sec-fetch-mode": "navigate",
-                      "sec-fetch-dest": "document",
-                    },
-                  })
                 expect((await page("alice")).status).toBe(403)
                 expect((await page("bob")).status).toBe(200)
-              } else expect(await check.exited).toBe(0)
+              } else {
+                if (mode === "desktop") {
+                  const result = await check.stdout.getReader().read()
+                  expect(new TextDecoder().decode(result.value).trim()).toBe(
+                    "release",
+                  )
+                  aliceExec("rm", marker)
+                }
+                expect(await check.exited).toBe(0)
+                if (mode === "workspace") {
+                  // With the viewer closed, replace the hold atomically with
+                  // another empty file. The old login must stay retired.
+                  expect((await page("alice")).status).toBe(200)
+                  aliceExec("touch", `${marker}.new`)
+                  aliceExec("mv", "-f", `${marker}.new`, marker)
+                  await expect
+                    .poll(async () => (await page("alice")).status, {
+                      timeout: 5000,
+                    })
+                    .toBe(403)
+                  aliceExec("touch", marker)
+                  expect((await page("alice")).status).toBe(403)
+                  const html = await (await page("bob")).text()
+                  const key =
+                    html.match(/name="ob-fleet" content="([^"]+)"/)?.[1] ?? ""
+                  const sessions = await fetch(
+                    `${origin}/fleet/conversations`,
+                    {
+                      method: "POST",
+                      headers: {
+                        cookie: "ob_session=bob",
+                        origin,
+                        "sec-fetch-site": "same-origin",
+                        "x-ob-fleet": key,
+                      },
+                    },
+                  )
+                  expect(await sessions.json()).toEqual([
+                    { id: "ses_demo", title: "bob" },
+                  ])
+                }
+              }
             } finally {
               if (check.exitCode === null) check.kill()
               await check.exited

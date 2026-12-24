@@ -15,6 +15,7 @@ import { fields } from "./operator-files"
 import { type PageInstallation, pageInstallationActive } from "./pages"
 import { binding, unavailable } from "./protocol"
 import { desktopRoutes } from "./routes"
+import { monitorHold } from "./screen-holds"
 import type { ScreenSocket } from "./screen-socket"
 import { unavailableReport } from "./static-frame"
 
@@ -36,12 +37,14 @@ export async function desktopReadGateway(
   current: () => boolean,
   assets?: FleetAssets,
   {
+    monitorHolds = false,
     claimTurns,
     workspace = false,
     followups = false,
     viewer,
     apps,
   }: {
+    monitorHolds?: boolean
     workspace?: boolean
     followups?: boolean
     claimTurns?: (ids: string[]) => void
@@ -61,6 +64,7 @@ export async function desktopReadGateway(
   )
     throw unavailable()
   if (
+    (monitorHolds && !viewer) ||
     (followups && !claimTurns) ||
     ((claimTurns || viewer || apps) && !assets) ||
     workspace !== Boolean(viewer && claimTurns)
@@ -141,10 +145,11 @@ export async function desktopReadGateway(
       const screen = approval.screen
       fields(screen, ["id", "thread", "display"])
       if (
+        monitorHolds !== grant.routes.has("hold") ||
         typeof screen.id !== "string" ||
         !/^[a-f0-9]{32}$/.test(screen.id) ||
         typeof screen.thread !== "string" ||
-        !/^ses_[\w-]{1,128}$/.test(screen.thread) ||
+        !/^ses_[\w-]{1,124}$/.test(screen.thread) ||
         expiresAt > now + 300_000
       )
         throw unavailable()
@@ -167,6 +172,7 @@ export async function desktopReadGateway(
     })
   }
 
+  const holds = new Map<string, () => boolean>()
   function generationFor(owner: string) {
     const entry = access.get(owner)
     if (retired || !entry) return null
@@ -182,6 +188,7 @@ export async function desktopReadGateway(
       const now = Date.now()
       if (
         current() &&
+        (holds.get(owner)?.() ?? true) &&
         (chains.get(owner)?.current() ?? true) &&
         (team === null || JSON.parse(team)?.mode === "personal") &&
         session?.id === entry.login &&
@@ -358,20 +365,59 @@ export async function desktopReadGateway(
       }
     }
   }
-  // Validate every grant before spending any IDs. Keep receipts even if
-  // another claim fails or the listener never opens.
-  viewer?.claim([...screenIds])
-  claimTurns?.([...turnIds])
-  // Durable writes can outlast a login or an exclusive screen hold.
-  if (viewer || claimTurns) {
+  const lifetimeSignal = new AbortController()
+  // Supervision streams must not consume the application route pool.
+  const monitors = desktopRoutes(db.placement, (node, digest, service) => {
+    const peer = lookup(node, digest).routes.get("hold")
+    if (service !== "hold" || !peer) throw unavailable()
+    return peer
+  })
+  function stopMonitoring() {
+    lifetimeSignal.abort()
+    monitors.shutdown()
+  }
+  const approvalsCount = approvals.length
+  function recheck() {
+    if (access.size !== approvalsCount) throw unavailable()
     for (const owner of access.keys())
       if (!activeLogin(owner)) throw unavailable()
+  }
+  async function start() {
+    if (monitorHolds) {
+      const pending = screens.entries()
+      async function supervise() {
+        for (const [owner, approval] of pending) {
+          const generation = generationFor(owner)
+          if (!generation) throw unavailable()
+          const stream = await monitors.open({
+            owner,
+            generation,
+            service: "hold",
+            authorized: () => activeLogin(owner),
+            signal: lifetimeSignal.signal,
+          })
+          holds.set(
+            owner,
+            await monitorHold(stream, approval, lifetimeSignal.signal),
+          )
+        }
+      }
+      await Promise.all(Array.from({ length: 4 }, supervise))
+      recheck()
+    }
+    // Validate every grant before spending any IDs. Keep receipts even if
+    // another claim fails or the listener never opens.
+    viewer?.claim([...screenIds])
+    claimTurns?.([...turnIds])
+    // Durable writes can outlast a login or an exclusive screen hold.
+    if (viewer || claimTurns) recheck()
+    return Bun.serve(config)
   }
   const live = fleetEvents(
     history.hub,
     (thread) => !db.sandboxBySession(thread),
   )
-  const server = Bun.serve({
+  const config = {
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 40,
@@ -530,11 +576,17 @@ export async function desktopReadGateway(
       }
       return response
     },
+  } satisfies Bun.Serve.Options<ScreenSocket>
+  const server = await start().catch(async () => {
+    stopMonitoring()
+    await coordinator.shutdown()
+    throw unavailable()
   })
   const done = Promise.withResolvers<void>()
   async function close() {
     if (retired) return done.promise
     retired = true
+    stopMonitoring()
     clearInterval(timer)
     live.sweep(() => false)
     await Promise.all([server.stop(true), coordinator.shutdown()])

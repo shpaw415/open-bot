@@ -292,6 +292,12 @@ signal.alarm(120)
 if os.environ.get("TEST_X11"):
     # In a network-disabled agent container the only client is the
     # corresponding computer sidecar on our private X11 socket.
+    vnc = Path("/home/agent/.open-bot/vnc")
+    (vnc / "ses_demo.hold").touch()
+    (vnc / "ses_demo").write_text("computer::5902\n")
+    claim = Path("/run/open-bot/screens/ses_demo")
+    claim.mkdir()
+    (claim / "display").write_text("2\n")
     import ctypes
     import subprocess
     subprocess.Popen(["Xvfb", ":2", "-screen", "0", "320x240x24", "-nolisten", "tcp", "-ac"])

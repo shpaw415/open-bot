@@ -66,12 +66,14 @@ export async function serveDesktopFleet(
   args: string[],
   assets?: FleetAssets,
   {
+    monitorHolds,
     chat,
     followups,
     workspace,
     viewer,
     apps,
   }: {
+    monitorHolds?: boolean
     chat?: boolean
     followups?: boolean
     workspace?: boolean
@@ -104,6 +106,7 @@ export async function serveDesktopFleet(
         }),
       assets,
       {
+        monitorHolds,
         apps,
         followups,
         workspace,
@@ -143,6 +146,8 @@ if (import.meta.main) {
     const dashboard = chat || desktop || args[0] === "--dashboard"
     if (dashboard) args.shift()
     const viewer = desktop ? args.shift() : undefined
+    const monitorHolds = desktop && args[0] === "--monitor-holds"
+    if (monitorHolds) args.shift()
     const followups = (chat || workspace) && args[0] === "--followups"
     if (followups) args.shift()
     const apps = dashboard && args[0] === "--apps"
@@ -150,7 +155,7 @@ if (import.meta.main) {
     const gateway = await serveDesktopFleet(
       args,
       dashboard ? await dashboardAssets() : undefined,
-      { workspace, chat, viewer, apps, followups },
+      { workspace, chat, viewer, apps, monitorHolds, followups },
     )
     const stop = () => void gateway.close()
     if (followups) process.on("SIGUSR2", gateway.extend)
