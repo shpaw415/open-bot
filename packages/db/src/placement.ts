@@ -216,6 +216,31 @@ function fits(
   )
 }
 
+// Rank fitting nodes only. A preference must never create demand for a VM.
+// Pending or uncertain work counts until the supervisor confirms its state.
+function contentionRank(
+  kind: Kind,
+  node: typeof placementNodes.$inferSelect,
+  held: Placement[],
+) {
+  if (kind === "desktop")
+    return held.some(
+      (row) => row.kind === "worker" && row.observed !== "stopped",
+    )
+      ? 1
+      : 0
+  if (kind !== "worker" || !node.kinds.includes("desktop")) return 0
+
+  let rank = 1
+  for (const row of held) {
+    if (row.kind !== "desktop") continue
+    // A destination hold carries the source row, even after its stop.
+    if (row.node !== node.id || row.desired !== row.observed) return 3
+    if (row.observed === "running") rank = 2
+  }
+  return rank
+}
+
 // Trusted, synchronous controller API. Readiness comes from the caller's live
 // inventory, never from a database snapshot. No provider I/O inside the lock.
 export function placementStore(sqlite: Database) {
@@ -296,22 +321,34 @@ export function placementStore(sqlite: Database) {
 
     validate(Array.isArray(ready))
     const online = new Set(ready)
-    const node = db
+    const candidates = db
       .select()
       .from(placementNodes)
       .where(eq(placementNodes.draining, false))
       .orderBy(asc(placementNodes.id))
       .all()
-      .find(
-        (n) =>
-          online.has(n.id) &&
-          n.region === request.region &&
-          (!request.pinnedNode || request.pinnedNode === n.id) &&
-          n.kinds.includes(request.kind) &&
-          fits(n, request, byNode.get(n.id) ?? []),
+    let best: (typeof candidates)[number] | undefined
+    let bestRank = Infinity
+    for (const node of candidates) {
+      const held = byNode.get(node.id) ?? []
+      if (
+        !online.has(node.id) ||
+        node.region !== request.region ||
+        (request.pinnedNode && request.pinnedNode !== node.id) ||
+        !node.kinds.includes(request.kind) ||
+        !fits(node, request, held)
       )
-    if (!node) throw new PlacementError("capacity")
-    return node
+        continue
+      if (request.pinnedNode) return node
+      const rank = contentionRank(request.kind, node, held)
+      if (rank === 0) return node
+      if (rank < bestRank) {
+        best = node
+        bestRank = rank
+      }
+    }
+    if (!best) throw new PlacementError("capacity")
+    return best
   }
 
   function reservation(
