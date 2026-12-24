@@ -115,7 +115,10 @@ export function scalingPilot(
     token: string,
     spend?: SpendEvidence,
     proof?: NovaProof,
-    checks?: Pick<ScaleSample, "onVerified" | "eligible">,
+    checks?: Pick<ScaleSample, "onVerified" | "eligible"> & {
+      telemetryCurrent?: () => boolean
+      spending?: ReturnType<typeof fleet.snapshotSpend>
+    },
   ) {
     if (paused || busy) throw Error("Scaling controller unavailable")
     busy = true
@@ -142,6 +145,8 @@ export function scalingPilot(
         blocked[reason]++
       }
       const scope = fleet.spendScope()
+      const spending = checks?.spending
+      if (spending && !spending.fresh()) spend = undefined
       const report = fleet.spendReport(spend)
       const hosts = snapshot.manual.length
       const minAvailableMiB = Math.min(
@@ -151,6 +156,7 @@ export function scalingPilot(
         "expires" in report && report.expires !== undefined
           ? Math.min(
               displayUntil,
+              spending?.until ?? Infinity,
               performance.now() + (report.expires - Date.now()),
             )
           : displayUntil
@@ -159,9 +165,11 @@ export function scalingPilot(
         {
           ...input,
           spend,
+          spendCurrent: spending?.fresh,
           onCapacity: tracked.created,
           onVerified: checks?.onVerified,
           eligible: checks?.eligible,
+          telemetryCurrent: checks?.telemetryCurrent,
         },
         token,
         proof,
@@ -186,7 +194,8 @@ export function scalingPilot(
           : null
         last = {
           scope: next,
-          current: input.current,
+          current: () =>
+            input.current() && (!priced || !spending || spending.fresh()),
           until,
           costExpiry: priced ? report.expires : Infinity,
           data: { hosts, minAvailableMiB, waiting, blocked, costs },
@@ -207,6 +216,7 @@ export function scalingPilot(
     progress: progress.source,
     resume,
     tick,
+    snapshotSpend: fleet.snapshotSpend,
     spendScope: fleet.spendScope,
     status: fleet.status,
   }

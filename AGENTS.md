@@ -4,6 +4,10 @@
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## Live host memory
+
+See [Stage 5m](docs/ovhcloud-scaling-plan.md#live-host-memory). Keep the restricted capacity probe and its new memory challenge separate. Require one fresh, complete reading across approved manual hosts and any verified pool machine. Never turn missing evidence into memory pressure. Run the real SSH and Docker tests plus the simulated Nova and scheduler suites in the guide. Ship the pilot scripts on control and nodes and refresh the pool base image before enabling the monitored controller. Keep existing lifecycle approvals and production holds. No DB migration.
+
 ## Live scheduling pilot
 
 See [Stage 5l](docs/ovhcloud-scaling-plan.md#live-scheduling-pilot). Use one queue per isolated controller and fresh host readings. Recheck the exact request before a purchase. Keep personal desktop reservations separate from wake and service permissions. Sandbox and Open Bot API Worker requests supply demand only. Preserve the existing grant paths. Run the scaling, placement, dashboard, Worker, sandbox and type checks in the guide. Ship pilot scripts with matching control and DB packages. No migration, image change or production activation.

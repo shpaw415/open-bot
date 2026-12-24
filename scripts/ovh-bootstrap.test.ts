@@ -16,7 +16,7 @@ import {
   startListener,
 } from "../apps/control/src/nodes/ssh-test-support"
 import { prepareBootstrap } from "./ovh-bootstrap"
-import { inspectBoot } from "./ovh-node-probe"
+import { inspectBoot, instanceStamp } from "./ovh-node-probe"
 import { probe } from "./register-scaling-nodes"
 
 test("incomplete cloud-init or malformed instance data fails before reading any image grant", async () => {
@@ -118,6 +118,15 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       const signal = AbortSignal.timeout(15000)
       const valid = await boot.verify(node, machine, signal, () => true)
       expect(valid()).toBeTrue()
+      const target = boot.probeTarget(node)
+      const nonce = "1".repeat(64)
+      const request = `ob-memory-v1 ${target.grant.digest} ${nonce}`
+      const report = await probe(options, request, signal)
+      expect(report.startsWith(`${request} `)).toBeTrue()
+      expect(report.endsWith(` ${instanceStamp(nonce, machine)}\n`)).toBeTrue()
+      expect(report.slice(request.length + 1)).toMatch(
+        /^[a-f0-9]{64} [a-f0-9]{64} [0-9]+ [a-f0-9]{64}\n$/,
+      )
       await expect(
         boot.verify(node, crypto.randomUUID(), signal, () => true),
       ).rejects.toThrow()

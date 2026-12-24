@@ -18,8 +18,12 @@ import {
   startListener,
 } from "../apps/control/src/nodes/ssh-test-support"
 import { openDatabase } from "../packages/db/src"
-import { registerScalingNodes } from "./register-scaling-nodes"
-import { nodeGrant } from "./scaling-node"
+import {
+  manualTargets,
+  probe,
+  registerScalingNodes,
+} from "./register-scaling-nodes"
+import { availableMemoryMiB, nodeGrant } from "./scaling-node"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -100,6 +104,27 @@ async function reply(options: string[], request: string) {
   const first = options.includes("2200")
   return `${request} ${(first ? "a" : "b").repeat(64)} ${(first ? "c" : "d").repeat(64)}\n`
 }
+
+test("Linux available memory rounds down and refuses ambiguous or missing evidence", () => {
+  const total = "MemTotal:        8192 kB\n"
+  const available = "MemAvailable:    3071 kB\n"
+  expect(availableMemoryMiB(`${total}MemFree: 0 kB\n${available}`)).toBe(2)
+  expect(availableMemoryMiB(`${total}MemAvailable: 0 kB\n`)).toBe(0)
+  for (const invalid of [
+    total,
+    available,
+    total + total + available,
+    total + available + available,
+    `${total}MemAvailable: 8193 kB`,
+    `${total}MemAvailable: -1 kB`,
+    `${total}MemAvailable: 1024 MB`,
+    `${total}MemAvailable: 1.5 kB`,
+    `${total}MemAvailable:unexpected: 1 kB`,
+    `MemTotal: 9007199254740992 kB\n${available}`,
+  ]) {
+    expect(() => availableMemoryMiB(invalid)).toThrow("unavailable")
+  }
+})
 
 test("check is read only, first registration is atomic, drained and never overwrites", async () => {
   const f = fixture()
@@ -289,6 +314,16 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         })
         save(f.plan, { ...f.config, manual: [f.config.manual[index]] })
         save(f.inventory, [entry])
+        const [target] = manualTargets(f.plan, f.inventory, "telemetry").targets
+        const request = `ob-memory-v1 ${target.grant.digest} ${"a".repeat(64)}`
+        const report = await probe(target.options, request)
+        expect(report.startsWith(`${request} `)).toBeTrue()
+        expect(report.slice(request.length + 1)).toMatch(
+          /^[a-f0-9]{64} [a-f0-9]{64} [0-9]+\n$/,
+        )
+        await expect(
+          probe(target.options, `${request} extra`),
+        ).rejects.toThrow()
         expect(await registerScalingNodes(f.check)).toEqual({
           checked: 1,
           registeredDraining: 0,

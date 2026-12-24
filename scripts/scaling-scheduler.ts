@@ -26,7 +26,9 @@ type Job = Admission & {
   since?: number
   until?: number
 }
-type Hosts = Omit<QueueSnapshot, "pending"> & {
+export type Hosts = Omit<QueueSnapshot, "pending"> & {
+  // File identity checks only outside SQLite transactions.
+  telemetryCurrent?: () => boolean
   // Independent host measurement for the exact machine in verified proof.
   managed?: ManualMemory & { machine: string }
 }
@@ -45,11 +47,17 @@ export function scheduledScalingPilot(
   const jobs = new Map<string, Job>()
   let paused = true
   let busy = false
+  let collecting: AbortController | undefined
   let version = 0
   let idleEpoch = 0
   let idleSource: number | undefined
   let offer:
-    | { manual: ManualMemory[]; managed?: ManualMemory; current: () => boolean }
+    | {
+        manual: ManualMemory[]
+        managed?: ManualMemory
+        current: () => boolean
+        telemetryCurrent?: () => boolean
+      }
     | undefined
 
   function invalidate() {
@@ -59,6 +67,7 @@ export function scheduledScalingPilot(
   }
   function pause() {
     paused = true
+    collecting?.abort()
     invalidate()
     jobs.clear()
     pilot.admin.pause()
@@ -260,6 +269,10 @@ export function scheduledScalingPilot(
             request.kind === "desktop" &&
             request.volumes.length === 3,
         )
+        requireCurrent(
+          !db.scaling.inTransaction &&
+            (!sample.telemetryCurrent || sample.telemetryCurrent() === true),
+        )
         const result = db.scaling.atomic(() => {
           requireCurrent(sample.current())
           requireCurrent(eligible(request))
@@ -288,7 +301,7 @@ export function scheduledScalingPilot(
   }
 
   async function tick(
-    hosts: Hosts,
+    source: Hosts | ((signal: AbortSignal) => Promise<Hosts>),
     token: string,
     spend?: SpendEvidence,
     proof?: NovaProof,
@@ -298,8 +311,26 @@ export function scheduledScalingPilot(
     version++
     offer = undefined
     try {
+      let hosts: Hosts
+      let spending: ReturnType<typeof pilot.snapshotSpend>
+      if (typeof source === "function") {
+        requireCurrent(!db.scaling.inTransaction)
+        spending = pilot.snapshotSpend(spend)
+        spend = spending?.evidence
+        proof = structuredClone(proof)
+        collecting = new AbortController()
+        try {
+          hosts = await source(collecting.signal)
+          requireCurrent(!paused && !collecting.signal.aborted)
+        } catch (error) {
+          pause()
+          throw error
+        } finally {
+          collecting = undefined
+        }
+      } else hosts = source
       prune()
-      const { observedAt, current } = hosts
+      const { observedAt, current, telemetryCurrent } = hosts
       const until = observedAt + freshnessMs
       const manual = structuredClone(hosts.manual)
       const managed = structuredClone(hosts.managed)
@@ -350,6 +381,8 @@ export function scheduledScalingPilot(
         spend,
         proof,
         {
+          telemetryCurrent,
+          spending,
           onVerified(node) {
             verified = node
           },
@@ -359,6 +392,8 @@ export function scheduledScalingPilot(
           },
         },
       )
+      if (telemetryCurrent && telemetryCurrent() !== true)
+        throw new PlacementError("stale")
       if (valid() && action !== "unknown" && action !== "unreconciled") {
         const row = pilot.status()
         const available =
@@ -368,6 +403,7 @@ export function scheduledScalingPilot(
           row.node === managed.id &&
           row.machine === managed.machine
         offer = {
+          telemetryCurrent,
           manual,
           managed: available ? managed : undefined,
           current: () => valid() && isDeepStrictEqual(row, pilot.status()),
@@ -383,7 +419,11 @@ export function scheduledScalingPilot(
     }
   }
   return {
-    admin: { ...pilot.admin, pause },
+    admin: {
+      ...pilot.admin,
+      pause,
+      view: () => ({ ...pilot.admin.view(), busy }),
+    },
     progress: {
       db,
       read(owner: string, generation: string) {

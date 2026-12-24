@@ -109,12 +109,7 @@ export function prepareBootstrap(
     return key.current
   }
 
-  async function verify(
-    node: string,
-    machine: string,
-    signal: AbortSignal,
-    current: () => boolean,
-  ) {
+  function probeTarget(node: string) {
     const keyCurrent = keyLease()
     const pins = operatorInput(knownHosts)
     const line = pins.bytes.toString("utf8").replace(/\n$/, "")
@@ -123,13 +118,23 @@ export function prepareBootstrap(
       ed25519(line.slice(address.length + 1)) === blob
     )
       throw unavailable()
-    const valid = () => !signal.aborted && keyCurrent() && pins.current()
+    return {
+      options,
+      grant: nodeGrant(grant(node)),
+      current: () => keyCurrent() && pins.current(),
+    }
+  }
+
+  async function verify(
+    node: string,
+    machine: string,
+    signal: AbortSignal,
+    current: () => boolean,
+  ) {
+    const target = probeTarget(node)
+    const valid = () => !signal.aborted && target.current()
     const nonce = randomBytes(32).toString("hex")
-    const request = [
-      "ob-capacity-v1",
-      nodeGrant(grant(node)).digest,
-      nonce,
-    ].join(" ")
+    const request = ["ob-capacity-v1", target.grant.digest, nonce].join(" ")
     if (!valid() || !current()) throw unavailable()
     const response = await exchange(options, request, signal)
     const suffix = response.slice(request.length + 1)
@@ -143,5 +148,5 @@ export function prepareBootstrap(
       throw unavailable()
     return valid
   }
-  return { address, userData, verify, keyLease }
+  return { address, userData, verify, keyLease, probeTarget }
 }

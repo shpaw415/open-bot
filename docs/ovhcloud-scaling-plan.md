@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 5l · Live scheduling pilot.** The [scheduler](#live-scheduling-pilot) tracks authorized requests, derives demand and reserves personal desktop groups on verified capacity. Sandbox and Open Bot API Worker grants, host telemetry, billing collection and physical acceptance still require independent integration.
+**Stage 5m · Live host memory.** The [monitored pilot](#live-host-memory) measures available memory through the restricted SSH probes on manual nodes and the verified managed VM. It still needs independent activity, grant, spending and provider evidence.
+
+**Stage 5l · Live scheduling pilot.** The [scheduler](#live-scheduling-pilot) tracks authorized requests, derives demand and reserves personal desktop groups on verified capacity. Stage 5m supplies memory readings. Sandbox and Open Bot API Worker grants, billing collection and physical acceptance still require independent integration.
 
 **Stage 5k · Desktop provisioning progress.** The [dashboard pilot](#desktop-provisioning-progress) lets an approved session follow its own queued desktop request. Stage 5l supplies the queue and personal desktop reservation.
 
@@ -425,6 +427,26 @@ Ship the pilot scripts with matching control and DB packages. No migration or im
 bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
 TEST_NODE_DOCKER=1 TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/nodes/{sandbox-grant,worker-session}.test.ts
 bun --no-env-file test apps/control/src/workers/pool.test.ts apps/control/src/desktop-placement.test.ts
+bun run typecheck
+```
+
+## Live host memory
+
+Use [monitoredScalingPilot](../scripts/scaling-telemetry.ts) instead of the raw scheduler on one isolated controller. Complete the [manual registration](node-supervision.md#manual-fleet-registration), [boot](#replacement-node-bootstrap) and [scheduling](#live-scheduling-pilot) checks first. This pilot reads host memory on demand. No background loop or public endpoint starts it. Calling a resumed controller can incur charges or remove the managed VM.
+
+1. Install the matching [forced command](../scripts/scaling-node.ts) on each approved Linux host. Run directly on the host with its own Docker daemon and host memory view. Keep the dedicated SSH keys, private files and pinned images. Retain the fixed command and use separate keys and endpoints for manual and managed probes. The original capacity challenge remains supported.
+2. Construct `monitoredScalingPilot(db, { plan, inventory, reserveMiB }, config, bootstrap, waits)` using absolute private paths to the reviewed plan and manual registration inventory. Set a positive whole-MiB reserve for the OS and other services on each host. Use the largest required reserve if hosts differ. Verify that each planned workload still fits. The controller subtracts the reserve from Linux `MemAvailable`, rounds down to whole MiB, floors at zero and caps the result at approved capacity. Existing reservation, image, quota and storage checks still apply.
+3. Keep the same operator-only resume, queue tickets, admin and desktop progress interfaces. Call `tick({ current, idle }, token, spend, proof)`. Supply a synchronous in-memory revocation check and a function returning fresh idle evidence or `null` after the probes. Invalidate authority on any input change. Obtain spending and Nova proof independently. The spending deadline includes the full sweep. A verified proof requires the corresponding VM to answer with the correct instance stamp. The first approved SSH pin stays bound to that lifecycle. Provide a new independently verified host key for each replacement VM. Omit the proof while the VM is still booting. Detached or deleted machines require the existing external proof and cannot receive work.
+4. Each sweep sends one fresh nonce and each reviewed grant digest through `ob-memory-v1` in batches of up to four sessions. It compares host and Docker identities within the sweep. The 15-second window includes SSH time. Only bounded memory readings and opaque node references reach scheduling. A failed sweep pauses the controller and discards pending tickets. Verify the inventory and reconcile the journal before resuming. Restart with fresh approvals after replacing reviewed files. Existing assignments survive a pause.
+
+Ship the matching pilot scripts on control and manual nodes. Refresh the approved pool base image before creating a new lifecycle. Finish any older lifecycle with its original approved configuration first. On rollback pause, reconcile outstanding operations and stop the monitored controller. The older capacity checks remain available. No DB migration, application container rebuild or production activation.
+
+Run the Stage 5l suites plus the following under Bun 1.5.0 with a pinned Worker image and the Stage 5f prerequisites. The SSH tests use one disposable Docker host and synthetic cloud-init metadata. The Nova tests simulate multiple machines. Verify two distinct physical hosts before any paid trial.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/ovh-bootstrap.test.ts
+TEST_NODE_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 scripts/register-scaling-nodes.test.ts
+bun --no-env-file test --timeout 60000 scripts/ovh-nova.test.ts
 bun run typecheck
 ```
 
