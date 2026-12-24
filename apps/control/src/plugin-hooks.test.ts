@@ -55,9 +55,12 @@ function fixture(hooks: PluginHook[]) {
     { ...row, pluginId: "disabled", enabled: false },
   ]
   const db = {
-    installedPlugins: () => rows,
-    installedPlugin: (_: string, id: string) =>
-      rows.find((r) => r.pluginId === id),
+    pluginHookCandidates: (user: string, _event: string, target?: string) =>
+      rows.filter(
+        (r) =>
+          r.enabled && r.userId === user && (!target || target === r.pluginId),
+      ),
+    pluginHookActive: (r: typeof row) => r.enabled,
     userById: () => ({ password: "private" }),
     desktop: () => ({ opencodePassword: "private" }),
   } as unknown as Db
