@@ -14,7 +14,12 @@ import { unavailable } from "./protocol"
 import { screenPilot } from "./screen"
 import type { HistoryQuery } from "./service-http"
 import { messagesFor, sessionRows, sessionStatus } from "./session-snapshot"
-import { dashboardWake, type PowerApproval, type WakeApproval } from "./wake"
+import {
+  dashboardWake,
+  type PowerApproval,
+  type ProgressGrant,
+  type WakeApproval,
+} from "./wake"
 
 function json(value: unknown, status = 200) {
   return Response.json(value, {
@@ -66,6 +71,7 @@ export function desktopHistory(
   selectGeneration: (owner: string) => string | null,
   options?: {
     wake?: WakeApproval
+    progress?: ProgressGrant
     power?: PowerApproval
     files?: FileApproval
     pages?: true
@@ -82,6 +88,7 @@ export function desktopHistory(
         selectGeneration,
         options.wake,
         options.power,
+        options.progress,
       )
     : undefined
   const generationFor = wake?.readyGeneration ?? selectGeneration

@@ -4,6 +4,7 @@ import type {
   ScalingView,
 } from "../apps/control/src/nodes/scaling-view"
 import type { Db } from "../packages/db/src"
+import { desktopProgress } from "./desktop-progress"
 import { type NovaProof, ovhFleet } from "./ovh-nova"
 import { demandSampler, type QueueSnapshot } from "./scaling-demand"
 import type { SpendEvidence } from "./scaling-spend"
@@ -50,6 +51,7 @@ export function scalingPilot(
   exchange?: FleetArgs[5],
 ) {
   const fleet = ovhFleet(db, text, config, bootstrap, send, exchange)
+  const progress = desktopProgress(db)
   const thresholds = { ...waits }
   let sampler = demandSampler(thresholds)
   let paused = true
@@ -67,6 +69,7 @@ export function scalingPilot(
 
   function pause() {
     paused = true
+    progress.clear()
     last = undefined
     sampler = demandSampler(thresholds)
   }
@@ -117,7 +120,7 @@ export function scalingPilot(
     last = undefined
     try {
       const current = snapshot.current
-      const { input, waiting, displayUntil } = sampler({
+      const { input, waiting, displayUntil, expiry, desktops } = sampler({
         ...snapshot,
         current: () => current() === true && !paused,
       })
@@ -149,7 +152,13 @@ export function scalingPilot(
               performance.now() + (report.expires - Date.now()),
             )
           : displayUntil
-      const action = await fleet.reconcile({ ...input, spend }, token, proof)
+      const tracked = progress.observe(desktops, input.current, expiry)
+      const action = await fleet.reconcile(
+        { ...input, spend, onCapacity: tracked.created },
+        token,
+        proof,
+      )
+      tracked.confirm(action)
       const next = fleet.spendScope()
       result = outcome(action, next !== scope)
       if (!paused) {
@@ -177,6 +186,7 @@ export function scalingPilot(
       }
       return action
     } catch (error) {
+      progress.clear()
       result = "failed"
       throw error
     } finally {
@@ -186,6 +196,7 @@ export function scalingPilot(
   const admin: ScalingAdmin = { db, view, pause }
   return {
     admin,
+    progress: progress.source,
     resume,
     tick,
     spendScope: fleet.spendScope,

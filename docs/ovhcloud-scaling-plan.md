@@ -8,7 +8,9 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
-**Stage 5j · Scaling administration.** The [isolated controller](#scaling-administration) connects the demand sampler, spending checks and Nova adapter to an optional Admin → Scaling tab. The dashboard can inspect aggregate readings and pause automation. Only the operator can resume. Live billing and scheduler sources, individual desktop progress and physical acceptance remain open.
+**Stage 5k · Desktop provisioning progress.** The [dashboard pilot](#desktop-provisioning-progress) lets an approved session follow its own queued desktop request. Live scheduler and billing integration and physical acceptance remain open.
+
+**Stage 5j · Scaling administration.** The [isolated controller](#scaling-administration) connects the demand sampler, spending checks and Nova adapter to an optional Admin → Scaling tab. The dashboard can inspect aggregate readings and pause automation. Only the operator can resume. Stage 5k adds individual desktop progress.
 
 **Stage 5i · Spending controls.** The [spend monitor](#spending-controls) prices the managed VM through confirmed removal and requires fresh spending evidence before a new Nova purchase. It reports alerts to the trusted caller. Automated billing collection, live scheduler wiring, administrator and desktop views and physical acceptance remain open.
 
@@ -387,6 +389,23 @@ bun --no-env-file test apps/control/src/nodes/scaling-admin.test.ts
 bun --no-env-file test apps/web/src/admin/Scaling.render.test.tsx
 bun --no-env-file test --timeout 60000 packages/db/src
 bun run typecheck
+```
+
+## Desktop provisioning progress
+
+Use the isolated [dashboard wake pilot](node-supervision.md#dashboard-wake-pilot) with the same DB handle as the [scaling controller](#scaling-administration). Alongside `wake`, pass `progress: { source: controller.progress, select }` to `desktopHistory`. The trusted, synchronous `select(owner, tokenHash)` returns the exact pending generation approved for this account and login, or `null`. Never reuse a generation or obtain it from the browser. Withdraw approval on cancellation and invalidate the scheduler observation whenever its inputs change. Only select assigned desktops through the separate assignment callback.
+
+1. Queue a complete, unpinned personal desktop request in the trusted scheduler and include it in a fresh controller tick. Dashboard polling cannot enqueue work, buy capacity or reserve a node.
+2. With no assignment selected, `GET /api/desktop` can return `phase: "starting"` and a `provisioning` object with `stage` and `validForMs`. Home shows **En attente de capacité** for a pending request, including during a spending freeze. Only the request that caused a confirmed VM creation sees **Préparation du serveur**. The link lives in controller memory. A verified boot with space for that group shows **Serveur préparé, en attente d’attribution**. This reports completed preparation and conveys no health guarantee or reservation.
+3. Refresh before the earliest eligible deadline or the 15-second observation limit. The dashboard subtracts request time and clears expired detail even if polling stalls. Pause, restart, cancellation or a failed tick withdraws the observation. A new controller cannot reconstruct the original trigger from queue order.
+4. Reserve the group independently, select its approved assignment and follow the normal wake and readiness checks. Until then the progress grant gives no service access, power control or start permission. The account profile retains its existing fallback.
+
+Run the Stage 5j checks plus the following suites separately. Use mocked Nova and disposable loopback accounts. Ship pilot scripts, control and web together. To roll back, remove the progress option and restart the isolated listener. No migration, image refresh or production change.
+
+```sh
+bun --no-env-file test --timeout 60000 apps/control/src/nodes/{history,wake,coordinator}.test.ts
+bun --no-env-file test apps/web/src/dashboard.render.test.tsx
+bun --no-env-file test apps/web/src/editor-wake.render.test.tsx
 ```
 
 ## Delivery sequence

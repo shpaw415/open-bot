@@ -140,6 +140,8 @@ The [loopback exercise](../apps/control/src/nodes/event-test-support.ts) verifie
 
 ## Dashboard wake pilot
 
+For an approved personal session waiting for capacity, optionally configure [desktop provisioning progress](ovhcloud-scaling-plan.md#desktop-provisioning-progress). The extra selector is read-only and scoped to that login. Keep pending generations out of the assignment selector. Omit the option to disable progress.
+
 Stage 1j uses the existing dashboard Start action on the [isolated history server](../apps/control/src/nodes/history.ts). Use disposable personal accounts on loopback. Other dashboard features can still call local services. Production startup and Compose remain unchanged.
 
 1. Configure the recovery coordinator and a trusted selection function. Only select an existing, approved assignment with running intent. Retain the independent node and binding check. Do not derive either approval from the request.

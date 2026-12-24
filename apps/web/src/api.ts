@@ -840,6 +840,10 @@ export function setThreadVikingProject(
 }
 
 export type DesktopStatus = {
+  provisioning?: {
+    stage: "queued" | "provisioning" | "prepared"
+    validForMs: number
+  }
   phase: "starting" | "running" | "sleeping"
   error?: string
 }

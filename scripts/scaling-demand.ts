@@ -4,6 +4,7 @@ import {
   type PlacementRequest,
 } from "../packages/db/src/placement"
 import {
+  completeGroup,
   type Demand,
   type ManualMemory,
   maxRequests,
@@ -32,6 +33,11 @@ export type QueueSnapshot = {
   idle: { node: string | null; epoch: number } | null
   current: () => boolean
 }
+export type DesktopWait = {
+  request: PlacementRequest
+  enteredAt: number
+  deadline: number
+}
 type Waits = { sandboxWaitMs: number; workerWaitMs: number }
 const freshnessMs = 15_000
 function check(ok: boolean): asserts ok {
@@ -45,6 +51,7 @@ function counter() {
 function candidates(pending: Pending[], at: number, waits: Waits) {
   const waiting = { desktop: counter(), sandbox: counter(), worker: counter() }
   const requests: PlacementRequest[] = []
+  const desktops: DesktopWait[] = []
   const generations = new Set<string>()
   let deadlineLimit = Infinity
   let displayLimit = Infinity
@@ -81,10 +88,17 @@ function candidates(pending: Pending[], at: number, waits: Waits) {
       (kind === "sandbox" && age < waits.sandboxWaitMs)
     )
       continue
-    requests.push(structuredClone(request))
+    const candidate = structuredClone(request)
+    requests.push(candidate)
+    if (
+      candidate.kind === "desktop" &&
+      candidate.pinnedNode === null &&
+      completeGroup(candidate)
+    )
+      desktops.push({ request: candidate, enteredAt, deadline })
     deadlineLimit = Math.min(deadlineLimit, end)
   }
-  return { waiting, requests, deadlineLimit, displayLimit }
+  return { waiting, requests, desktops, deadlineLimit, displayLimit }
 }
 
 export function demandSampler(
@@ -137,14 +151,11 @@ export function demandSampler(
       return id
     })
     check(new Set(healthyManual).size === healthyManual.length)
-    const { requests, waiting, deadlineLimit, displayLimit } = candidates(
-      pending,
-      at,
-      {
+    const { requests, desktops, waiting, deadlineLimit, displayLimit } =
+      candidates(pending, at, {
         sandboxWaitMs,
         workerWaitMs,
-      },
-    )
+      })
     let demand: Demand = { kind: "blocked" }
     if (requests.length) {
       demand = { kind: "queue", requests, manual: structuredClone(manual) }
@@ -194,6 +205,12 @@ export function demandSampler(
     check(valid())
     lastObservation = observedAt
     const input: ScaleSample = { demand, healthyManual, current: valid }
-    return { input, waiting, displayUntil: Math.min(displayLimit, validUntil) }
+    return {
+      input,
+      waiting,
+      expiry,
+      desktops,
+      displayUntil: Math.min(displayLimit, validUntil),
+    }
   }
 }
