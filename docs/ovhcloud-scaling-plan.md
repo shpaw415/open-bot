@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 6g · One-time standby handoff.** The [receiver](#one-time-standby-handoff) prepares a held standby after a single durable witness transfer. Service activation and live recovery remain open.
+
 **Stage 6f · Cold standby drill.** The [timed exercise](#cold-standby-drill) checks the sealed witness over SSH, reconciles final exports and tests controller database recovery on disposable storage. Live service recovery and promotion remain open.
 
 **Stage 6e · Standby reconciliation.** [Offline comparison](#standby-reconciliation) requires matching final exports and settled deliveries before publishing a reconciled tree. Promotion and live recovery drills remain open.
@@ -745,6 +747,52 @@ The witness checks the current provider state before recovery, immediately befor
 `recoveryMs` includes time from interruption through the end of the drill, including cleanup. `potentialLossMs` is the interval from the supplied cutoff to interruption. Exit 0 requires both targets met. Exit 3 reports a completed rehearsal with a missed target. Exit 2 reports unavailable evidence or failure. Preserve all originals, inspect interrupted scratch work privately and keep both controllers isolated on failure. No result grants promotion. Measure actual service restoration separately through the first successful authorized request and verify external effects independently. A successful drill alone cannot establish production RTO or RPO.
 
 Ship the operator scripts, matching control helpers, DB package and migrations together. No schema or image change. On rollback disable the witness SSH key and retain the seal. Run the Stage 6c disconnected recovery check, the Stage 6d fence suite, `TEST_STANDBY_SSH=1 bun --no-env-file test --timeout 60000 scripts/drill-standby.test.ts` with a local sshd and `bun run typecheck` separately. The SSH test exercises the witness handler on loopback. Both suites use simulated provider responses.
+
+## One-time standby handoff
+
+The [handoff command](../scripts/handoff-standby.ts) stages the designated standby under a startup hold. It requires fresh independent approvals for the same server, standby, retained disk, archive and new destination. The witness records a single transfer before replying. The operation never starts control, resumes workloads or grants release authority.
+
+1. Complete [fencing](#hosted-controller-fencing), verify physical isolation, review any pending provider actions and keep the original controller and node writers stopped. Follow all [reconciliation](#standby-reconciliation) prerequisites. Run the [disposable drill](#cold-standby-drill) separately. Its key and result cannot authorize this handoff. Keep the standby isolated except for the pinned witness link. The final exports must stay immutable. Keep the new destination under a private 0700 parent on exclusive encrypted local storage with no automatic service startup.
+2. Install the matching controller with the startup hold check **before** preparing any standby. Use the same Linux, Bun, SSH, time synchronization and file requirements as the drill. Use a separate dedicated SSH key restricted to the [transfer command](../scripts/handoff-witness.ts). Leave the existing read-only check key unchanged. The witness alone holds the control project credential. This operation uses Keystone and Nova reads only.
+
+```text
+restrict,command="cd /opt/open-bot && exec /usr/local/bin/bun --no-env-file scripts/handoff-witness.ts /secure/witness/west /secure/transfer.json /run/private/control.token" ssh-ed25519 REPLACE_WITH_TRANSFER_PUBLIC_KEY
+```
+
+3. On the witness, prepare a separate private copy of the original binding JSON. Set `action` to `transfer`, add `target` with the exact new absolute directory on the standby and set fresh `issuedAt` and `expiresAt` in Unix milliseconds with at most five minutes of validity. Make the approval available for the final transfer after independent operator review. Long restores may require provisioning this approval during preparation. A missing or expired approval refuses transfer.
+4. Independently on the standby, fill in the following private plan. Use the complete original bind JSON for `handoff`. Supply the same canonical destination path and the dedicated transfer key. Set `issuedAt` no more than five minutes before starting the receiver and allow enough time through `expiresAt` for the restore, SSH exchange and final file checks. The empty object and timestamps are placeholders.
+
+```json
+{
+  "action": "receive",
+  "issuedAt": 0,
+  "expiresAt": 0,
+  "target": "/srv/isolated/received",
+  "handoff": {},
+  "witness": {
+    "address": "192.0.2.5",
+    "port": 22,
+    "user": "observer",
+    "identity": "/secure/transfer-key",
+    "knownHosts": "/secure/pin"
+  }
+}
+```
+
+5. Run once. Append the separate recovery record for external Team memory when required.
+
+```sh
+bun --no-env-file scripts/handoff-standby.ts /secure/receive.json \
+  /mnt/final/control/open-bot.sqlite /run/recovery/current.json \
+  /mnt/backup/fleet.obenc /run/recovery/backup.key \
+  /run/recovery/approval.json /run/recovery/capture.json
+```
+
+The command verifies the local instance, reconciles the encrypted v2 archive, removes dashboard sessions and revokes outstanding thread relay grants only in the new copy. Nodes stay drained. Workers and sites remain paused. It syncs the tree, asks the witness for the exact handoff and checks the inputs again before publishing without replacement. The witness verifies the old server is still stopped and locked and syncs a `transferred` entry under the existing journal lock. Even a lost SSH reply consumes a recorded transfer. Before requesting transfer the receiver reserves 20 seconds for SSH plus the duration of the preceding source check. The reply must arrive within 20 seconds. The final scan can take longer, provided the receive approval stays valid through the last checks. The receiver verifies the hold, the staged database identity and metadata and the absence of SQLite sidecars before publication.
+
+Exit 0 with `status: held` means the private destination was published. Keep `control/.standby-hold` intact. The matching controller refuses ordinary startup before pending restore, database initialization or Docker access. Keep service units disabled independently. Never boot an older controller against this tree or use an inspection copy to bypass the hold. Protect all retained credentials. Independently verify external memory and vault recovery, rotate service credentials and obtain fresh grants before service activation. Promotion and traffic remain closed.
+
+On exit 2, lost contact or interruption assume the transfer may have committed and the directory may exist. Freeze both sides, inspect the journal, destination and any partial scratch data privately. Preserve the original disk, exports and witness. Never truncate or replace the journal, repeat an uncertain transfer, release the hold or restart the original as automatic rollback. Disable the transfer key after the attempt. The separate witness check can still verify the original server. Ship the witness, receiver, control and DB helpers together. No migration or image change. Run the Stage 6f checks plus `TEST_WORKER_DOCKER=1 TEST_WORKER_IMAGE="$REVIEWED_IMAGE_ID" bun --no-env-file test --timeout 60000 apps/control/src/workers/supervisor.test.ts`. Local SSH tests use simulated provider responses.
 
 ## Delivery sequence
 

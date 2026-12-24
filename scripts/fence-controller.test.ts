@@ -12,7 +12,8 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { binding, fenceController } from "./fence-controller"
+import { binding, destinationPin, fenceController } from "./fence-controller"
+import { transferReply } from "./handoff-witness"
 import type { Transport } from "./nova-session"
 import { observation, witnessReply } from "./standby-witness"
 
@@ -482,4 +483,45 @@ test("standby witness only answers fresh checks of the sealed handoff and cannot
   f.shutdown(false)
   await expect(reply()).rejects.toThrow()
   expect(f.posts()).toHaveLength(0)
+})
+
+test("one fresh sealed transfer across concurrent requests and lost replies, with read-only checks afterward", async () => {
+  const f = await fixture()
+  const { prefix } = binding(f.a, "stop-and-lock")
+  const target = "/srv/cold/held"
+  const pin = destinationPin(prefix, target)
+  const request = () => `ob-handoff-v1 ${pin} ${"a".repeat(64)}`
+  const paths = [f.witness, f.approval, f.token]
+  const receive = (message = request()) => transferReply(paths, message, f.send)
+  f.save({ action: "transfer", target })
+  await expect(receive()).rejects.toThrow()
+  expect(f.calls).toHaveLength(0)
+  f.shutdown(true)
+  f.save()
+  expect(await f.run()).toEqual(stopped)
+  f.save({ action: "check" })
+  await expect(receive()).rejects.toThrow()
+  f.save({ action: "transfer", target: "/srv/cold/wrong" })
+  await expect(receive()).rejects.toThrow()
+  f.save({ action: "transfer", target })
+  await expect(witnessReply(paths, request(), f.send)).rejects.toThrow()
+  await expect(receive(`${request()} extra`)).rejects.toThrow()
+  f.shutdown(false)
+  await expect(receive()).rejects.toThrow()
+  expect(readFileSync(f.file, "utf8")).toEndWith("sealed\n")
+  f.shutdown(true)
+  const results = await Promise.allSettled([receive(), receive()])
+  expect(results.filter((r) => r.status === "fulfilled")).toEqual([
+    { status: "fulfilled", value: observation(request(), "transferred") },
+  ])
+  expect(readFileSync(f.file, "utf8")).toEndWith(`sealed\ntransferred ${pin}\n`)
+  const sent = f.calls.length
+  await expect(receive()).rejects.toThrow()
+  expect(f.calls.length).toBe(sent)
+  expect(await f.verify()).toEqual(stopped)
+  expect(f.posts()).toHaveLength(0)
+  writeFileSync(f.file, `${prefix}sealed\ntransferred ${pin}`)
+  await expect(f.verify()).rejects.toThrow()
+  f.save({ action: "transfer", target })
+  await expect(receive()).rejects.toThrow()
 })

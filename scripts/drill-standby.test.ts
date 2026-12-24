@@ -3,6 +3,7 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import {
   chmodSync,
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -16,18 +17,28 @@ import {
   startListener,
 } from "../apps/control/src/nodes/ssh-test-support"
 import { lockSidecar } from "../apps/control/src/workers/lease"
+import { workerSupervisor } from "../apps/control/src/workers/supervisor"
 import { captureFleet } from "./capture-fleet"
 import { drillStandby } from "./drill-standby"
-import { binding } from "./fence-controller"
+import { binding, destinationPin } from "./fence-controller"
 import { capture, cleanup } from "./fleet-fixture"
+import { handoffStandby } from "./handoff-standby"
 import { observation } from "./standby-witness"
 
 afterEach(() => {
   for (const close of cleanup.splice(0).reverse()) close()
 })
 
-async function fixture() {
+async function fixture(transfer = false) {
   const f = capture("managed")
+  const target = join(f.scratch, "received")
+  if (transfer) {
+    const db = new Database(f.database)
+    db.exec(`INSERT INTO sessions VALUES('s','alice','login',7777777777777);
+        INSERT INTO thread_relay_grants VALUES('g','alice','target','token',1,1,7777777777777,NULL,NULL);
+        INSERT INTO thread_relay_grants VALUES('old','bob','target','old',0,1,7777777777777,10,5);`)
+    db.close()
+  }
   const now = Date.now()
   const receipt = await captureFleet(f.args)
   const host = mkdtempSync(join(homedir(), ".standby-test-"))
@@ -55,15 +66,26 @@ async function fixture() {
   const script = join(host, "witness.ts")
   for (const path of [script, process.execPath])
     expect(path).toMatch(/^\/[a-zA-Z0-9_./@-]+$/)
-  const source = join(import.meta.dir, "standby-witness.ts")
+  const source = join(
+    import.meta.dir,
+    transfer ? "handoff-witness.ts" : "standby-witness.ts",
+  )
   const approval = join(host, "check")
   const token = join(host, "token")
   writeFileSync(join(host, "controller.fence"), `${prefix}sealed\n`, {
     mode: 0o600,
   })
-  writeFileSync(approval, JSON.stringify({ ...handoff, action: "check" }), {
-    mode: 0o600,
-  })
+  writeFileSync(
+    approval,
+    JSON.stringify(
+      transfer
+        ? { ...handoff, action: "transfer", target }
+        : { ...handoff, action: "check" },
+    ),
+    {
+      mode: 0o600,
+    },
+  )
   writeFileSync(token, "fixture-token", { mode: 0o600 })
   const server = {
     id: handoff.instance,
@@ -88,7 +110,7 @@ async function fixture() {
   writeFileSync(
     script,
     [
-      `import { witnessReply } from ${JSON.stringify(source)}`,
+      `import { ${transfer ? "transferReply as witnessReply" : "witnessReply"} } from ${JSON.stringify(source)}`,
       `const send = async (url,init) => {`,
       `  if (init.method !== "GET") throw Error("Unexpected mutation")`,
       `  return Response.json(url.includes("/auth/tokens") ? {token:${JSON.stringify(scope)}} : {servers:[${JSON.stringify(server)}]})`,
@@ -141,7 +163,37 @@ async function fixture() {
     return `${observation(request, prefix)}\n`
   }
   const run = () => drillStandby(args, answer, id)
-  return { ...f, host, plan, file, save, pub, args, requests, id, answer, run }
+  const receive = (changes: Record<string, unknown> = {}) =>
+    writeFileSync(
+      file,
+      JSON.stringify({
+        action: "receive",
+        issuedAt: now,
+        expiresAt: plan.expiresAt,
+        target,
+        handoff,
+        witness: plan.witness,
+        ...changes,
+      }),
+    )
+  const receiveArgs = [file, ...args.slice(2)]
+  return {
+    ...f,
+    host,
+    plan,
+    file,
+    save,
+    pub,
+    args,
+    requests,
+    id,
+    answer,
+    run,
+    receive,
+    receiveArgs,
+    target,
+    prefix,
+  }
 }
 
 test("reconciles a cold standby, exercises lease and durable reopen, then discards the scratch tree", async () => {
@@ -316,3 +368,159 @@ test.skipIf(process.env.TEST_STANDBY_SSH !== "1")(
     }
   },
 )
+
+test.skipIf(process.env.TEST_STANDBY_SSH !== "1")(
+  "only a separate one-use SSH transfer publishes a held standby without restoring dashboard or relay access",
+  async () => {
+    const f = await fixture(true)
+    const listener = await startListener(f.host)
+    try {
+      const { peer } = listener
+      writeFileSync(peer.knownHosts, `[127.0.0.1]:${peer.port} ${f.pub}\n`)
+      chmodSync(peer.knownHosts, 0o600)
+      const run = () => handoffStandby(f.receiveArgs, undefined, f.id)
+      const other = join(f.scratch, "other")
+      f.receive({ witness: peer, target: other })
+      await expect(run()).rejects.toThrow()
+      expect(readdirSync(f.scratch)).toEqual([])
+      f.receive({ witness: peer })
+      expect(await run()).toEqual({ ok: true, status: "held" })
+      const pin = destinationPin(f.prefix, f.target)
+      const control = join(f.target, "control")
+      expect(readFileSync(join(control, ".standby-hold"), "utf8")).toBe(
+        `${pin}\n`,
+      )
+      expect(readFileSync(join(f.host, "controller.fence"), "utf8")).toEndWith(
+        `transferred ${pin}\n`,
+      )
+      expect(() => workerSupervisor(control, {})).toThrow(
+        "Standby is held offline",
+      )
+      expect(readdirSync(control)).not.toContain(".worker-instance.lock")
+      const db = new Database(join(control, "open-bot.sqlite"), {
+        readonly: true,
+      })
+      try {
+        expect(db.query("SELECT * FROM sessions").values()).toEqual([])
+        expect(
+          db
+            .query("SELECT revoked_at FROM thread_relay_grants ORDER BY id")
+            .values(),
+        ).toEqual([[expect.any(Number)], [10]])
+        expect(
+          db.query("SELECT draining FROM placement_nodes").values(),
+        ).toEqual([[1], [1]])
+      } finally {
+        db.close()
+      }
+      expect(f.db.sessionByHash("login")?.userId).toBe("alice")
+      expect(
+        readFileSync(join(f.target, "volumes/b/ob-viking-team/marker"), "utf8"),
+      ).toBe("private")
+      await expect(run()).rejects.toThrow()
+      expect(readdirSync(f.scratch)).toEqual(["received"])
+    } finally {
+      await listener.disconnect()
+    }
+  },
+)
+test("no handoff request for a drill, substituted archive, wrong machine, existing destination or drift", async () => {
+  const f = await fixture(true)
+  const run = () => handoffStandby(f.receiveArgs, f.answer, f.id)
+  await expect(run()).rejects.toThrow()
+  f.receive({ issuedAt: 0 })
+  await expect(run()).rejects.toThrow()
+  f.receive({ expiresAt: Date.now() + 19000 })
+  await expect(run()).rejects.toThrow()
+  f.receive({ handoff: { ...f.plan.handoff, archiveSha256: "e".repeat(64) } })
+  await expect(run()).rejects.toThrow()
+  f.receive()
+  await expect(
+    handoffStandby(f.receiveArgs, f.answer, () => f.plan.handoff.instance),
+  ).rejects.toThrow()
+  mkdirSync(f.target)
+  await expect(run()).rejects.toThrow()
+  rmSync(f.target, { recursive: true })
+  f.db.setSetting("changed", "private")
+  await expect(run()).rejects.toThrow()
+  expect(f.requests).toEqual([])
+  expect(readdirSync(f.scratch)).toEqual([])
+})
+
+test("changed finals, missing hold, ambiguous transfer and withdrawn approval keep the destination closed", async () => {
+  for (const fault of [
+    "withdraw",
+    "lost",
+    "replay",
+    "marker",
+    "database",
+    "wal",
+    "drift",
+    "exists",
+  ]) {
+    const f = await fixture(true)
+    f.receive()
+    let calls = 0
+    await expect(
+      handoffStandby(
+        f.receiveArgs,
+        async (_, request) => {
+          calls++
+          if (fault === "withdraw") f.receive()
+          if (fault === "lost") throw Error("acknowledgement lost")
+          if (fault === "replay") return observation("other", "transferred")
+          const control = join(
+            f.scratch,
+            readdirSync(f.scratch)[0],
+            "restore/control",
+          )
+          if (fault === "marker") rmSync(join(control, ".standby-hold"))
+          if (fault === "database") rmSync(join(control, "open-bot.sqlite"))
+          if (fault === "wal")
+            writeFileSync(join(control, "open-bot.sqlite-wal"), "late")
+          if (fault === "drift") f.db.setSetting("late", "private")
+          if (fault === "exists") mkdirSync(f.target)
+          return `${observation(request, "transferred")}\n`
+        },
+        f.id,
+      ),
+    ).rejects.toThrow()
+    expect(calls).toBe(1)
+    if (fault === "exists") expect(readdirSync(f.target)).toEqual([])
+    else expect(readdirSync(f.scratch)).toEqual([])
+  }
+})
+
+test("SSH must reply within 20 seconds but the final scan uses the receive deadline", async () => {
+  for (const fault of ["slow reply", "expired", "slow scan"]) {
+    const f = await fixture(true)
+    f.receive()
+    const clock = spyOn(performance, "now").mockReturnValue(0)
+    try {
+      let contacted = false
+      const result = handoffStandby(
+        f.receiveArgs,
+        async (_, request) => {
+          contacted = true
+          // The receiver samples elapsed time for the plan and SSH response,
+          // then again after the final source and staged database checks.
+          const reply = fault === "slow reply" ? 20000 : 50
+          clock
+            .mockReturnValueOnce(reply)
+            .mockReturnValueOnce(reply)
+            .mockReturnValue(fault === "expired" ? 91000 : 22000)
+          return `${observation(request, "transferred")}\n`
+        },
+        f.id,
+      )
+      if (fault === "slow scan") expect((await result).status).toBe("held")
+      else {
+        await expect(result).rejects.toThrow()
+        expect(readdirSync(f.scratch)).toEqual([])
+      }
+      expect(contacted).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  }
+})

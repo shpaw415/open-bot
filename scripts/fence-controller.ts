@@ -12,7 +12,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, isAbsolute, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import {
   fields,
@@ -25,7 +25,7 @@ import { canonical, check, identity, privateDirectory } from "./offline-storage"
 import { label } from "./scaling-plan"
 
 type Approval = {
-  action: "bind" | "stop-and-lock" | "check"
+  action: "bind" | "stop-and-lock" | "check" | "transfer"
   issuedAt: number
   expiresAt: number
   deployment: string
@@ -116,7 +116,7 @@ function journal(dir: string, prefix: string, write: boolean) {
         process.getuid &&
         stat.uid === BigInt(process.getuid()) &&
         (stat.mode & 0o7777n) === 0o600n &&
-        stat.size <= 128n,
+        stat.size <= 192n,
     )
     let expected = stat
     function stable() {
@@ -136,17 +136,26 @@ function journal(dir: string, prefix: string, write: boolean) {
     const history = text.slice(prefix.length)
     // Either operation can be skipped if the machine is already stopped
     // or locked. A torn record must never be interpreted as a new handoff.
-    check(/^(?:stop\n)?(?:lock\n)?(?:sealed\n)?$/.test(history))
-    const sealed = history.endsWith("sealed\n")
+    check(
+      /^(?:stop\n)?(?:lock\n)?(?:sealed\n(?:transferred [a-f0-9]{64}\n)?)?$/.test(
+        history,
+      ),
+    )
+    const sealed = history.includes("sealed\n")
+    const available = history.endsWith("sealed\n")
     check(write || sealed)
-    function append(mark: "stop" | "lock" | "sealed") {
+    function append(
+      mark: "stop" | "lock" | "sealed" | `transferred ${string}`,
+    ) {
       stable()
       check(
         write &&
-          !sealed &&
-          (mark === "sealed" ||
-            (mark === "lock" && !history.includes("lock")) ||
-            (mark === "stop" && !history)),
+          (available
+            ? /^transferred [a-f0-9]{64}$/.test(mark)
+            : !sealed &&
+              (mark === "sealed" ||
+                (mark === "lock" && !history.includes("lock")) ||
+                (mark === "stop" && !history))),
       )
       const data = Buffer.from(`${mark}\n`)
       check(
@@ -156,7 +165,7 @@ function journal(dir: string, prefix: string, write: boolean) {
       expected = fstatSync(fd, { bigint: true })
       stable()
     }
-    return { append, stable, sealed, release: lock.release }
+    return { append, stable, sealed, available, release: lock.release }
   } catch (error) {
     lock.release()
     throw error
@@ -243,7 +252,29 @@ function bind(dir: string, path: string) {
   return { ok: true, state: "bound" } as const
 }
 
-async function run(args: string[], send: Transport) {
+// Both operators independently pin the absolute destination. Only its
+// digest and a fresh nonce cross the dedicated SSH connection.
+export function destinationPin(prefix: string, target: string) {
+  check(
+    typeof target === "string" &&
+      isAbsolute(target) &&
+      target !== "/" &&
+      join(dirname(target), basename(target)) === target &&
+      !/\p{C}/u.test(target),
+  )
+  return createHash("sha256")
+    .update(JSON.stringify([prefix, target]))
+    .digest("hex")
+}
+
+function transferBinding(input: unknown, pin: string) {
+  const { target, ...approval } = input as Approval & { target: string }
+  const bound = binding(approval, "transfer")
+  check(destinationPin(bound.prefix, target) === pin)
+  return bound
+}
+
+async function run(args: string[], send: Transport, transfer?: string) {
   const [action, dir, path, secret] = args
   check(process.platform === "linux")
   if (action === "--bind" && args.length === 3) return bind(dir, path)
@@ -251,14 +282,17 @@ async function run(args: string[], send: Transport) {
   check(args.length === 4 && (write || action === "--check"))
   for (const file of [path, secret]) check(canonical(file).nlink === 1n)
   const input = operatorFile(path)
-  const { a, prefix } = binding(input.value, write ? "stop-and-lock" : "check")
+  const { a, prefix } = transfer
+    ? transferBinding(input.value, transfer)
+    : binding(input.value, write ? "stop-and-lock" : "check")
   const credential = operatorInput(secret)
   const token = credential.bytes.toString("utf8").replace(/\n$/, "")
   const start = Date.now()
   const elapsed = performance.now()
   const signal = AbortSignal.timeout(15000)
-  const log = journal(dir, prefix, write)
+  const log = journal(dir, prefix, write || !!transfer)
   try {
+    if (transfer) check(log.available && !write)
     function current() {
       log.stable()
       const now = Date.now()
@@ -283,6 +317,12 @@ async function run(args: string[], send: Transport) {
     const list = await session.request("GET", "/detail?limit=2")
     const operation = observed(list, a)
     current()
+    if (transfer) {
+      check(!operation)
+      log.append(`transferred ${transfer}`)
+      current()
+      return { ok: true, state: "transferred" } as const
+    }
     if (operation) {
       log.append(operation === "lock" ? "lock" : "stop")
       await session.request("POST", `/${a.instance}/action`, {
@@ -297,6 +337,16 @@ async function run(args: string[], send: Transport) {
   } finally {
     log.release()
   }
+}
+
+export async function transferOnce(
+  args: string[],
+  pin: string,
+  send: Transport,
+) {
+  check(args.length === 3 && /^[a-f0-9]{64}$/.test(pin))
+  const result = await run(["--check", ...args], send, pin)
+  check(result.state === "transferred")
 }
 
 export async function fenceController(args: string[], send: Transport = fetch) {

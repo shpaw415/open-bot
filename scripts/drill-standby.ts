@@ -3,21 +3,16 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { constants, copyFileSync, mkdirSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import {
-  fields,
-  operatorFile,
-  operatorInput,
-} from "../apps/control/src/nodes/operator-files"
-import { type Peer, sshOptions } from "../apps/control/src/nodes/ssh"
+import { fields, operatorFile } from "../apps/control/src/nodes/operator-files"
+import type { Peer } from "../apps/control/src/nodes/ssh"
 import { workerLease } from "../apps/control/src/workers/lease"
 import { openDatabase } from "../packages/db/src"
 import { inspectFleetBackup } from "../packages/db/src/fleet-inventory"
 import { binding } from "./fence-controller"
-import { canonical, check, identity, privateDirectory } from "./offline-storage"
-import { ed25519 } from "./ovh-bootstrap"
-import { cloudInit } from "./ovh-node-probe"
+import { check, privateDirectory } from "./offline-storage"
 import { recoverFleet, requirePaused } from "./recover-fleet"
-import { probe, publicKey } from "./register-scaling-nodes"
+import { probe } from "./register-scaling-nodes"
+import { machine, witnessPeer } from "./standby-ssh"
 import { observation } from "./standby-witness"
 
 type Plan = {
@@ -73,38 +68,17 @@ function policy(path: string, start: number) {
   // The original binding supplies identity only. The witness checks a fresh
   // independent approval and the sealed journal for each challenge.
   const { a, prefix } = binding(handoff, "bind")
-  fields(witness, ["address", "port", "user", "identity", "knownHosts"])
-  check(typeof witness.user === "string")
-  const options = sshOptions(witness)
-  const ids = [path, witness.identity, witness.knownHosts].map((name) => {
-    const f = canonical(name)
-    check(f.nlink === 1n)
-    return identity(f)
-  })
-  check(new Set(ids).size === ids.length)
-  const key = operatorInput(witness.identity)
-  const pins = operatorInput(witness.knownHosts)
-  const address =
-    witness.port === 22
-      ? witness.address
-      : `[${witness.address}]:${witness.port}`
-  const line = new TextDecoder("utf-8", { fatal: true })
-    .decode(pins.bytes)
-    .replace(/\n$/, "")
-  check(
-    line.startsWith(`${address} `) &&
-      ed25519(line.slice(address.length + 1)) !== publicKey(witness.identity),
-  )
-  function current() {
-    check(file.current() && key.current() && pins.current())
+  const peer = witnessPeer(path, witness)
+  return {
+    plan,
+    a,
+    prefix,
+    options: peer.options,
+    current: () => {
+      check(file.current())
+      peer.current()
+    },
   }
-  current()
-  return { plan, a, prefix, options, current }
-}
-
-function machine() {
-  check(JSON.parse(cloudInit("status", "--format", "json")).status === "done")
-  return cloudInit("query", "v1.instance_id")
 }
 
 // Exercise the actual controller lease and SQLite initialization on a
@@ -235,6 +209,7 @@ export async function drillStandby(
       ...external,
     ],
     {
+      mode: "drill",
       archiveSha256: a.archiveSha256,
       async run(work, dir, createdAt) {
         check(plan.protectedThrough <= createdAt && createdAt <= start)

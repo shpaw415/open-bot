@@ -1,3 +1,5 @@
+import { lstatSync, mkdirSync } from "node:fs"
+import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import { workerFeatureRequests } from "../env"
 import { reapWorkerLedgers } from "../plugin-db"
@@ -26,6 +28,13 @@ export function workerSupervisor(
   env: Record<string, string | undefined> = process.env,
   timeoutMs = 30000,
 ) {
+  // Run before pending restore, migrations, Docker and any listeners. Even
+  // a damaged marker or dangling symlink keeps a received controller offline.
+  // Create first so a no-replace handoff cannot race into a missing
+  // directory between the marker check and lease acquisition.
+  mkdirSync(dir, { recursive: true })
+  if (lstatSync(join(dir, ".standby-hold"), { throwIfNoEntry: false }))
+    throw Error("Standby is held offline")
   const flags = workerFeatureRequests(env)
   const image = env.OPEN_BOT_WORKER_IMAGE ?? ""
   const configured =
