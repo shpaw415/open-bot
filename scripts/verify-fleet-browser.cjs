@@ -32,6 +32,19 @@ async function verify(origin) {
       page.on("pageerror", (error) => errors.push(error))
       await page.context().addCookies([cookie(owner)])
       assert.equal((await page.goto(origin)).status(), 200)
+      const failRefresh = process.argv[3] === "dashboard" && owner === "bob"
+      let reads = 0
+      page.on("request", (req) => {
+        if (new URL(req.url()).pathname === "/fleet/messages") reads++
+      })
+      if (failRefresh) {
+        let initial = true
+        await page.route("**/fleet/messages", (route) => {
+          if (!initial) return route.fulfill({ status: 503 })
+          initial = false
+          return route.continue()
+        })
+      }
       await page.getByRole("button", { name: owner, exact: true }).click()
       assert.deepEqual(
         await page.locator(".threads button").allTextContents(),
@@ -47,6 +60,28 @@ async function verify(origin) {
         `hello ${owner}`,
         "No displayable text",
       ])
+      const live = page.getByText("Live updates", { exact: true })
+      const idle = async (watching) => {
+        const before = reads
+        for (let i = 0; i < 2; i++) {
+          const check = await page.waitForResponse("**/fleet/session")
+          assert.equal(check.status(), 204)
+          assert.equal(!!check.request().headers()["x-ob-view"], watching)
+        }
+        // The next scheduled request proves both earlier callbacks finished.
+        await page.waitForRequest("**/fleet/session")
+        assert.equal(reads, before)
+      }
+      if (failRefresh) {
+        await page.getByText("Live updates paused", { exact: true }).waitFor()
+        await idle(false)
+        assert.equal(reads, 2)
+        assert.equal(await latest.isVisible(), true)
+        await page.unroute("**/fleet/messages")
+        await page.getByRole("button", { name: "Resume updates" }).click()
+      }
+      await live.waitFor()
+      if (process.argv[3] === "dashboard") await idle(true)
       const older = page.getByRole("button", { name: /Older/ })
       const newer = page.getByRole("button", { name: /Newer/ })
       if (owner === "alice") {
@@ -76,9 +111,25 @@ async function verify(origin) {
         name: /Exact approved message/,
       })
       if (process.argv[3] === "chat") {
+        await live.waitFor()
         let attempts = 0
+        // Bob's fixture holds a partial history response while a newer
+        // revision reaches the browser. No second read may overlap it.
+        let pending = 0
+        let peak = 0
+        let revision
+        let overlapped = false
+        page.on("response", (response) => {
+          if (new URL(response.url()).pathname === "/fleet/messages") pending--
+          const next = response.headers()["x-ob-change"]
+          if (!next) return
+          if (pending && revision && next !== revision) overlapped = true
+          revision = next
+        })
         page.on("request", (request) => {
           if (new URL(request.url()).pathname === "/fleet/send") attempts++
+          if (new URL(request.url()).pathname === "/fleet/messages")
+            peak = Math.max(peak, ++pending)
         })
         const send = page.getByRole("button", { name: "Send once" })
         const message = `Bonjour ${owner} 🌍`
@@ -119,6 +170,44 @@ async function verify(origin) {
           }),
           true,
         )
+        await live.waitFor()
+        await page
+          .getByText(`Reply to ${owner}`, { exact: true })
+          .waitFor({ timeout: 18000 })
+        assert.doesNotMatch(
+          await page.locator("body").innerText(),
+          /private event/,
+        )
+        assert.equal(peak, 1)
+        if (owner === "bob") assert.equal(overlapped, true)
+        else {
+          const check = await page.waitForResponse("**/fleet/session")
+          const previous = check.request().headers()["x-ob-view"]
+          assert.ok(previous)
+          await visibility(page, true)
+          // The real seven-second lease and half-second sweep must elapse.
+          await new Promise((resolve) => setTimeout(resolve, 8000))
+          const expired = page.waitForResponse("**/fleet/session")
+          // Wait for both the replacement snapshot and its reconnect read.
+          // A badge from the old view can remain visible until React commits.
+          const keys = []
+          const caughtUp = page.waitForResponse(
+            (response) => {
+              if (new URL(response.url()).pathname !== "/fleet/messages")
+                return false
+              keys.push(response.headers()["x-ob-view"])
+              return keys.length === 2
+            },
+            { timeout: 15000 },
+          )
+          await visibility(page, false)
+          assert.equal((await expired).headers()["x-ob-change"], "expired")
+          await caughtUp
+          assert.ok(keys[0] && keys[0] !== previous)
+          assert.equal(keys[1], keys[0])
+          await live.waitFor()
+          await idle(true)
+        }
         assert.equal(attempts, 2) // One rejected edit and one approved send.
         assert.equal(
           await page.evaluate(

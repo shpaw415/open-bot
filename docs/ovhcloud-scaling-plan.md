@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7c · Assigned desktop live updates.** The [browser modes](node-supervision.md#assigned-desktop-live-updates) refresh the current conversation when a message changes on its assigned desktop. The two-profile exercise includes delayed replies and a lost submission acknowledgement. General chat, desktop interaction, Team and app integration and live multi-host acceptance remain open.
+
 **Stage 7b · Assigned desktop chat.** The [opt-in chat command](node-supervision.md#assigned-desktop-chat) lets each approved personal login submit one reviewed text message on its assigned running desktop. The browser exercise includes a lost acknowledgement. General chat, live events, desktop interaction, Team, app integration and live multi-host acceptance remain open.
 
 **Stage 7a · Assigned desktop dashboard.** Two approved logins can [read conversations and search personal memory](node-supervision.md#assigned-desktop-dashboard) on one loopback origin. The Chrome check uses two SSH endpoints on one host. Interactive desktop access, chat, Team and app integration through the shared dashboard and live multi-host acceptance remain open.

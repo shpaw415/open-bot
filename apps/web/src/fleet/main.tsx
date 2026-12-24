@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react"
@@ -47,11 +48,12 @@ function turnBody(text: string) {
 }
 type Send = { path: "send"; id: string; text: string }
 async function request(
-  read: Read | Send | { path: "session" },
+  read: Read | Send | { path: "session"; view?: string },
   signal: AbortSignal,
 ) {
   const headers = new Headers({ "x-ob-fleet": key })
   let body: string | undefined
+  if (read.path === "session" && read.view) headers.set("x-ob-view", read.view)
   if (read.path === "messages") {
     headers.set("x-ob-thread", read.id)
     if (read.before) headers.set("x-ob-before", encodeURIComponent(read.before))
@@ -79,6 +81,10 @@ async function request(
   return response
 }
 
+// Only the visible latest conversation renews its view. Correlate each
+// heartbeat with the mounted result, including reselection of the same ID.
+type LiveView = { key: string; changed: (revision: string) => void }
+let activeView: LiveView | undefined
 let period = 0
 let timer: number | undefined
 
@@ -92,14 +98,17 @@ function visibilityChanged() {
 
 async function checkLogin(visible: number) {
   try {
+    const view = activeView
     const response = await request(
-      { path: "session" },
+      { path: "session", view: view?.key },
       AbortSignal.timeout(4000),
     )
     if (lifetime.signal.aborted || visible !== period) return
     if (response.status !== 204) return retire()
     document.body.hidden = false
     if (deferredScroll) scrollToLatest(deferredScroll)
+    const revision = response.headers.get("x-ob-change")
+    if (revision && view && view === activeView) view.changed(revision)
     timer = window.setTimeout(() => checkLogin(visible), 2000)
   } catch {
     if (visible === period) retire()
@@ -117,21 +126,59 @@ function Result<T>({
 }) {
   const [input, retry] = useState(read)
   const [data, setData] = useState<T | null>()
+  const [live, setLive] = useState<
+    "online" | "offline" | "paused" | "resuming"
+  >()
   useEffect(() => {
     const controller = new AbortController()
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(35000),
-    ])
-    request(input, signal)
-      .then((r) => r.json())
-      .then((value) => {
-        if (!controller.signal.aborted) setData(value as T)
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setData(null)
-      })
-    return () => controller.abort()
+    const latest = input.path === "messages" && !input.before
+    let view: LiveView | undefined
+    let reading = false
+    let applied = ""
+    function changed(revision: string) {
+      if (revision === "offline") {
+        setLive("offline")
+        return
+      }
+      if (revision !== applied && !reading) void load(revision)
+    }
+    async function load(revision: string) {
+      reading = true
+      try {
+        const response = await request(
+          input,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(35000)]),
+        )
+        const value = await response.json()
+        if (controller.signal.aborted) return
+        if (latest) {
+          const key = response.headers.get("x-ob-view")
+          const same = !!key && view?.key === key
+          applied = same && revision !== "expired" ? revision : ""
+          view = key ? { key, changed } : undefined
+          activeView = view
+          setLive(!key ? "paused" : applied ? "online" : undefined)
+        }
+        setData(value as T)
+      } catch {
+        if (controller.signal.aborted) return
+        if (latest) {
+          // A deleted thread or persistent error must not drive a read on
+          // every heartbeat. Preserve the snapshot until an explicit retry.
+          if (view && activeView === view) activeView = undefined
+          view = undefined
+          setLive("paused")
+        }
+        setData((previous) => previous ?? null)
+      } finally {
+        reading = false
+      }
+    }
+    void load("")
+    return () => {
+      controller.abort()
+      if (view && activeView === view) activeView = undefined
+    }
   }, [input])
   if (data === undefined) return <output>{t("Loading…", "Chargement…")}</output>
   if (data === null)
@@ -149,7 +196,33 @@ function Result<T>({
         </button>
       </p>
     )
-  return children(data)
+  return (
+    <>
+      {live !== undefined && (
+        <div className="updates">
+          <small>
+            {live === "online"
+              ? t("Live updates", "Mises à jour en direct")
+              : live === "paused"
+                ? t("Live updates paused", "Mises à jour suspendues")
+                : t("Connecting…", "Connexion…")}
+          </small>
+          {live === "paused" && (
+            <button
+              type="button"
+              onClick={() => {
+                setLive("resuming")
+                retry({ ...input })
+              }}
+            >
+              {t("Resume updates", "Reprendre les mises à jour")}
+            </button>
+          )}
+        </div>
+      )}
+      {children(data)}
+    </>
+  )
 }
 
 type Thread = { id: string; title?: string }
@@ -291,6 +364,37 @@ function scrollToLatest(log: HTMLDivElement | null) {
   if (log && !document.body.hidden) log.scrollTop = log.scrollHeight
 }
 
+function MessageLog({
+  messages,
+  follow,
+  children,
+}: {
+  messages: Message[]
+  follow: boolean
+  children: React.ReactNode
+}) {
+  const element = useRef<HTMLDivElement>(null)
+  const pinned = useRef(follow)
+  const last = messages.at(-1)
+  useLayoutEffect(() => {
+    if (last && pinned.current) scrollToLatest(element.current)
+    return () => scrollToLatest(null)
+  }, [last])
+  return (
+    <div
+      className="log"
+      ref={element}
+      onScroll={(e) => {
+        const log = e.currentTarget
+        pinned.current =
+          log.scrollHeight - log.clientHeight - log.scrollTop < 32
+      }}
+    >
+      {children}
+    </div>
+  )
+}
+
 function Conversation({ thread }: { thread: Thread }) {
   const action = useContext(Turn)
   const [revision, refresh] = useState(0)
@@ -327,14 +431,12 @@ function Conversation({ thread }: { thread: Thread }) {
                 </button>
               )}
             </nav>
-            <div
-              className="log"
-              ref={
+            <MessageLog
+              messages={messages}
+              follow={
                 !before &&
                 turn?.thread === thread.id &&
                 (revision > 0 || action?.state === "submitted")
-                  ? scrollToLatest
-                  : undefined
               }
             >
               {!messages.length && (
@@ -359,7 +461,7 @@ function Conversation({ thread }: { thread: Thread }) {
                   </p>
                 </article>
               ))}
-            </div>
+            </MessageLog>
           </>
         )}
       </Result>

@@ -85,7 +85,7 @@ for (const mode of ["api", "dashboard", "chat"])
           {
             stdout: "pipe",
             stderr: "pipe",
-            timeout: 50000,
+            timeout: 70000,
           },
         )
         try {
@@ -107,7 +107,7 @@ for (const mode of ["api", "dashboard", "chat"])
               {
                 stdout: "inherit",
                 stderr: "inherit",
-                timeout: 40000,
+                timeout: 60000,
               },
             )
             expect(await check.exited).toBe(0)
@@ -164,5 +164,5 @@ for (const mode of ["api", "dashboard", "chat"])
         await Promise.all(hosts.map((host) => host.close()))
       }
     },
-    60000,
+    85000,
   )
