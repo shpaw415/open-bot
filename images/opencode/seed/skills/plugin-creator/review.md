@@ -63,6 +63,12 @@ Read `DIRECTIVE.md`, `open-bot.plugin.json`, and all relevant plugin sources aga
 - **User-facing fit & privacy:** user-facing copy matches the plain, non-technical experience agreed in `DIRECTIVE.md`, `DIRECTIVE.md` itself is NOT listed in `files[]`, and `DIRECTIVE.md` contains zero secrets or real user PII.
 - **Verification coverage:** the test suite covers the acceptance criteria and edge cases promised in `DIRECTIVE.md`; flag live browser landing, request-loop, and installed checks under `unverified` for the coordinator to run after approval.
 
+## Large plugins
+
+Isolated Codex and Claude Code reviews can span several pages in one turn. Keep a checklist of files and ranges across pages. Complete truncated reads with `offset` and `limit`, and follow up on dependencies and gaps. Carry confirmed blockers forward verbatim. A checkpoint records progress only. Approval still requires full coverage for your role.
+
+If the bridge reports `review_history_limit`, `review_replay_failed` or `review_checkpoint_failed`, check the desktop version, provider context and sign-in. Use the single permitted resume below after addressing the cause. After `finish` records a verdict or a bridge failure for every current role, an idle council can close normally. A failure still blocks release.
+
 ## How to run and close the council
 
 1. Load the `council` skill. Use `ob-plugin council start DIR --from SESSION` once. DIR is the plugin root and SESSION is your own system-line session id. Control creates the entire read-only roster (including `Directive` whenever `DIRECTIVE.md` is present), records the revision and returns `name` and `members`. The creator chat can use Codex, Claude Code or a native OpenCode model. For CLI reviews OpenCode performs every read. The CLI receives file contents with its tools disabled. If isolated review is unavailable, report the sign-in or desktop update needed, or ask the user to select a native model. Ordinary councils and self-authored reports cannot issue approval. Do not edit while review is running.

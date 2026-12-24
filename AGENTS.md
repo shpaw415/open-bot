@@ -444,6 +444,10 @@ Stage 13 adds [hosting operations and release checks](docs/standalone-sites.md#h
 
 [Stage 24](images/worker/README.md#concurrent-startup-check) requires `bun --no-env-file scripts/verify-workers.ts --overlap` in preflight. Keep Worker calls independent of the disposable desktop wake and persist only bounded host traces. Test `scripts/worker-gates.test.ts` and `apps/control/src/workers/pool.test.ts`. Run the full matrix on the integrated commit before any target exercise. Ship control and operator tools together. Refresh the desktop image for the plugin simulator port check. Rebuild and pin the `ack-v1` Worker image with control. Review and stage bundles again under that image. Test `apps/control/src/workers/ack.test.ts` and the real Docker runner suite. No migration.
 
+## Large Plugin Creator reviews (#625)
+
+See [large plugin reviews](docs/cli-harness-parity.md#large-plugin-reviews). Keep the full OpenCode transcript and one revision-bound user prompt. Page only the isolated CLI input at read boundaries. Checkpoints carry findings and cannot establish a verdict. Verify that a recorded bridge failure allows idle close without granting tests, installation or publication. Run the CLI bridge and council suites separately and `bun scripts/verify-plugin-cli-reviews.ts` with a local desktop image. Ship control and the rebuilt desktop together. No migration or marketplace change.
+
 ## Codex and Claude Code plugin reviews
 
 See [Plugin Creator reviews](docs/cli-harness-parity.md#plugin-creator-reviews). Interactive councils can use isolated Codex or Claude Code sessions. Keep all reads under OpenCode permissions and verify the recorded model and revision. Never retry a review through normal CLI chat. Keep the daily guard and marketplace separate. Run the bridge and council suites separately and `bun scripts/verify-plugin-cli-reviews.ts` on a local desktop image. Ship control and the rebuilt desktop together. No migration.

@@ -139,9 +139,13 @@ printf '%s\\n' "$REPLY"
 `,
     { mode: 0o755 },
   )
-  const ask = async (reply: unknown, available: string[] = []) => {
+  const ask = async (
+    reply: unknown,
+    available: string[] = [],
+    messages: unknown[] = history,
+  ) => {
     const response = await run(
-      { messages: history },
+      { messages },
       {
         ...env,
         INIT: JSON.stringify({
@@ -182,8 +186,44 @@ printf '%s\\n' "$REPLY"
     expect(await ask({ reads: [good] }, ["Bash"])).toContain(
       "isolated review failed",
     )
+    const blocker = "high: access: src.ts, missing check, add a guard"
+    const notes = {
+      checked: ["guard"],
+      blockers: [blocker],
+      recommendations: [],
+      unverified: [],
+    }
+    const batch = (id: string, content = "") => [
+      {
+        role: "assistant",
+        content,
+        tool_calls: [
+          { id, function: { name: "read", arguments: JSON.stringify(good) } },
+        ],
+      },
+      { role: "tool", tool_call_id: id, content: "result" },
+    ]
+    const paged = [
+      ...first,
+      ...batch("pinned"),
+      ...batch("earlier"),
+      ...batch(
+        "later",
+        JSON.stringify({ reviewCheckpoints: [{ through: "earlier", notes }] }),
+      ),
+    ]
+    const dropped = await ask(
+      { ...notes, verdict: "approve", blockers: [] },
+      [],
+      paged,
+    )
+    expect(dropped).toContain("could not verify a page checkpoint")
+    expect(dropped).not.toMatch(/high: access|finish_reason|approve/)
+    expect(
+      await ask({ ...notes, verdict: "changes-requested" }, [], paged),
+    ).toContain("changes-requested")
     const starts = readFileSync(join(home, "starts"), "utf8").trim().split("\n")
-    expect(starts).toHaveLength(invalid.length + 2)
+    expect(starts).toHaveLength(invalid.length + 4)
     for (const args of starts) {
       expect(args).toContain(
         "--safe-mode --restricted --tools  --strict-mcp-config",

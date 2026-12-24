@@ -32,7 +32,7 @@ if (import.meta.path !== "/repo/verify.test.ts") {
       process.env.TEST_DESKTOP_IMAGE || "open-bot-opencode:local",
       "test",
       "--timeout",
-      "160000",
+      "240000",
       "/repo/verify.test.ts",
     ],
     { stdout: "inherit", stderr: "inherit" },
@@ -138,6 +138,15 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   mkdirSync(workspace, { recursive: true })
   process.chdir(workspace)
   mkdirSync(path, { recursive: true })
+  // #625: about 470k declared UTF-16 units plus tests and docs. Each read
+  // fits OpenCode's per-result limit, but the complete transcript exceeds 1 MiB.
+  const declared = Array.from({ length: 10 }, (_, i) => `src${i}.ts`)
+  const sources = [
+    ...declared,
+    ...Array.from({ length: 12 }, (_, i) => `src${i}.test.ts`),
+    "README.md",
+    "CONFIG.md",
+  ]
   writeFileSync(
     `${path}/open-bot.plugin.json`,
     JSON.stringify({
@@ -149,6 +158,7 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
       category: "utilities",
       version: "beta-1",
       tags: [],
+      files: declared.map((name) => ({ name, source: name, exec: false })),
       dashboard: {
         tabs: [
           {
@@ -162,19 +172,10 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
     }),
   )
   writeFileSync(`${path}/DIRECTIVE.md`, "directive-marker")
-  writeFileSync(`${path}/example.ts`, "// source-marker")
-  // Cross OpenCode's former compaction threshold, then request one
-  // more read before the verdict. A separate role hits the replay ceiling.
-  const allSources = Array.from({ length: 24 }, (_, i) => `src${i}.ts`)
-  const sources = allSources.slice(0, 18)
   writeFileSync(`${path}/extra.ts`, "// last-read-marker")
-  for (const [i, file] of allSources.entries()) {
-    writeFileSync(
-      `${path}/${file}`,
-      `// section-${i}-marker\n` +
-        `// ${"0123456789".repeat(9)}\n`.repeat(485) +
-        (i === sources.length - 1 ? "// source-marker" : ""),
-    )
+  const padding = `// ${"0123456789".repeat(9)}\n`.repeat(500)
+  for (const [i, file] of sources.entries()) {
+    writeFileSync(`${path}/${file}`, `// section-${i}-marker\n${padding}`)
   }
   cpSync("/opt/open-bot/plugin-deps", configDir, { recursive: true })
   cpSync("/tmp/plugin-creator", `${configDir}/skills/plugin-creator`, {
@@ -189,9 +190,9 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   writeFileSync(`${configDir}/opencode.json`, JSON.stringify(config))
   let retryDirective = true
   let requestChanges = false
-  let overflow = false
+  let invalidCheckpoint = true
   const blocker =
-    "high: layout: example.ts, missing label, inaccessible, add a label"
+    "high: layout: src0.ts, missing label, inaccessible, add a label"
   const calls: { claude: boolean; body: string; tools: unknown }[] = []
   const models = Bun.serve({
     hostname: "127.0.0.1",
@@ -204,43 +205,63 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
       const body = JSON.stringify(data)
       calls.push({ claude, body, tools: data.tools })
       if (
+        claude &&
         retryDirective &&
         body.includes("directive-marker") &&
-        body.includes("source-marker")
+        body.includes("last-read-marker")
       ) {
         retryDirective = false
         return fixtureResponse(claude, "invalid report")
       }
-      const large =
-        !claude && body.includes("Independent read-only UI/UX source review")
-      const exceed =
-        overflow &&
-        body.includes("Independent read-only Security source review")
-      if (large || exceed) {
-        const files = exceed ? allSources : sources
-        for (let i = 0; i < files.length; i += 6) {
-          if (body.includes(`section-${i}-marker`)) continue
-          const reads = files.slice(i, i + 6).map((file) => ({
-            filePath: `${path}/${file}`,
-          }))
-          return fixtureResponse(false, JSON.stringify({ reads }))
-        }
-        if (!body.includes("last-read-marker"))
-          return fixtureResponse(
-            false,
-            JSON.stringify({ reads: [{ filePath: `${path}/extra.ts` }] }),
-          )
-      }
-      const reject = requestChanges && large
-      const reply = body.includes("source-marker")
-        ? {
-            verdict: reject ? "changes-requested" : "approve",
-            checked: large ? [...sources, "extra.ts"] : ["example.ts"],
+      const ui = body.includes("Independent read-only UI/UX source review")
+      const security = body.includes(
+        "Independent read-only Security source review",
+      )
+      if (body.includes("This is an intermediate page")) {
+        if (invalidCheckpoint && security)
+          return fixtureResponse(claude, '{"verdict":"approve"}')
+        const checked = sources.flatMap((_, i) =>
+          body.includes(`section-${i}-marker`)
+            ? [`checked-section-${i}-ok`]
+            : [],
+        )
+        return fixtureResponse(
+          claude,
+          JSON.stringify({
+            checked,
+            blockers:
+              requestChanges && ui && body.includes("section-0-marker")
+                ? [blocker]
+                : [],
             recommendations: [],
-            blockers: reject ? [blocker] : [],
-            unverified: [],
-          }
-        : { reads: [{ filePath: `${path}/example.ts` }] }
+            unverified: ["verify the last read"],
+          }),
+        )
+      }
+      for (let i = 0; i < sources.length; i += 6) {
+        if (
+          body.includes(`section-${i}-marker`) ||
+          body.includes(`checked-section-${i}-ok`)
+        )
+          continue
+        const reads = sources.slice(i, i + 6).map((file) => ({
+          filePath: `${path}/${file}`,
+        }))
+        return fixtureResponse(claude, JSON.stringify({ reads }))
+      }
+      if (!body.includes("last-read-marker"))
+        return fixtureResponse(
+          claude,
+          JSON.stringify({ reads: [{ filePath: `${path}/extra.ts` }] }),
+        )
+      const reject = requestChanges && ui && body.includes(blocker)
+      const reply = {
+        verdict: reject ? "changes-requested" : "approve",
+        checked: [...sources, "extra.ts"],
+        recommendations: [],
+        blockers: reject ? [blocker] : [],
+        unverified: [],
+      }
       return fixtureResponse(claude, JSON.stringify(reply))
     },
   })
@@ -342,7 +363,7 @@ requires_openai_auth = true
         ["Security", "Good practices", "UI/UX", "Directive"],
       )
       async function waitForMembers(members: { sessionId: string }[]) {
-        for (let i = 0; i < 200; i++) {
+        for (let i = 0; i < 450; i++) {
           const status = await call("/session/status")
           if (members.every((m) => !status[m.sessionId]) && i > 3) return
           await Bun.sleep(200)
@@ -358,23 +379,41 @@ requires_openai_auth = true
           const final = rows.at(-1).info
           assert.equal(rows.filter((r) => r.info.role === "user").length, 1)
           assert.ok(!rows.some((r) => r.info.summary === true))
-          if (providerId === "codex" && role === "UI/UX") {
-            const lastRead = rows.at(-2)
-            assert.equal(lastRead.info.finish, "tool-calls")
-            const read = lastRead.parts.find((p) => p.type === "tool")
-            assert.equal(read.tool, "read")
-            assert.equal(read.state.status, "completed")
-            assert.equal(read.state.input.filePath, `${path}/extra.ts`)
-            assert.match(read.state.output, /last-read-marker/)
-            assert.ok(
-              calls.some(
-                (c) =>
-                  c.body.includes("last-read-marker") &&
-                  c.body.includes("section-0-marker") &&
-                  c.body.length > 800_000,
-              ),
+          const lastRead = rows.at(-2)
+          assert.equal(lastRead.info.finish, "tool-calls")
+          const read = lastRead.parts.find((p) => p.type === "tool")
+          assert.equal(read.tool, "read")
+          assert.equal(read.state.status, "completed")
+          assert.equal(read.state.input.filePath, `${path}/extra.ts`)
+          assert.match(read.state.output, /last-read-marker/)
+          const parts = rows.flatMap((r) => r.parts)
+          const reads = parts.filter((p) => p.type === "tool")
+          assert.ok(Buffer.byteLength(JSON.stringify(reads)) > 1024 * 1024)
+          assert.ok(
+            parts.some(
+              (p) => p.type === "text" && p.text.includes("reviewCheckpoints"),
+            ),
+          )
+          for (const [i, file] of sources.entries()) {
+            const matches = reads.filter(
+              (r) => r.state.input.filePath === `${path}/${file}`,
             )
+            assert.equal(matches.length, 1)
+            assert.ok(matches[0].state.output.includes(`section-${i}-marker`))
           }
+          const last = calls.find(
+            (c) =>
+              c.body.includes(`Independent read-only ${role} source review`) &&
+              c.body.includes("last-read-marker"),
+          )
+          assert.ok(last)
+          assert.doesNotMatch(last.body, /section-0-marker/)
+          assert.match(last.body, /verify the last read/)
+          for (const i of sources.keys())
+            assert.ok(
+              last.body.includes(`checked-section-${i}-ok`) ||
+                last.body.includes(`section-${i}-marker`),
+            )
           assert.equal(final.role, "assistant")
           assert.equal(final.finish, "stop")
           assert.equal(typeof final.time.completed, "number")
@@ -387,81 +426,59 @@ requires_openai_auth = true
       }
       await waitForMembers(start.members)
       if (providerId === "codex") {
-        const resumed = await pluginCouncil(db, user, {
-          action: "resume",
-          path,
-          from,
-        })
-        assert.deepEqual(resumed.resumedRoles, ["Directive"])
-        await waitForMembers(resumed.members)
+        const security = start.members.find((m) => m.role === "Security")
+        const failure = (
+          await call(`/session/${security.sessionId}/message`)
+        ).at(-1).info
+        assert.equal(failure.error?.name, "UnknownError")
+        assert.match(
+          failure.error.data.message,
+          /could not verify a page checkpoint/,
+        )
+        await assert.rejects(
+          pluginCouncil(db, user, { action: "finish", path }),
+          /review_checkpoint_failed/,
+        )
+        invalidCheckpoint = false
       }
+      const resumed = await pluginCouncil(db, user, {
+        action: "resume",
+        path,
+        from,
+      })
+      assert.deepEqual(resumed.resumedRoles, [
+        providerId === "codex" ? "Security" : "Directive",
+      ])
+      await waitForMembers(resumed.members)
+      if (providerId === "codex")
+        assert.ok(
+          calls.some(
+            (c) =>
+              c.body.includes("review_checkpoint_failed") &&
+              c.body.includes("offset and limit"),
+          ),
+        )
       const finished = await pluginCouncil(db, user, { action: "finish", path })
       assert.ok(finished.approvedAt)
       assert.equal(finished.diagnostics.length, 4)
       await verifyStops(finished.members, finished.diagnostics)
-      const retries = providerId === "codex" ? 1 : 0
-      assert.equal(calls.length, 8 + 5 * retries)
       assert.ok(calls.every((c) => c.claude === (providerId === "claude-code")))
       for (const c of calls) {
         assert.deepEqual(c.tools, [])
         assert.match(c.body, /manifest-marker/)
         assert.match(c.body, /Review council: security/)
         assert.doesNotMatch(c.body, /outside-scope-marker/)
+        assert.ok(Buffer.byteLength(c.body) < 512 * 1024)
+        if (c.body.includes("Independent read-only Directive source review"))
+          assert.match(c.body, /directive-marker/)
+        else assert.doesNotMatch(c.body, /directive-marker/)
       }
-      assert.equal(
-        calls.filter((c) => c.body.includes("directive-marker")).length,
-        2 + 2 * retries,
-      )
-      assert.equal(
-        calls.filter((c) => c.body.includes("source-marker")).length,
-        4 + 2 * retries,
-      )
       calls.length = 0
       db.deleteCouncil(start.councilId, user.id)
       assert.ok(
         (await pluginCouncil(db, user, { action: "check", path })).approved,
       )
       if (providerId === "codex") {
-        overflow = true
-        const oversized = await pluginCouncil(db, user, {
-          action: "start",
-          path,
-          from,
-        })
-        await waitForMembers(oversized.members)
-        const security = oversized.members.find((m) => m.role === "Security")
-        const failure = (
-          await call(`/session/${security.sessionId}/message`)
-        ).at(-1).info
-        assert.equal(failure.error?.name, "UnknownError")
-        assert.match(failure.error.data.message, /history exceeded 1 MiB/)
-        await assert.rejects(
-          pluginCouncil(db, user, { action: "finish", path }),
-          /review_history_limit/,
-        )
-        overflow = false
-        const retry = await pluginCouncil(db, user, {
-          action: "resume",
-          path,
-          from,
-        })
-        assert.deepEqual(retry.resumedRoles, ["Security"])
-        await waitForMembers(retry.members)
-        assert.ok(
-          calls.some(
-            (c) =>
-              c.body.includes("review_history_limit") &&
-              c.body.includes("offset and limit"),
-          ),
-        )
-        const recovered = await pluginCouncil(db, user, {
-          action: "finish",
-          path,
-        })
-        assert.ok(recovered.approvedAt)
-        await verifyStops(recovered.members, recovered.diagnostics)
-        db.deleteCouncil(oversized.councilId, user.id)
-        calls.length = 0
         requestChanges = true
         const mixed = await pluginCouncil(db, user, {
           action: "start",

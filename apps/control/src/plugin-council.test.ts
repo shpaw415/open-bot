@@ -16,6 +16,8 @@ import { join } from "node:path"
 import { openDatabase, type User } from "@open-bot/db"
 import { type PluginManifest, parsePluginManifest } from "@open-bot/plugin-kit"
 import { reviewReplayErrors } from "./cli-bridge/providers"
+import { handleCouncils } from "./councils"
+import { EventHub } from "./events"
 import {
   handleDelegationIdle,
   recoverCouncilCompletions,
@@ -1253,6 +1255,112 @@ test("#593 the recovery sweep ignores malformed replay failures", () => {
       reviewReplayFailure([{ info: { ...info, ...patch } }], sessionID),
     ).toBeUndefined()
 })
+
+test("#625 a recorded replay failure permits idle close without authorizing tests or release", async () => {
+  await withReview(async ({ db, started, prompts, upstreamReads }) => {
+    const id = started.members.find(
+      (m) => m.role === "Good practices",
+    )!.sessionId
+    db.setThreadModel({
+      userId: user.id,
+      sessionId: id,
+      providerId: "codex",
+      modelId: isolated.modelID,
+      effort: null,
+    })
+    const { original, evidence, final } = compactedReview(id, prompts.get(id)!)
+    const failure = {
+      info: {
+        ...final.info,
+        finish: undefined,
+        error: {
+          name: "UnknownError",
+          data: {
+            message: JSON.stringify({
+              message: reviewReplayErrors.review_history_limit,
+              type: "cli_bridge_error",
+            }),
+          },
+        },
+      },
+      parts: [],
+    }
+    upstreamReads.messages = (session, rows) =>
+      session === id ? [original, evidence, failure] : rows
+    const hub = new EventHub(async () => null)
+    const close = async (councilId: string) => {
+      const name = db.councilById(councilId, user.id)!.name
+      const url = new URL(`http://control/api/councils/${name}`)
+      const res = await handleCouncils(
+        new Request(url, { method: "DELETE" }),
+        url,
+        db,
+        user,
+        hub,
+      )
+      return res!.json()
+    }
+    const action = (action: string) => pluginCouncil(db, user, { action, path })
+    await expect(close(started.councilId)).resolves.toMatchObject({
+      code: "review_evidence_unrecorded",
+    })
+    upstreamReads.status = () => ({ [id]: { type: "busy" } })
+    await expect(action("finish")).rejects.toThrow("session_busy")
+    await expect(close(started.councilId)).resolves.toMatchObject({
+      code: "review_evidence_unrecorded",
+    })
+    upstreamReads.status = () => ({})
+    // A previous receipt for this role must not revive a failed review.
+    upstreamReads.messages = (session, rows) =>
+      session === id ? [original, evidence, final] : rows
+    await expect(action("finish")).resolves.toMatchObject({
+      approvedAt: expect.any(Number),
+    })
+    upstreamReads.messages = (session, rows) =>
+      session === id ? [original, evidence, failure] : rows
+    await expect(action("finish")).rejects.toThrow("review_history_limit")
+    upstreamReads.status = () => ({ [id]: { type: "busy" } })
+    await expect(close(started.councilId)).resolves.toMatchObject({
+      code: "council_not_idle",
+    })
+    upstreamReads.status = () => ({})
+    await expect(close(started.councilId)).resolves.toMatchObject({
+      closed: true,
+    })
+    await expect(action("finish")).rejects.toThrow("review_history_limit")
+    await expect(action("show")).resolves.toMatchObject({
+      approvedAt: null,
+      outcome: null,
+      reports: expect.arrayContaining([
+        expect.objectContaining({
+          role: "Good practices",
+          reason: "review_history_limit",
+          verdict: null,
+        }),
+      ]),
+    })
+    for (const op of ["check", "test"])
+      await expect(action(op)).rejects.toMatchObject({
+        code: "plugin_review_required",
+      })
+
+    const retry = (await action("resume")) as {
+      councilId: string
+      resumedRoles: string[]
+    }
+    expect(retry.resumedRoles).toEqual(["Good practices"])
+    await expect(close(retry.councilId)).resolves.toMatchObject({
+      code: "review_evidence_unrecorded",
+    })
+    await expect(action("finish")).resolves.toMatchObject({
+      approvedAt: expect.any(Number),
+    })
+    await expect(close(retry.councilId)).resolves.toMatchObject({
+      closed: true,
+    })
+    await expect(action("check")).resolves.toMatchObject({ approved: true })
+  })
+}, 20000)
 
 test("#593 only completed, linked read batches with a failed summary settle without a verdict", () => {
   const session = "ses_a"

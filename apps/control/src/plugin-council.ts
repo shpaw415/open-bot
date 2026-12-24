@@ -6,6 +6,7 @@ import {
   cliReviewId,
   isCliProviderId,
   REVIEW_PREFIX,
+  reviewReplayErrors,
 } from "./cli-bridge/providers"
 import { reviewCard as card, reviewEnvelope } from "./cli-bridge/review"
 import { retiredChatModel } from "./model-lifecycle"
@@ -485,14 +486,13 @@ function reviewerSystem(role: Role, previous?: ReviewDiagnostic) {
   const reason = previous?.status === "invalid_report" ? previous.reason : undefined
   const feedback =
     reason === "review_compaction_interrupted" ||
-    reason === "review_history_limit" ||
-    reason === "review_replay_failed"
-      ? ` Previous ${role} review ended without a verdict (${reason}). Use targeted reads with offset and limit. Report any gaps in unverified.`
+    (reason && Object.hasOwn(reviewReplayErrors, reason))
+      ? ` Previous ${role} review ended without a verdict (${reason}). Use targeted reads with offset and limit. Follow up on unresolved source checks before approving.`
       : reason && /^[a-z_]{1,48}$/.test(reason)
         ? ` Previous ${role} response failed validation (${reason}). ${reason === "directive_not_read" ? "Complete a read of DIRECTIVE.md." : "Check that field and the full JSON against this schema before returning."}`
         : ""
   return `You are an independent ${role} reviewer. Use only read. No actions, memory or delegation. <open-bot-persona-scope skills="" mcp=""/>
-Return one bare JSON object matching ${JSON.stringify(reviewSchema)}. Approve only with zero blockers. Use changes-requested with one or more concrete blockers. Every recommendation must begin with exactly medium:, low:, or suggestion: including the colon. Example: "low: spacing: styles.css, align margins". Put successful checks in checked, never in recommendations. Use [] when there are none.${feedback}`
+For the final report return one bare JSON object matching ${JSON.stringify(reviewSchema)}. Approve only with zero blockers. Use changes-requested with one or more concrete blockers. Every recommendation must begin with exactly medium:, low:, or suggestion: including the colon. Example: "low: spacing: styles.css, align margins". Put successful checks in checked, never in recommendations. Use [] when there are none.${feedback}`
 }
 
 function brief(
@@ -1309,6 +1309,8 @@ async function resumeMissingRoles(
   row.viewDir = viewDir
   if (creatorId) row.creatorId = creatorId
   delete row.approvedAt
+  // Saved reports remain available, but this roster has no outcome yet.
+  delete row.outcome
   save(db, user.id, row)
   return {
     resumed: true,
@@ -1404,10 +1406,23 @@ async function finish(
       }
     }
     if (options?.resume) {
+      // Preserve approvals from older outcomes that predate savedReports.
+      for (const saved of savedList) {
+        if (!saved?.approved) continue
+        row.savedReports ??= {}
+        row.savedReports[saved.role] = saved
+      }
       const rolesToRun = roles.filter((r) => !savedForRevision(r)?.approved)
       return resumeMissingRoles(db, user, source, row, rolesToRun, daemon, options)
     }
     const diagnostics: ReviewDiagnostic[] = roles.map((role) => {
+      const prior = row.lastAttempt?.diagnostics.find((d) => d.role === role)
+      if (
+        row.lastAttempt?.revision === source.revision &&
+        prior?.sessionId === row.members.find((m) => m.role === role)?.sessionId &&
+        prior?.status === "invalid_report" &&
+        prior.reason && Object.hasOwn(reviewReplayErrors, prior.reason)
+      ) return prior
       const s = savedForRevision(role)
       if (s?.approved)
         return {
@@ -1709,6 +1724,13 @@ async function finish(
     }
     const inspected = inspectMemberReport(db, user.id, m, source.path, cap)
     if (!inspected.ok) {
+      // Closing a failed replay must not expose a previous roster's approval
+      // through check, offline tests or a later finish on the closed council.
+      if (Object.hasOwn(reviewReplayErrors, inspected.reason)) {
+        delete savedReports[m.role]
+        delete row.outcome
+        delete row.approvedAt
+      }
       diagnostics.push({
         role: m.role,
         sessionId: m.sessionId,
@@ -1783,7 +1805,7 @@ async function finish(
       ...(m.reboundFrom && m.bound ? { reboundFrom: m.reboundFrom } : {}),
     }))
   }
-  if (Object.keys(savedReports).length > 0) row.savedReports = savedReports
+  if (row.savedReports || Object.keys(savedReports).length) row.savedReports = savedReports
   row.lastAttempt = {
     at: Date.now(),
     revision: source.revision,

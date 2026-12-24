@@ -20,6 +20,7 @@ import type { EventHub } from "./events"
 import { builtins } from "./personas"
 import {
   councilResumeCommand,
+  recordedReplayFailure,
   reviewForCouncil,
   VIEW_DIR_PATTERN,
 } from "./plugin-review-state"
@@ -588,7 +589,8 @@ async function closeCouncil(
     if (
       review &&
       !review.approvedAt &&
-      review.outcome?.revision !== review.revision
+      review.outcome?.revision !== review.revision &&
+      !recordedReplayFailure(review)
     ) {
       return json(
         {
