@@ -203,16 +203,20 @@ export function parseCouncilReceipt(
     const name = councilMatch[1] ?? ""
     const rest = (councilMatch[2] ?? "").trimEnd()
 
-    // 1. All members finished (standard or plugin review).
+    const unverified =
+      rest.startsWith("Review completion unverified for ") &&
+      rest.includes("Automatic plugin review wake, not a user reply")
+    // 1. Council completion or an unverified plugin review.
+
     const finished = /^All (\d+) members? finished their work\./.exec(rest)
     if (
-      finished &&
+      (finished || unverified) &&
       /This is an automatic wake-up, not a user reply|Automatic plugin review wake, not a user reply/.test(
         rest,
       ) &&
       COUNCIL_COMPLETION_TAILS.some((tail) => rest.endsWith(tail))
     ) {
-      const count = finished[1] ?? "0"
+      const count = finished?.[1] ?? "0"
       const numericCount = Number(count)
       const stalled = rest.includes(
         ". Possibly stopped mid-work (their last turn did not end cleanly): ",
@@ -221,6 +225,16 @@ export function parseCouncilReceipt(
         return {
           title: name,
           label: lang === "en" ? "Membership changed" : "Composition modifiée",
+          tone: "warning",
+        }
+      }
+      if (unverified) {
+        return {
+          title: name,
+          label:
+            lang === "en"
+              ? "Review completion unverified"
+              : "Fin de la revue à vérifier",
           tone: "warning",
         }
       }

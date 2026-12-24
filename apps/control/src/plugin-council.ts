@@ -26,12 +26,17 @@ import {
   pluginRevision,
 } from "./plugin-revision"
 import {
+  councilResumeCommand,
   reviewForCouncil as lookupReviewForCouncil,
   reviewKey,
   VIEW_DIR_PATTERN,
   VIEW_ROOT,
 } from "./plugin-review-state"
-import { fetchSessionStatusMap, sessionObservation } from "./session-state"
+import {
+  fetchSessionStatusMap,
+  reviewPending,
+  sessionObservation,
+} from "./session-state"
 import { getTeamConfig } from "./team"
 import { redactSecrets } from "./watchdog-rules"
 
@@ -1478,41 +1483,70 @@ async function finish(
     )
   }
 
-  const fetched = await Promise.all(
-    resolvedMembers.map(async (member) => {
-      if (member.useReceipt || member.missingReason)
-        return {
-          ...member,
-          messages: null as unknown,
-          bound: false,
-          modelMismatch: false,
-        }
-      const res = await fetch(
-        `${base}/session/${encodeURIComponent(member.sessionId)}/message`,
-        { headers, signal: AbortSignal.timeout(10000) },
-      ).catch(() => null)
-      const messages = res?.ok ? await res.json().catch(() => null) : null
-      const prompt = brief(source, member.role, row.focus, row.viewDir)
-      const picked = db.threadModel(user.id, member.sessionId)
-      const modelMismatch =
-        Array.isArray(messages) &&
-        messages.some((m) => {
-          const info = m?.info
-          if (info?.role !== "assistant") return false
-          if (!isCliProviderId(picked?.providerId))
-            return isCliProviderId(info.providerID)
-          return (
-            !picked?.modelId?.startsWith(REVIEW_PREFIX) ||
-            info.providerID !== picked.providerId ||
-            info.modelID !== picked.modelId
-          )
-        })
-      const bound = !modelMismatch && messageBoundToPrompt(messages, prompt)
-      return { ...member, messages, bound, modelMismatch }
-    }),
-  )
-
-  const map = await fetchSessionStatusMap(base, headers)
+  const readMember = async (member: (typeof resolvedMembers)[number]) => {
+    if (member.useReceipt || member.missingReason)
+      return {
+        ...member,
+        messages: null as unknown,
+        bound: false,
+        modelMismatch: false,
+      }
+    const res = await fetch(
+      `${base}/session/${encodeURIComponent(member.sessionId)}/message`,
+      { headers, signal: AbortSignal.timeout(10000) },
+    ).catch(() => null)
+    const messages = res?.ok ? await res.json().catch(() => null) : null
+    const prompt = brief(source, member.role, row.focus, row.viewDir)
+    const picked = db.threadModel(user.id, member.sessionId)
+    const modelMismatch =
+      Array.isArray(messages) &&
+      messages.some((m) => {
+        const info = m?.info
+        if (info?.role !== "assistant") return false
+        if (!isCliProviderId(picked?.providerId))
+          return isCliProviderId(info.providerID)
+        return (
+          !picked?.modelId?.startsWith(REVIEW_PREFIX) ||
+          info.providerID !== picked.providerId ||
+          info.modelID !== picked.modelId
+        )
+      })
+    const bound = !modelMismatch && messageBoundToPrompt(messages, prompt)
+    return { ...member, messages, bound, modelMismatch }
+  }
+  const fetched = await Promise.all(resolvedMembers.map(readMember))
+  let map = await fetchSessionStatusMap(base, headers)
+  // The status read can observe idle after the transcript read saw only
+  // streamed text. Fetch the entire transcript again, including prompt and
+  // model evidence. Never merge parts or synthesize completion from the JSON.
+  let retried = false
+  for (const delay of [100, 300]) {
+    if (!map) break
+    const status = map
+    const pending = fetched.flatMap((m, i) => {
+      const live = status[m.sessionId]?.type
+      return !m.useReceipt &&
+        !m.missingReason &&
+        (!live || live === "idle") &&
+        Array.isArray(m.messages) &&
+        m.messages.length &&
+        reviewPending(m.messages)
+        ? [i]
+        : []
+    })
+    if (!pending.length) break
+    retried = true
+    await Bun.sleep(delay)
+    await Promise.all(
+      pending.map(async (i) => {
+        const member = resolvedMembers[i]
+        if (member) fetched[i] = await readMember(member)
+      }),
+    )
+    map = await fetchSessionStatusMap(base, headers)
+  }
+  const resume = councilResumeCommand(db, user.id, row.councilId)
+  let canResume = Boolean(map)
   const diagnostics: ReviewDiagnostic[] = []
   const savedReports: Record<string, SavedMemberReport> = {
     ...(row.savedReports ?? {}),
@@ -1559,6 +1593,30 @@ async function finish(
       })
       continue
     }
+    const member = currentMembers.find((c) => c.sessionId === m.sessionId)
+    const obs = sessionObservation(
+      map,
+      m.sessionId,
+      m.messages,
+      member?.briefAt ?? member?.createdAt,
+      resume,
+    )
+    if (obs.running !== false) canResume = false
+    if (!map || obs.state !== "idle") {
+      diagnostics.push({
+        role: m.role,
+        sessionId: m.sessionId,
+        status: "busy",
+        reason: !map ? "status_unverified" : `session_${obs.state}`,
+        detail: !map
+          ? "could not verify live session status map"
+          : obs.state === "stalled"
+            ? "final reviewer turn is incomplete. Recheck finish before resuming"
+            : `session state is ${obs.state}`,
+        ...(m.reboundFrom ? { reboundFrom: m.reboundFrom } : {}),
+      })
+      continue
+    }
     if (!m.bound) {
       diagnostics.push({
         role: m.role,
@@ -1576,20 +1634,6 @@ async function finish(
     }
     if (m.reboundFrom && m.reboundFrom !== m.sessionId) {
       reboundAny = true
-    }
-    const obs = map ? sessionObservation(map, m.sessionId, m.messages) : null
-    if (!map || obs?.state !== "idle") {
-      diagnostics.push({
-        role: m.role,
-        sessionId: m.sessionId,
-        status: "busy",
-        reason: !map ? "status_unverified" : `session_${obs?.state ?? "busy"}`,
-        detail: !map
-          ? "could not verify live session status map"
-          : `session state is ${obs?.state ?? "busy"}`,
-        ...(m.reboundFrom ? { reboundFrom: m.reboundFrom } : {}),
-      })
-      continue
     }
     const inspected = inspectReviewReport(
       m.messages,
@@ -1647,9 +1691,22 @@ async function finish(
     }
   }
 
-  // Re-check that the council itself wasn't swapped out while fetching.
+  // A retry must still describe the same checkout and current reviewers.
+  if (
+    retried &&
+    (await pluginRevision(user.id, source.path, false, "author")).revision !==
+      source.revision
+  )
+    refusal("Source changed during review")
   const latest = reviews(db, user.id).find((r) => r.path === source.path)
-  if (latest?.councilId !== row.councilId)
+  if (
+    latest?.councilId !== row.councilId ||
+    latest.revision !== row.revision ||
+    JSON.stringify(latest.members) !== JSON.stringify(row.members) ||
+    !db.councilById(row.councilId, user.id) ||
+    JSON.stringify(db.councilMembers(user.id, row.councilId)) !==
+      JSON.stringify(currentMembers)
+  )
     refusal("Council changed during review")
 
   if (reboundAny) {
@@ -1683,8 +1740,16 @@ async function finish(
   save(db, user.id, row)
 
   if (missingRoles.length) {
-    if (options?.resume) {
-      return resumeMissingRoles(db, user, source, row, missingRoles, daemon, options)
+    if (options?.resume && canResume) {
+      return resumeMissingRoles(
+        db,
+        user,
+        source,
+        row,
+        missingRoles,
+        daemon,
+        options,
+      )
     }
     const summary = formatDiagnosticSummary(diagnostics)
     if (hasMissingMembership)
@@ -1799,6 +1864,10 @@ function reportSummary(r: CurrentReport) {
     ...(!r.verdict ? { status: r.status } : {}),
   }
 }
+
+// Two concurrent resume requests must never dispatch competing replacements
+// while the first is still registering sessions under the same council ID.
+const finishingReviews = new Set<string>()
 
 export async function pluginCouncil(
   db: Db,
@@ -1929,15 +1998,27 @@ export async function pluginCouncil(
           ),
         )
       : undefined
-    return finish(db, user, source, daemon, {
-      rebind,
-      resume: body.action === "resume" || body.resume === true,
-      from: typeof body.from === "string" ? body.from : undefined,
-      callerSessionId:
-        typeof body.callerSessionId === "string"
-          ? body.callerSessionId
-          : undefined,
-    })
+    const lock = `${user.id}\0${source.path}`
+    if (finishingReviews.has(lock))
+      throw new HttpError(
+        409,
+        "Review finalization already in progress",
+        "review_in_progress",
+      )
+    finishingReviews.add(lock)
+    try {
+      return await finish(db, user, source, daemon, {
+        rebind,
+        resume: body.action === "resume" || body.resume === true,
+        from: typeof body.from === "string" ? body.from : undefined,
+        callerSessionId:
+          typeof body.callerSessionId === "string"
+            ? body.callerSessionId
+            : undefined,
+      })
+    } finally {
+      finishingReviews.delete(lock)
+    }
   }
   throw new HttpError(
     400,

@@ -64,6 +64,29 @@ export function turnStateFromMessages(
   return "starting"
 }
 
+// A quiet reviewer can still be between the streamed text and the final
+// message update. A partial stop is not a completed review, even on daemons
+// that leave explicit idle entries. Errors and cuts keep their own diagnostics.
+export function reviewPending(messages: unknown, briefAt?: number | null) {
+  if (!Array.isArray(messages)) return "unknown"
+  const info = messages.at(-1)?.info
+  if (!info) return "starting"
+  if (
+    info.role === "assistant" &&
+    !info.summary &&
+    (info.error ||
+      (info.finish && info.finish !== "stop" && info.finish !== "tool-calls") ||
+      (info.finish === "stop" && typeof info.time?.completed === "number"))
+  )
+    return null
+  const created = info.time?.created ?? briefAt
+  return typeof created === "number" &&
+    created > 0 &&
+    Date.now() - created > STARTING_GRACE_MS
+    ? "stalled"
+    : "starting"
+}
+
 export function sessionObservation(
   map: SessionStatusMap | null,
   id: string,
@@ -88,6 +111,17 @@ export function sessionObservation(
       relaunch: resume
         ? councilResumeLine(resume)
         : `ob-thread post ${id} "<the brief>"`,
+    }
+  }
+  if (resume && (!live || live === "idle")) {
+    const pending = reviewPending(messages, briefAt)
+    if (pending) {
+      const state = map ? pending : "unknown"
+      return {
+        state,
+        running: state === "unknown" ? null : state === "starting",
+        source: state === "unknown" ? ("none" as const) : ("messages" as const),
+      }
     }
   }
   if (live)

@@ -46,6 +46,7 @@ export function instantOf(value: unknown): number | null {
 // list `isInternalPrompt` matches from, so a new internal prompt is added
 // here or is not recognised.
 const INTERNAL_PROMPT_PREFIXES = [
+  /^\[council: [^\]\n]+\] Review completion unverified for /,
   // A council's completion wake, and a teammate's own (delegations.ts).
   /^\[council: [^\]\n]+\] All \d+ members? finished their work\./,
   /^\[teammate\] Teammate [^\n]+ finished its current work\./,

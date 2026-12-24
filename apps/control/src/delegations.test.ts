@@ -325,6 +325,90 @@ describe("dispatchDelegationWakes", () => {
     ]
     const resume = `ob-plugin council resume ${dir}`
 
+    for (const outcome of ["done", "stalled"]) {
+      test(`#576 a partial stop defers the only wake until ${outcome}`, async () => {
+        const { recoverCouncilCompletions } = await import("./delegations")
+        const store = reviewStore("partial", "ready")
+        for (const watch of store.watches)
+          watch.createdAt = Date.now() - 150_000
+        Object.assign(store.db, {
+          allCouncilMembers: () => [
+            { sessionId: "partial", councilId: "plugin-review:1" },
+          ],
+          postJobsForTarget: () => [],
+        })
+        const complete = {
+          role: "assistant",
+          finish: "stop",
+          time: { completed: Date.now() - 15_000 },
+        }
+        messages.ready = [{ info: complete }]
+        messages.partial = [
+          {
+            info: {
+              role: "assistant",
+              finish: "stop",
+              time: { created: Date.now() },
+            },
+          },
+        ]
+        statusMap = { partial: { type: "idle" } }
+        await handleDelegationIdle(store.db, "user-1", "partial")
+        expect(store.queue).toHaveLength(0)
+        statusMap = {}
+        messages.partial = [
+          {
+            info:
+              outcome === "done"
+                ? complete
+                : {
+                    role: "assistant",
+                    time: { created: Date.now() - 125_000 },
+                  },
+          },
+        ]
+        await recoverCouncilCompletions(store.db, "user-1")
+        await recoverCouncilCompletions(store.db, "user-1")
+        expect(store.queue).toHaveLength(1)
+        expect(store.queue[0]?.text).toContain(
+          outcome === "done"
+            ? "All 2 members finished"
+            : "Review completion unverified for partial",
+        )
+      })
+    }
+
+    test("#576 a replacement during the final status read invalidates an old wake", async () => {
+      const store = reviewStore("old", "ready")
+      const info = {
+        role: "assistant",
+        finish: "stop",
+        time: { completed: Date.now() },
+      }
+      messages.old = messages.ready = [{ info }]
+      const previous = globalThis.fetch
+      let summaries = false
+      globalThis.fetch = (async (input, init) => {
+        if (String(input).endsWith("/session")) summaries = true
+        if (summaries && String(input).endsWith("/session/status")) {
+          store.settings.set(
+            "plugin_reviews:user-1",
+            JSON.stringify([
+              {
+                path: dir,
+                councilId: "plugin-review:1",
+                members: [{ sessionId: "ready" }, { sessionId: "replacement" }],
+              },
+            ]),
+          )
+        }
+        return previous(input, init)
+      }) as typeof fetch
+      await handleDelegationIdle(store.db, "user-1", "old")
+      expect(summaries).toBe(true)
+      expect(store.queue).toHaveLength(0)
+    })
+
     test("the holder wake names resume, with and without a usage limit", async () => {
       const store = reviewStore("ra1", "ra2")
       messages = { ra1: limit("2026-12-08T07:20:34Z") }
@@ -382,6 +466,15 @@ describe("dispatchDelegationWakes", () => {
       expect(holder).not.toContain(resume)
       expect(holder).not.toContain("ob-thread post")
       expect(holder).not.toContain("before resuming")
+      messages.rw2 = [
+        {
+          info: {
+            role: "assistant",
+            finish: "stop",
+            time: { completed: Date.now() },
+          },
+        },
+      ]
       statusMap.rw2 = { type: "idle" }
       await handleDelegationIdle(store.db, "user-1", "rw2")
       const completion = store.queue[1]?.text ?? ""
@@ -418,7 +511,16 @@ describe("dispatchDelegationWakes", () => {
       const store = reviewStore("rd1", "rd2")
       messages = {
         rd1: limit("2026-12-08T07:20:34Z"),
-        rd2: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+        rd2: [
+          {
+            info: {
+              role: "assistant",
+              finish: "stop",
+              time: { completed: Date.now() },
+            },
+            parts: [],
+          },
+        ],
       }
       statusMap = { rd1: { type: "idle" }, rd2: { type: "idle" } }
       await handleDelegationIdle(store.db, "user-1", "rd1")
@@ -790,6 +892,15 @@ describe("dispatchDelegationWakes", () => {
     await idle("author")
     await idle("mate")
     expect(store.queue).toHaveLength(0)
+    messages.reviewer = [
+      {
+        info: {
+          role: "assistant",
+          finish: "stop",
+          time: { completed: Date.now() },
+        },
+      },
+    ]
     statusMap.reviewer.type = "idle"
     await idle("reviewer")
     await idle("author")
