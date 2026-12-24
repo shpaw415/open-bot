@@ -38,13 +38,19 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       save()
       const [first, other] = hosts
       docker("start", other.memory, other.agent, other.screen)
-      async function check(exit: number, results: string[]) {
+      async function check(exit: number, results: string[], separate = false) {
         const cli = join(
           import.meta.dir,
           "../../../../scripts/verify-desktop-fleet.ts",
         )
         const child = Bun.spawn(
-          [process.execPath, "--no-env-file", cli, ...args],
+          [
+            process.execPath,
+            "--no-env-file",
+            cli,
+            ...(separate ? ["--separate-hosts"] : []),
+            ...args,
+          ],
           {
             stdout: "pipe",
             stderr: "pipe",
@@ -54,7 +60,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         expect(await child.exited).toBe(exit)
         expect(await new Response(child.stderr).text()).toBe("")
         expect(await new Response(child.stdout).text()).toBe(
-          `${JSON.stringify({ ok: exit === 0, results })}\n`,
+          `${JSON.stringify({ ok: exit === 0, results, ...(separate ? { separateHosts: exit === 0 } : {}) })}\n`,
         )
       }
       await check(1, ["inspect", "ready"])
@@ -63,10 +69,23 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       ).toBe("created")
       docker("start", first.memory, first.agent, first.screen)
       await check(0, ["ready", "ready"])
+      // Different keys, ports and grants still reach one Docker daemon.
+      await check(1, ["host-conflict", "host-conflict"], true)
+      // Change only the second lifecycle identity. Both service stacks still
+      // run through the original restricted SSH keys and Docker containers.
+      other.authorize("key", true)
+      await check(0, ["ready", "ready"], true)
+      const services = nodes[0].grants[0].services
+      const chat = services.chat
+      services.chat = join(first.dir, "next")
+      save()
+      await check(1, ["chat", "ready"], true)
+      services.chat = chat
+      save()
+      other.authorize("key")
       other.pin("next")
       await check(1, ["ready", "inspect"])
       other.pin("host")
-      const services = nodes[0].grants[0].services
       for (const service of ["chat", "screen", "memory"] as const) {
         const correct = services[service]
         services[service] = join(first.dir, "next")

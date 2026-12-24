@@ -151,6 +151,9 @@ test("the CLI rejects missing and unmigrated databases without creating files, m
     writeFileSync(raw, "")
     for (const args of [
       [],
+      ["--separate-hosts", database, path],
+      ["--separate-hosts", database],
+      ["--unknown", database, path],
       [missing, path],
       [raw, path],
       [database, path, "extra-secret"],

@@ -149,11 +149,15 @@ export async function startNode(
           `restrict,command="${process.execPath} --no-env-file ${join(import.meta.dir, "serve-route.ts")} ${dir} ${service}" ${pub(service)}\n`,
       )
       .join("")
-    const authorize = (name: string) =>
+    const authorize = (name: string, simulatedHost = false) => {
+      const command = simulatedHost
+        ? join(import.meta.dir, "host-fixture.test-support.ts")
+        : supervisor
       writeFileSync(
         join(dir, "authorized_keys"),
-        `${routeKeys}restrict,command="${process.execPath} --no-env-file ${supervisor} ${dir}" ${pub(name)}\n`,
+        `${routeKeys}restrict,command="${process.execPath} --no-env-file ${command} ${dir}" ${pub(name)}\n`,
       )
+    }
     authorize("key")
     listener = await startListener(dir)
     const { peer, pin, disconnect, connect } = listener

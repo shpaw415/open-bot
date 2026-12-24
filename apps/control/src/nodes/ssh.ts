@@ -50,7 +50,7 @@ export function sshOptions(peer: Peer) {
 export function sshExchange(peer: Peer) {
   const options = sshOptions(peer)
   return async (request: string) => {
-    parseCommand(request)
+    const limit = parseCommand(request).hostNonce ? 448 : 256
     const child = Bun.spawn(["/usr/bin/ssh", "-n", ...options, request], {
       stdin: "ignore",
       stdout: "pipe",
@@ -61,7 +61,7 @@ export function sshExchange(peer: Peer) {
     let reply = ""
     try {
       for await (const chunk of child.stdout) {
-        if (reply.length + chunk.length > 256) throw unavailable()
+        if (reply.length + chunk.length > limit) throw unavailable()
         reply += Buffer.from(chunk).toString("utf8")
       }
       if ((await child.exited) !== 0) throw unavailable()

@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7m · Desktop host separation.** Run the [multi-node preflight](node-supervision.md#desktop-host-separation) on the exact desktop inventory before the two-user trial. It rejects duplicate Linux or Docker identities across named nodes. The local SSH exercise verifies rejection on one host. Separate OVHcloud VMs, end-to-end workloads, general chat, interactive plugins, automatic screen management, Team desktop access and production Worker release still need validation or implementation.
+
 **Stage 7l · Team project dashboard.** [Supervised Team logins](node-supervision.md#team-project-dashboard) share an isolated OpenViking notes dashboard. Editors can create notes and viewers can read them on currently mounted projects. Team chat, screen and app access, general personal chat, interactive plugins, automatic screen management, production Worker release and testing on separate physical hosts remain open.
 
 **Stage 7k · Fleet chat attachments.** The [private dashboard](node-supervision.md#fleet-chat-attachments) accepts reviewed files for initial messages and follow-ups on assigned personal desktops with a separate uploads key. Each turn needs a fresh approval. General chat, interactive plugins, automatic screen management, Team access through the dashboard, production Worker release and testing on separate physical hosts remain open.

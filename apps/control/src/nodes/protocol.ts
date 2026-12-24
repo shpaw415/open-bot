@@ -53,10 +53,10 @@ export function command(row: Assignment, action: Action) {
 
 export function parseCommand(line: string) {
   const match =
-    /^ob-desktop-v1 ([a-f0-9]{64}) ([23]) (inspect|wake|sleep|stop) ([a-f0-9-]{36})(?: ([1-9][0-9]{0,4}))?$/.exec(
+    /^ob-desktop-v1 ([a-f0-9]{64}) ([23]) (inspect|wake|sleep|stop) ([a-f0-9-]{36})(?: ([1-9][0-9]{0,4}))?(?: hosts ([a-f0-9]{64}))?$/.exec(
       line,
     )
-  if (!match) throw unavailable()
+  if (!match || (match[6] && match[3] !== "inspect")) throw unavailable()
   const revision = Number(match[5] ?? 0)
   revisionSuffix(revision)
   if (
@@ -69,6 +69,7 @@ export function parseCommand(line: string) {
     binding: match[1],
     members: Number(match[2]),
     action: match[3] as Action,
+    hostNonce: match[6],
   }
 }
 

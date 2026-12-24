@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { desktopSupervisor } from "./controller"
 import { fixture } from "./fixture.test-support"
+import { parseHostReply } from "./host-separation"
 import { binding, command } from "./protocol"
 import { type Engine, supervise } from "./supervisor"
 
@@ -38,6 +39,49 @@ function setup() {
   const execute = (line: string) => supervise(dir, line, engine)
   return { ...f, dir, execute, changes, grant, save, engine, up }
 }
+
+test("host checks require a running group under its armed revision and cannot mutate it", () => {
+  const { execute, placement, engine, grant, changes, up, dir } = setup()
+  const suffix = ` hosts ${"e".repeat(64)}`
+  const request = command(placement, "inspect").line
+  const line = request + suffix
+  const identity = {
+    machine: "1".repeat(32),
+    boot: "11111111-1111-4111-8111-111111111111",
+    daemon: "aaaabbbb-cccc-dddd-eeee-000000000000",
+  }
+  let reads = 0
+  engine.identity = () => {
+    reads++
+    return identity
+  }
+  expect(() => execute(line)).toThrow()
+  for (const id of [grant.agent, grant.memory, grant.screen]) up.add(id)
+  for (const bad of [
+    command(placement, "stop").line + suffix,
+    command(placement, "wake").line + suffix,
+    command({ ...placement, revision: 1 }, "sleep").line + suffix,
+    `${request} 2${suffix}`,
+    `${line}a`,
+    line.slice(0, -1),
+    command({ ...placement, node: "other" }, "inspect").line + suffix,
+  ])
+    expect(() => execute(bad)).toThrow()
+  expect(reads).toBe(0)
+  const result = execute(line)
+  expect(parseHostReply(line, result)).toHaveLength(3)
+  for (const value of Object.values(identity))
+    expect(result).not.toContain(value)
+  const lock = join(dir, "lifecycle.lock")
+  writeFileSync(lock, `${grant.binding}..`)
+  expect(() => execute(line)).toThrow()
+  const updated = `${request} 2${suffix}`
+  expect(parseHostReply(updated, execute(updated))).toHaveLength(3)
+  writeFileSync(lock, `${grant.binding}..X`)
+  expect(() => execute(updated)).toThrow()
+  expect(reads).toBe(2)
+  expect(changes).toEqual([])
+})
 
 test("concurrent manual, scheduled and recovery wakes share one launch, stop keeps capacity", async () => {
   const { store, placement, request, changes, execute } = setup()
