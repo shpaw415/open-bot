@@ -27,6 +27,7 @@ test("the question and screen prompts teach the same built-in website connection
     askLine("ses_a", true),
     screens.vncSystemLine("ses_a", 5902),
   ]) {
+    expect(prompt).toContain("Only the original foreground conversation")
     expect(prompt).toContain("ob-chrome --session ses_a login SERVICE once")
     expect(prompt).toContain("ob-chrome --session ses_a login --list")
     expect(prompt).toContain(desktopServices.map((s) => s.id).join(", "))
@@ -34,6 +35,13 @@ test("the question and screen prompts teach the same built-in website connection
     expect(prompt).toContain("never third-party OAuth")
     expect(prompt).toContain("Connect to [site]")
     expect(prompt).toContain("owner submits each step")
+    expect(prompt).toContain(
+      "steam-community for Market, Workshop or Discussions",
+    )
+    expect(prompt).toContain(
+      "two distinct confirmed rejections in this request",
+    )
+    expect(prompt).toContain("Never initiate VNC for sign-in")
     expect(prompt).toContain("resumes the task automatically")
     expect(prompt).toContain("Leave the account signed in")
   }

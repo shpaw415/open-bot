@@ -313,7 +313,7 @@ export function vncSystemLine(sessionId: string, port: number) {
     "A relaunch opens a blank page: Chromium was restarted — navigate back with ob-chrome. Do not call the screen dark.",
     `Native apps: install with sudo apt-get and launch with ob-app --session ${sessionId}; a standalone Chrome window is ob-app launch chrome.`,
     "ob-vnc pixels are the last resort.",
-    "Twenty fallback actions per task is the budget. Finish the task yourself from start to end; handing the screen over is the last resort, after your own tries fail, not the first response to a wall.",
+    "Outside sign-in, allow up to twenty fallback actions per task. Hand the screen over for a non-secret step only when you cannot finish it yourself.",
     `Use an existing authorized session if available. ${desktopLoginLine(sessionId)} For other sites follow the vault instructions first. Never use a password from chat or ask for passwords or codes. If blocked, stop without retrying or offering a shared screen for login.`,
     "Outside sign-in, for a non-secret human check, a single I'm-not-a-robot or I-am-human checkbox or button is yours to click — click it, wait, continue when it clears, and if it still stands click it once more (two clicks at most). Only if it still will not clear, or it escalates into a puzzle, image-select, slider, type-the-characters, or audio captcha (never solve or bypass those), stop and end with ![screen](open-bot://screen).",
     "Outside sign-in, if the user takes control of the screen embedded in chat, stop all input until they say they are done on the screen.",

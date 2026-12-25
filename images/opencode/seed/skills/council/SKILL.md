@@ -35,6 +35,11 @@ Rules:
 - Members are always hidden `worker:` threads. Never combine `--council`
   with `--display` or `--dir` — the council viewer is their only dashboard
   surface.
+- For website sign-in, members report the site and blocker to the coordinator.
+  Never request a login or hand over the screen for sign-in from a worker.
+  Never borrow the coordinator's session ID or forward credentials.
+  Only the original foreground conversation can request the connection
+  through `desktop` and resume the signed-in task.
 - Use a short lowercase-kebab council name (`auth-review`); spaces and
   capitals are normalized away. Reusing a name adds the member to the same
   council.

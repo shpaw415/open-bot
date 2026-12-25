@@ -11,6 +11,8 @@ Use these commands in an ordinary foreground chat. Replace `SESSION` with the cu
 
 ## Connect a provider
 
+For website sign-in, such as connecting Google Account in Chrome, load `desktop` and use Open-Bot's connection modal. A website session grants no access to a provider API. Only request a provider key when the task needs that API.
+
 Run `ob-secret providers` to check available targets and configured keys. For a missing or replacement key, load `secret` and use its `provider.store` flow. Prefer service-specific voice keys for speech. Explain desktop and agent access before saving a reusable API key. Never ask for keys in chat, paste them into commands, or operate the owner's card. A speech model request can collect missing credentials on the same card.
 
 ## Select a chat provider and model

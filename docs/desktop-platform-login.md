@@ -41,6 +41,8 @@ Only two separate refusals confirmed by the site in this request unlock **Contin
 
 ## Agent command
 
+Request sign-in in the original foreground conversation. Workers and council members report a sign-in blocker to the coordinator. Scheduled runs leave a note naming the site so the owner can connect in a normal chat. For public research, use another public source when possible.
+
 These services are enabled by default. Run `ob-chrome --session SESSION login --list` to see the service names, aliases and destinations locally. Use `ob-chrome --session SESSION login SERVICE` once. On `waiting=true`, point to **Connect to [site]** in one sentence in the owner's language and end the turn. For example, “Choose **Connect to Facebook** to sign in here.” Wait for Open-Bot to resume the task. Never ask the owner to manage a browser, switch screens or send a follow-up message. Never search for a login button, choose a provider, supply an arbitrary redirect or operate the screen during sign-in. Check a lost response with `login status OPERATION_ID`. Explain blockers and stop.
 
 | Service | Command argument | First destination | Return page |
@@ -87,9 +89,15 @@ Each route uses a fixed HTTPS destination and return address. The US is the defa
 
 Ship control, web and rebuilt desktop together using `bun run images && bun run update`. Reload dashboards. No schema migration is needed. Use the matching desktop image, HTTPS and WebSocket support on the dashboard. To roll back, end pending sign-ins before reverting the three components. Existing signed-in desktop profiles are retained.
 
+The [desktop skill](../images/opencode/seed/skills/desktop/SKILL.md#website-login) pairs each connection card with its command. Keep it aligned with the CLI catalog. After changing a skill description, run `bun run gen:agents`. Booting the rebuilt desktop refreshes the instructions and skill files for existing users. Changing between Personal and Team modes only updates the skills index.
+
 Run the [private viewer checks](website-login-pilot.md#verification) and the following checks in separate processes. The browser tests use local fixtures. Check that the shared desktop disclosure precedes **Connect to [site]**, account review stays in the same modal, and confirmation resumes the task exactly once. A guided success must never connect to desktop VNC. A first rejection focuses the matching field on a verified form. Verify that an unchanged field, a stale alert or a code error on a password step never consumes a second attempt. Only a fresh, matching second rejection permits a desktop connection. Check that minimizing, refreshing or reconnecting never repeats a submission or counts a rejection twice. The noVNC check needs Playwright Core, the computer image, a Chrome executable and X11 tools.
 
 ```sh
+bun run gen:agents --check
+bun --no-env-file test images/opencode/seed-agents.test.ts
+bun --no-env-file test apps/control/src/agent-questions.test.ts
+bun --no-env-file test apps/control/src/screens.test.ts
 TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/desktop-login.test.ts
 TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/desktop-guided.test.ts
 TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/login-*.test.ts
