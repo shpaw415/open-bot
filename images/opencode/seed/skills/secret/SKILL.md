@@ -28,14 +28,16 @@ For chat model switches, STT or TTS setup, independent speech languages, voice s
 
 ## Website accounts
 
-Load `desktop`. Never request a website password or code via `ob-secret`, an API slot, a plugin, chat or a generic question. For a matching listed one-time report only, use `ob-chrome ... sign-in`.
+For website sign-in load `desktop` and use the website connection flow. Never ask for passwords, verification codes, QR images or cookies through `ob-secret`, a dialog, a plugin or chat. Never reuse a password pasted into chat. Only an explicitly listed one-time report uses `ob-chrome --session SESSION sign-in HTTPS_ORIGIN`.
 
-- For Facebook, Amazon and Google Account run `ob-chrome --session SESSION login SERVICE` once with `facebook`, `amazon` (US default), `amazon-us`, `amazon-ca` (Canada) or `google` (Google Account only, never third-party OAuth). Never search for, navigate to or guess the login page. No vault. When `waiting=true`, point to **Connect to [site]** in the user’s language and end the turn. The owner submits each step in Open-Bot’s connection modal. Never give browser instructions or inspect, record or operate the screen during sign-in. After the owner confirms the account, Open-Bot resumes the task automatically in this thread’s regular Chrome. Leave the account signed in.
-- For other sites run `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once with the known login path when available. Omit queries, fragments and secrets. When `waiting=true`, point to the private sign-in card and end the turn. The owner controls reuse, saving, MFA and access to a temporary private Chrome session. Only the owner manages saved accounts in Settings → API Keys. See the desktop skill for legacy receipts.
+- **Built-in sites.** In the original foreground conversation check `ob-chrome --session SESSION login --list`. Run `ob-chrome --session SESSION login SERVICE` once. Never search for, navigate to or guess the login page. Use `facebook` for personal Facebook, `google` for Google Account, `outlook` for personal mail and `outlook-work` for work or school. Match the country for Amazon (`amazon` or `amazon-us`, `amazon-ca`), eBay and Newegg. Use `steam` for the Store, `steam-community` for Market, Workshop or Discussions, and `steam-support` for help. See `desktop` for the full table.
+- **Owner sign-in.** On `waiting=true`, point to **Connect to [site]** in the user's language and end the turn. The owner submits each step in the connection modal, including any verification. Never give browser instructions, ask for a reply, inspect the screen or poll. Only the modal offers **Continue on [site]** after two distinct confirmed rejections in this request. Never request a shared-screen login.
+- **Confirmation.** After the owner confirms the account, Open-Bot resumes the task automatically in this thread's regular Chrome. Check the account and task. Leave the account signed in. A website connection grants no API or Git credentials, OAuth consent or permission to make a purchase. Use the protected GitHub flow below for private git operations.
+- **Other compatible sites.** Use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once with the known login path when available. Omit queries, fragments and secrets. On `waiting=true`, point to the private sign-in card and end the turn. The owner controls saving, reuse, verification and access to temporary private Chrome. Follow the returned vault command only for this flow. Never use it as a fallback for a built-in site.
 
-Explain blockers without retrying or requesting a shared-screen login.
+If the reply is lost, use only `ob-chrome --session SESSION login status OPERATION_ID` with the original ID. Explain the reported blocker and stop on refusal, cancellation or expiry. Never retry automatically or guess which credentials were wrong.
 
-## Core flow
+## Core flow for protected secrets
 
 1. Inspect available slots and capabilities first:
    - `ob-secret list` (alias `ob-secret vault`) — list protected slot metadata.

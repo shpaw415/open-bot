@@ -1,5 +1,6 @@
 import { isAgentUI, validSubmission } from "../../../packages/agent-ui"
 import type { AgentQuestion, Db, QuestionSpec } from "@open-bot/db"
+import { desktopLoginLine } from "./nav/desktop-login-cli"
 import { sites } from "./sign-in-site"
 import { redactSecrets } from "./watchdog-rules"
 
@@ -194,7 +195,7 @@ export function askLine(
   const login =
     `For one-time forms and visual choices, load the ui skill. Use ob-ask ui --session ${sessionId} --json FILE for related fields. For custom views prefer ob-ask ui --session ${sessionId} --react FILE.tsx --title TITLE. Self-contained --html FILE is also available (see ob-ask --help). Only non-secret input, never approval. End the turn after filing unless --display-only. ` +
     report +
-    `For new Facebook, Amazon or Google Account logins run ob-chrome --session ${sessionId} login SERVICE once with facebook, amazon (US default), amazon-us, amazon-ca (Canada) or google (Google Account only, never third-party OAuth). Never search for, navigate to or guess a login page for these services. No vault. When waiting=true, point to “Connect to [site]” in the user's language and end the turn. The owner submits each step in Open-Bot's connection modal. Never give browser instructions, request a follow-up message, inspect, record or operate the screen during sign-in. After the owner confirms the account, Open-Bot resumes the task automatically in this thread's regular Chrome. Leave the account signed in. ` +
+    desktopLoginLine(sessionId) + " " +
     (process.env.OPEN_BOT_PRIVATE_LOGIN !== "0"
       ? `For other sites, use ob-chrome --session ${sessionId} login HTTPS_LOGIN_URL once. Include the known sign-in path when available. Never guess buttons, fields, paths or provider domains. `
       : `For other sites, use ob-chrome --session ${sessionId} login HTTPS_LOGIN_URL once. Find the login page on the intended site and include its path (e.g. /wp-login.php). Follow the desktop skill for choice_required and form_ready. `) +

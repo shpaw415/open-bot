@@ -26,6 +26,7 @@ export type ViewerProps = {
   entryCheck?: { current: string | undefined }
   revision?: string
   identifier?: WebsiteResult["identifier"]
+  usernameLabel?: string
   recover?: () => Promise<boolean>
   attach: () => Promise<WebsiteResult>
   run: (action: string, data?: Record<string, unknown>) => void
@@ -71,6 +72,7 @@ const keys = new Set([
 function fieldLabel(field: Control, en: boolean, site: string) {
   const labels: Record<string, [string, string]> = {
     Email: ["Courriel", "Email"],
+    "Email or username": ["Courriel ou identifiant", "Email or username"],
     "Email or phone": ["Courriel ou téléphone", "Email or phone"],
     Phone: ["Téléphone", "Phone"],
     Username: ["Identifiant", "Username"],
@@ -522,6 +524,9 @@ export function PrivateChromeView(props: ViewerProps) {
   const label = active
     ? fieldLabel(active, en, site)
     : t("Fenêtre de connexion", "Sign-in window")
+  const usernameLabel =
+    props.usernameLabel ??
+    (props.identifier === "email" ? t("Courriel", "Email") : undefined)
   const commitLabel = manual
     ? t("Je suis connecté", "I’m signed in")
     : stage === "code"
@@ -611,13 +616,9 @@ export function PrivateChromeView(props: ViewerProps) {
             const field = controls[i]
             const name =
               field &&
-              fieldLabel(
-                role === "username" && props.identifier === "email"
-                  ? { ...field, label: "Email" }
-                  : field,
-                en,
-                site,
-              )
+              (role === "username" && usernameLabel
+                ? usernameLabel
+                : fieldLabel(field, en, site))
             return (
               <button
                 type="button"

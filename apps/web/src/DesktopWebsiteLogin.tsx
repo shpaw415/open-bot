@@ -328,13 +328,22 @@ function entryGuard(id: string, expires: number) {
   }
 }
 
+export function connectionSite(name: string, en: boolean) {
+  if (en) return name
+  if (name === "Outlook (work or school)") return "Outlook (travail ou école)"
+  return name
+}
+
 export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const { item, en = false } = props
   const { result, busy, send, live, time, attach, recover } =
     useWebsiteRequest(props)
   const { state, reason, path, stage, attemptsUsed, revision, image } = result
   const t = (fr: string, english: string) => (en ? english : fr)
-  const site = item.spec.signIn?.desktop ?? "Chrome"
+  const site = connectionSite(item.spec.signIn?.desktop ?? "Chrome", en)
+  const steam = ["Steam Store", "Steam Community", "Steam Support"].includes(
+    site,
+  )
   const entryCheck = useMemo(
     () => entryGuard(item.id, item.expiresAt),
     [item.id, item.expiresAt],
@@ -438,6 +447,15 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const opening = busy === "open" || busy === "retry" || state === "opening"
   const checking =
     entering || opening || state === "loading" || state === "checking"
+  const deviceApproval = steam
+    ? t(
+        "Ouvrez Steam Guard sur votre téléphone. Confirmez la connexion uniquement si vous l’avez demandée. Nous attendons votre réponse…",
+        "Open Steam Guard on your phone. Approve the sign-in only if you requested it. Waiting for your response…",
+      )
+    : t(
+        `Confirmez la connexion à ${site} sur votre appareil. Nous attendons votre réponse…`,
+        `Approve the ${site} sign-in on your device. Waiting for your response…`,
+      )
   const messages: Record<string, string> = {
     ready: t("Vous pouvez vous connecter.", "You can now sign in."),
     guided: t(
@@ -451,10 +469,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
             `${site} is taking longer than usual. We’ll keep checking without sending your details again.`,
           )
         : reason === "device"
-          ? t(
-              `Confirmez la connexion à ${site} sur votre appareil. Nous attendons votre réponse…`,
-              `Approve the ${site} sign-in on your device. Waiting for your response…`,
-            )
+          ? deviceApproval
           : t(
               `Vérification de la connexion à ${site}…`,
               `Checking your ${site} sign-in…`,
@@ -507,7 +522,63 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
           "Check your sign-in to continue.",
         ))
 
+  function instruction() {
+    if (stage === "code")
+      return t(
+        `Entrez votre code de vérification ${site}`,
+        `Enter your ${site} verification code`,
+      )
+    if (stage === "password")
+      return t(
+        `Entrez votre mot de passe ${site}`,
+        `Enter your ${site} password`,
+      )
+    if (stage === "credentials")
+      return steam
+        ? t(
+            "Entrez votre nom de compte Steam et votre mot de passe",
+            "Enter your Steam account name and password",
+          )
+        : t(
+            `Entrez vos identifiants ${site}`,
+            `Enter your ${site} sign-in details`,
+          )
+    if (steam)
+      return t(
+        "Entrez votre nom de compte Steam",
+        "Enter your Steam account name",
+      )
+    if (result.identifier === "username")
+      return t("Entrez votre identifiant", "Enter your username")
+    if (result.identifier === "email_or_username")
+      return t(
+        "Entrez votre courriel ou votre identifiant",
+        "Enter your email or username",
+      )
+    if (result.identifier === "email")
+      return t("Entrez votre adresse courriel", "Enter your email address")
+    return t(
+      "Entrez votre courriel ou votre numéro de téléphone",
+      "Enter your email or phone number",
+    )
+  }
+
   function problem() {
+    if (guided && steam && result.error === "invalid_username")
+      return t(
+        "Entrez votre nom de compte Steam.",
+        "Enter your Steam account name.",
+      )
+    if (
+      guided &&
+      steam &&
+      result.error === "correction_required" &&
+      (stage === "username" || reason === "identifier")
+    )
+      return t(
+        "Corrigez votre nom de compte Steam avant de réessayer.",
+        "Correct your Steam account name before trying again.",
+      )
     if (guided && result.error === "correction_required")
       return stage === "code"
         ? t("Entrez un autre code.", "Enter a different code.")
@@ -529,6 +600,21 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
       return t(
         "Impossible de confirmer le compte. Vérifiez l’aperçu mis à jour et réessayez.",
         "We couldn’t confirm the account. Check the updated preview and try again.",
+      )
+    if (state === "unsupported" && reason === "account_picker")
+      return t(
+        "Microsoft demande de choisir un compte enregistré et ne propose pas de saisir votre adresse. Aucun essai n’a été déduit. Annulez cette demande.",
+        "Microsoft requires a saved account and hasn’t offered email sign-in. This didn’t use a try. Cancel this request.",
+      )
+    if (steam && state === "unsupported" && reason === "steam_guard")
+      return t(
+        "Steam Guard demande un code que cette fenêtre ne peut pas envoyer. Aucun essai n’a été déduit. Annulez cette demande.",
+        "Steam Guard needs a code that this window can’t submit. This didn’t use a try. Cancel this request.",
+      )
+    if (state === "unsupported" && reason === "challenge")
+      return t(
+        `${site} demande une vérification que cette fenêtre ne peut pas afficher. Aucun essai n’a été déduit. Annulez cette demande pour arrêter.`,
+        `${site} requires a check this window can’t display. This didn’t use a try. Cancel this request to stop.`,
       )
     if (state === "unsupported" && reason === "correction_changed")
       return t(
@@ -585,6 +671,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     <bdi dir="ltr" className="ob-connect-address">
       {item.spec.signIn?.origin}
       {site === "Google" && " → myaccount.google.com"}
+      {site.startsWith("Outlook") && " → Microsoft"}
     </bdi>
   )
   const notice = (
@@ -728,8 +815,83 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                 />
               )}
             </>
+          ) : state === "accountPicker" &&
+            !checking &&
+            revision &&
+            site.startsWith("Outlook") ? (
+            <>
+              <p>
+                {t(
+                  "Microsoft affiche des comptes enregistrés. Utilisez votre adresse courriel pour choisir votre compte.",
+                  "Microsoft is showing saved accounts. Enter your email to choose which account to use.",
+                )}
+              </p>
+              <button
+                type="button"
+                className="ob-private-primary"
+                disabled={!!busy}
+                onClick={(event) => {
+                  if (event.isTrusted && foreground(event.currentTarget))
+                    void send("enterEmail", revision)
+                }}
+              >
+                {t("Continuer avec mon courriel", "Continue with email")}
+              </button>
+            </>
+          ) : state === "persistence" &&
+            !checking &&
+            revision &&
+            site.startsWith("Outlook") ? (
+            <>
+              <strong>
+                {t(
+                  "Rester connecté à Microsoft ?",
+                  "Stay signed in to Microsoft?",
+                )}
+              </strong>
+              <p>
+                {t(
+                  "Sur ce bureau partagé, Microsoft peut garder votre compte connecté même après la fermeture de Chrome.",
+                  "On this shared desktop, Microsoft can keep your account signed in after Chrome closes.",
+                )}
+              </p>
+              <div className="ob-connect-actions">
+                {(["once", "stay"] as const).map((choice) => (
+                  <button
+                    key={choice}
+                    type="button"
+                    disabled={!!busy}
+                    className={
+                      choice === "stay" ? "ob-private-primary" : undefined
+                    }
+                    onClick={(event) => {
+                      if (event.isTrusted && foreground(event.currentTarget))
+                        void send(choice, revision)
+                    }}
+                  >
+                    {choice === "stay"
+                      ? t("Oui, rester connecté", "Yes, stay signed in")
+                      : t("Non, cette fois seulement", "No, just this time")}
+                  </button>
+                ))}
+              </div>
+            </>
           ) : checking || busy === "finish" ? (
             <output className="ob-connect-wait">
+              {reason === "device" &&
+                !steam &&
+                image &&
+                !entering &&
+                !opening && (
+                  <img
+                    className="ob-connect-number"
+                    src={`data:image/jpeg;base64,${image}`}
+                    alt={t(
+                      "Numéro à confirmer dans Microsoft Authenticator",
+                      "Number to match in Microsoft Authenticator",
+                    )}
+                  />
+                )}
               {busy === "finish"
                 ? t("Vérification du compte…", "Checking your account…")
                 : message}
@@ -769,31 +931,11 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                 </>
               ) : guided ? (
                 <>
-                  <strong className="ob-connect-instruction" aria-live="polite">
-                    {stage === "code"
-                      ? t(
-                          `Entrez votre code de vérification ${site}`,
-                          `Enter your ${site} verification code`,
-                        )
-                      : stage === "password"
-                        ? t(
-                            `Entrez votre mot de passe ${site}`,
-                            `Enter your ${site} password`,
-                          )
-                        : stage === "credentials"
-                          ? t(
-                              `Entrez vos identifiants ${site}`,
-                              `Enter your ${site} sign-in details`,
-                            )
-                          : result.identifier === "email"
-                            ? t(
-                                "Entrez votre adresse courriel",
-                                "Enter your email address",
-                              )
-                            : t(
-                                "Entrez votre courriel ou votre numéro de téléphone",
-                                "Enter your email or phone number",
-                              )}
+                  <strong
+                    className={steam ? undefined : "ob-connect-instruction"}
+                    aria-live="polite"
+                  >
+                    {instruction()}
                   </strong>
                   <PrivateChromeView
                     key={revision}
@@ -801,11 +943,16 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                     entryCheck={entryCheck}
                     revision={revision}
                     identifier={result.identifier}
+                    usernameLabel={
+                      steam
+                        ? t("Nom de compte Steam", "Steam account name")
+                        : undefined
+                    }
                     attach={attach}
                     recover={recover}
                     run={(action, data) => void send(action, revision, data)}
                     en={en}
-                    site={site}
+                    site={steam ? "Steam" : site}
                     stage={stage}
                     manual={false}
                     readOnly={false}

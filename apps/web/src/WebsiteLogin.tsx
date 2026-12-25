@@ -22,7 +22,12 @@ export type WebsiteResult = {
   fields?: "username" | "credentials"
   stage?: "username" | "credentials" | "password" | "code"
   recipient?: string
-  identifier?: "email" | "phone" | "username" | "email_or_phone"
+  identifier?:
+    | "email"
+    | "phone"
+    | "username"
+    | "email_or_phone"
+    | "email_or_username"
   revision?: string
   image?: string
   saved?: boolean
@@ -141,7 +146,14 @@ export function useWebsiteRequest({
         ? { action, revision, ...data }
         : action === "commit"
           ? { action, revision, epoch: data?.epoch, sequence: data?.sequence }
-          : action === "retry" || action === "refresh" || action === "finish"
+          : [
+                "retry",
+                "refresh",
+                "finish",
+                "stay",
+                "once",
+                "enterEmail",
+              ].includes(action)
             ? { action, revision }
             : { action }
       const op: Pending = {

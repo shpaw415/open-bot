@@ -4,7 +4,9 @@ See the [discovery plan](website-login-discovery-plan.md) and [review record](we
 
 ## Default sign-in
 
-[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use one Open-Bot connection modal. Before **Connect to [site]**, explain that the conversation's regular Chrome profile is shared with desktop agents and apps. They can see the screen and may use the account while it stays signed in. The owner submits each step in the site's own fields. The dashboard has no local credential fields for autofill. Open-Bot never saves a password to the vault or retries a submission for these services.
+[Built-in website connections](desktop-platform-login.md) use one Open-Bot connection modal. Before **Connect to [site]**, explain that the conversation's regular Chrome profile is shared with desktop agents and apps. They can see the screen and may use the account while it stays signed in. The owner submits each step in the site's own fields. The dashboard has no local credential fields for autofill. Open-Bot never saves a password to the vault or retries a submission for these services.
+
+Outlook personal and work accounts have distinct destinations. The owner chooses email entry on supported Microsoft account pickers and explicitly answers any stay-signed-in prompt. Device approval numbers appear only in the owner’s connection window.
 
 After the site checks pass, **Use this account** confirms the owner's choice and resumes the task automatically in the same Chrome profile. Closing or minimizing the modal pauses the view. **Resume sign-in** reopens it from the card. **Cancel** ends the request without signing out.
 

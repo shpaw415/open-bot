@@ -1,5 +1,5 @@
 import { sha256 } from "./passwords"
-import { desktopSite } from "./nav/desktop-login-sites"
+import { desktopSite, reservedLoginOrigin } from "./nav/desktop-login-sites"
 import {
   startWebsiteBrowser,
   type WebsiteBrowser,
@@ -294,6 +294,8 @@ export async function discoverWebsite(
   if (publishDesktop && !desktop) {
     const route = websiteRoute(entry.origin, entry.path)
     if (route.kind === "blocked") return Response.json(blocked(route.reason))
+    if (reservedLoginOrigin(entry.origin))
+      return Response.json(blocked("unsupported_route"))
   }
   if (desktop && publishDesktop) {
     if (!start || !desktop.paths.includes(entry.path))

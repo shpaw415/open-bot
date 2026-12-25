@@ -5,6 +5,8 @@ description: Inspect and drive the user's live OpenBot dashboard tab (navigate, 
 
 # Dashboard UI Control (`ob-ui`)
 
+For website sign-in load `desktop`. The connection modal belongs to the owner. Never use `ob-ui` to inspect, click, fill, submit or confirm it, even when asked to operate the dashboard. On `waiting=true`, point to the existing card and end the turn. Wait for automatic resumption after the owner confirms the account.
+
 For a new one-time form, modal or interactive choice, load `ui` and use `ob-ask ui`. Agent dialogs are protected. Never use dashboard automation to answer them.
 
 Use `ob-ui` to inspect or act on the user's live Open-bot browser tab. Prefer direct backend CLIs (`ob-cron`, `ob-plugin`, `ob-persona`, `ob-thread`) when the user only needs a headless backend change; use `ob-ui` when the user wants live UI interaction, wants to see the dashboard move, or asks you to operate a plugin's dashboard UI. When both teaching and doing apply, follow `ob-ask help-mode`: **Show me how** uses `ob-tour`, **Do it for me** uses task CLIs or `ob-ui`.

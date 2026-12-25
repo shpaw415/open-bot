@@ -9,6 +9,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { desktopServices } from "../apps/control/src/nav/desktop-login-sites"
 
 // Real-shell coverage for the ob-chrome wrapper (#302/#282/#293): the new
 // argv shapes reach chrome.ts untouched, the exit code (0/1/2/3) propagates,
@@ -45,6 +46,10 @@ process.exit(code)
     readFileSync(SRC, "utf8")
       .replaceAll("/home/agent/.open-bot", home)
       .replaceAll("/opt/open-bot/nav/chrome.ts", join(nav, "chrome.ts"))
+      .replaceAll(
+        "/opt/open-bot/nav/desktop-login-cli.ts",
+        join(import.meta.dir, "../apps/control/src/nav/desktop-login-cli.ts"),
+      )
       .replaceAll("/opt/open-bot/screen-ensure.sh", ensure),
   )
   chmodSync(script, 0o755)
@@ -69,6 +74,50 @@ test("ob-chrome.sh is valid POSIX sh under dash, sh and bash", () => {
   for (const shell of ["dash", "sh", "bash"]) {
     const proc = Bun.spawnSync([shell, "-n", SRC])
     expect(proc.exitCode, shell).toBe(0)
+  }
+})
+
+test("login --list reads only local service names, aliases and destinations without a screen", async () => {
+  const box = sandbox(false)
+  try {
+    const args = ["--session", "s1", "login", "--list"]
+    const result = await run(box, args)
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stderr).toBe("")
+    expect(result.stdout.trim().split("\n")).toHaveLength(1)
+    expect(JSON.parse(result.stdout)).toEqual({
+      services: desktopServices.map(({ id, name, aliases = [], origin }) => ({
+        id,
+        name,
+        aliases,
+        origin,
+      })),
+    })
+    for (const id of [
+      "outlook",
+      "outlook-work",
+      "etsy",
+      "aliexpress",
+      "alibaba",
+      "newegg",
+      "newegg-ca",
+      "github",
+      "gitlab",
+      "linkedin",
+      "ebay",
+      "ebay-ca",
+      "wordpress",
+      "discord",
+      "steam",
+      "steam-community",
+      "steam-support",
+    ]) {
+      expect(result.stdout).toContain(`"id":"${id}"`)
+    }
+    expect(result.stdout).toContain('"aliabba"')
+    expect((await run(box, [...args, "extra"])).code).toBe(1)
+  } finally {
+    rmSync(box.tmp, { recursive: true, force: true })
   }
 })
 
@@ -172,7 +221,8 @@ test("a provisioning screen surfaces as exit 3 and usage names the new verbs", a
     "close [N] [--last]",
     "--since ISO|+5m] [--origin URL]",
     "login SERVICE",
-    "facebook, amazon or amazon-us for US, amazon-ca for Canada, google",
+    "login --list",
+    "Google Account only, never third-party OAuth",
     "Connect to [site]",
     "owner submits each step",
     "connection modal",

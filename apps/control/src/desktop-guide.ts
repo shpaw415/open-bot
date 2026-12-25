@@ -40,6 +40,8 @@ type Step = {
   state:
     | "guided"
     | "checking"
+    | "accountPicker"
+    | "persistence"
     | "rejected"
     | "unsupported"
     | "review"
@@ -52,6 +54,9 @@ type Step = {
 }
 
 const stopReasons = new Set([
+  "challenge",
+  "steam_guard",
+  "account_picker",
   "changed",
   "correction_changed",
   "destination",
@@ -175,9 +180,12 @@ export class DesktopSteps {
       return this.set({
         state: "checking",
         reason: view.phase === "device" ? "device" : "loading",
+        ...(view.phase === "device" && view.image && { image: view.image }),
       })
     }
     this.submitted = undefined
+    if (view.phase === "persistence" || view.phase === "accountPicker")
+      return this.set({ state: view.phase })
     if (
       view.phase === "account" &&
       view.image &&
@@ -230,6 +238,14 @@ export class DesktopSteps {
       return this.run({ action: "inspect" })
     }
     if (input.revision !== this.revision) return this.result
+    if (
+      ((action === "stay" || action === "once") &&
+        this.step.state === "persistence") ||
+      (action === "enterEmail" && this.step.state === "accountPicker")
+    ) {
+      this.deadline = Date.now() + 30000
+      return this.run({ action })
+    }
     if (action === "retry" && this.step.state === "rejected") {
       this.deadline = Date.now() + 30000
       return this.run({ action: "retry" })

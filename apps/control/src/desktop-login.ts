@@ -193,17 +193,28 @@ async function command(
   reviewed?: string,
 ) {
   const origin = q.spec.signIn?.origin
-  if (!origin || desktopSite(origin)?.name !== q.spec.signIn?.desktop)
+  const site = origin && desktopSite(origin)
+  if (!origin || !site || site.name !== q.spec.signIn?.desktop)
     return "interrupted"
+  // Older desktops understand the original four destinations only. Stop
+  // before they can claim a tab or leave cleanup waiting on an unknown site.
+  const catalogCheck =
+    action === "open" && site.fields
+      ? "if [ ! -r /opt/open-bot/nav/login-elements.ts ]; then echo updateRequired; exit 0; fi; " +
+        (site.fields.steam
+          ? "if [ ! -r /opt/open-bot/nav/login-steam.ts ]; then echo updateRequired; exit 0; fi; "
+          : "")
+      : ""
   try {
     const result = await opencodeExec(
       q.userId,
       [
         "sh",
         "-c",
-        (action === "open"
-          ? "if [ ! -r /opt/open-bot/nav/desktop-guided.ts ]; then echo updateRequired; exit 0; fi; "
-          : "") +
+        catalogCheck +
+          (action === "open"
+            ? "if [ ! -r /opt/open-bot/nav/desktop-guided.ts ]; then echo updateRequired; exit 0; fi; "
+            : "") +
           'if [ ! -r /opt/open-bot/nav/desktop-login.ts ]; then echo updateRequired; exit 0; fi; exec "$@"',
         "sh",
         "flock",

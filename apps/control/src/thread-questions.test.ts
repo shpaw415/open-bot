@@ -3489,13 +3489,13 @@ async function desktopLoginWorld(origin: string, ...views: WebsiteView[]) {
       return { code: 0, stdout, stderr: "" }
     },
   )
-  async function request() {
+  async function request(requestedOrigin = origin) {
     const filed = await w.ask([
       "website",
       "--session",
       SESSION,
       "--origin",
-      origin,
+      requestedOrigin,
     ])
     expect(filed.code).toBe(0)
     const { question: id, waiting } = JSON.parse(filed.stdout)
@@ -3619,7 +3619,7 @@ async function desktopLoginWorld(origin: string, ...views: WebsiteView[]) {
       expect(text).toContain("ob-chrome --session " + SESSION)
       expect(text).not.toContain("vault " + id)
       expect(text + JSON.stringify(w.db.userQuestion(id, "u"))).not.toMatch(
-        /fixture-input|owner-preview|a{64}|b{64}/,
+        /fixture-input|owner-preview|device-number-preview|a{64}|b{64}/,
       )
       expect(launch).not.toHaveBeenCalled()
     }
@@ -3630,6 +3630,7 @@ async function desktopLoginWorld(origin: string, ...views: WebsiteView[]) {
     request,
     guide,
     ensure,
+    exec,
     actions,
     reviews,
     async close() {
@@ -3644,7 +3645,51 @@ async function desktopLoginWorld(origin: string, ...views: WebsiteView[]) {
   }
 }
 
-for (const [origin, name, mode, stages] of [
+async function outdatedDesktop(origin: string, missing: string) {
+  const w = await desktopLoginWorld(origin)
+  try {
+    const { owner, allowed } = await w.request()
+    w.exec.mockImplementationOnce(async (_user, args) => {
+      // Only the missing module fails the desktop's readability check.
+      const preflight = args[2]!
+        .replaceAll(`/opt/open-bot/nav/${missing}`, "/dev/null/missing")
+        .replaceAll("/opt/open-bot/nav/desktop-guided.ts", "/dev/null")
+        .replaceAll("/opt/open-bot/nav/desktop-login.ts", "/dev/null")
+        .replaceAll("/opt/open-bot/nav/login-elements.ts", "/dev/null")
+      const run = Bun.spawnSync([
+        "sh",
+        "-c",
+        preflight,
+        "sh",
+        "echo",
+        "unexpected launch",
+      ])
+      return {
+        code: run.exitCode ?? 1,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      }
+    })
+    expect((await owner("open")).state).toBe("updateRequired")
+    expect(allowed(null)).toBe(true)
+    expect(w.guide.start).not.toHaveBeenCalled()
+    expect(w.exec).toHaveBeenCalledTimes(1)
+    expect((await owner("cancel")).state).toBe("cancelled")
+    expect(w.actions).toEqual([])
+  } finally {
+    await w.close()
+  }
+}
+
+test("desktop login releases the screen when the desktop predates the expanded catalog", async () => {
+  await outdatedDesktop("https://www.etsy.com", "login-elements.ts")
+})
+
+test("desktop login releases the screen when the desktop has guided fields but predates Steam", async () => {
+  await outdatedDesktop("https://store.steampowered.com", "login-steam.ts")
+})
+
+for (const [origin, name, mode, stages, identifier] of [
   ["https://www.facebook.com", "Facebook", undefined, ["credentials"]],
   ["https://www.amazon.com", "Amazon US", "1", ["username", "password"]],
   [
@@ -3658,6 +3703,61 @@ for (const [origin, name, mode, stages] of [
     "Google",
     undefined,
     ["username", "password"],
+  ],
+  [
+    "https://outlook.live.com",
+    "Outlook.com",
+    "1",
+    ["username", "password", "code"],
+  ],
+  [
+    "https://outlook.office.com",
+    "Outlook (work or school)",
+    "0",
+    ["username", "password"],
+  ],
+  ["https://www.etsy.com", "Etsy", undefined, ["credentials", "code"]],
+  [
+    "https://login.alibaba.com",
+    "Alibaba.com",
+    "1",
+    ["username", "credentials"],
+  ],
+  ["https://www.aliexpress.com", "AliExpress", "0", ["username", "password"]],
+  ["https://secure.newegg.com", "Newegg US", "1", ["username", "password"]],
+  ["https://secure.newegg.ca", "Newegg Canada", "0", ["username", "password"]],
+  ["https://signin.ebay.com", "eBay US", "1", ["username", "password"]],
+  ["https://signin.ebay.ca", "eBay Canada", "0", ["username", "password"]],
+  ["https://github.com", "GitHub", undefined, ["credentials", "code"]],
+  ["https://gitlab.com", "GitLab", undefined, ["credentials", "code"]],
+  ["https://www.linkedin.com", "LinkedIn", undefined, ["credentials"]],
+  [
+    "https://wordpress.com",
+    "WordPress.com",
+    undefined,
+    ["username", "password"],
+  ],
+  ["https://discord.com", "Discord", undefined, ["credentials", "code"]],
+  [
+    "https://store.steampowered.com",
+    "Steam Store",
+    undefined,
+    ["credentials", "device"],
+    "username",
+  ],
+  [
+    "https://steamcommunity.com",
+    "Steam Community",
+    "1",
+    ["credentials", "device"],
+    "username",
+  ],
+  [
+    "https://help.steampowered.com",
+    "Steam Support",
+    "0",
+    ["credentials", "device"],
+    "username",
   ],
 ] as const) {
   test(
@@ -3673,10 +3773,11 @@ for (const [origin, name, mode, stages] of [
       } as const
       const w = await desktopLoginWorld(
         origin,
-        ...stages.flatMap<WebsiteView>((phase) => [
-          { phase },
-          { phase: "checking" },
-        ]),
+        ...stages.flatMap<WebsiteView>((phase) =>
+          phase === "device"
+            ? [{ phase }]
+            : [{ phase, identifier }, { phase: "checking" }],
+        ),
         account,
         { ...account, generation: "b".repeat(64) },
       )
@@ -3708,6 +3809,27 @@ for (const [origin, name, mode, stages] of [
           expect(await submit("/o/oauth2/v2/auth")).toMatchObject({
             reason: "google_oauth_requires_external",
           })
+        // Microsoft sign-in pages belong to the Outlook flow. They cannot
+        // be requested directly as independent private browser sessions.
+        if (name.startsWith("Outlook"))
+          for (const host of ["login.live.com", "login.microsoftonline.com"])
+            expect(
+              await submit("/", { origin: "https://" + host }),
+            ).toMatchObject({ state: "blocked", reason: "unsupported_route" })
+        if (name === "Steam Community") {
+          expect(await submit("/openid/login")).toMatchObject({
+            state: "blocked",
+            reason: "unsupported_route",
+          })
+          for (const reserved of [
+            "https://login.steampowered.com",
+            "https://partner.steampowered.com",
+          ])
+            expect(await submit("/", { origin: reserved })).toMatchObject({
+              state: "blocked",
+              reason: "unsupported_route",
+            })
+        }
         const { id, owner, editor, denyDesktop, complete } = await w.request()
         expect(w.db.userQuestion(id, "u")?.spec.signIn).toMatchObject({
           desktop: name,
@@ -3733,9 +3855,24 @@ for (const [origin, name, mode, stages] of [
         ).toBe("interrupted")
         let current = opened
         for (const stage of stages) {
+          if (stage === "device") {
+            expect(current).toEqual({
+              state: "checking",
+              reason: "device",
+              attemptsUsed: 0,
+              revision: expect.any(String),
+            })
+            expect(
+              (await owner("finish", { revision: current.revision })).state,
+            ).toBe("interrupted")
+            await denyDesktop()
+            current = await owner("status")
+            continue
+          }
           expect(current).toEqual({
             state: "guided",
             stage,
+            ...(identifier && { identifier }),
             attemptsUsed: 0,
             revision: expect.any(String),
           })
@@ -3787,6 +3924,167 @@ for (const [origin, name, mode, stages] of [
     },
   )
 }
+
+for (const [alias, origin, choice] of [
+  ["https://hotmail.com", "https://outlook.live.com", "once"],
+  ["https://outlook.cloud.microsoft", "https://outlook.office.com", "stay"],
+] as const) {
+  test(`desktop login keeps the Outlook device number private and requires the owner to choose “${choice}”`, async () => {
+    const account = {
+      phase: "account",
+      image: "owner-preview",
+      generation: "a".repeat(64),
+    } as const
+    const w = await desktopLoginWorld(
+      origin,
+      { phase: "accountPicker" },
+      { phase: "checking" },
+      { phase: "password" },
+      { phase: "checking" },
+      { phase: "device", image: "device-number-preview" },
+      { phase: "persistence" },
+      { phase: "checking" },
+      account,
+      { ...account, generation: "b".repeat(64) },
+    )
+    try {
+      const { id, owner, editor, denyDesktop, complete } =
+        await w.request(alias)
+      expect(w.db.userQuestion(id, "u")?.spec.signIn?.origin).toBe(origin)
+      const opened = await owner("open")
+      expect(w.guide.start).toHaveBeenCalledWith("u", SESSION, id, origin)
+      expect(opened).toMatchObject({ state: "accountPicker", attemptsUsed: 0 })
+      const picker = { revision: opened.revision }
+      expect(await owner(choice, picker)).toEqual(opened)
+      expect(await owner("enterEmail", { revision: "stale" })).toEqual(opened)
+      expect((await owner("enterEmail", picker)).state).toBe("checking")
+      const passwordStep = await owner("status")
+      expect(await owner("enterEmail", picker)).toEqual(passwordStep)
+      const submission = await editor(passwordStep.revision)
+      expect((await owner("commit", submission)).state).toBe("checking")
+      const device = await owner("status")
+      expect(device).toEqual({
+        state: "checking",
+        reason: "device",
+        image: "device-number-preview",
+        attemptsUsed: 0,
+        revision: expect.any(String),
+      })
+      expect(await owner("status", {}, "second")).toEqual({
+        state: "otherDevice",
+      })
+      expect(
+        JSON.stringify([w.db.userQuestion(id, "u"), w.emit.mock.calls]),
+      ).not.toContain("device-number-preview")
+      expect(await owner(choice, { revision: device.revision })).toEqual(device)
+      await denyDesktop()
+
+      const prompt = await owner("status")
+      expect(prompt).toEqual({
+        state: "persistence",
+        attemptsUsed: 0,
+        revision: expect.any(String),
+      })
+      const answer = { revision: prompt.revision }
+      expect(await owner("open")).toEqual(prompt)
+      expect(await owner("status")).toEqual(prompt)
+      expect(await owner("commit", submission)).toEqual(prompt)
+      expect(await owner(choice, { revision: device.revision })).toEqual(prompt)
+      expect((await owner(choice, answer, "second")).state).toBe("otherDevice")
+      expect((await owner("finish", answer)).state).toBe("interrupted")
+      await denyDesktop()
+
+      const checking = await owner(choice, answer)
+      expect(checking).toMatchObject({ state: "checking", attemptsUsed: 0 })
+      expect(await owner(choice, answer)).toEqual(checking)
+      expect(await owner(choice === "stay" ? "once" : "stay", answer)).toEqual(
+        checking,
+      )
+      const review = await owner("status")
+      expect(review).toMatchObject({
+        state: "review",
+        image: account.image,
+        attemptsUsed: 0,
+      })
+      await denyDesktop()
+      const refreshed = await owner("finish", { revision: review.revision })
+      expect(refreshed).toMatchObject({
+        state: "review",
+        error: "review_again",
+      })
+      await complete({ revision: refreshed.revision })
+      expect(
+        w.guide.run.mock.calls.flatMap(([cmd]) =>
+          cmd.action === "stay" || cmd.action === "once" ? [cmd] : [],
+        ),
+      ).toEqual([{ action: choice }])
+    } finally {
+      await w.close()
+    }
+  })
+}
+
+async function challengeAfterRefusal(
+  origin: string,
+  stage: "password" | "credentials",
+  reason: "challenge" | "steam_guard",
+  alias?: string,
+) {
+  const w = await desktopLoginWorld(
+    origin,
+    { phase: stage },
+    { phase: "checking" },
+    { phase: "rejected", reason: "credentials", correctionStage: stage },
+    { phase: "checking" },
+    { phase: "unsupported", reason },
+  )
+  try {
+    const { owner, editor, denyDesktop } = await w.request(alias)
+    const opened = await owner("open")
+    await owner("commit", await editor(opened.revision))
+    const correction = await owner("status")
+    expect(correction).toMatchObject({
+      state: "guided",
+      stage,
+      attemptsUsed: 1,
+    })
+    const second = await editor(correction.revision)
+    await owner("commit", second)
+    const stopped = await owner("status")
+    expect(stopped).toMatchObject({
+      state: "unsupported",
+      reason,
+      attemptsUsed: 1,
+    })
+    expect(await owner("status")).toEqual(stopped)
+    expect(await owner("commit", second)).toEqual(stopped)
+    expect(await owner("retry", { revision: stopped.revision })).toEqual(
+      stopped,
+    )
+    await denyDesktop()
+    expect((await owner("cancel")).state).toBe("cancelled")
+    expect(w.send).not.toHaveBeenCalled()
+  } finally {
+    await w.close()
+  }
+}
+
+test("desktop login keeps VNC blocked when a Newegg challenge follows one refusal", async () => {
+  await challengeAfterRefusal(
+    "https://secure.newegg.ca",
+    "password",
+    "challenge",
+    "https://www.newegg.ca",
+  )
+})
+
+test("desktop login keeps VNC blocked when an unsupported Steam Guard check follows one refusal", async () => {
+  await challengeAfterRefusal(
+    "https://store.steampowered.com",
+    "credentials",
+    "steam_guard",
+  )
+})
 
 test("desktop login unlocks VNC only after two distinct owner submissions with confirmed refusals", async () => {
   const fields = { phase: "credentials" } as const

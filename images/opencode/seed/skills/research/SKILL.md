@@ -5,22 +5,28 @@ description: Research products, prices, or facts across the web when plain searc
 
 # Web research
 
-Work down a source ladder instead of guessing which site to try next. One fetch failure is never the end of the task.
+Use the source ladder for public pages only. A failed fetch is never evidence of an incorrect password.
+
+## When a site asks for sign-in
+
+- For public research, use another public source. Never request account access just to work around a blocked fetch.
+- If the authorized task needs the user's account, reuse the correct signed-in session or load `desktop` for website sign-in. For a listed service, request the named connection once in the original foreground conversation. Open-Bot handles navigation. On `waiting=true`, point to **Connect to [site]** and end the turn. After confirmation, verify the account and resume the original task in the same Chrome profile.
+- A login page, account verification prompt or account restriction ends the public retry steps. Never inspect or operate the sign-in screen, retry credentials or switch tools to bypass a restriction. Workers report the blocker to the coordinator.
 
 ## Source ladder
 
 1. Plain fetch (`curl` or Bun) of a source's own product or price pages. Static HTML beats JS-heavy pages.
-2. `ob-chrome --session SESSION navigate <url>` for JS-heavy or bot-guarded pages. The real browser clears what plain fetch cannot.
+2. `ob-chrome --session SESSION navigate <url>` for JS-heavy or bot-guarded pages. Stay on public pages.
 3. `ob-page --session SESSION read` on the loaded page to pull prices and availability from the DOM.
 4. The next source on the ladder. Do not fight one site; switch.
 
-## Fetch status handling
+## Public fetch status handling
 
-- `403` — bot-blocked. Never label the source "verify manually" and stop. Switch to the desktop browser: `ob-chrome --session SESSION navigate <url>`, then `ob-page --session SESSION read` for the data.
+- `403` — access was refused. For a public page that needs a browser, try `ob-chrome --session SESSION navigate <url>`, then `ob-page --session SESSION read` for the data.
 - `429` — rate limited. Wait once (`sleep 20`), retry once; if still blocked, continue in the desktop browser like a `403`.
 - `404` — wrong URL shape. Try the source's search page or a category page; then move on.
 - Transport error or timeout — retry once; then move on.
-- Verification or bot-block page in the browser — if it is a single "I'm not a robot" / "I am human" checkbox, click it yourself (reload and click once more if it still stands, twice at most; the `desktop` skill has the ladder) and keep reading when it clears. If it escalates to a puzzle/image/slider/text captcha or still persists, name the source as blocked in the final message and move down the ladder. The desktop browser must get a real try first.
+- Outside sign-in, follow the `desktop` skill for a public human check. If a puzzle appears or the page stays blocked, move to the next public source. Never use this retry procedure during a website connection.
 - Results unrelated to the query — the source is a bad fit for the domain; move on.
 
 ## Rules
@@ -28,4 +34,4 @@ Work down a source ladder instead of guessing which site to try next. One fetch 
 - Never report a price or fact without the source you got it from.
 - State the currency and the date when prices can drift.
 - Two confirmed sources beat five failed attempts; stop the ladder when the answer is confirmed.
-- A `403` or `429` is a signal to switch tools, not to stop. The desktop browser is the fallback; use it before calling any source unavailable, and never end a turn with "verify manually" while `ob-chrome`/`ob-page` are still unused.
+- For public pages, try the appropriate browser step or an alternative source before reporting what you could not verify. Respect access restrictions.

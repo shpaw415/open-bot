@@ -34,15 +34,17 @@ member or a background job) and prints one JSON line. question is a free-text
 answer; choice is 2 to 8 options with an optional 1-based recommended one;
 help-mode asks who should do the named task, without granting approval;
 confirm is ONE exact action — its targets and consequences in --message.
-For website login use ob-chrome --session ID login SERVICE once. Choose
-facebook, amazon or amazon-us (US), amazon-ca (Canada), or google (Google
-Account only, never third-party OAuth). Do not search for or open a login
-page, use the vault or ask for credentials. When waiting=true, point to
-“Connect to [site]” and end the turn. The owner signs in through Open-Bot's
+For website login use ob-chrome --session ID login SERVICE once. Run
+ob-chrome --session ID login --list locally for names, aliases and destinations.
+Keep stores separate. Use outlook for personal mail and outlook-work for work
+or school. Google Account only, never third-party OAuth. Do not search for
+or open a login page, use the vault or ask for credentials. When waiting=true,
+point to “Connect to [site]” and end the turn. The owner signs in through Open-Bot's
 connection modal. Never give browser instructions or operate the screen.
 After the owner confirms the account, Open-Bot resumes the task automatically
 in this thread's Chrome. For other sites use an HTTPS login URL instead of SERVICE.
-On a blocker, stop without trying another path or a shared-screen login.
+For a lost reply use login status OPERATION_ID. On a blocker, stop without
+trying another path or a shared-screen login.
 attention hands the user the screen for a non-secret human check and their
 answer says it is done. Never ask for a secret, a key or a permission change.
 Use it only when the user alone can unblock the work; otherwise decide and

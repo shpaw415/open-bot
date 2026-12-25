@@ -8,6 +8,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { desktopServices } from "../../apps/control/src/nav/desktop-login-sites"
 import { agentsPath, buildIndex, renderAgents } from "../../scripts/gen-agents"
 
 const seedDir = join(import.meta.dir, "seed")
@@ -18,7 +19,7 @@ const opencode = JSON.parse(
 
 test("every seed skill appears in the generated skills index", () => {
   const index = buildIndex()
-  expect(index).toContain("`desktop` —")
+  expect(index).toContain("`desktop` — Connect website accounts")
   expect(index).toContain("`improve` —")
   expect(index).not.toContain("undefined")
 })
@@ -31,13 +32,25 @@ test("website sign-in prompts direct the owner to the connection modal and reser
   const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
   const secret = readFileSync(join(seedDir, "skills/secret/SKILL.md"), "utf8")
   for (const prompt of [agents, desktop, secret]) {
+    expect(prompt).toContain("`ob-chrome --session SESSION login --list`")
     expect(prompt).toContain("`ob-chrome --session SESSION login SERVICE` once")
+    expect(prompt).toContain("original foreground conversation")
+    expect(prompt).toContain("login status OPERATION_ID")
+    expect(prompt).toContain("Continue on [site]")
+    expect(prompt).toMatch(
+      /two (?:distinct )?confirmed rejections[^.]*in this request/,
+    )
     for (const service of [
       "facebook",
       "amazon",
       "amazon-us",
       "amazon-ca",
       "google",
+      "outlook",
+      "outlook-work",
+      "steam",
+      "steam-community",
+      "steam-support",
     ])
       expect(prompt).toContain(`\`${service}\``)
     expect(prompt).toContain("Never search for, navigate to or guess")
@@ -54,6 +67,8 @@ test("website sign-in prompts direct the owner to the connection modal and reser
     expect(prompt).toContain("login HTTPS_LOGIN_URL")
     expect(prompt).not.toContain("use the vault by default")
   }
+  expect(desktop).toContain("self-hosted")
+  expect(desktop).toContain("API or Git credentials")
   expect(desktop).toContain("correct the first confirmed rejection in place")
   expect(desktop).toContain(
     "**Continue on [site]** only after two confirmed rejections",
@@ -61,6 +76,46 @@ test("website sign-in prompts direct the owner to the connection modal and reser
   expect(desktop).toContain("separately approved OAuth integration")
   expect(desktop).toContain("login status OPERATION_ID")
   expect(desktop).toContain("vault REQUEST read")
+})
+
+test("the desktop skill pairs each connection card name with its actual CLI service", () => {
+  const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
+  const table = desktop
+    .split("### Built-in website connections")[1]!
+    .split("###")[0]!
+  const rows = Array.from(
+    table.matchAll(/^\| ([^|\n]+) \| `([a-z0-9-]+)` \|$/gm),
+    ([, name, id]) => [id, name],
+  )
+  expect(rows.sort()).toEqual(
+    desktopServices.map(({ id, name }) => [id, name]).sort(),
+  )
+  expect(desktop).toContain("Connect to Steam Community")
+  expect(desktop).toContain("Se connecter à Steam Community")
+  expect(desktop).toContain("Steam Guard")
+  expect(desktop).toContain("Resume sign-in")
+  expect(desktop).toContain("**Use this account** in guided review")
+  expect(desktop).toContain("**I’m signed in** in the full viewer")
+})
+
+test("related skills keep sign-in out of app automation, generated dialogs and background work", () => {
+  const skill = (name: string) =>
+    readFileSync(join(seedDir, "skills", name, "SKILL.md"), "utf8")
+  expect(agents).toContain("## Website connections")
+  expect(agents).toContain("Never hand over the screen for login")
+  for (const name of ["apps", "providers", "research", "ui", "ui-control"]) {
+    expect(skill(name)).toContain("website sign-in")
+    expect(skill(name)).toContain("`desktop`")
+  }
+  expect(skill("apps")).toContain("Never launch a native app")
+  expect(skill("research")).toContain("public pages only")
+  expect(skill("ui")).toContain("Never recreate it")
+  expect(skill("ui-control")).toContain("Never use `ob-ui` to inspect")
+  expect(skill("cron")).toContain("Never run `ob-chrome login`")
+  for (const name of ["council", "thread"]) {
+    expect(skill(name)).toContain("original foreground conversation")
+    expect(skill(name)).toContain("coordinator")
+  }
 })
 
 test("each dialog command in the ui skill has its tested starter in the desktop", () => {

@@ -12,7 +12,8 @@ Use a dialog when the person asks for one, when several related answers belong t
 - For one simple question or a short list of options, follow the thread's chat or `ob-ask question|choice` guidance. Keep `tour` and `ob-ask help-mode` for dashboard help.
 - For a one-time form, choose **JSON**. For a custom interactive view, default to **React**. Use **HTML** for a self-contained inline document. Add `--display-only` when the user only needs to explore a result and no answer is needed.
 - To drive an existing dashboard, load `ui-control`. To build a reusable app or a modal inside a plugin, load `plugin-creator`. To serve a page in chat with live reload, load `preview`.
-- Keep approvals separate. Use `ob-ask confirm` for an exact action requiring confirmation and the dedicated consent flows for permissions. Use `secret` for API keys and follow `desktop` for website sign-in with `ob-chrome`. Never ask for passwords, keys, payment details or verification codes in generated UI.
+- Keep approvals separate. Use `ob-ask confirm` for an exact action requiring confirmation and the dedicated consent flows for permissions. Use `secret` for API keys. Never ask for passwords, keys, payment details or verification codes in generated UI.
+- For website sign-in load `desktop`. Open-Bot provides the connection modal. Never recreate it, embed a login page, collect credentials or show a second dialog for sign-in. On `waiting=true`, point to the existing card and end the turn.
 
 ## Create one view
 

@@ -1,6 +1,6 @@
 # Connect a website in Open-Bot
 
-For Facebook, Amazon US, Amazon Canada and Google Account, you can sign in and confirm your account in one window in Open-Bot. Your task resumes automatically.
+Ask Open-Bot to connect a website by name. Examples include “Connect my work Outlook”, “Sign in to Etsy” and “Connect Newegg Canada”. For the [built-in services](#agent-command), Open-Bot opens the sign-in page for you. Sign in and confirm your account in one window. Your task resumes automatically.
 
 ## How to connect
 
@@ -9,6 +9,20 @@ For Facebook, Amazon US, Amazon Canada and Google Account, you can sign in and c
 3. **Check the account.** Choose **Use this account** if it's the right one. Open-Bot continues the task in the same signed-in Chrome profile. Cancel if you're unsure.
 
 If you close or minimize the window, choose **Resume sign-in** on the request card to see the current step. Use the same dashboard session before the 15-minute request expires. **Cancel** ends the request without signing you out or undoing anything you submitted. The account stays available until you sign out of the site or its session expires.
+
+### Outlook
+
+Use **Outlook.com** for personal accounts, including Hotmail. Use **Outlook (work or school)** for an organization’s mailbox. If Microsoft shows saved accounts and offers another sign-in, choose **Continue with email** to enter your address. Open-Bot never selects a saved account for you.
+
+If Microsoft asks for approval, check your device. When the window shows a number, match it in Microsoft Authenticator only if you started the sign-in. If Microsoft asks whether to stay signed in after Chrome closes, choose **Yes, stay signed in** or **No, just this time**. Either choice lets you continue in the current Chrome session. The desktop remains shared during that session.
+
+### Steam
+
+Ask to connect **Steam** for the Store, **Steam Community** for the Community Market, Workshop or Discussions, or **Steam Support** for help. Enter your Steam **account name** and password in the connection window. Your public profile name can be different.
+
+If you receive a Steam Guard phone request, review the location and device in [the Steam app](https://help.steampowered.com/en/faqs/view/7EFD-3CAE-64D3-1C31). Only approve a request you recognize and started. Return to the same Open-Bot window to check the account. If Steam requires a code that the window cannot submit, cancel the request. This check costs no try. Never post a code or QR image in chat.
+
+These connections cover the consumer sites. Steamworks, third-party “Sign in through Steam” requests, QR sign-in and code forms that submit automatically are outside this flow. Signing in does not approve any purchase, sale or trade.
 
 ## If a step fails
 
@@ -20,13 +34,16 @@ If you close or minimize the window, choose **Resume sign-in** on the request ca
 | The site is slow | Wait while Open-Bot checks for a response. If the check times out, choose **Check again**. This checks progress without sending your details again. |
 | You switched tabs or briefly lost your connection | Return to the window. It checks your progress and tries to reconnect. If a change might be missing, check what you typed, correct it if needed and choose **I checked the field**. If the connection stays closed, choose **Reconnect**. |
 | Sign-in is already open | Continue in the original window, or close it and choose **Reconnect** in this one. |
+| A CAPTCHA, account picker without an email option or another unsupported check appears | The window explains that it cannot complete this step. Cancel the request. It costs no try. |
 | The site locks the account, requests recovery or shows an unsupported step or unexpected destination | Stop and follow the site's recovery guidance as appropriate. Cancel the request if you cannot continue safely. |
 
 Only two separate refusals confirmed by the site in this request unlock **Continue on [site]**. An empty field, a move from email to password, a redirect, a repeated error, a delay or a lost reply never counts as a new refusal. If the site locks your account, requires recovery or replaces a form during correction, Open-Bot stops. Cancel the request and follow the instructions in the window.
 
 ## Agent command
 
-These services are enabled by default. Use `ob-chrome --session SESSION login SERVICE` once. On `waiting=true`, point to **Connect to [site]** in one sentence in the owner's language and end the turn. For example, “Choose **Connect to Facebook** to sign in here.” Wait for Open-Bot to resume the task. Never ask the owner to manage a browser, switch screens or send a follow-up message. Never search for a login button, choose a provider, supply an arbitrary redirect or operate the screen during sign-in. Check a lost response with `login status OPERATION_ID`. Explain blockers and stop.
+Request sign-in in the original foreground conversation. Workers and council members report a sign-in blocker to the coordinator. Scheduled runs leave a note naming the site so the owner can connect in a normal chat. For public research, use another public source when possible.
+
+These services are enabled by default. Run `ob-chrome --session SESSION login --list` to see the service names, aliases and destinations locally. Use `ob-chrome --session SESSION login SERVICE` once. On `waiting=true`, point to **Connect to [site]** in one sentence in the owner's language and end the turn. For example, “Choose **Connect to Facebook** to sign in here.” Wait for Open-Bot to resume the task. Never ask the owner to manage a browser, switch screens or send a follow-up message. Never search for a login button, choose a provider, supply an arbitrary redirect or operate the screen during sign-in. Check a lost response with `login status OPERATION_ID`. Explain blockers and stop.
 
 | Service | Command argument | First destination | Return page |
 | --- | --- | --- | --- |
@@ -34,8 +51,27 @@ These services are enabled by default. Use `ob-chrome --session SESSION login SE
 | Amazon US | `amazon` or `amazon-us` | www.amazon.com/ap/signin | Amazon US home |
 | Amazon Canada | `amazon-ca` | www.amazon.ca/ap/signin | Amazon Canada home |
 | Google Account | `google` | accounts.google.com/ServiceLogin | myaccount.google.com, preserving the numerical account selection |
+| Outlook.com personal | `outlook`, `outlook-personal` or `hotmail` | outlook.live.com/mail/ | Personal mailbox |
+| Outlook work or school | `outlook-work`, `outlook-365`, `office365` or `microsoft365` | outlook.office.com/mail/ | Organization mailbox |
+| Etsy | `etsy` | www.etsy.com/signin | Etsy home |
+| AliExpress | `aliexpress` | www.aliexpress.com/p/ug-login-page/login.html | AliExpress home |
+| Alibaba.com | `alibaba` or `aliabba` | login.alibaba.com/newlogin/icbuLogin.htm | Alibaba.com home |
+| Newegg US | `newegg` or `newegg-us` | secure.newegg.com/NewMyAccount/AccountLogin.aspx | Newegg US home |
+| Newegg Canada | `newegg-ca` | secure.newegg.ca/NewMyAccount/AccountLogin.aspx | Newegg Canada home |
+| eBay US | `ebay` or `ebay-us` | signin.ebay.com/signin/ | eBay US home |
+| eBay Canada | `ebay-ca` | signin.ebay.ca/signin/ | eBay Canada home |
+| GitHub | `github` | github.com/login | GitHub home |
+| GitLab.com | `gitlab` | gitlab.com/users/sign_in | GitLab home |
+| LinkedIn | `linkedin` | www.linkedin.com/login | LinkedIn feed |
+| WordPress.com | `wordpress`, `wordpress.com` or `wpcom` | wordpress.com/log-in/ | WordPress.com sites |
+| Discord | `discord` | discord.com/login | Discord home |
+| Steam Store | `steam`, `steam-store` or `steampowered.com` | [store.steampowered.com/login/](https://store.steampowered.com/login/) | Store home |
+| Steam Community | `steam-community`, `steam-market`, `steam-workshop` or `steam-discussions` | [steamcommunity.com/login/home/](https://steamcommunity.com/login/home/) | Community home |
+| Steam Support | `steam-support` or `steam-help` | [help.steampowered.com/login/](https://help.steampowered.com/en/login/) | Support home |
 
-Each route uses a fixed HTTPS destination and return address. The US is the default store for an unspecified Amazon request. Google Account sign-in does not grant third-party OAuth access. Business Facebook and other regional stores have no built-in route.
+Each route uses a fixed HTTPS destination and return address. The US is the default for an unspecified Amazon, eBay or Newegg store. Use the requested region and mailbox type. These connections grant access in the browser only. They do not issue API tokens, Git credentials or third-party OAuth grants. Self-hosted GitLab and WordPress installations, Facebook Business and other regional stores have no built-in route.
+
+[The service catalog](../apps/control/src/nav/desktop-login-sites.ts) supplies the command, agent instructions and controller. New profiles specify the first-party login screens, recognized fields, allowed submit actions, visible refusal messages and signed-in account controls. Microsoft authorization pages must match the selected Outlook client and return address. The browser rechecks the page and controls before submitting and requires a visible account indicator on an allowed return page during review and confirmation. It opens a clean service URL after confirmation. External identity providers, account creation, consent prompts and unrecognized verification methods can interrupt sign-in. Never switch to a generic flow to get past an interruption.
 
 [Other compatible sites](website-login-pilot.md) default to the protected browser, with up to two guided attempts before manual completion inside the private viewer. Explicitly setting `OPEN_BOT_PRIVATE_LOGIN=0` selects the legacy wizard for those other sites. The separate configured one-time report is unchanged.
 
@@ -53,16 +89,28 @@ Each route uses a fixed HTTPS destination and return address. The US is the defa
 
 Ship control, web and rebuilt desktop together using `bun run images && bun run update`. Reload dashboards. No schema migration is needed. Use the matching desktop image, HTTPS and WebSocket support on the dashboard. To roll back, end pending sign-ins before reverting the three components. Existing signed-in desktop profiles are retained.
 
+The [desktop skill](../images/opencode/seed/skills/desktop/SKILL.md#website-login) pairs each connection card with its command. Keep it aligned with the CLI catalog. After changing a skill description, run `bun run gen:agents`. Booting the rebuilt desktop refreshes the instructions and skill files for existing users. Changing between Personal and Team modes only updates the skills index.
+
 Run the [private viewer checks](website-login-pilot.md#verification) and the following checks in separate processes. The browser tests use local fixtures. Check that the shared desktop disclosure precedes **Connect to [site]**, account review stays in the same modal, and confirmation resumes the task exactly once. A guided success must never connect to desktop VNC. A first rejection focuses the matching field on a verified form. Verify that an unchanged field, a stale alert or a code error on a password step never consumes a second attempt. Only a fresh, matching second rejection permits a desktop connection. Check that minimizing, refreshing or reconnecting never repeats a submission or counts a rejection twice. The noVNC check needs Playwright Core, the computer image, a Chrome executable and X11 tools.
 
 ```sh
+bun run gen:agents --check
+bun --no-env-file test images/opencode/seed-agents.test.ts
+bun --no-env-file test apps/control/src/agent-questions.test.ts
+bun --no-env-file test apps/control/src/screens.test.ts
 TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/desktop-login.test.ts
 TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/desktop-guided.test.ts
+TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/login-*.test.ts
+bun --no-env-file test scripts/ob-ask.test.ts scripts/ob-chrome.test.ts
+bun --no-env-file test apps/control/src/thread-questions.test.ts -t 'desktop login'
+bun --no-env-file test apps/web/src/agent-questions.render.test.tsx
 bun --no-env-file test images/opencode/desktop-login.test.ts images/opencode/sync-chromium.test.ts
 bun --no-env-file test apps/control/src/nav/devtools.test.ts apps/control/src/nav/chrome.test.ts
 bun --no-env-file test apps/web/src/website-viewer.test.tsx
 bun --no-env-file test apps/web/src/mobile-vnc
 node apps/web/scripts/verify-desktop-login.cjs
 ```
+
+The desktop browser check exercises Steam Store in English on desktop and French on a touch screen. It checks the account name and password labels, simulated Steam Guard phone approval, and review without opening VNC. The Chrome tests cover all three destinations. A phone prompt must follow the owner’s submission. A stale error cannot hide a Steam Guard prompt. Moving or hiding the first error during a correction cannot count as a second refusal. A late denial blocks both guided and manual confirmation.
 
 Before claiming live compatibility, exercise an authorized test account on each service and store. Check redirects, an already-signed-in profile, incomplete steps, a confirmed rejection, device verification, Google account switching, cancellation, reconnection and the resumed task. Exercise repeated refusals, locks and recovery with fixtures to avoid locking a live account. Check physical phone keyboards and password-manager behavior separately. Provider pages, account policies and verification requirements can change.

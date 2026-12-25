@@ -25,6 +25,8 @@ import {
   taskLanding,
 } from "./desktop-login-sites"
 
+import { loginElements } from "./login-elements"
+
 type Marker = { id: string; port: number; target?: string; origin: string }
 type Runtime = {
   port: () => number
@@ -115,15 +117,22 @@ async function checkLanding(
     if (!(await sameDocument())) return "notReady"
     // Owner confirmation is required. This is a veto for an unfinished
     // sign-in, never proof of identity or a guess at why a form failed.
+    const { frameTree } = (await socket.call("Page.getFrameTree")) as {
+      frameTree: { frame: { id: string } }
+    }
+    const { executionContextId } = (await socket.call(
+      "Page.createIsolatedWorld",
+      { frameId: frameTree.frame.id, worldName: "open-bot-owner-login" },
+    )) as { executionContextId: number }
     const result = await evaluate(
       socket,
       `(() => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return "wrongTab"
       if (document.readyState === "loading" || !document.body || !document.body.childElementCount) return "notReady"
-      const fields = document.querySelectorAll('input[type=password],input[type=email],input[autocomplete=username],input[autocomplete=one-time-code],input[name=approvals_code],iframe[src*="captcha"],form[action*="/login"]')
-      if (Array.from(fields).some(node => node.getClientRects().length)) return "stillSigningIn"
-      return "confirmed"
+      const dom = (${loginElements.toString()})(${JSON.stringify(site.fields ?? null)})
+      return dom.accountReady() ? "confirmed" : "stillSigningIn"
     })()`,
+      { contextId: executionContextId },
     )
     if (result === "wrongTab" || result === "stillSigningIn") return result
     const after = (await listPageTargets(port)).find((t) => t.id === target)

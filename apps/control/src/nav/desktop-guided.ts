@@ -13,10 +13,14 @@ import {
 import {
   type DesktopSite,
   desktopSite,
+  loginFormAllowed,
   loginLanding,
   matchesLoginRefusal,
   reviewStamp,
 } from "./desktop-login-sites"
+
+import { loginElements } from "./login-elements"
+import type { LoginFields } from "./login-profile"
 
 type Clip = {
   x: number
@@ -49,6 +53,10 @@ type Action = {
   event?: Input
   stage?: string
   correction?: Correction
+  profile?: LoginFields
+  formAllowed?: boolean
+  outlook?: boolean
+  steamSubmitted?: boolean
 }
 
 // Executed in a dedicated isolated world in the pinned top-level frame.
@@ -58,6 +66,7 @@ async function provider(
   url: string,
   home: boolean,
   command: Action,
+  dom: ReturnType<typeof loginElements>,
 ): Promise<Snapshot> {
   const changed: Snapshot = {
     phase: "unsupported",
@@ -66,6 +75,7 @@ async function provider(
   }
   const world = globalThis as typeof globalThis & {
     nodes?: WeakMap<HTMLElement, { id: string; binding: string }>
+    steam?: { submit: HTMLButtonElement; label: string; notice?: HTMLElement }
     edits?: Map<HTMLInputElement, { salt: string; initial: string }>
   }
   // The old value is never retained. Even the salted comparison lives
@@ -98,63 +108,36 @@ async function provider(
     document.readyState === "loading"
   )
     return command.action === "inspect" ? { phase: "checking" } : changed
-  const visible = (el: Element) =>
-    el.getClientRects().length &&
-    el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-  const all = (selector: string) =>
-    Array.from(document.querySelectorAll<HTMLElement>(selector)).filter(visible)
+  const profile = command.profile
+  const { visible, all, challenged, accountReady, unfinishedSensitive } = dom
   const facebook = name === "Facebook"
   const google = name === "Google"
   const path = location.pathname
   const alerts = all(
-    facebook
-      ? "#login_error, #error_box, [role=alert]"
-      : google
-        ? "[aria-live=assertive], [role=alert], .o6cuMc"
-        : "#auth-error-message-box, #auth-warning-message-box, .a-alert-error, [role=alert]",
+    profile
+      ? profile.alerts
+      : facebook
+        ? "#login_error, #error_box, [role=alert]"
+        : google
+          ? "[aria-live=assertive], [role=alert], .o6cuMc"
+          : "#auth-error-message-box, #auth-warning-message-box, .a-alert-error, [role=alert]",
   )
-  const notices = alerts.map((el) =>
-    el.innerText.replace(/\s+/g, " ").replace(/[’]/g, "'").trim(),
-  )
-  // Never discard a possible restriction at the end of an oversized notice.
-  if (notices.some((message) => message.length > 2048))
-    return { phase: "unsupported", reason: "unknown" }
-  const any = (pattern: RegExp) =>
-    notices.some((message) => pattern.test(message))
-  // A restriction in any of the site's alerts supersedes a retryable error.
+  const notices = dom.noticesFor(alerts)
+  const blocked = dom.restriction(notices)
+  if (blocked) return blocked
+  if (challenged())
+    return { phase: "unsupported", reason: profile ? "challenge" : "unknown" }
+  const login = profile
+    ? command.formAllowed === true
+    : (facebook
+        ? /^\/(?:login(?:\.php)?\/?|checkpoint\/.*|two_step_verification\/.*)?$/
+        : google
+          ? /^\/(?:ServiceLogin|(?:v\d+\/)?signin\/(?:v\d+\/)?(?:identifier|challenge\/[\w-]+|password)\/?)$/
+          : /^\/ap\/(?:signin|mfa|cvf\/.*|challenge\/.*)\/?$/
+      ).test(path)
   if (
-    any(
-      /account (?:is |has been |was )?(?:temporarily |permanently )?(?:locked|suspended|disabled|blocked)|(?:locked|suspended|disabled|blocked) (?:your|this|the) account|compte (?:est |a été )?(?:temporairement )?(?:verrouillé|suspendu|désactivé|bloqué)|(?:verrouillé|suspendu|désactivé|bloqué) (?:votre|ce|le) compte/i,
-    )
-  )
-    return { phase: "unsupported", reason: "locked" }
-  if (
-    any(
-      /too many (?:failed |incorrect )?(?:sign[ -]?in |login |password |verification )?(?:attempts|requests|tries|times)|try again later|wait .{1,60}before (?:you try|trying) again|try again in \d+ (?:minutes?|hours?|seconds?)|trop de (?:tentatives|fois|demandes)|réessayez plus tard/i,
-    )
-  )
-    return { phase: "unsupported", reason: "limited" }
-  if (any(/sign.in (?:was )?denied|request (?:was )?denied|connexion refusée/i))
-    return { phase: "unsupported", reason: "denied" }
-  if (
-    any(
-      /(?:recover (?:your|this) account|(?:reset|change) your password) to (?:continue|sign in|log in)|(?:you must|required to|need to) (?:recover your account|(?:reset|change) your password)|(?:récupérez votre compte|(?:réinitialisez|modifiez) votre mot de passe) pour (?:continuer|vous connecter)|vous devez (?:réinitialiser votre mot de passe|récupérer votre compte)/i,
-    ) ||
-    /\/(?:recover|recovery|forgotpassword|forgot_password)(?:\/|$)/i.test(path)
-  )
-    return { phase: "unsupported", reason: "recovery" }
-  if (
-    all('iframe[src*="captcha"], input[name=captcha], #captchacharacters')
-      .length
-  )
-    return { phase: "unsupported", reason: "unknown" }
-  const login = facebook
-    ? /^\/(?:login(?:\.php)?\/?|checkpoint\/.*|two_step_verification\/.*)?$/
-    : google
-      ? /^\/(?:ServiceLogin|(?:v\d+\/)?signin\/(?:v\d+\/)?(?:identifier|challenge\/[\w-]+|password)\/?)$/
-      : /^\/ap\/(?:signin|mfa|cvf\/.*|challenge\/.*)\/?$/
-  if (
-    login.test(path) &&
+    login &&
+    !profile &&
     (all(
       "#auth-mfa-approval-alert, #auth-pending-approval, [data-view-id=authzen], #authzenView",
     ).length ||
@@ -162,32 +145,90 @@ async function provider(
   )
     return { phase: "device" }
   const user = all(
-    facebook
-      ? "input[name=email]"
-      : google
-        ? "input#identifierId[name=identifier]"
-        : "input#ap_email, input#ap_email_login",
+    profile
+      ? profile.username
+      : facebook
+        ? "input[name=email]"
+        : google
+          ? "input#identifierId[name=identifier]"
+          : "input#ap_email, input#ap_email_login",
   )
   const pass = all(
-    facebook
-      ? "input[name=pass]"
-      : google
-        ? "input[name=Passwd]"
-        : "input#ap_password",
+    profile
+      ? profile.password
+      : facebook
+        ? "input[name=pass]"
+        : google
+          ? "input[name=Passwd]"
+          : "input#ap_password",
   )
   const code = all(
-    facebook
-      ? "input[name=approvals_code], input[autocomplete=one-time-code]"
-      : google
-        ? "input[name=totpPin], input[name=idvPin], input#totpPin, input#idvPin"
-        : "input#auth-mfa-otpcode, input[name=otpCode]",
+    profile
+      ? profile.code
+      : facebook
+        ? "input[name=approvals_code], input[autocomplete=one-time-code]"
+        : google
+          ? "input[name=totpPin], input[name=idvPin], input#totpPin, input#idvPin"
+          : "input#auth-mfa-otpcode, input[name=otpCode]",
   )
   const fields = [...user, ...pass, ...code] as HTMLInputElement[]
+  if (profile?.steam) {
+    // A segmented Guard code can submit on the last keypress, before the
+    // owner has reviewed the step. Never open it as an ordinary editor.
+    const guard = dom.steamGuard()
+    if (guard === "code") return { phase: "unsupported", reason: "steam_guard" }
+    // The starting page advertises mobile sign-in. Require a dedicated
+    // confirmation prompt after an actual owner submission.
+    if (guard === "phone") {
+      if (
+        !login ||
+        !command.steamSubmitted ||
+        fields.length ||
+        unfinishedSensitive().length
+      )
+        return { phase: "unsupported", reason: "unknown" }
+      return { phase: "device" }
+    }
+    if (login && fields.length) {
+      const [account, password] = fields
+      const label = (input: HTMLInputElement) => {
+        const labels = Array.from(input.labels ?? []).filter(visible)
+        return labels.length === 1 ? labels[0].innerText.trim() : ""
+      }
+      if (
+        user.length !== 1 ||
+        pass.length !== 1 ||
+        !/^(?:Sign in with account name|Se connecter avec un nom de compte)$/i.test(
+          label(account),
+        ) ||
+        !/^(?:Password|Mot de passe)$/i.test(label(password)) ||
+        !account.form ||
+        account.form.hasAttribute("method") ||
+        account.form.hasAttribute("action")
+      )
+        return changed
+    }
+  }
+  if (
+    profile &&
+    login &&
+    unfinishedSensitive().some((el) => !fields.includes(el as HTMLInputElement))
+  )
+    return { phase: "unsupported", reason: "challenge" }
   let rejection: Snapshot | undefined
-  if (login.test(path)) {
+  if (login) {
     // Only an explicit refusal counts. Do not assemble one from unrelated
     // notices, a help question, or a conditional recovery suggestion.
-    const statements = notices.flatMap((text) =>
+    // Page-wide restrictions always stop the flow. For Steam, only an
+    // inline error from the actual sign-in panel can spend an attempt.
+    const refusalNotices = profile?.steam
+      ? notices.filter(
+          (_, i) =>
+            user[0] &&
+            alerts[i].closest("form") === (user[0] as HTMLInputElement).form,
+        )
+      : notices
+    const statements = refusalNotices.flatMap((text) =>
       text
         .split(/(?<=[.!?])\s+/)
         .filter((sentence) => !/\?|\b(?:if|si)\b/i.test(sentence)),
@@ -207,19 +248,31 @@ async function provider(
       ],
       [
         "password",
-        /(?:wrong|incorrect|invalid) password|password (?:that |you |entered |is |was )*(?:incorrect|invalid)|mot de passe (?:que vous avez saisi |est )*(?:incorrect|invalide|erroné)/i,
+        /(?:wrong|incorrect|invalid) password|password (?:that |you |you've |entered |is |was )*(?:incorrect|invalid)|mot de passe (?:que vous avez saisi |est )*(?:incorrect|invalide|erroné)/i,
       ],
       [
         "identifier",
-        /couldn'?t find your google account|cannot find an account|can'?t find (?:your|an) account|(?:email|phone number|mobile number)(?: address)? (?:you entered )?(?:isn'?t|is not) (?:connected|associated|registered)|(?:impossible de trouver|aucun) (?:votre |un )?compte/i,
+        /couldn'?t find your google account|(?:we )?(?:cannot|can'?t|couldn'?t) find (?:your|an) account(?: with that (?:e-?mail(?: address)?|phone number|mobile number))?|(?:email|phone number|mobile number)(?: address)? (?:you entered )?(?:isn'?t|is not) (?:connected|associated|registered)(?: (?:to|with) (?:an|your) account)?|(?:impossible de trouver|aucun) (?:votre |un )?compte/i,
       ],
     ]
-    for (let statement of statements) {
+    for (const statement of statements) {
+      // A help or warning sentence containing "incorrect password"
+      // does not say the submitted password was refused.
+      const message = statement
+        .toLowerCase()
+        .replace(/[.!]+$/, "")
+        .replace(/^(?:error|erreur)\s*:\s*/, "")
+        .trim()
+      const generic = message.replace(/^(?:the|your|le|votre) /, "")
       for (const [reason, pattern] of errors) {
-        if (!pattern.test(statement)) continue
-        // A combined "email or password" message is one refusal. Exclude
-        // its words before testing for a separate password-specific error.
-        if (reason === "credentials") statement = statement.replace(pattern, "")
+        const exact =
+          reason &&
+          profile?.errors?.[
+            reason as keyof NonNullable<LoginFields["errors"]>
+          ]?.some(
+            (value) => message === value.toLowerCase().replace(/[’]/g, "'"),
+          )
+        if (!exact && pattern.exec(generic)?.[0] !== generic) continue
         if (
           (rejection && rejection.reason !== reason) ||
           (code.length &&
@@ -243,19 +296,167 @@ async function provider(
   if (!fields.length) {
     if (rejection) return rejection
     if (
-      home &&
-      document.body.childElementCount &&
-      !all(
-        'input[type=password],input[type=email],input[autocomplete=username],input[autocomplete=one-time-code],form[action*="/login"]',
+      login &&
+      command.outlook &&
+      all("#tilesHolder, #otherTile, #accountList, [data-testid=accountPicker]")
+        .length
+    ) {
+      // Only the provider's "use another account" action is eligible.
+      // Do not expose account tiles, names or email addresses to control.
+      const choices = all("#otherTile")
+      const other = choices[0]
+      if (
+        choices.length !== 1 ||
+        !other.matches("div[role=button],button[type=button]") ||
+        other.closest("a,form,[aria-disabled=true],:disabled") ||
+        other.querySelector("a,input,button") ||
+        !/^(?:use another account|utiliser un autre compte)$/i.test(
+          other.innerText.trim(),
+        )
+      )
+        return { phase: "unsupported", reason: "account_picker" }
+      world.nodes ??= new WeakMap()
+      const binding = JSON.stringify([
+        other.tagName,
+        other.innerText,
+        other.getAttribute("role"),
+      ])
+      let node = world.nodes.get(other)
+      if (node?.binding !== binding) {
+        node = { id: crypto.randomUUID(), binding }
+        world.nodes.set(other, node)
+      }
+      if (command.action === "inspect")
+        return { phase: "accountPicker", stamp: node.id }
+      if (command.action !== "enterEmail" || command.stamp !== node.id)
+        return changed
+      other.click()
+      return { phase: "checking", confirmed: true }
+    }
+    if (login && profile?.device && all(profile.device).length) {
+      const numbers = all("#idRichContext_DisplaySign")
+      if (numbers.length > 1)
+        return { phase: "unsupported", reason: "challenge" }
+      const [number] = numbers
+      if (!number || !command.outlook) return { phase: "device" }
+      const rect = number.getBoundingClientRect()
+      if (
+        !/^\d{2,3}$/.test(number.innerText.trim()) ||
+        rect.width > 320 ||
+        rect.height > 160
+      )
+        return { phase: "unsupported", reason: "challenge" }
+      return {
+        phase: "device",
+        clip: {
+          x: rect.x + scrollX,
+          y: rect.y + scrollY,
+          width: rect.width,
+          height: rect.height,
+          scale: 1,
+        },
+      }
+    }
+    if (
+      login &&
+      command.outlook &&
+      all(
+        "#KmsiDescription, #KmsiCheckboxField, #idDiv_KMSI_Description, #kmsiTitle",
       ).length
-    )
-      return { phase: "account" }
+    ) {
+      // Outlook asks the owner whether this browser may stay signed in.
+      // Never infer consent from a generic Microsoft Next or Accept button.
+      const yes = all("#idSIButton9, #acceptButton")
+      const no = all("#idBtn_Back")
+      const form = (yes[0] as HTMLInputElement | undefined)?.form
+      const label = (el: HTMLElement) =>
+        (el instanceof HTMLInputElement ? el.value : el.innerText).trim()
+      if (
+        yes.length !== 1 ||
+        no.length !== 1 ||
+        !form ||
+        (no[0] as HTMLInputElement).form !== form ||
+        !/^(?:yes|oui)$/i.test(label(yes[0])) ||
+        !/^(?:no|non)$/i.test(label(no[0])) ||
+        !/stay signed in\s*\?|rester connect[ée](?:\(e\))?\s*\?/i.test(
+          form.innerText,
+        ) ||
+        form.method !== "post" ||
+        new URL(form.action).origin !== location.origin ||
+        new URL(form.action).search ||
+        new URL(form.action).hash ||
+        new URL(form.action).username ||
+        new URL(form.action).password ||
+        !/^\/(?:common\/)?kmsi\/?$/i.test(new URL(form.action).pathname) ||
+        all(
+          "input[type=password],input[autocomplete=username],input[autocomplete=one-time-code]",
+        ).length ||
+        [yes[0], no[0]].some(
+          (el) =>
+            !el.matches("button, input[type=submit], input[type=button]") ||
+            el.matches(
+              ":disabled, [aria-disabled=true], [type=reset], [formaction], [formmethod], [formtarget]",
+            ),
+        ) ||
+        !["", "_self"].includes(
+          (
+            form.target ||
+            document.querySelector<HTMLBaseElement>("base[target]")?.target ||
+            ""
+          ).toLowerCase(),
+        )
+      )
+        return changed
+      world.nodes ??= new WeakMap()
+      const binding = JSON.stringify([
+        form.action,
+        form.target,
+        form.method,
+        form.noValidate,
+        document.querySelector<HTMLBaseElement>("base[target]")?.target,
+        ...[yes[0], no[0]].map((el) => {
+          const control = el as HTMLInputElement | HTMLButtonElement
+          return [
+            control.name,
+            control.type,
+            control.value,
+            label(el),
+            control.formNoValidate,
+          ]
+        }),
+      ])
+      const stamp = [form, yes[0], no[0]]
+        .map((el) => {
+          let node = world.nodes!.get(el)
+          if (node?.binding !== binding) {
+            node = { id: crypto.randomUUID(), binding }
+            world.nodes!.set(el, node)
+          }
+          return node.id
+        })
+        .join("/")
+      if (command.action === "inspect") return { phase: "persistence", stamp }
+      if (
+        (command.action !== "stay" && command.action !== "once") ||
+        command.stamp !== stamp
+      )
+        return changed
+      const button = command.action === "stay" ? yes[0] : no[0]
+      button.click()
+      return { phase: "checking", confirmed: true }
+    }
+    if (home && accountReady()) return { phase: "account" }
+    // A first-party shell can finish loading before its sign-in controls
+    // or authenticated header arrive. Never interpret a blank shell as success.
+    if (profile && (home || login)) return { phase: "checking" }
     return document.readyState === "complete"
       ? { phase: "unsupported", reason: "unknown" }
       : { phase: "checking" }
   }
+  const watchingSteam =
+    profile?.steam && command.action === "inspect" && command.steamSubmitted
   if (
-    !login.test(path) ||
+    !login ||
     user.length > 1 ||
     pass.length > 1 ||
     code.length > 1 ||
@@ -263,7 +464,7 @@ async function provider(
     fields.some(
       (el) =>
         el.readOnly ||
-        el.disabled ||
+        (el.disabled && !watchingSteam) ||
         (el === pass[0]
           ? el.type !== "password"
           : !["text", "email", "tel", "number"].includes(el.type)),
@@ -277,30 +478,59 @@ async function provider(
         ? "credentials"
         : "password"
       : "username"
-  const button = facebook
+  const button = profile
     ? code.length
-      ? '#checkpointSubmitButton, button[name="submit[Continue]"], button[type=submit]'
-      : "button[name=login], input[name=login]"
-    : google
+      ? profile.verify
+      : pass.length
+        ? profile.signIn
+        : profile.next
+    : facebook
       ? code.length
-        ? "#totpNext button, #idvPreregisteredPhoneNext button, #idvAnyPhoneNext button"
-        : pass.length
-          ? "#passwordNext button"
-          : "#identifierNext button"
-      : code.length
-        ? "#auth-signin-button, #auth-submit-button"
-        : pass.length
-          ? "#signInSubmit"
-          : "#continue"
+        ? '#checkpointSubmitButton, button[name="submit[Continue]"], button[type=submit]'
+        : "button[name=login], input[name=login]"
+      : google
+        ? code.length
+          ? "#totpNext button, #idvPreregisteredPhoneNext button, #idvAnyPhoneNext button"
+          : pass.length
+            ? "#passwordNext button"
+            : "#identifierNext button"
+        : code.length
+          ? "#auth-signin-button, #auth-submit-button"
+          : pass.length
+            ? "#signInSubmit"
+            : "#continue"
   // Amazon overlays a transparent submit input on its visible button label.
   // Only the exact submit control inside that visible wrapper is actionable.
+  if (!button) return changed
+  const labels = code.length
+    ? profile?.verifyLabels
+    : pass.length
+      ? profile?.signInLabels
+      : profile?.nextLabels
+  if (profile && !labels?.length) return changed
+  // Steam replaces the text on the submitted button with a spinner.
+  // Retain its binding only while observing that same disabled button.
+  const buttonText = (el: HTMLElement) =>
+    watchingSteam && world.steam?.submit === el && world.steam.submit.disabled
+      ? world.steam.label
+      : el.innerText
   const buttons = Array.from(
     document.querySelectorAll<HTMLElement>(button),
   ).filter((el) => {
     if (!el.matches("button, input[type=submit]")) return false
+    if (labels) {
+      const label = el instanceof HTMLInputElement ? el.value : buttonText(el)
+      if (
+        !labels.some(
+          (value) => value.toLowerCase() === label.trim().toLowerCase(),
+        )
+      )
+        return false
+    }
     if (visible(el)) return true
     const wrapper = el.closest(".a-button")
     return (
+      !profile &&
       !facebook &&
       !google &&
       el.matches("input.a-button-input[type=submit]") &&
@@ -313,6 +543,22 @@ async function provider(
   })
   const submit = buttons[0] as HTMLButtonElement
   const form = fields[0].form
+  const sameSiteAction = (value: string) => {
+    const target = new URL(value, url)
+    if (target.origin !== location.origin || target.username || target.password)
+      return false
+    if (!profile || target.href === url) return true
+    return (
+      !target.search &&
+      !target.hash &&
+      !!profile.submitPaths?.includes(target.pathname)
+    )
+  }
+  const detached =
+    profile?.scripted &&
+    phase !== "code" &&
+    profile.detached?.includes(phase) &&
+    submit?.type === "button"
   // Native form submission inherits the first base target when neither
   // control sets one. The owner is reviewing only the tracked top frame.
   const defaultTarget =
@@ -321,17 +567,25 @@ async function provider(
     buttons.length !== 1 ||
     fields.some((field) => field.form !== form) ||
     submit.type === "reset" ||
+    (profile?.steam &&
+      submit.matches("[formaction],[formmethod],[formtarget],[form]")) ||
     (submit.hasAttribute("form") && !submit.form) ||
-    ((submit.form || correction || !google) && submit.form !== form) ||
+    ((submit.form || correction || (!google && !detached)) &&
+      submit.form !== form) ||
+    (profile && !form && !detached) ||
     !["", "_self"].includes(
       (submit.formTarget || form?.target || defaultTarget || "").toLowerCase(),
     ) ||
     (form &&
       (submit.formMethod || form.method).toLowerCase() !== "post" &&
-      (submit.type === "submit" || !google)) ||
-    (form && new URL(form.action, url).origin !== location.origin) ||
-    (submit.formAction &&
-      new URL(submit.formAction, url).origin !== location.origin)
+      (submit.type === "submit" || !google) &&
+      !(
+        profile?.scripted &&
+        !form.hasAttribute("method") &&
+        !submit.hasAttribute("formmethod")
+      )) ||
+    (form && !sameSiteAction(form.action)) ||
+    (submit.hasAttribute("formaction") && !sameSiteAction(submit.formAction))
   )
     return changed
   const roles = fields.map((el) =>
@@ -358,6 +612,8 @@ async function provider(
               submit.formNoValidate,
               submit.type,
               submit.name,
+              submit.value,
+              profile ? buttonText(submit) : undefined,
               submit.form === form,
             ])
           : JSON.stringify([el.getAttribute("name"), el.getAttribute("type")])
@@ -379,11 +635,48 @@ async function provider(
     (command.stamp && command.stamp !== stamp())
   )
     return changed
+  // Steam can clear its last error only after submission. Require the
+  // original error slot to become empty while the same form is busy.
+  // A replaced, obscured or merely reworded message is inconclusive.
+  const steamBusy = () =>
+    submit.disabled || fields.every((field) => field.disabled)
+  // A hidden message cannot prove a refusal, but revealing a retained
+  // error on the next submission cannot prove a new refusal either.
+  const steamNotices = () =>
+    profile?.steam
+      ? Array.from(
+          document.querySelectorAll<HTMLElement>(profile.alerts),
+        ).filter((el) => el.closest("form") === form && el.textContent?.trim())
+      : []
+  const steamCleared = () => {
+    const notice = world.steam?.notice
+    // Re-read after the click too. The site can move the same warning
+    // into a new alert in the submit handler without ever clearing it.
+    return (
+      profile?.steam &&
+      world.steam?.submit === submit &&
+      notice?.isConnected &&
+      notice.closest("form") === form &&
+      !notice.textContent?.trim() &&
+      steamBusy() &&
+      !steamNotices().length
+    )
+  }
+  if (
+    watchingSteam &&
+    (steamBusy() || fields.some((field) => field.disabled))
+  ) {
+    return {
+      phase: "checking",
+      stamp: target,
+      ...(!rejection && steamCleared() && { visibleRefusal: false }),
+    }
+  }
   const validate = !form?.noValidate && !submit.formNoValidate
   const emailOnly = validate && user.length && fields[0].type === "email"
   const base: Snapshot = {
     phase,
-    identifier: emailOnly ? "email" : "email_or_phone",
+    identifier: emailOnly ? "email" : (profile?.identifier ?? "email_or_phone"),
   }
   if (command.action === "inspect") {
     if (!rejection) return { ...base, stamp: target }
@@ -432,11 +725,30 @@ async function provider(
     if (submit.disabled || submit.getAttribute("aria-disabled") === "true")
       return changed
     delete world.edits
-    submit.click()
+    let previousRefusal = !!rejection
+    if (profile?.steam) {
+      const inline = correction ? steamNotices() : []
+      previousRefusal ||= inline.length > 0
+      world.steam = {
+        submit,
+        label: submit.innerText,
+        notice: inline.length === 1 ? inline[0] : undefined,
+      }
+    }
+    // A client-rendered form may leave the method unspecified. Prevent
+    // a native GET if its JavaScript handler is missing or fails.
+    const preventGet = (event: Event) => event.preventDefault()
+    const scripted = form && form.method !== "post" && profile?.scripted
+    if (scripted) form.addEventListener("submit", preventGet, true)
+    try {
+      submit.click()
+    } finally {
+      if (scripted) form.removeEventListener("submit", preventGet, true)
+    }
     return {
       phase: "checking",
       confirmed: true,
-      visibleRefusal: !!rejection,
+      visibleRefusal: previousRefusal && !steamCleared(),
       stamp: target,
     }
   }
@@ -464,9 +776,15 @@ async function provider(
           ? "Password"
           : roles[i] === "code"
             ? "Verification code"
-            : emailOnly
+            : base.identifier === "email"
               ? "Email"
-              : "Email or phone",
+              : base.identifier === "email_or_username"
+                ? "Email or username"
+                : base.identifier === "username"
+                  ? "Username"
+                  : base.identifier === "phone"
+                    ? "Phone"
+                    : "Email or phone",
       focused: document.activeElement === fields[i],
       x: (scrollX + r.x - clip.x) / unit,
       y: (scrollY + r.y - clip.y) / unit,
@@ -573,6 +891,9 @@ export class DesktopGuide {
     url: string
     field: Correction
   }
+  private choice?: { loader: string; url: string; stamp: string }
+  private choicesSent = new Set<string>()
+  private steamSubmitted = false
   private active = false
   private closed = false
   constructor(
@@ -598,6 +919,10 @@ export class DesktopGuide {
       this.displayed = undefined
       return {}
     }
+    const choose =
+      cmd.action === "stay" ||
+      cmd.action === "once" ||
+      cmd.action === "enterEmail"
     const retry = cmd.action === "retry"
     const inspect = cmd.action === "inspect" || retry
     this.active = true
@@ -616,6 +941,7 @@ export class DesktopGuide {
       const socket = this.socket
       if (
         !inspect &&
+        !choose &&
         !["frame", "editor", "input", "commit"].includes(String(cmd.action))
       )
         return changed
@@ -623,17 +949,45 @@ export class DesktopGuide {
       if (frame.url === "about:blank" && inspect) return { phase: "checking" }
       const url = new URL(frame.url)
       const home = loginLanding(this.site, frame.url) === "home"
+      const formAllowed = loginFormAllowed(this.site, frame.url)
       if (
-        url.username ||
-        url.password ||
-        (!home && url.origin !== this.site.origin)
+        inspect &&
+        !home &&
+        !formAllowed &&
+        (frame.url === this.site.entry ||
+          (this.site.id === "outlook" &&
+            url.origin === "https://login.microsoftonline.com" &&
+            url.pathname === "/common/federation/oauth2msa") ||
+          (url.origin === this.site.origin &&
+            this.site.fields &&
+            this.site.paths.includes(url.pathname) &&
+            !this.site.login?.some(
+              (rule) =>
+                rule.origin === url.origin && rule.path.test(url.pathname),
+            )))
       )
+        return { phase: "checking" }
+      if (url.username || url.password || (!home && !formAllowed))
         return { phase: "unsupported", reason: "destination", refused: true }
       const action: Action = {
         action: inspect ? "inspect" : String(cmd.action),
+        profile: this.site.fields,
+        formAllowed,
+        steamSubmitted: this.steamSubmitted,
+        outlook: this.site.id === "outlook" || this.site.id === "outlook-work",
       }
       const last = this.displayed
-      if (!inspect && cmd.action !== "editor") {
+      if (choose) {
+        const expected = this.choice
+        this.choice = undefined
+        if (
+          !expected ||
+          expected.loader !== frame.loaderId ||
+          expected.url !== frame.url
+        )
+          return changed
+        action.stamp = expected.stamp
+      } else if (!inspect && cmd.action !== "editor") {
         if (
           !last ||
           last.url !== frame.url ||
@@ -670,7 +1024,7 @@ export class DesktopGuide {
         "Runtime.callFunctionOn",
         {
           executionContextId,
-          functionDeclaration: provider.toString(),
+          functionDeclaration: `function(name,url,home,command){return (${provider.toString()})(name,url,home,command,(${loginElements.toString()})(command.profile))}`,
           awaitPromise: true,
           returnByValue: true,
           arguments: [this.site.name, frame.url, home, action].map((value) => ({
@@ -681,6 +1035,25 @@ export class DesktopGuide {
       if (exceptionDetails || !result.value) return changed
       const { clip, stamp, visibleRefusal, correctionStage, ...view } =
         result.value
+      if (choose) {
+        if (!view.confirmed)
+          return { ...changed, reason: view.reason ?? "changed" }
+        this.choicesSent.add(
+          cmd.action === "enterEmail" ? "accountPicker" : "persistence",
+        )
+        return { phase: "checking" }
+      }
+      if (
+        inspect &&
+        !retry &&
+        (view.phase === "persistence" || view.phase === "accountPicker") &&
+        stamp
+      ) {
+        if (this.choicesSent.has(view.phase)) return { phase: "checking" }
+        this.choice = { loader: frame.loaderId, url: frame.url, stamp }
+        this.pending = undefined
+        return { phase: view.phase }
+      }
       if (retry) {
         // A user may leave the refusal open while the site changes its
         // instructions. A retry cannot dismiss a lockout or a new challenge.
@@ -710,7 +1083,13 @@ export class DesktopGuide {
         const nav = (await socket.call("Page.navigate", {
           url: this.site.entry,
         })) as { errorText?: string }
-        return nav.errorText ? changed : { phase: "checking" }
+        if (nav.errorText) return changed
+        // A fresh attempt can legitimately show the picker again. The
+        // preceding document's selections and receipts cannot be reused.
+        this.choice = undefined
+        this.choicesSent.clear()
+        this.steamSubmitted = false
+        return { phase: "checking" }
       }
       if (cmd.action === "commit") {
         if (view.phase !== "checking" || !view.confirmed || !stamp)
@@ -718,6 +1097,8 @@ export class DesktopGuide {
             ? view
             : { ...changed, reason: view.reason ?? "changed" }
         this.refused = undefined
+        this.steamSubmitted =
+          this.site.fields?.steam === true && last?.phase === "credentials"
         this.pending = {
           phase: last!.phase,
           url: frame.url,
@@ -745,6 +1126,15 @@ export class DesktopGuide {
           )
             return { phase: "unsupported", reason: "correction_changed" }
         }
+        if (
+          view.phase === "checking" &&
+          visibleRefusal === false &&
+          this.pending &&
+          this.pending.target === stamp &&
+          this.pending.url === frame.url &&
+          this.pending.loader === frame.loaderId
+        )
+          this.pending.visibleRefusal = false
         if (view.phase === "rejected") {
           // A POST may render a new document at the same URL between the
           // frame lookup and evaluation. Observe again with the right loader.
@@ -763,7 +1153,7 @@ export class DesktopGuide {
             return { phase: "unsupported", reason: "unknown" }
           // Changing a banner's wording or replacing its DOM node does not
           // prove a second refusal. Require a new document or an error that
-          // wasn't present immediately before the owner's click.
+          // wasn't present at submission or was cleared during processing.
           const sameDocument = pending.loader === frame.loaderId
           if (
             sameDocument &&
@@ -774,6 +1164,7 @@ export class DesktopGuide {
             return changed
           if (sameDocument && pending.visibleRefusal)
             return { phase: "checking" }
+          this.steamSubmitted = false
           this.refused = {
             url: frame.url,
             loader: frame.loaderId,
@@ -794,7 +1185,8 @@ export class DesktopGuide {
         if (this.pending && view.phase === this.pending.phase)
           return { phase: "checking" }
         if (view.phase !== "checking") this.pending = undefined
-        if (view.phase !== "account") return view
+        if (view.phase !== "account" && !(view.phase === "device" && clip))
+          return view
       } else if (!stamp || !clip || !view.phase) {
         return { ...changed, reason: view.reason ?? "changed" }
       }
@@ -813,6 +1205,8 @@ export class DesktopGuide {
         data.length > 2000000
       )
         return changed
+      if (inspect && view.phase === "device")
+        return { phase: "device", image: data }
       if (inspect)
         return {
           phase: "account",
