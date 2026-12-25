@@ -16,6 +16,7 @@ import AccessibleDialog from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
+import { DesktopWebsiteLogin } from "./DesktopWebsiteLogin"
 import { useEventStream } from "./hooks"
 import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
 import { ControlRecovery } from "./mobile-vnc/control"
@@ -69,6 +70,7 @@ export type Question = {
     screen?: boolean
     signIn?: {
       chrome?: boolean
+      desktop?: string
       origin: string
       report: string
       recovery?: string
@@ -125,6 +127,12 @@ function formatQuestionWhen(value: number, en: boolean) {
 
 function settledSummary(q: SettledQuestion, en: boolean): string {
   const help = q.spec.helpMode
+  if (q.spec.signIn?.desktop) {
+    if (q.state === "rejected") return en ? "Cancelled" : "Annulée"
+    if (q.state === "answered") return en ? "Control returned" : "Contrôle rendu"
+    if (en) return SETTLED_LABEL_EN[q.state] ?? "Unknown status"
+    return SETTLED_LABEL[q.state] ?? "État inconnu"
+  }
   if (q.source === "display" && q.state === "rejected")
     return en ? "Dismissed" : "Fermée"
   if (q.state === "failed" || q.state === "sending" || !q.answer) {
@@ -537,6 +545,15 @@ export function QuestionCard({
           {lang === "en" ? "Open dialog" : "Ouvrir la fenêtre"}
         </Button>
       </article>
+    )
+  if (spec.signIn?.chrome && spec.signIn.desktop)
+    return (
+      <DesktopWebsiteLogin
+        key={item.id}
+        item={item}
+        en={lang === "en"}
+        answered={answered}
+      />
     )
   if (spec.signIn?.chrome)
     return <WebsiteLogin key={item.id} item={item} en={lang === "en"} answered={answered} />
@@ -1144,8 +1161,8 @@ function QuestionHistory({
             <div className="ob-request-note">
               {q.label} · {formatQuestionWhen(q.answeredAt ?? q.createdAt, en)}
             </div>
-            <h3>{q.spec.title}</h3>
-            <p>{q.spec.question}</p>
+            <h3>{q.spec.signIn?.desktop ? (en ? "Sign in to " : "Connexion à ") + q.spec.signIn.desktop : q.spec.title}</h3>
+            <p>{q.spec.signIn?.desktop ? q.spec.signIn.origin : q.spec.question}</p>
             <p>{settledSummary(q, en)}</p>
             {onOpenThread && (
               <Button

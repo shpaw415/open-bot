@@ -2,11 +2,11 @@
 
 See the [discovery plan](website-login-discovery-plan.md) and [review record](website-login-discovery-reviews.md) for design decisions and the separate live provider release gate.
 
-## Private viewer pilot
+## Default sign-in
 
-See [the private Chrome pilot](website-login-pilot.md) for the new protected editor, two guided attempts, private completion, site catalog and rollout checks. Set `OPEN_BOT_PRIVATE_LOGIN=1` only on a test instance. The switch replaces the interactive flow below. It leaves the one-time report unchanged. No live built-in provider has been approved.
+[Facebook, Amazon and Google Account](desktop-platform-login.md) open directly in the regular conversation Chrome. The owner signs in on the provider page and explicitly returns control. [Other supported sites](website-login-pilot.md) use the protected viewer with two guided attempts and manual completion. Both paths are enabled by default. The configured one-time report is unchanged.
 
-## Interactive website login with the pilot off
+## Legacy wizard for other sites with `OPEN_BOT_PRIVATE_LOGIN=0`
 
 The agent uses an existing authorized session when available. A new website login defaults to `ob-chrome --session SESSION login https://accounts.example.org/login`. The agent finds the login page on the intended site and includes its path. Use a public HTTPS origin on port 443 and a plain path without a query, credentials, tokens or fragment. An origin alone opens `/`. Control keeps the path with the live request. Saved credentials remain scoped to the exact origin. No site catalog is required. Private Chrome starts before any question or alert. Control binds discovery to the current user turn, limits it to 60 seconds and three entry clicks, and checks the actual form again before handing the same browser to the owner. The agent ends the turn only on `waiting=true`.
 

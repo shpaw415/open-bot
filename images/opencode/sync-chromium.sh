@@ -135,6 +135,9 @@ pull() {
       if [ ! -d "$dir" ]; then
         continue
       fi
+      # A profile still in sign-in must not seed another screen or the
+      # shared profile. Resume normal cookie sharing once the tab is closed.
+      [ -f "$root/.open-bot/vnc/${dir##*/}.login" ] && continue
       if [ "$(basename "$dir")" = "$session" ]; then
         continue
       fi
@@ -157,6 +160,7 @@ pull() {
 }
 
 push() {
+  [ -f "$root/.open-bot/vnc/$session.login" ] && return 0
   local src=$threads/$session
   if [ ! -d "$src" ] || empty "$src"; then
     return 0

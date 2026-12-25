@@ -10,6 +10,13 @@ import { rediscover, type Verified } from "./website-discovery"
 import { type PrivateState, privateOwner } from "./website-private"
 import { websiteRouteCurrent } from "./website-routes"
 import { countLogin } from "./website-routes/metrics"
+import { desktopSite } from "./nav/desktop-login-sites"
+import {
+  canResumeDesktop,
+  desktopOwner,
+  hasDesktopLogin,
+  logoutDesktopLogins,
+} from "./desktop-login"
 
 export type Login = {
   privateLogin?: boolean
@@ -85,6 +92,7 @@ function close(id: string) {
   row?.chrome?.close()
 }
 export function logoutWebsites(browser: string) {
+  logoutDesktopLogins(browser)
   for (const [id, row] of logins) {
     if (row.browser !== browser) continue
     if (row.interrupt && !row.shared) row.interrupt()
@@ -114,19 +122,27 @@ export function websiteRequest(origin: unknown, loginPath: unknown = "/") {
     loginPath.split("/").some((part) => part === "." || part === "..")
   )
     return null
-  const report = "Connexion Chrome privée"
+  const site = desktopSite(origin)
+  const report = site ? "Connexion · " + site.name : "Connexion Chrome privée"
+  const destination = site?.origin ?? origin
   const spec: QuestionSpec = {
     kind: "information",
     title: report,
     question: report,
-    context: origin,
+    context: destination,
     options: [],
     recommended: null,
-    signIn: { chrome: true, origin, report },
+    signIn: {
+      chrome: true,
+      origin: destination,
+      report,
+      ...(site ? { desktop: site.name } : {}),
+    },
   }
   return { spec, loginPath }
 }
 export function hasWebsiteBrowser(id: string) {
+  if (hasDesktopLogin(id)) return true
   const chrome = logins.get(id)?.chrome
   return !!chrome && !chrome.closed?.()
 }
@@ -211,6 +227,7 @@ function valid(db: Db, id: string, row: Login) {
   )
 }
 export function canResumeWebsite(db: Db, q: AgentQuestion) {
+  if (q.spec.signIn?.desktop) return canResumeDesktop(db, q)
   const row = logins.get(q.id)
   return (
     !!row?.shared &&
@@ -344,6 +361,15 @@ export async function websiteOwner(
     return reply("stopped", 200, { privateLogin: true, reason: receipt.reason })
   }
   const q = db.userQuestion(id, owner)
+  if (q?.spec.signIn?.desktop) {
+    if (
+      req.headers.get("x-open-bot-desktop-login") !== "1" ||
+      q.spec.signIn.origin === dashboard ||
+      Object.keys(input).length !== 1
+    )
+      return reply("forbidden", 403)
+    return desktopOwner(db, q, browser, action, resume)
+  }
   if (
     !q?.spec.signIn?.chrome ||
     q.state !== "pending" ||

@@ -67,7 +67,7 @@ export type WebsiteBrowser = {
 
 export function startWebsiteBrowser(): WebsiteBrowser {
   const name = "ob-login-" + crypto.randomUUID()
-  if (process.env.OPEN_BOT_PRIVATE_LOGIN !== "1") return launch(name)
+  if (process.env.OPEN_BOT_PRIVATE_LOGIN === "0") return launch(name)
   // Defer until the trusted discovery command supplies its exact origin.
   // The sidecar has its own disposable volume, no host bind or published port.
   const proxy = name + "-egress"
@@ -229,7 +229,7 @@ export function websitePipe(
   destroy: () => void,
 ): WebsiteBrowser {
   const lines = createInterface({ input: child.stdout })
-  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN === "1"
+  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN !== "0"
   let stopped = false
   const close = () => {
     if (stopped) return

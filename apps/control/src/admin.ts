@@ -354,7 +354,7 @@ export async function handleAdmin(
   if (url.pathname === "/api/admin/website-login" && req.method === "GET") {
     if (retired() || req.headers.has("authorization"))
       return json({ error: "admin only" }, 403)
-    if (process.env.OPEN_BOT_PRIVATE_LOGIN !== "1")
+    if (process.env.OPEN_BOT_PRIVATE_LOGIN === "0")
       return json({ error: "disabled" }, 404)
     return report({ totals: loginTotals() })
   }

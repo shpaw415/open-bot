@@ -46,8 +46,9 @@ async function run(
   home: string,
   args: string[],
   extra: Record<string, string> = {},
+  entry = script,
 ) {
-  const proc = Bun.spawn(["sh", script, ...args], {
+  const proc = Bun.spawn(["sh", entry, ...args], {
     cwd: home,
     env: {
       ...process.env,
@@ -69,6 +70,56 @@ async function run(
   ])
   return { code, stdout, stderr }
 }
+
+test("ob-chrome login sends each shortcut as a website v2 root request and preserves other paths", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-login-"))
+  try {
+    fakeCurl(home, { status: 201, body: '{"waiting":true}' })
+    const ask = join(home, "bin", "ob-ask")
+    await Bun.write(ask, Bun.file(script))
+    chmodSync(ask, 0o755)
+    const chrome = join(import.meta.dir, "../images/opencode/ob-chrome.sh")
+    const login = (...args: string[]) =>
+      run(home, ["--session", "ses_a", "login", ...args], {}, chrome)
+    const body = Bun.file(join(home, "curl.body"))
+    for (const args of [
+      ["facebook", "extra"],
+      ["amazon-ca/login"],
+      ["google?redirect=example"],
+      ["google:https://example.org"],
+      ["discover", "google"],
+      ["unknown"],
+    ]) {
+      expect((await login(...args)).code).toBe(1)
+      expect(await body.exists()).toBe(false)
+    }
+    for (const [target, origin, path] of [
+      ["facebook", "https://www.facebook.com", "/"],
+      ["amazon", "https://www.amazon.com", "/"],
+      ["amazon-us", "https://www.amazon.com", "/"],
+      ["amazon-ca", "https://www.amazon.ca", "/"],
+      ["google", "https://accounts.google.com", "/"],
+      ["https://example.org/login", "https://example.org", "/login"],
+    ]) {
+      const result = await login(target)
+      expect(result.code, result.stderr).toBe(0)
+      const receipt = JSON.parse(result.stdout)
+      expect(receipt.waiting).toBe(true)
+      expect(receipt.operation).toMatch(/^[0-9a-f-]{36}$/)
+      expect(await body.json()).toEqual({
+        kind: "website",
+        version: 2,
+        session: "ses_a",
+        mode: "auto",
+        operation: receipt.operation,
+        origin,
+        path,
+      })
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 const ASK = [
   "confirm",
@@ -245,7 +296,9 @@ test("usage errors never reach the control plane, and the token never leaves the
     expect(args).toContain(`Authorization: Bearer ${token}`)
     for (const text of [filed.stdout, filed.stderr])
       expect(text).not.toContain(token)
-    expect((await run(home, ["--help"])).code).toBe(0)
+    const help = await run(home, ["--help"])
+    expect(help.code).toBe(0)
+    expect(help.stderr).toContain("ob-chrome --session ID login SERVICE once")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

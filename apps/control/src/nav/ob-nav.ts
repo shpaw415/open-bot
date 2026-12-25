@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { isCaptchaSolveGoal, parseDecision, withGoalUrl } from "./action-space"
-import { connectCdp, readActiveTabId } from "./cdp"
+import { connectCdp, readActiveTabId, screenHeld } from "./cdp"
 import { askSystem1, noteSystem1, readSystem1Config } from "./client"
 import { runNav } from "./loop"
 import { writeFieldText } from "./text"
@@ -48,7 +48,7 @@ async function main() {
     return
   }
   const home = process.env.HOME || "/home/agent"
-  if (existsSync(join(home, ".open-bot/vnc", `${session}.hold`))) {
+  if (screenHeld(session)) {
     emit(
       {
         status: "held",

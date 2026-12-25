@@ -337,6 +337,6 @@ test("only an active administrator can read bounded aggregate login counts", asy
   expect(report.totals).toContainEqual(
     expect.objectContaining({ version: "generic" }),
   )
-  delete process.env.OPEN_BOT_PRIVATE_LOGIN
+  process.env.OPEN_BOT_PRIVATE_LOGIN = "0"
   expect((await read(true)).status).toBe(404)
 })

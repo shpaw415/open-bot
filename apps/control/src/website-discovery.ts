@@ -1,4 +1,5 @@
 import { sha256 } from "./passwords"
+import { desktopSite } from "./nav/desktop-login-sites"
 import {
   startWebsiteBrowser,
   type WebsiteBrowser,
@@ -198,7 +199,7 @@ export async function rediscover(
   routeVersion?: string,
   manualOnly = false,
 ) {
-  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN === "1"
+  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN !== "0"
   const decision = privateLogin ? websiteRoute(entry.origin, entry.path) : null
   if (decision?.kind === "blocked") return
   const builtin = decision?.kind === "builtin" ? decision.builtin : undefined
@@ -210,7 +211,7 @@ export async function rediscover(
         recipient === entry.origin
       : !routeVersion &&
         !manualOnly &&
-        process.env.OPEN_BOT_PRIVATE_LOGIN !== "1")
+        process.env.OPEN_BOT_PRIVATE_LOGIN === "0")
   if (!current()) return
   let view = await open(chrome, entry, builtin)
   for (const label of route) {
@@ -260,6 +261,7 @@ export async function discoverWebsite(
   occupied: (origin: string) => number,
   live: () => Promise<boolean>,
   publish: (verified: Verified) => Response,
+  publishDesktop?: () => Response,
 ) {
   const { mode, discovery, revision } = body
   const start = mode === "auto" || mode === "discover"
@@ -285,7 +287,36 @@ export async function discoverWebsite(
     )
   )
     return Response.json(blocked("invalid"))
-  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN === "1"
+  // The public endpoint always supplies this callback. The isolated
+  // driver and its fixture tests have no desktop authority.
+  const desktop = publishDesktop && desktopSite(entry.origin)
+  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN !== "0"
+  if (publishDesktop && !desktop) {
+    const route = websiteRoute(entry.origin, entry.path)
+    if (route.kind === "blocked") return Response.json(blocked(route.reason))
+  }
+  if (desktop && publishDesktop) {
+    if (!start || !desktop.paths.includes(entry.path))
+      return Response.json(
+        blocked(
+          /^\/(?:o\/oauth2|oauth2)(?:\/|$)/.test(entry.path) &&
+            desktop.name === "Google"
+            ? "google_oauth_requires_external"
+            : "unsupported_route",
+        ),
+      )
+    const key = JSON.stringify([owner, thread, turn, desktop.origin])
+    if (published.has(key)) return Response.json(blocked("already_requested"))
+    if (published.size >= 4096) return Response.json(blocked("limited"))
+    if (!(await live())) return Response.json(blocked("stale"))
+    if (published.has(key)) return Response.json(blocked("already_requested"))
+    const response = publishDesktop()
+    if (response.ok) {
+      published.add(key)
+      setTimeout(() => published.delete(key), 16 * 60_000).unref()
+    }
+    return response
+  }
   const decision = privateLogin ? websiteRoute(entry.origin, entry.path) : null
   if (decision?.kind === "blocked")
     return Response.json(blocked(decision.reason))
@@ -374,7 +405,7 @@ export async function discoverWebsite(
     !p.chrome.closed?.() &&
     (p.privateLogin
       ? websiteRouteCurrent(p.entry.origin, p.routeVersion)
-      : process.env.OPEN_BOT_PRIVATE_LOGIN !== "1")
+      : process.env.OPEN_BOT_PRIVATE_LOGIN === "0")
   p.busy = true
   p.revision = uuid()
   try {

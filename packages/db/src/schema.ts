@@ -800,6 +800,8 @@ export type QuestionSpec = {
   /** Server-issued, public description only. No form answers or cookies. */
   signIn?: {
     chrome?: boolean
+    /** Host-selected service in the regular conversation browser. */
+    desktop?: string
     origin: string
     report: string
     recovery?: string

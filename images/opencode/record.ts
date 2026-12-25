@@ -59,6 +59,12 @@ export function stateFile(session: string) {
   return join(recordingsDir(session), "current.json")
 }
 
+function requireScreen(session: string) {
+  const file = join(homeDir(), ".open-bot/vnc", session)
+  if (existsSync(`${file}.hold`) || existsSync(`${file}.login`))
+    throw new Error("The user has this screen. Recording cannot start.")
+}
+
 export function parseRecordArgs(argv: string[]): {
   verb: string
   options: StartOptions
@@ -275,6 +281,7 @@ async function startRecording(
   display: number,
   options: StartOptions,
 ) {
+  requireScreen(session)
   if (!Bun.which("ffmpeg"))
     throw new Error(
       "ffmpeg is not installed on this desktop — rebuild images (bun run images && bun run update), then retry",
@@ -363,6 +370,9 @@ async function runRecording(session: string) {
   state.pgid = process.pid
   state.startTime = procStartTime(process.pid) ?? 0
   writeState(session, state)
+  // Control checks recording status after claiming the screen. Claim our
+  // row first, then recheck before the feeder sees a single frame.
+  requireScreen(session)
   const logFile = Bun.file(state.log)
   const feeder = Bun.spawn(["python3", feederPath(), String(state.fps)], {
     env: { ...process.env, DISPLAY: `:${state.display ?? 2}` },

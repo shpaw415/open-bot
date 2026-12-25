@@ -501,6 +501,14 @@ async function main() {
   const session = devtoolsDir
     ? (devtoolsDir.split("/").filter(Boolean).pop() ?? "")
     : ""
+  const requireScreen = () => {
+    if (
+      session &&
+      existsSync(join(homeDir(), ".open-bot/vnc", `${session}.login`))
+    )
+      throw new Error("The user has this screen. Wait for sign-in to finish.")
+  }
+  requireScreen()
   let activeId = ""
   if (session) {
     try {
@@ -696,6 +704,7 @@ async function main() {
       shotParams.clip = scaledClip(metrics, scale)
     }
     const takeShot = async (): Promise<Buffer> => {
+      requireScreen()
       const shot = (await socket.call(
         "Page.captureScreenshot",
         shotParams,
@@ -765,6 +774,7 @@ async function main() {
         recovered = true
       }
     }
+    requireScreen()
     await Bun.write(file, bytes)
     // Restore LAST (#303/#209). A clipped capture from this fresh socket
     // wedges the recorder's emulation, an explicit-size capture's clear

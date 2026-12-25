@@ -1,0 +1,243 @@
+import { expect, test } from "bun:test"
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
+import { join } from "node:path"
+import { desktopSite, loginLanding, taskLanding } from "./desktop-login-sites"
+import { desktopTab } from "./desktop-login"
+import { listPageTargets, readActiveTabId, evaluate, openSocket } from "./cdp"
+
+const origins = [
+  "www.facebook.com",
+  "www.amazon.com",
+  "www.amazon.ca",
+  "accounts.google.com",
+]
+
+test("desktop sign-in only selects the pinned service and returns to its own origin", () => {
+  for (const host of origins) {
+    const site = desktopSite("https://" + host)!
+    expect(new URL(site.entry).hostname).toBe(host)
+    expect(loginLanding(site, site.entry)).toBe("stillSigningIn")
+    expect(loginLanding(site, site.landing)).toBe("home")
+    expect(loginLanding(site, site.origin + ".example.org/")).toBe("wrongPage")
+    expect(desktopSite(site.origin + ".example.org")).toBeUndefined()
+    expect(desktopSite("http://" + host)).toBeUndefined()
+  }
+  const google = desktopSite("https://accounts.google.com")!
+  expect(
+    taskLanding(google, "https://myaccount.google.com/u/1/home?x=secret"),
+  ).toBe("https://myaccount.google.com/u/1/")
+  expect(taskLanding(google, "https://myaccount.google.com/?authuser=2")).toBe(
+    "https://myaccount.google.com/u/2/",
+  )
+  for (const path of [
+    "u/1home",
+    "u/1234/",
+    "?authuser=user%40example.org",
+    "u/1/?authuser=2",
+    "?authuser=1&authuser=0",
+  ]) {
+    expect(loginLanding(google, google.landing + path)).toBe("wrongPage")
+    expect(() => taskLanding(google, google.landing + path)).toThrow()
+  }
+  expect(
+    loginLanding(desktopSite("https://amazon.ca")!, "https://www.amazon.com/"),
+  ).toBe("wrongPage")
+  expect(
+    loginLanding(
+      desktopSite("https://google.com")!,
+      "https://accounts.google.com/v3/signin/challenge",
+    ),
+  ).toBe("stillSigningIn")
+  expect(
+    loginLanding(
+      desktopSite("https://facebook.com")!,
+      "https://www.facebook.com/checkpoint/",
+    ),
+  ).toBe("stillSigningIn")
+})
+
+test("recovery only removes a matching orphaned sign-in hold", async () => {
+  const home = mkdtempSync("/tmp/ob-desktop-hold-")
+  const before = process.env.HOME
+  const session = "ses_login"
+  const hold = join(home, ".open-bot/vnc", session + ".hold")
+  mkdirSync(join(home, ".open-bot/vnc"), { recursive: true })
+  process.env.HOME = home
+  const id = crypto.randomUUID()
+  const runtime = { port: () => 9224, recording: () => false }
+  try {
+    for (const owner of ["", crypto.randomUUID(), id]) {
+      writeFileSync(hold, owner)
+      expect(
+        await desktopTab(
+          "cancel",
+          session,
+          id,
+          desktopSite("https://www.amazon.com")!,
+          runtime,
+        ),
+      ).toBe("cancelled")
+      expect(existsSync(hold)).toBe(owner !== id)
+    }
+  } finally {
+    if (before) process.env.HOME = before
+    else delete process.env.HOME
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// Start Chrome directly. Playwright forces document.hasFocus() even on
+// background tabs, hiding mistakes when checking who has the screen.
+test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
+  "regular Chrome preserves the profile and original tab through each provider handback",
+  async () => {
+    const home = mkdtempSync("/tmp/ob-desktop-login-")
+    const before = process.env.HOME
+    const session = "ses_login"
+    const file = join(home, ".open-bot/vnc", session)
+    const profile = join(home, "profile")
+    mkdirSync(join(home, ".open-bot/vnc"), { recursive: true })
+    process.env.HOME = home
+    const fixture = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response("<main>Fixture</main>", {
+          headers: { "Content-Type": "text/html" },
+        }),
+    })
+    const chrome = Bun.spawn(
+      [
+        process.env.CHROMIUM_EXECUTABLE_PATH || "/usr/bin/google-chrome",
+        "--disable-search-engine-choice-screen",
+        "--password-store=basic",
+        "--disable-background-networking",
+        "--disable-features=HttpsUpgrades",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--no-sandbox",
+        "--user-data-dir=" + profile,
+        "--remote-debugging-port=0",
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        ...(!process.env.DISPLAY ? ["--headless"] : []),
+        "about:blank",
+      ],
+      { stderr: "ignore", stdout: "ignore" },
+    )
+    const until = async (ready: () => boolean | Promise<boolean>) => {
+      for (let i = 0; i < 120; i++) {
+        if (await ready()) return
+        await Bun.sleep(50)
+      }
+      throw Error("Chrome timed out")
+    }
+    try {
+      const active = join(profile, "DevToolsActivePort")
+      await until(() => existsSync(active))
+      const port = Number(readFileSync(active, "utf8").split("\n")[0])
+      const runtime = { port: () => port, recording: () => false }
+      const pages = () => listPageTargets(port)
+      await until(async () => (await pages()).length > 0)
+      const original = await openSocket(
+        (await pages())[0]!.webSocketDebuggerUrl,
+      )
+      await evaluate(original, "document.body.innerHTML='<input value=draft>'")
+      for (const host of origins) {
+        const id = crypto.randomUUID()
+        const pinned = desktopSite("https://" + host)!
+        const origin = fixture.url.origin
+        const site = {
+          ...pinned,
+          origin,
+          entry: origin + new URL(pinned.entry).pathname,
+          landing: origin + "/",
+        }
+        const cmd = (action: string) =>
+          desktopTab(action, session, id, site, runtime)
+        expect(
+          await desktopTab("open", session, id, site, {
+            ...runtime,
+            recording: () => true,
+          }),
+        ).toBe("recording")
+        expect(existsSync(file + ".hold")).toBe(false)
+        expect(await cmd("open")).toBe("desktop")
+        expect(await cmd("open")).toBe("busy")
+        expect(readFileSync(file + ".hold", "utf8")).toBe(id)
+        expect(
+          await desktopTab(
+            "cancel",
+            session,
+            crypto.randomUUID(),
+            site,
+            runtime,
+          ),
+        ).toBe("interrupted")
+        const target = JSON.parse(readFileSync(file + ".login", "utf8")).target
+        const login = async () => (await pages()).find((t) => t.id === target)
+        await until(async () => (await login())?.url === site.entry)
+        const tab = await openSocket((await login())!.webSocketDebuggerUrl)
+        expect(await cmd("finish")).toBe(
+          host === "accounts.google.com" ? "wrongPage" : "stillSigningIn",
+        )
+        await tab.call("Page.navigate", { url: origin + "/unrelated" })
+        await until(async () => (await login())?.url === origin + "/unrelated")
+        expect(await cmd("finish")).toBe("wrongPage")
+        await tab.call("Page.navigate", { url: site.landing })
+        await until(
+          async () =>
+            (await login())?.url === site.landing &&
+            (await evaluate(
+              tab,
+              "document.readyState==='complete' && location.pathname==='/'",
+            )) === true,
+        )
+        await evaluate(tab, "document.body.innerHTML='<input type=password>'")
+        expect(await cmd("finish")).toBe("stillSigningIn")
+        await evaluate(
+          tab,
+          "document.body.innerHTML='<main>Account</main>'; localStorage.setItem('fixture', 'owner-session')",
+        )
+        await original.call("Page.bringToFront")
+        expect(await cmd("finish")).toBe("wrongTab")
+        await tab.call("Page.bringToFront")
+        expect(await cmd("finish")).toBe("completed")
+        tab.close()
+        expect(existsSync(file + ".hold")).toBe(false)
+        expect(existsSync(file + ".login")).toBe(false)
+        expect(existsSync(file + ".login-ended")).toBe(true)
+        const task = async () =>
+          (await pages()).find((t) => t.id === readActiveTabId(session))
+        await until(async () => (await task())?.url === site.landing)
+        const page = await openSocket((await task())!.webSocketDebuggerUrl)
+        expect(await evaluate(page, "localStorage.getItem('fixture')")).toBe(
+          "owner-session",
+        )
+        page.close()
+        expect(await cmd("finish")).toBe("interrupted")
+        expect(await cmd("open")).toBe("desktop")
+        expect(await cmd("cancel")).toBe("cancelled")
+        expect(existsSync(file + ".hold")).toBe(false)
+        expect(
+          await evaluate(original, "document.querySelector('input').value"),
+        ).toBe("draft")
+      }
+      original.close()
+    } finally {
+      chrome.kill()
+      await chrome.exited
+      fixture.stop(true)
+      if (before) process.env.HOME = before
+      else delete process.env.HOME
+      rmSync(home, { recursive: true, force: true })
+    }
+  },
+  60000,
+)

@@ -1,10 +1,21 @@
-import { expect, test } from "bun:test"
+import { beforeEach, afterEach, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { opencodeImage } from "./env"
 import { docker } from "./shell"
 import { websitePipe } from "./website-browser"
+
+// Exercise the legacy driver explicitly. Network and private viewer
+// suites cover the default protected path.
+const priorMode = process.env.OPEN_BOT_PRIVATE_LOGIN
+beforeEach(() => {
+  process.env.OPEN_BOT_PRIVATE_LOGIN = "0"
+})
+afterEach(() => {
+  if (priorMode === undefined) delete process.env.OPEN_BOT_PRIVATE_LOGIN
+  else process.env.OPEN_BOT_PRIVATE_LOGIN = priorMode
+})
 
 function localTls() {
   const fixture = String.raw`

@@ -8,6 +8,10 @@ session=${1:-}
 case "$session" in
   *[!A-Za-z0-9_-]* | "") exit 1 ;;
 esac
+if [ -f "/home/agent/.open-bot/vnc/$session.login" ]; then
+  echo "The user has this screen. Wait for sign-in to finish." >&2
+  exit 1
+fi
 audit() {
   # Recovery/refusal events only — the healthy fast path runs on every CLI
   # call and must stay cheap and quiet. Appended under a lock: screen-up and

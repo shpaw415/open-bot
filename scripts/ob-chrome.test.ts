@@ -72,6 +72,26 @@ test("ob-chrome.sh is valid POSIX sh under dash, sh and bash", () => {
   }
 })
 
+test("a private login keeps regular Chrome commands out until the owner returns control", async () => {
+  for (const withScreen of [false, true]) {
+    const box = sandbox(withScreen)
+    try {
+      const marker = join(box.tmp, "home/.open-bot/vnc/s1.login")
+      const args = ["--session", "s1", "url"]
+      writeFileSync(marker, "")
+      const result = await run(box, args)
+      expect(result.code).toBe(1)
+      expect(result.stdout).toBe("")
+      expect(result.stderr).toContain("The user has this screen")
+      expect(result.stderr).not.toContain("ensure-ran")
+      rmSync(marker)
+      expect((await run(box, args)).code).toBe(withScreen ? 0 : 3)
+    } finally {
+      rmSync(box.tmp, { recursive: true, force: true })
+    }
+  }
+})
+
 test("the wrapper passes the dialog, tab-close and console argv through untouched", async () => {
   const box = sandbox()
   try {
@@ -142,6 +162,9 @@ test("a provisioning screen surfaces as exit 3 and usage names the new verbs", a
     "dialog stay|leave [--text TEXT]",
     "close [N] [--last]",
     "--since ISO|+5m] [--origin URL]",
+    "login SERVICE",
+    "facebook, amazon or amazon-us for US, amazon-ca for Canada, google",
+    "login HTTPS_LOGIN_URL",
   ])
     expect(usage.stderr).toContain(fragment)
 })

@@ -142,7 +142,7 @@ export function websiteRoute(origin: string, path: string): Decision {
 }
 
 export function websiteRouteCurrent(origin: string, version?: string) {
-  if (process.env.OPEN_BOT_PRIVATE_LOGIN !== "1") return false
+  if (process.env.OPEN_BOT_PRIVATE_LOGIN === "0") return false
   const route = websiteRoute(origin, "/")
   return route.kind === "generic"
     ? version === undefined

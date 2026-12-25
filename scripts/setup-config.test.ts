@@ -436,7 +436,7 @@ describe("setup config", () => {
       `OPEN_BOT_SERVICE_WORKERS: \${OPEN_BOT_SERVICE_WORKERS:-}`,
     )
     expect(compose).toContain(
-      "OPEN_BOT_PRIVATE_LOGIN: ${OPEN_BOT_PRIVATE_LOGIN:-0}",
+      "OPEN_BOT_PRIVATE_LOGIN: ${OPEN_BOT_PRIVATE_LOGIN:-1}",
     )
     expect(compose).toContain(
       "OPEN_BOT_PRIVATE_LOGIN_SITES: ${OPEN_BOT_PRIVATE_LOGIN_SITES:-}",
@@ -453,7 +453,7 @@ describe("setup config", () => {
       registries.push(`${name}=0`)
     }
     registries.push(
-      "OPEN_BOT_PRIVATE_LOGIN=1",
+      "OPEN_BOT_PRIVATE_LOGIN=0",
       "OPEN_BOT_PRIVATE_LOGIN_SITES=reviewed-version",
       "OPEN_BOT_MODEL_REFRESH=0",
       "OPEN_BOT_MODEL_AUTO=0",

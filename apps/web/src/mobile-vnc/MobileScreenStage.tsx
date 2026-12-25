@@ -46,7 +46,10 @@ const initial: EngineState = {
 
 // The keyboard can move the visual viewport without affecting layout size.
 // Only the expanded viewer follows it. The embedded viewer fills its parent.
-function useVisibleArea(root: RefObject<HTMLElement | null>, full: boolean) {
+export function useVisibleArea(
+  root: RefObject<HTMLElement | null>,
+  full: boolean,
+) {
   useLayoutEffect(() => {
     const element = root.current
     const viewport = window.visualViewport

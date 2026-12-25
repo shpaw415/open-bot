@@ -1,6 +1,6 @@
 ---
 name: secret
-description: Request Open-bot provider keys for STT, TTS, chat and media with ob-secret. Use the private Chrome vault for website logins and ob-secret for protected APIs, private GitHub access and plugin secrets. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
+description: Request Open-bot provider keys for STT, TTS, chat and media with ob-secret. Use ob-chrome login for website logins and ob-secret for protected APIs, private GitHub access and plugin secrets. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
 ---
 
 # Protected secrets (`ob-secret`)
@@ -28,7 +28,12 @@ For chat model switches, STT or TTS setup, independent speech languages, voice s
 
 ## Website accounts
 
-Use the website vault by default for a new website login. Load `desktop` and use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once. Use only the requested service origin for built-in sites. Other sites may include a known login path. Never guess a provider, path or field. Omit queries, fragments and secrets. The owner chooses whether to reuse or save credentials, completes MFA and approves access to a temporary private Chrome session. The host handles the steps. See the desktop skill for legacy receipts. Point to the card and end the turn only when waiting=true. Explain blockers without a shared-screen login. Only the owner can manage these accounts in Settings → API Keys. Never request a website password via `ob-secret`, an API slot, a plugin, chat or a generic question. Only a matching one-time report listed in the prompt uses `ob-chrome ... sign-in`.
+Load `desktop`. Never request a website password or code via `ob-secret`, an API slot, a plugin, chat or a generic question. For a matching listed one-time report only, use `ob-chrome ... sign-in`.
+
+- For Facebook, Amazon and Google Account run `ob-chrome --session SESSION login SERVICE` once with `facebook`, `amazon` (US default), `amazon-us`, `amazon-ca` (Canada) or `google` (Google Account only, never third-party OAuth). Never search for, navigate to or guess the login page. No vault. The owner signs in directly. Do not inspect, record or drive the screen until the owner explicitly returns control of this thread’s regular Chrome (VNC).
+- For other sites run `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once with the known login path when available. Omit queries, fragments and secrets. The owner controls reuse, saving, MFA and access to a temporary private Chrome session. Only the owner manages saved accounts in Settings → API Keys. See the desktop skill for legacy receipts.
+
+When `waiting=true`, point to the sign-in card and end the turn. Explain blockers without retrying or requesting a shared-screen login.
 
 ## Core flow
 

@@ -113,6 +113,10 @@ cmd=${1:-}
 shift
 
 file=/home/agent/.open-bot/vnc/$session
+if [ -f "${file}.login" ]; then
+  echo "The user has this screen. Wait for sign-in to finish." >&2
+  exit 1
+fi
 host=""
 if [ -s "$file" ]; then
   host=$(cat "$file")

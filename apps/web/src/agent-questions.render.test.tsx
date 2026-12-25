@@ -1405,3 +1405,198 @@ test("manual account review needs a trusted grant, cannot save and never falls b
     },
   )
 })
+
+const desktopPath = "desktop/view/websockify?token=ses_a&login=q1"
+async function desktopWebsite(
+  replies: (Record<string, unknown> | "lost")[],
+  check: (element: HTMLElement, calls: unknown[]) => Promise<void>,
+  { lang = "en" as "en" | "fr", center = false } = {},
+) {
+  const secure = Object.getOwnPropertyDescriptor(window, "isSecureContext")
+  Object.defineProperty(window, "isSecureContext", {
+    value: true,
+    configurable: true,
+  })
+  // No network navigation here. The browser suite uses the real noVNC assets.
+  const settings = (
+    window as unknown as {
+      happyDOM: {
+        settings: {
+          enableIframePageLoading: boolean
+          fetch: { interceptor: unknown }
+        }
+      }
+    }
+  ).happyDOM.settings
+  const previous = settings.enableIframePageLoading
+  const interceptor = settings.fetch.interceptor
+  settings.fetch.interceptor = {
+    beforeAsyncRequest: async ({ window }: { window: typeof globalThis }) =>
+      new window.Response("<html></html>"),
+  }
+  settings.enableIframePageLoading = true
+  const owed = [
+    question({
+      expiresAt: Date.now() + 60000,
+      spec: {
+        ...spec,
+        kind: "information",
+        signIn: {
+          chrome: true,
+          desktop: "Amazon Canada",
+          origin: "https://www.amazon.ca",
+          report: "Chrome",
+        },
+      },
+    }),
+  ]
+  const net = install(owed)
+  const base = globalThis.fetch
+  const calls: unknown[] = []
+  const headers: string[][] = []
+  globalThis.fetch = (async (url, init) => {
+    if (String(url) !== "/api/questions/q1/website") return base(url, init)
+    const h = new Headers(init?.headers)
+    headers.push([
+      h.get("x-open-bot-sign-in") ?? "",
+      h.get("x-open-bot-desktop-login") ?? "",
+    ])
+    calls.push(JSON.parse(String(init?.body)))
+    const reply = replies.shift()
+    if (!reply || reply === "lost") throw new Error("lost response")
+    if (reply.state === "cancelled" || reply.state === "completed")
+      owed.length = 0
+    return Response.json({
+      siteError: "do-not-echo-website-copy",
+      fields: "credentials",
+      ...reply,
+    })
+  }) as typeof fetch
+  const view = await mount(
+    <QuestionsProvider lang={lang}>
+      <ThreadQuestionCards threadId="ses_a" />
+      {center && <QuestionsDialog open tab="pending" onClose={() => {}} />}
+    </QuestionsProvider>,
+  )
+  try {
+    expect(view.container.querySelector("article")?.lang).toBe(lang)
+    await check(view.container, calls)
+    expect(
+      document.querySelector("input, textarea, [contenteditable=true]"),
+    ).toBeNull()
+    expect(document.body.textContent).not.toContain("do-not-echo-website-copy")
+    expect(headers).toEqual(calls.map(() => ["1", "1"]))
+    expect(net.calls.filter((call) => !call.path.endsWith("/shown"))).toEqual(
+      [],
+    )
+  } finally {
+    await view.close()
+    net.restore()
+    settings.enableIframePageLoading = previous
+    settings.fetch.interceptor = interceptor
+    if (secure) Object.defineProperty(window, "isSecureContext", secure)
+    else Reflect.deleteProperty(window, "isSecureContext")
+  }
+}
+
+test("desktop login requires owner consent, recovers a lost open by status and mounts a single request-bound viewer", async () => {
+  await desktopWebsite(
+    [
+      { state: "ready" },
+      "lost",
+      { state: "opening" },
+      { state: "desktop", path: desktopPath },
+      { state: "cancelled" },
+    ],
+    async (chat, calls) => {
+      const center = must(document.querySelector(".ob-request-list"))
+      expect(chat.textContent).toContain("https://www.amazon.ca")
+      expect(center.textContent).toContain("regular desktop")
+      expect(center.textContent).toContain(
+        "Agents and desktop apps can see this screen and use your account until you sign out",
+      )
+      expect(center.querySelector("input, textarea, iframe")).toBeNull()
+      const open = button(center, "Open Amazon Canada in Chrome")
+      await act(async () => open.click())
+      expect(calls).toEqual([{ action: "status" }])
+      await act(async () => trustedClick(open))
+      expect(center.textContent).toContain("Response lost")
+      await act(async () => trustedClick(button(center, "Check status")))
+      expect(center.textContent).toContain("Opening Amazon Canada")
+      expect(document.querySelector("iframe")).toBeNull()
+      await flush(950)
+      expect(document.querySelectorAll("iframe")).toHaveLength(1)
+      const dialog = must(center.querySelector("dialog[open]"))
+      const frame = must(dialog.querySelector("iframe"))
+      expect(new URL(frame.src).searchParams.get("path")).toBe(desktopPath)
+      expect(frame.closest("[data-ob-ui-protected=true]")).toBeTruthy()
+      expect(button(dialog, "Return control").disabled).toBe(true)
+      await act(async () => trustedClick(button(dialog, "Minimize")))
+      expect(document.querySelector("iframe")).toBeNull()
+      await act(async () => trustedClick(button(center, "Resume sign-in")))
+      expect(document.querySelectorAll("iframe")).toHaveLength(1)
+      await act(async () =>
+        trustedClick(
+          button(must(center.querySelector("dialog")), "Cancel request"),
+        ),
+      )
+      expect(calls).toEqual(
+        ["status", "open", "status", "status", "cancel"].map((action) => ({
+          action,
+        })),
+      )
+      expect(chat.querySelector("article")).toBeNull()
+    },
+    { center: true },
+  )
+})
+
+test("French desktop login handles an existing session, stale socket paths and a lost cancellation without replay", async () => {
+  await desktopWebsite(
+    [
+      { state: "desktop", path: desktopPath.replace("q1", "old") },
+      { state: "desktop", path: desktopPath },
+      "lost",
+      { state: "cancelled" },
+    ],
+    async (card, calls) => {
+      expect(card.textContent).toContain("votre bureau habituel")
+      expect(card.textContent).toContain("jusqu’à votre déconnexion")
+      expect(card.textContent).not.toContain("Reprendre")
+      await act(async () => trustedClick(button(card, "Vérifier l’état")))
+      expect(card.textContent).toContain("Reprendre la connexion")
+      expect(card.querySelector("iframe")).toBeNull()
+      await act(async () => trustedClick(button(card, "Annuler la demande")))
+      expect(card.textContent).toContain("Réponse perdue")
+      await act(async () => trustedClick(button(card, "Vérifier l’état")))
+      expect(card.querySelector("article")).toBeNull()
+      expect(calls).toEqual(
+        ["status", "status", "cancel", "status"].map((action) => ({ action })),
+      )
+    },
+    { lang: "fr" },
+  )
+})
+
+test("unavailable, recording, interrupted and other-device responses never fall back to a website form or viewer", async () => {
+  await desktopWebsite(
+    ["unavailable", "recording", "held", "interrupted", "otherDevice", "forbidden"].map(
+      (state) => ({ state, path: desktopPath }),
+    ),
+    async (card, calls) => {
+      for (const note of [
+        "Desktop unavailable",
+        "Stop screen recording",
+        "Return control of this conversation’s screen first",
+        "Sign-in interrupted",
+        "device where you started",
+      ]) {
+        expect(card.textContent).toContain(note)
+        expect(card.querySelector("iframe, input, textarea")).toBeNull()
+        await act(async () => trustedClick(button(card, note === "Sign-in interrupted" || note.startsWith("device") ? "Check status" : "Open Amazon Canada in Chrome")))
+      }
+      expect(card.textContent).toContain("secure window")
+      expect(calls).toEqual(["status", "open", "open", "open", "status", "status"].map(action => ({ action })))
+    },
+  )
+})

@@ -444,3 +444,61 @@
     padding-top: max(6px, env(safe-area-inset-top));
   }
 }
+
+.ob-desktop-login[open] {
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  padding: max(6px, env(safe-area-inset-top)) 10px
+    max(8px, env(safe-area-inset-bottom));
+  gap: 6px;
+  font-size: 0.9rem;
+  overscroll-behavior: contain;
+}
+.ob-desktop-login > * {
+  flex-shrink: 0;
+}
+.ob-desktop-login .ob-private-top button:last-child {
+  color: var(--ob-danger);
+}
+.ob-desktop-login .ob-login-tools {
+  gap: 0;
+}
+.ob-desktop-login-screen {
+  flex: 1 0 180px;
+  min-height: 0;
+  overflow: auto;
+  background: var(--ob-elevated);
+  border-radius: 8px;
+  overscroll-behavior: contain;
+}
+.ob-desktop-login-screen iframe {
+  display: block;
+  border: 0;
+  width: 100%;
+  height: 100%;
+}
+.ob-desktop-login-screen[data-zoom="true"] iframe {
+  min-width: 1536px;
+  min-height: 960px;
+}
+.ob-desktop-login-screen iframe[inert] {
+  pointer-events: none;
+}
+.ob-desktop-login-screen :is(p, output) {
+  display: block;
+  text-align: center;
+  padding: 20px;
+}
+@media not (any-pointer: coarse) {
+  .ob-desktop-login button.ob-desktop-login-keyboard {
+    display: none;
+  }
+}
+@media (any-pointer: coarse) {
+  .ob-desktop-login-escape {
+    display: none;
+  }
+}

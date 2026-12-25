@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { PageTarget } from "./cdp"
 import {
   capText,
@@ -31,7 +34,34 @@ import {
   tabsLine,
   USAGE,
   verbFrom,
+  withHeal,
 } from "./chrome"
+
+test("Chrome and page commands refuse a retry or an in-flight result on sign-in", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-login-heal-"))
+  const before = process.env.HOME
+  try {
+    process.env.HOME = home
+    mkdirSync(join(home, ".open-bot/vnc"), { recursive: true })
+    for (const session of ["retry", "result"]) {
+      let calls = 0
+      const command = () =>
+        withHeal(session, async () => {
+          calls++
+          writeFileSync(join(home, ".open-bot/vnc", `${session}.login`), "")
+          if (session === "retry") throw new Error("fetch failed")
+          return "private"
+        })
+      await expect(command()).rejects.toThrow("user has this screen")
+      await expect(command()).rejects.toThrow("user has this screen")
+      expect(calls).toBe(1)
+    }
+  } finally {
+    if (before === undefined) delete process.env.HOME
+    else process.env.HOME = before
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test("navigate target adds the scheme to a bare domain", () => {
   expect(normalizeTarget("example.com")).toBe("https://example.com")

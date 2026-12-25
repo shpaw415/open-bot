@@ -3,7 +3,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs"
@@ -66,6 +68,38 @@ test("leaves an existing thread profile alone", async () => {
   expect(readFileSync(join(target, "Default/Preferences"), "utf8")).toBe(
     '{"account":"kept"}',
   )
+})
+
+test("profile sync excludes an ongoing sign-in from new threads and the shared profile", async () => {
+  const root = mkdtempSync(join(tmpdir(), "chrome-sync-"))
+  try {
+    const canonical = join(
+      profile(root, "canonical"),
+      "Default/Network/Cookies",
+    )
+    writeFileSync(canonical, "old")
+    utimesSync(canonical, 1, 1)
+    const thread = join(profile(root, "thread-a"), "Default/Network/Cookies")
+    writeFileSync(thread, "pending")
+    mkdirSync(join(root, ".open-bot/vnc"), { recursive: true })
+    const marker = join(root, ".open-bot/vnc/thread-a.login")
+    writeFileSync(marker, "")
+    expect((await run(root, ["push", "thread-a"])).code).toBe(0)
+    expect((await run(root, ["pull", "thread-b"])).code).toBe(0)
+    expect(readFileSync(canonical, "utf8")).toBe("old")
+    expect(
+      readFileSync(
+        join(profile(root, "thread-b"), "Default/Network/Cookies"),
+        "utf8",
+      ),
+    ).toBe("old")
+    writeFileSync(thread, "completed")
+    unlinkSync(marker)
+    expect((await run(root, ["push", "thread-a"])).code).toBe(0)
+    expect(readFileSync(canonical, "utf8")).toBe("completed")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test("writes a stopped thread back to the desktop profile", async () => {

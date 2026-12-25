@@ -7,6 +7,7 @@ import "./secure-sign-in.css"
 
 export type WebsiteResult = {
   privateLogin?: boolean
+  path?: string
   siteName?: string
   attemptsUsed?: number
   reason?: string
@@ -52,6 +53,7 @@ const messages: Record<string, string> = {
 async function request(
   id: string,
   body: Record<string, unknown>,
+  desktop = false,
 ): Promise<Result> {
   if (!window.isSecureContext || window.top !== window)
     return { state: "forbidden" }
@@ -68,6 +70,7 @@ async function request(
           "content-type": "application/json",
           "x-open-bot-sign-in": "1",
           "x-open-bot-website-viewer": "1",
+          ...(desktop && { "x-open-bot-desktop-login": "1" }),
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(26000),
@@ -86,40 +89,32 @@ const accessUpdates = new Set<() => void>()
 const clock = (seconds: number) =>
   Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
 
-export function WebsiteLogin({
-  item,
-  answered,
-  en = false,
-}: {
+export type WebsiteLoginProps = {
   item: Question
   answered: (id: string, receipt?: string) => void
   en?: boolean
-}) {
-  const t = (fr: string, english: string) => (en ? english : fr)
+}
+
+export function useWebsiteRequest({
+  item,
+  answered,
+  en = false,
+}: WebsiteLoginProps) {
+  const desktop = !!item.spec.signIn?.desktop
+  const t = useCallback(
+    (fr: string, english: string) => (en ? english : fr),
+    [en],
+  )
   const [result, setResult] = useState<Result>({ state: "loading" })
   const [busy, setBusy] = useState("")
   const [now, setNow] = useState(Date.now)
   const sending = useRef(false)
+  const poll = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const done = useRef(answered)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
   const interacted = useRef(false)
-  const [cursor, setCursor] = useState<{ x: number; y: number }>()
-  const [expanded, setExpanded] = useState(false)
-  const closeView = useCallback(() => {
-    dialog.current?.close()
-    setExpanded(false)
-  }, [])
-  const [otherAccount, setOtherAccount] = useState(false)
-  // A rejected saved login always starts with a blank form. Choose it again
-  // explicitly for this revision only, even after a reload or lost reply.
-  const [savedRetry, setSavedRetry] = useState<string>()
-  const [zoom, setZoom] = useState(false)
   done.current = answered
-  const { state, revision, saved, image } = result
   const left = Math.max(0, Math.ceil((item.expiresAt - now) / 1000))
   const live = left > 0
-  useOverlayA11y(expanded && live, closeView, dialog)
   const send = useCallback(
     async (
       action: string,
@@ -132,10 +127,27 @@ export function WebsiteLogin({
       const op = { action }
       inflight.set(item.id, op)
       for (const receive of updates) receive(item.id, action)
-      const next = await request(item.id, { action, revision, ...data })
+      const next = await request(
+        item.id,
+        desktop ? { action } : { action, revision, ...data },
+        desktop,
+      )
       if (inflight.get(item.id) !== op) return
       inflight.delete(item.id)
       for (const receive of updates) receive(item.id, action, next)
+      if (desktop) {
+        if (["cancelled", "completed", "gone"].includes(next.state))
+          done.current(
+            item.id,
+            next.state === "completed"
+              ? t(
+                  "Vous avez rendu la main à l’agent.",
+                  "You returned control to the agent.",
+                )
+              : undefined,
+          )
+        return
+      }
       if (next.privateLogin && next.state === "stopped") {
         const site = next.siteName || item.spec.signIn?.origin || "Chrome"
         const reason = reasonText(next, site, en)
@@ -166,7 +178,7 @@ export function WebsiteLogin({
         return
       }
     },
-    [item.id, item.spec.signIn?.origin, en],
+    [item.id, item.spec.signIn?.origin, en, desktop, t],
   )
   useEffect(() => {
     const sync = () => {
@@ -174,6 +186,9 @@ export function WebsiteLogin({
     }
     const receive = (id: string, action: string, next?: Result) => {
       if (id !== item.id) return
+      // Both surfaces may have scheduled the same status check. Stop the
+      // second timer now, even if the first reply beats React's cleanup.
+      clearTimeout(poll.current)
       sending.current = !next
       setBusy(next ? "" : action)
       if (next)
@@ -213,18 +228,53 @@ export function WebsiteLogin({
     if (busy || !live || document.hidden) return
     const { state, revision } = result
     const observe =
-      state === "device" || state === "checking" || result.watching
-    const recover = ["busy", "stale", "offline", "loading"].includes(state)
+      !desktop &&
+      (state === "device" || state === "checking" || result.watching)
+    const recover =
+      ["busy", "stale", "offline", "loading"].includes(state) ||
+      (desktop && state === "opening")
     if (!observe && !recover) return
-    const timer = setTimeout(
+    poll.current = setTimeout(
       () => {
         if (!document.hidden)
           void send(observe ? "observe" : "status", revision)
       },
       state === "device" ? 2500 : state === "offline" ? 3000 : 850,
     )
-    return () => clearTimeout(timer)
-  }, [result, busy, send, live])
+    return () => clearTimeout(poll.current)
+  }, [result, busy, send, live, desktop])
+  return {
+    result,
+    busy,
+    send,
+    sending,
+    interacted,
+    left,
+    live,
+    time: clock(left),
+  }
+}
+
+export function WebsiteLogin(props: WebsiteLoginProps) {
+  const { item, en = false } = props
+  const t = (fr: string, english: string) => (en ? english : fr)
+  const { result, busy, send, sending, interacted, left, live } =
+    useWebsiteRequest(props)
+  const { state, revision, saved, image } = result
+  const heading = useRef<HTMLHeadingElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [cursor, setCursor] = useState<{ x: number; y: number }>()
+  const [expanded, setExpanded] = useState(false)
+  const closeView = useCallback(() => {
+    dialog.current?.close()
+    setExpanded(false)
+  }, [])
+  const [otherAccount, setOtherAccount] = useState(false)
+  // A rejected saved login always starts with a blank form. Choose it again
+  // explicitly for this revision only, even after a reload or lost reply.
+  const [savedRetry, setSavedRetry] = useState<string>()
+  const [zoom, setZoom] = useState(false)
+  useOverlayA11y(expanded && live, closeView, dialog)
   useEffect(() => {
     const view = dialog.current
     if (state !== "inspect") closeView()

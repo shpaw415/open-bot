@@ -27,6 +27,25 @@ test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
 })
 
+test("website sign-in instructions reserve the vault for other sites", () => {
+  const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
+  const secret = readFileSync(join(seedDir, "skills/secret/SKILL.md"), "utf8")
+  for (const prompt of [agents, desktop, secret]) {
+    expect(prompt).toContain("`ob-chrome --session SESSION login SERVICE` once")
+    for (const service of ["facebook", "amazon", "amazon-us", "amazon-ca", "google"])
+      expect(prompt).toContain("`" + service + "`")
+    expect(prompt).toContain("Never search for, navigate to or guess")
+    expect(prompt).toContain("waiting=true")
+    expect(prompt).toContain("owner explicitly returns control")
+    expect(prompt).toContain("regular Chrome (VNC)")
+    expect(prompt).toContain("login HTTPS_LOGIN_URL")
+    expect(prompt).not.toContain("use the vault by default")
+  }
+  expect(desktop).toContain("separately approved OAuth integration")
+  expect(desktop).toContain("login status OPERATION_ID")
+  expect(desktop).toContain("vault REQUEST read")
+})
+
 test("each dialog command in the ui skill has its tested starter in the desktop", () => {
   const skill = readFileSync(join(seedDir, "skills/ui/SKILL.md"), "utf8")
   const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")

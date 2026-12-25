@@ -44,5 +44,6 @@ for path in "$dir"/*; do
   stamp=$(stat -c %Y "$path/last-active" 2>/dev/null || echo 0)
   held=""
   [ ! -f "/home/agent/.open-bot/vnc/$session.hold" ] || held="held"
+  [ ! -f "/home/agent/.open-bot/vnc/$session.login" ] || held="held"
   echo "$session $display $stamp $held"
 done

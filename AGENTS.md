@@ -1,8 +1,8 @@
 # open-bot
 
-## Private Chrome sign-in pilot (2026-12-25)
+## Chrome sign-in on the conversation desktop (2026-12-25)
 
-See [private sign-in](docs/website-login-pilot.md) for the opt-in viewer, two guided attempts, account proof, tests and rollout. Keep website credentials off the shared desktop and out of dashboard forms, the agent and chat. Control owns route selection. Keep live service contracts disabled until verified. Ship control, web, CLI and rebuilt desktop together. No migration.
+Use [desktop sign-in](docs/desktop-platform-login.md) for Facebook, Amazon and Google Account. The agent names the service once. Control owns navigation and the owner signs in directly in regular VNC Chrome. Leave the account signed in for the resumed task. Keep credentials out of agent tools, chat and dashboard forms. [Other compatible sites](docs/website-login-pilot.md) default to the protected viewer with two guided attempts. Keep the separate automated field recipes isolated. Ship control, web, CLI and rebuilt desktop together. No migration.
 
 ## Plugin dashboard actions (2026-12-23)
 

@@ -27,7 +27,7 @@ verb=${1:-}
 # Recording is an input-side action: never start one while the user holds
 # the screen. stop/status/list stay available so a recording is never stuck.
 if [ "$verb" = "start" ]; then
-  if [ -f "${file}.hold" ]; then
+  if [ -f "${file}.hold" ] || [ -f "${file}.login" ]; then
     echo "The user has this screen. Stop input until they say they are done on the screen." >&2
     exit 1
   fi

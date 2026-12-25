@@ -22,7 +22,7 @@ if [ "${1:-}" = "--session" ] || [ "${1:-}" = "-s" ]; then
   case "$session" in
     *[!A-Za-z0-9_-]* | "") echo "bad session" >&2; exit 1 ;;
   esac
-  if [ -f "/home/agent/.open-bot/vnc/$session.hold" ]; then
+  if [ -f "/home/agent/.open-bot/vnc/$session.hold" ] || [ -f "/home/agent/.open-bot/vnc/$session.login" ]; then
     echo '{"swept":0,"closed":[],"kept":0,"note":"screen is user-held"}'
     exit 0
   fi
@@ -41,6 +41,7 @@ for portfile in /home/agent/.open-bot/cdp/*; do
   [ -f "$portfile" ] || continue
   session=${portfile##*/}
   [ -f "/home/agent/.open-bot/vnc/$session.hold" ] && continue
+  [ -f "/home/agent/.open-bot/vnc/$session.login" ] && continue
   port=$(cat "$portfile" 2>/dev/null || echo 0)
   port_ok "$port" || continue
   sweep_port "$port"

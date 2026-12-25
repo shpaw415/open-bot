@@ -1,6 +1,6 @@
-# Private Chrome sign-in pilot
+# Private Chrome sign-in for other websites
 
-This pilot covers interactive website login. Ordinary dashboard login, provider configuration and the one-time website report keep their existing behavior. The pilot is off by default. Use a test instance with the matching control, web and desktop image. The private viewer is specific to this request. It never connects to the desktop display.
+[Facebook, Amazon and Google Account](desktop-platform-login.md) use the conversation desktop by default. This guide covers the protected viewer for other websites. It is enabled by default and uses its own disposable browser. Dashboard login, provider configuration and one-time reports are unchanged.
 
 ## What the owner sees
 
@@ -14,16 +14,9 @@ The dashboard has no website password, username or code input in this mode. The 
 
 ## Service availability
 
-| Service | Behavior with the pilot on |
-| --- | --- |
-| Facebook personal | A combined form, checkpoint and account contract runs on an isolated TLS fixture. Live release is held. |
-| Amazon US and Canada | Separate sign-in, password, code and account contracts run on fixtures with distinct store and vault scopes. Live release is held. |
-| Facebook Business | Blocked until the business session can be separated from personal authority. |
-| Google Account | Recognized and unavailable. No Google credentials enter the viewer. |
-| Sign in with Google | Requires a separately authorized external OAuth integration. It cannot grant a browser session. |
-| Other sites | A verified, unambiguous same-origin HTTPS login may work. Private handback requires a single eligible Secure, HttpOnly, host-only `__Host-` service cookie and verified account evidence on a clean service page. Many sites do not meet these requirements. |
+Use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once for other sites. Include a known sign-in path when available. Recover a lost reply with `login status OPERATION_ID`. A blocking receipt ends the attempt. The agent must never try alternate origins, choose providers, supply field mappings or request credentials in chat.
 
-Use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once. Give the service origin for registered sites. For an unregistered site use its known sign-in path when available. Recover a lost reply with `login status OPERATION_ID`. A blocking receipt ends the attempt. The agent must never try alternate origins, choose providers, supply field mappings or ask for a password or code in chat or on the shared screen. The current catalog permits only one reviewed provider per service. Ambiguity stops before a question or vault lookup. A provider chooser and independently verified cross-origin authority are prerequisites for multi-provider routes.
+The protected viewer supports unambiguous same-origin HTTPS forms. Account handback requires a single eligible Secure, HttpOnly, host-only `__Host-` cookie and verified account evidence on a clean service page. Many websites do not meet these requirements. Isolated Facebook and Amazon automated field recipes remain test fixtures. The normal desktop routes use the providers' own pages, without those recipes or session transfers.
 
 ## Boundaries and recovery
 
@@ -35,11 +28,11 @@ Use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once. Give the service o
 
 ## Installation and release
 
-Ship control, web, CLI, Chrome driver and the rebuilt desktop seed together using `bun run images && bun run update`. No migration. Use a secure, canonical dashboard origin with WebSocket upgrades. Loopback HTTP is reserved for local tests. Set `OPEN_BOT_PRIVATE_LOGIN=1` only on an isolated pilot instance. The switch applies to all users of that instance. Reload open dashboards.
+Ship control, web, CLI, Chrome driver and the rebuilt desktop seed together using `bun run images && bun run update`. No migration. Use a secure, canonical dashboard origin with WebSocket upgrades. Loopback HTTP is reserved for local tests. The protected viewer is on unless `OPEN_BOT_PRIVATE_LOGIN=0`. This switch affects other sites only. Reload open dashboards.
 
-The reviewed release map in `apps/control/src/website-routes/releases.ts` is empty. Each future entry must pin the approved version, verification date and session cookie for both guided and manual review. The comma-separated `OPEN_BOT_PRIVATE_LOGIN_SITES` setting can only narrow that map. A disabled or changed registered service cannot fall through to generic discovery. Only authenticated administrators can read `GET /api/admin/website-login`. It returns in-memory counts by built-in version and a single generic bucket for guided grants, manual entries and grants, unknown results, route changes and cancellations. No identifiers, page contents or inputs are collected in those counters.
+The separate isolated field recipe release map in `apps/control/src/website-routes/releases.ts` is empty. Each future entry must pin the approved version, verification date and session cookie for both guided and manual review. The comma-separated `OPEN_BOT_PRIVATE_LOGIN_SITES` setting can only narrow that map. A disabled or changed registered service cannot fall through to generic discovery. Only authenticated administrators can read `GET /api/admin/website-login`. It returns in-memory counts by built-in version and a single generic bucket for guided grants, manual entries and grants, unknown results, route changes and cancellations. No identifiers, page contents or inputs are collected in those counters.
 
-Recheck each candidate against an authorized live test account, including alternate languages, device approval, rejection, recovery, redirects and isolation. Check for drift before release and weekly while enabled. Withhold a changed route immediately. For rollback, stop pilot requests and grants, remove affected versions and restart the matched components. Turning off the pilot restores the previous interactive flow for new requests. Keep interactive sign-in out of use if that flow is unsuitable. Preserve saved vault records.
+Recheck each candidate against an authorized live test account, including alternate languages, device approval, rejection, recovery, redirects and isolation. Check for drift before release and weekly while enabled. Withhold a changed route immediately. For rollback, stop pilot requests and grants, remove affected versions and restart the matched components. Turning off the private viewer restores the previous wizard for new generic-site requests. Keep interactive sign-in out of use if that flow is unsuitable. Preserve saved vault records.
 
 ## Verification
 
@@ -63,7 +56,7 @@ Set `TEST_WEBSITE_HEADED=1` to use a visible Chrome window for the dashboard tes
 
 Before general rollout, check native password suggestions and save prompts with a disposable profile holding distinct dashboard and site credentials, and repeat with a password-manager extension. Test physical phones, touch input, paste, keyboard overlap, VoiceOver and TalkBack. Run the uncoached first-time user trial in both languages. Require at least nine of ten participants in each language to complete sign-in and identify who receives access. All participants must understand the failure and the next action. Block rollout for any leak, wrong destination, wrong account, unexplained failure or third guided attempt.
 
-## Implementation review on 25 December 2026
+## Historical review of the isolated viewer on 25 December 2026
 
 Three independent reviewers rechecked the changes against the original [sign-in plan](https://github.com/shpaw415/open-bot/pull/633). These ratings cover the opt-in implementation and isolated tests. The live release checks above remain open.
 
