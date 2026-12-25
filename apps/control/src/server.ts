@@ -161,6 +161,7 @@ import {
   middlewareEnabled,
   observeMessage,
 } from "./message-middleware"
+import { serveConversationExport } from "./messages-export"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
@@ -6393,6 +6394,8 @@ async function api(
             410,
           )
         const sbxAuth = basic(daemon.password)
+        if (req.method === "GET" && suffix === "/export")
+          return serveConversationExport(req, daemon.base, sbxAuth, sbxId)
         if (req.method === "POST" && suffix === "/message/sync") {
           const saved = db.threadScreenOutcome(user.id, sbxId)
           return serveMessageSync(
@@ -6472,6 +6475,10 @@ async function api(
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
     const auth = basic(desktop.opencodePassword)
+    if (req.method === "GET" && sbxRef?.[2] === "/export")
+      return serveConversationExport(
+        req, base, auth, decodeURIComponent(sbxRef[1]), hub.harnessSteps(user.id),
+      )
     if (url.pathname === "/api/opencode/session/status" && req.method === "GET")
       return serveSessionStatus(req, base, auth, user.id)
     const messageSync = url.pathname.match(
