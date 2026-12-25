@@ -200,6 +200,35 @@ describe("WorkLine — rendered contract", () => {
 })
 
 describe("councilReceipt — automatic council and teammate wakes", () => {
+  test("renders standalone and abbreviated stale snapshots as warning pills", () => {
+    const stale =
+      "[stale snapshot] This wake was emitted at 2026-12-18T05:59:20.203Z and the council's membership changed since (2 members now)."
+    const completion =
+      "[council: auth-review] All 1 member finished their work."
+    for (const text of ["[stale snapshot]", stale, `${stale}\n\n`]) {
+      const html = renderToStaticMarkup(councilReceipt(text, "en"))
+      expect(html).toContain('class="ob-council-receipt"')
+      expect(html).toContain('data-tone="warning"')
+      expect(html).toContain("Membership changed")
+      expect(html).not.toContain("[stale snapshot]")
+    }
+    for (const separator of ["\n\n", "\r\n"]) {
+      expect(
+        parseCouncilReceipt(`${stale}${separator}${completion}`, "fr"),
+      ).toEqual({
+        title: "auth-review",
+        label: "Composition modifiée",
+        tone: "warning",
+      })
+    }
+    expect(parseCouncilReceipt(completion)).toBeNull()
+    expect(
+      parseCouncilReceipt("[stale snapshot] What does this mean?"),
+    ).toBeNull()
+    expect(parseCouncilReceipt(`${stale} Please explain.`)).toBeNull()
+    expect(parseCouncilReceipt(`${stale}\n\n${completion}\nWhy?`)).toBeNull()
+  })
+
   test("renders completion wakes (standard, plugin review, stale snapshot, stalled mid-work) with distinct icons", () => {
     const cleanPrompt =
       "[council: review-egm-1df6fd7d] All 3 members finished their work. Emitted at 2026-12-18T05:59:20.203Z. Automatic plugin review wake, not a user reply or proof of approval."
