@@ -310,6 +310,9 @@ import {
   ScreenPane,
   ScreenStage,
 } from "./ScreenView"
+import { useMobileControl } from "./mobile-vnc/control"
+import { useViewerChoice } from "./mobile-vnc/choice"
+import { Viewer } from "./mobile-vnc/Viewer"
 import { SecretDock } from "./SecretDock"
 import {
   mergeSandboxSessions,
@@ -493,10 +496,14 @@ function AppLauncher({
   sessionId,
   disabled,
   onError,
+  canLaunch,
+  fr = true,
 }: {
   sessionId: string
   disabled: boolean
   onError: (message: string) => void
+  canLaunch?: () => boolean
+  fr?: boolean
 }) {
   const [query, setQuery] = useState("")
   const [apps, setApps] = useState<AppEntry[]>([])
@@ -523,6 +530,7 @@ function AppLauncher({
 
   const launch = useCallback(
     async (app: AppEntry) => {
+      if (busy || disabled || (canLaunch && !canLaunch())) return
       setOpen(false)
       setBusy(true)
       try {
@@ -537,17 +545,17 @@ function AppLauncher({
         setBusy(false)
       }
     },
-    [sessionId, onError],
+    [sessionId, onError, busy, disabled, canLaunch],
   )
 
   return (
     <Box
       ref={anchorRef}
-      sx={{ display: "flex", gap: 0.5, alignItems: "center" }}
+      sx={{ display: "flex", gap: 0.5, alignItems: "center", flexWrap: canLaunch ? "wrap" : "nowrap" }}
     >
       <TextField
-        placeholder="Ouvrir une application…"
-        aria-label="Ouvrir l’application"
+        placeholder={fr ? "Ouvrir une application…" : "Open an application…"}
+        aria-label={fr ? "Ouvrir l’application" : "Open application"}
         value={query}
         disabled={disabled || busy}
         sx={{ width: 170 }}
@@ -568,6 +576,15 @@ function AppLauncher({
           }
         }}
       />
+      {canLaunch ? (
+        <div className="ob-mvnc-actions" style={{width:"100%"}}>
+          {open && suggestions.map(app => (
+            <button type="button" key={app.id} disabled={busy || disabled} onClick={() => void launch(app)}>
+              {app.name}
+            </button>
+          ))}
+        </div>
+      ) : <>
       <Tip
         title={
           suggestions[0]
@@ -603,6 +620,7 @@ function AppLauncher({
           </ListItemButton>
         ))}
       </Menu>
+      </>}
     </Box>
   )
 }
@@ -860,6 +878,8 @@ type BubbleViewProps = {
   lastHandoff: number
   held: boolean
   lastHandoffOutcome: "none" | ScreenOutcomeKind
+  touchScreen: boolean
+  onTouchScreen?: () => void
   screenLive: boolean
   screenPath: string
   screenError: string
@@ -913,6 +933,8 @@ const MessageBubble = memo(function MessageBubble({
   held,
   lastHandoffOutcome,
   screenLive,
+  touchScreen,
+  onTouchScreen,
   screenPath,
   screenError,
   screenOpened,
@@ -1070,6 +1092,9 @@ const MessageBubble = memo(function MessageBubble({
           ))}
           {message.handoff ? (
             <ScreenCard
+              touch={touchScreen}
+              fr={tourFr}
+              onTouch={onTouchScreen}
               state={cardState}
               path={screenPath}
               error={screenError}
@@ -4197,11 +4222,12 @@ export function Workspace({
   const [desktopKey, setDesktopKey] = useState(0)
   const [screen, setScreen] = useState<{
     sessionId: string
+    requested?: string
     path: string
   } | null>(null)
   const [screenError, setScreenError] = useState("")
-  const [held, setHeld] = useState(false)
-  const [holdOrigin, setHoldOrigin] = useState<"desktop" | "chat">("chat")
+  const [classicHeld, setHeld] = useState(false)
+  const [classicOrigin, setHoldOrigin] = useState<"desktop" | "chat">("chat")
   const [screenOutcome, setScreenOutcome] = useState<ScreenOutcomeRecord | null>(
     () => {
       if (!sessionId) return null
@@ -4333,7 +4359,11 @@ export function Workspace({
   // Latest-wins guard for council loads: fast group switching must never
   // let a slow fetch for the previous council paint over the new one.
   const councilLoadGuard = useRef(createLatestGuard())
-  const [controlBusy, setControlBusy] = useState(false)
+  const [classicBusy, setControlBusy] = useState(false)
+  const viewer = useViewerChoice()
+  const touch = !desktopMode && viewer.enabled
+  const offerTouch = viewer.available && !desktopMode && !touch && !classicBusy && !classicHeld
+  const showTouch = useCallback(() => viewer.select(true), [viewer.select])
   const viewportMobile = useMobile()
   // Small-screen layout is space-driven: in the global split screen this
   // workspace may sit in a phone-narrow pane while the window stays wide,
@@ -4398,12 +4428,12 @@ export function Workspace({
     )
     if (action === "open") {
       choosePane("screen")
-      setScreenMode(mobile ? "overlay" : "pane")
+      setScreenMode(mobile || touch ? "overlay" : "pane")
     } else if (action === "close") {
       if (document.fullscreenElement) void document.exitFullscreen()
       setScreenMode("closed")
     }
-  }, [screenParam, screenMode, mobile])
+  }, [screenParam, screenMode, mobile, touch])
   // biome-ignore lint/correctness/useExhaustiveDependencies: closingPaneRef is a ref, read live on purpose — a close never re-triggers the URL sync
   useEffect(() => {
     if (
@@ -5367,7 +5397,6 @@ export function Workspace({
           shown[lastPreview]?.message.previewPath || "/",
         )
       : ""
-  const screenLive = screen?.sessionId === sessionId
   const lastHandoffOutcome = useMemo(
     () =>
       resolveScreenOutcome({
@@ -5378,6 +5407,36 @@ export function Workspace({
       }),
     [shown, lastHandoff, screenOutcome],
   )
+  const touchOverlay = touch && tab !== "desktop" && screenMode !== "closed" &&
+    (tab === "chat" || (tab === "projects" && !!threadDock))
+  const control = useMobileControl({
+    account: me.id,
+    sessionId,
+    enabled: touch && running && !stopping,
+    active: paneNav.active && !lesson && (touchOverlay || tab === "desktop"),
+    origin: tab === "desktop" ? "desktop" : "chat",
+    stamp: lastHandoffStamp(shown),
+    fr,
+    onTaken: () => {
+      if (tab !== "desktop" && lastHandoffOutcome === "later") clearScreenOutcome()
+    },
+    onReturned: (notify, stamp) => {
+      if (stamp && (notify || lastHandoffOutcome !== "done"))
+        writeScreenOutcome(sessionId, stamp, notify ? "done" : "later")
+      if (notify) void prompt(SCREEN_DONE_PROMPT).then((result) => {
+        if (!result) setError(fr
+          ? "Contrôle rendu. Message non confirmé."
+          : "Control returned. Message unconfirmed.")
+      })
+    },
+  })
+  const held = touch ? control.held : classicHeld
+  const controlBusy = touch ? control.busy : classicBusy
+  const holdOrigin = touch ? control.origin : classicOrigin
+  const screenLive = !!sessionId && !!screen && (touch
+    ? screen.requested === sessionId && !!control.root && screen.sessionId === control.root &&
+      screen.path === `desktop/view/websockify?token=${control.root}`
+    : screen.sessionId === sessionId)
   // The agent still waits on a postponed share of this thread.
   const screenWaiting = lastHandoffOutcome === "later"
   const screenTitle =
@@ -5385,7 +5444,9 @@ export function Workspace({
   const screenApps = sessionId ? (
     <AppLauncher
       sessionId={sessionId}
-      disabled={!screen || screen.sessionId !== sessionId}
+      fr={touch ? fr : true}
+      canLaunch={touch ? control.canSend : undefined}
+      disabled={touch ? !control.driving : !screenLive}
       onError={setError}
     />
   ) : undefined
@@ -5469,7 +5530,11 @@ export function Workspace({
     [],
   )
   bubbleActionsRef.current = {
-    takeControl: () => void takeControl(),
+    takeControl: () => {
+      if (!touch) return void takeControl()
+      bubbleActionsRef.current.openScreen()
+      control.take()
+    },
     screenDone: () => {
       if (held) void releaseControl(true)
       else {
@@ -5485,12 +5550,15 @@ export function Workspace({
       const next = clampPreviewWidth(screenWidthRef.current, parent)
       screenWidthRef.current = next
       setScreenWidth(next)
-      setScreenMode(mobile ? "overlay" : "pane")
+      setScreenMode(mobile || touch ? "overlay" : "pane")
       choosePane("screen")
       pushSearch({ [PARAM_SCREEN]: "1" })
     },
     closeScreen: () => closeScreenStage(),
-    screenRetry: () => setDesktopKey((key) => key + 1),
+    screenRetry: () => {
+      if (touch) control.refresh()
+      setDesktopKey((key) => key + 1)
+    },
     startDesktop: () => void start(),
     openPreview: () => {
       const parent = previewRowRef.current?.clientWidth ?? window.innerWidth
@@ -6790,7 +6858,7 @@ export function Workspace({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey reloads the screen
   useEffect(() => {
-    if (tab !== "desktop" || !running || !sessionId) return
+    if (touch || tab !== "desktop" || !running || !sessionId) return
     let cancelled = false
     const load = async (quiet: boolean) => {
       if (!quiet) setScreenError("")
@@ -6821,7 +6889,7 @@ export function Workspace({
       cancelled = true
       clearInterval(timer)
     }
-  }, [tab, running, sessionId, desktopKey])
+  }, [tab, running, sessionId, desktopKey, touch])
 
   const needsScreen =
     held || (lastHandoff >= 0 && lastHandoffOutcome === "none")
@@ -6842,9 +6910,9 @@ export function Workspace({
     if (councilMode === "overlay" && !mobile) setCouncilMode("pane")
     if (fileMode === "pane" && mobile) setFileMode("overlay")
     if (fileMode === "overlay" && !mobile) setFileMode("pane")
-    if (screenMode === "pane" && mobile) setScreenMode("overlay")
-    if (screenMode === "overlay" && !mobile) setScreenMode("pane")
-  }, [mobile, previewMode, councilMode, fileMode, screenMode])
+    if (screenMode === "pane" && (mobile || touch)) setScreenMode("overlay")
+    if (screenMode === "overlay" && !mobile && !touch) setScreenMode("pane")
+  }, [mobile, touch, previewMode, councilMode, fileMode, screenMode])
   // biome-ignore lint/correctness/useExhaustiveDependencies: mode-keyed Escape subscription; the close handlers are render-fresh closures over refs and the identity-stable pane nav
   useEffect(() => {
     if (
@@ -6993,6 +7061,7 @@ export function Workspace({
       tab === "desktop" ||
       !running ||
       !sessionId ||
+      (touch && screenMode !== "closed") ||
       (!needsScreen && screenMode === "closed")
     )
       return
@@ -7007,10 +7076,11 @@ export function Workspace({
           },
         )
         if (cancelled) return
-        setScreen(next)
+        setScreen({ ...next, requested: sessionId })
         setScreenError("")
       } catch (caught) {
         if (cancelled) return
+        if (touch) setScreen(null)
         setScreenError(
           caught instanceof Error
             ? caught.message
@@ -7022,11 +7092,11 @@ export function Workspace({
     return () => {
       cancelled = true
     }
-  }, [tab, running, sessionId, needsScreen, screenMode, desktopKey])
+  }, [tab, running, sessionId, needsScreen, screenMode, desktopKey, touch])
 
   useEffect(() => {
     setHeld(false)
-    if (!running || !sessionId) return
+    if (touch || !running || !sessionId) return
     let cancelled = false
     void (async () => {
       try {
@@ -7050,12 +7120,12 @@ export function Workspace({
     return () => {
       cancelled = true
     }
-  }, [running, sessionId])
+  }, [running, sessionId, touch])
 
   // A Desktop-tab hold ends on its own: leaving the tab or switching threads
   // hands the screen back silently, without a message to the thread.
   useEffect(() => {
-    if (!held || holdOrigin !== "desktop" || controlBusy) return
+    if (touch || !held || holdOrigin !== "desktop" || controlBusy) return
     const holdSession = screen?.sessionId
     if (!holdSession) return
     if (tab === "desktop" && holdSession === sessionId) return
@@ -7094,6 +7164,7 @@ export function Workspace({
     }
   }, [
     tab,
+    touch,
     held,
     holdOrigin,
     sessionId,
@@ -8234,6 +8305,13 @@ export function Workspace({
   }
 
   async function releaseControl(notify = true) {
+    if (touch) {
+      if (control.origin === "restored" && !window.confirm(fr
+        ? "Un autre appareil peut utiliser cet écran. Rendre la main sans message ?"
+        : "Another device may be using this screen. Return control silently?")) return
+      await control.release(notify)
+      return
+    }
     if (!sessionId || controlBusy) return
     const stamp = lastHandoffStamp(shown)
     const alreadyDone = lastHandoffOutcome === "done"
@@ -8676,7 +8754,7 @@ export function Workspace({
       preview: previewMode === "pane" && previewSrc ? previewWidth : 0,
       council: councilMode === "pane" ? councilWidth : 0,
       file: fileMode === "pane" && fileSrc ? fileWidth : 0,
-      screen: screenMode === "pane" ? screenWidth : 0,
+      screen: !touch && screenMode === "pane" ? screenWidth : 0,
     },
     councilMaximized ? "council" : chosenPane,
   )
@@ -9737,8 +9815,10 @@ export function Workspace({
                                   held={held}
                                   lastHandoffOutcome={lastHandoffOutcome}
                                   screenLive={screenLive}
-                                  screenPath={screen?.path ?? ""}
-                                  screenError={screenError}
+                                  touchScreen={touch}
+                                  onTouchScreen={offerTouch ? showTouch : undefined}
+                                  screenPath={screenLive ? screen.path : ""}
+                                  screenError={touch ? control.error || screenError : screenError}
                                   screenOpened={screenMode !== "closed"}
                                   screenReloadKey={desktopKey}
                                   running={running}
@@ -9902,13 +9982,17 @@ export function Workspace({
                       </div>
                     ) : null}
                     {(screenWaiting ||
-                      (held && holdOrigin === "chat" && !atBottom)) &&
+                      (held && (touch || (holdOrigin === "chat" && !atBottom)))) &&
                     screenMode === "closed" ? (
                       <div className="ob-screen-fab-wrap">
                         <button
                           type="button"
                           className="ob-screen-fab"
                           onClick={() => {
+                            if (touch && held) {
+                              bubbleActions.openScreen()
+                              return
+                            }
                             if (screenWaiting) bubbleActions.screenResume()
                             const el = outputRef.current
                             stickRef.current = true
@@ -9919,11 +10003,17 @@ export function Workspace({
                           }}
                         >
                           <ComputerIcon width={16} height={16} />
-                          {held && holdOrigin === "chat"
+                          {touch && held
+                            ? (fr ? "Écran en pause · Reprendre" : "Control held · Resume")
+                            : held && holdOrigin === "chat"
                             ? THREADS_UI.screenYouDriveShort
                             : THREADS_UI.screenWaitingPill}
                           <span className="ob-councils-fab-dot" />
                         </button>
+                        {touch && held && <button type="button" className="ob-screen-fab" disabled={controlBusy}
+                          onClick={() => void releaseControl(false)}>
+                          {fr ? "Rendre en silence" : "Return silently"}
+                        </button>}
                       </div>
                     ) : null}
                   </Box>
@@ -10174,6 +10264,7 @@ export function Workspace({
                 {panes.widths.screen ? (
                   <ScreenPane
                     {...teaching}
+                    onTouch={offerTouch ? showTouch : undefined}
                     title={screenTitle}
                     path={screen?.sessionId === sessionId ? screen.path : ""}
                     error={screenError}
@@ -10203,9 +10294,22 @@ export function Workspace({
               onWake={wakePreview}
             />
           ) : null}
-          {screenMode === "overlay" && !lesson ? (
+          {touchOverlay && !lesson ? (
+            <Viewer
+              key={sessionId}
+              {...teaching}
+              control={control}
+              title={screenTitle}
+              disabled={!running || sending || stopping}
+              apps={screenApps}
+              notify={control.origin === "chat"}
+              classic={() => viewer.select(false)}
+              onClose={closeScreenStage}
+            />
+          ) : !touch && screenMode === "overlay" && !lesson ? (
             <ScreenOverlay
               {...teaching}
+              onTouch={offerTouch ? showTouch : undefined}
               title={screenTitle}
               path={screen?.sessionId === sessionId ? screen.path : ""}
               error={screenError}
@@ -10276,9 +10380,23 @@ export function Workspace({
                   {THREADS_UI.noThreadSelectedBody}
                 </Typography>
               </Paper>
+            ) : touch ? (
+              tab === "desktop" && (
+                <Viewer
+                  key={sessionId}
+                  {...teaching}
+                  title={screenTitle}
+                  control={control}
+                  disabled={stopping}
+                  apps={screenApps}
+                  notify={control.origin === "chat"}
+                  classic={() => viewer.select(false)}
+                />
+              )
             ) : (
               <ScreenStage
                 {...teaching}
+                onTouch={offerTouch ? showTouch : undefined}
                 title={screenTitle}
                 path={screen?.sessionId === sessionId ? screen.path : ""}
                 error={screenError}

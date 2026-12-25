@@ -1,6 +1,7 @@
 import { coordinatedCapture } from "./dashboard-microphone"
 import { api } from "./api"
 import type { VncWindow } from "./ScreenView"
+import { textKeysym, validText } from "./mobile-vnc/bridge"
 
 const keys = {
   Enter: 0xff0d,
@@ -46,30 +47,34 @@ export function dispatch(
   rfb: Remote,
   a: Action,
   rect: { width: number; height: number },
+  canDrive?: () => boolean,
+  touch = false,
 ) {
-  if (
-    rfb.viewOnly ||
-    rfb._rfbConnectionState !== "connected" ||
-    rect.width < 1 ||
-    rect.height < 1
-  )
-    throw new Error("Desktop unavailable")
+  function check() {
+    if (
+      rfb.viewOnly || rfb._rfbConnectionState !== "connected" ||
+      rect.width < 1 || rect.height < 1 || (canDrive && !canDrive())
+    ) throw new Error("Desktop unavailable")
+  }
+  check()
   if (a.kind === "type") {
+    if (touch && !validText(a.value)) throw new Error("Unsupported desktop text")
     for (const c of a.value) {
+      check()
       const n = c.codePointAt(0) ?? 0
-      rfb.sendKey(n <= 255 ? n : n + 0x1000000)
+      rfb.sendKey(touch ? textKeysym(c) : n <= 255 ? n : n + 0x1000000)
     }
   } else if (a.kind === "key") rfb.sendKey(keys[a.value])
   else if (a.kind !== "point") {
     // noVNC converts local display coordinates to framebuffer pixels internally.
     const x = (a.x * (rect.width - 1)) / 1000,
       y = (a.y * (rect.height - 1)) / 1000
-    rfb._sendMouse(
-      x,
-      y,
-      a.kind === "click" ? 1 : a.kind === "scroll_up" ? 8 : 16,
-    )
-    rfb._sendMouse(x, y, 0)
+    try {
+      rfb._sendMouse(x, y, a.kind === "click" ? 1 : a.kind === "scroll_up" ? 8 : 16)
+    } finally {
+      if (!rfb.viewOnly && rfb._rfbConnectionState === "connected")
+        rfb._sendMouse(x, y, 0)
+    }
   }
 }
 
@@ -106,6 +111,9 @@ export function connectLive(
   path: string,
   voice: boolean,
   update: (s: LiveState) => void,
+  canDrive?: () => boolean,
+  onPoint?: (x: number, y: number) => void,
+  previewPoint?: (x?: number, y?: number) => void,
 ) {
   const win = frame.contentWindow as VncWindow | null
   const canvas = win?.document.querySelector<HTMLCanvasElement>(
@@ -138,6 +146,7 @@ export function connectLive(
   const stop = (message = "") => {
     if (signal.aborted) return
     controller.abort()
+    previewPoint?.()
     mic?.stop()
     marker.remove()
     dc.close()
@@ -160,6 +169,8 @@ export function connectLive(
     dc.send(JSON.stringify({ type, ...fields }))
   function image() {
     if (
+      (canDrive && !canDrive()) ||
+      frame.contentWindow !== win ||
       !canvas?.isConnected ||
       !frame.clientWidth ||
       document.hidden ||
@@ -203,6 +214,7 @@ export function connectLive(
     send("response.create")
   }
   function result(output: string) {
+    previewPoint?.()
     marker.remove()
     pending = undefined
     send("conversation.item.create", {
@@ -223,7 +235,12 @@ export function connectLive(
         show("ready", "Screen changed. Ask again.")
         return
       }
-      dispatch(rfb, pending, canvas.getBoundingClientRect())
+      dispatch(rfb, pending, canvas.getBoundingClientRect(), () =>
+        !signal.aborted && !document.hidden && frame.contentWindow === win &&
+        win.UI?.rfb === rfb && canvas.isConnected && !!frame.clientWidth &&
+        (!canDrive || canDrive()), !!canDrive)
+      previewPoint?.()
+      if ("x" in pending) onPoint?.(pending.x, pending.y)
       result("Input dispatched. Verify on screen before continuing.")
       show("thinking")
       timer(respond, 450)
@@ -295,6 +312,7 @@ export function connectLive(
       call = item.call_id
       pending = parseAction(item.arguments)
       if ("x" in pending) {
+        previewPoint?.(pending.x, pending.y)
         const rect = canvas.getBoundingClientRect()
         marker.style.left = `${rect.left + (pending.x * rect.width) / 1000}px`
         marker.style.top = `${rect.top + (pending.y * rect.height) / 1000}px`

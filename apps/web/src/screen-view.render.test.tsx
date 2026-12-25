@@ -51,6 +51,22 @@ function card(state: ScreenCardState, extra: Partial<ScreenCardProps> = {}) {
 }
 
 describe("ScreenCard — guided handoff states", () => {
+  test("phones can opt in before a child thread resolves its parent screen", () => {
+    for (const fr of [true, false]) {
+      const label = fr ? "Commandes tactiles" : "Touch controls"
+      const offer = { fr, onTouch: noop }
+      expect(card("opening", { ...offer, path: "" })).toContain(label)
+      expect(card("live", offer)).toContain(label)
+      expect(card("held", offer)).not.toContain(label)
+      expect(card("opening", { fr })).not.toContain(label)
+      const preview = card("live", { ...offer, touch: true })
+      expect(preview).toContain("inert")
+      expect(preview).toContain("view_only=1")
+      expect(preview).not.toContain(label)
+      expect(card("held", { ...offer, touch: true })).not.toContain("<iframe")
+    }
+  })
+
   test("live share is view-only with steps and one primary action", () => {
     const html = card("live")
     expect(html).toContain("L’agent a besoin de vous")

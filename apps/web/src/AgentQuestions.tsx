@@ -18,6 +18,8 @@ import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
 import { useEventStream } from "./hooks"
 import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
+import { ControlRecovery } from "./mobile-vnc/control"
+import { AttentionViewer } from "./mobile-vnc/Viewer"
 import { getNoticeFocus } from "./notify"
 import { ScreenTakeover } from "./ScreenView"
 import { SecureSignIn } from "./SecureSignIn"
@@ -184,9 +186,11 @@ export const useQuestions = () => useContext(Inbox)
 export function QuestionsProvider({
   children,
   lang = "fr",
+  account = "",
 }: {
   children: ReactNode
   lang?: "en" | "fr"
+  account?: string
 }) {
   const [pending, setPending] = useState<Question[]>([])
   const [dialogId, showDialog] = useState("")
@@ -205,6 +209,13 @@ export function QuestionsProvider({
   }, [receipt])
   const [takeover, setTakeover] = useState<Takeover>(null)
   const [handedBack, setHandedBack] = useState<string[]>([])
+  const closeScreen = (returned: boolean) => {
+    if (!takeover) return
+    const id = takeover.question.id
+    if (returned)
+      setHandedBack((ids) => (ids.includes(id) ? ids : [...ids, id]))
+    setTakeover((current) => (current === takeover ? null : current))
+  }
   const { subscribe, reconnects } = useEventStream(true)
   const version = useRef(0)
   const sync = useCallback(async (claim: boolean) => {
@@ -351,20 +362,22 @@ export function QuestionsProvider({
       <output className="ob-private-receipt" aria-live="polite">
         {receipt}
       </output>
+      {account && <ControlRecovery account={account} fr={lang === "fr"} />}
       {takeover ? (
-        <ScreenTakeover
+        <AttentionViewer
+          key={takeover.question.id}
+          account={account}
+          fr={lang === "fr"}
           sessionId={takeover.question.threadId}
           title={takeover.question.spec.title}
-          onClose={() => {
-            // The screen is back with the agent; the request's card now
-            // asks whether what was needed is done.
-            setHandedBack((ids) =>
-              ids.includes(takeover.question.id)
-                ? ids
-                : [...ids, takeover.question.id],
-            )
-            setTakeover(null)
-          }}
+          done={closeScreen}
+          classic={
+            <ScreenTakeover
+              sessionId={takeover.question.threadId}
+              title={takeover.question.spec.title}
+              onClose={() => closeScreen(true)}
+            />
+          }
         />
       ) : null}
     </Inbox.Provider>

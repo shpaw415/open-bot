@@ -402,3 +402,93 @@ test("corrected skill survives review and Escape; only revisions receive ordered
     div.remove()
   }
 })
+
+test("touch Teach captures only committed steps on the same authorized frame", async () => {
+  const { TeachCapture } = await import("./TeachCapture")
+  const div = document.createElement("div")
+  document.body.append(div)
+  const root = createRoot(div)
+  const doc = document.implementation.createHTMLDocument()
+  doc.body.append(document.createElement("canvas"))
+  const UI = { rfb: {} }
+  const frame = {
+    current: {
+      isConnected: true,
+      contentDocument: doc,
+      contentWindow: { UI },
+    } as unknown as HTMLIFrameElement,
+  }
+  const original = document.createElement.bind(document)
+  let pixels = 0
+  let driving = true
+  let generation = 0
+  const canDrive = () => driving
+  let lock = () => {}
+  const onLock = (cb: () => void) => {
+    lock = cb
+    return () => {
+      lock = () => {}
+    }
+  }
+  const render = (commits: number, expanded = false) =>
+    act(async () => {
+      root.render(
+        <TeachCapture
+          frame={frame}
+          fr={false}
+          onReview={() => {}}
+          mobile={{
+            commits,
+            expanded,
+            active: driving,
+            generation,
+            onLock,
+            canDrive,
+            onClose: () => {},
+          }}
+        />,
+      )
+    })
+  const settle = () =>
+    act(async () => {
+      await Bun.sleep(620)
+    })
+  try {
+    document.createElement = ((tag: string) => {
+      const element = original(tag)
+      if (tag === "canvas")
+        Object.assign(element, {
+          getContext: () => ({ drawImage: () => pixels++ }),
+          toDataURL: () => "data:image/jpeg;base64,test",
+        })
+      return element
+    }) as typeof document.createElement
+    await render(0, true)
+    await act(async () => div.querySelector("input")?.click())
+    await render(1)
+    UI.rfb = {}
+    await settle()
+    expect(pixels).toBe(0)
+    await render(2)
+    driving = false
+    await act(async () => lock())
+    driving = true
+    await settle()
+    expect(pixels).toBe(0)
+    await render(3)
+    generation++
+    await render(3)
+    await settle()
+    expect(pixels).toBe(0)
+    await render(4)
+    await render(5)
+    await settle()
+    await render(5, true)
+    expect(pixels).toBe(1)
+    expect(div.querySelectorAll("ol li")).toHaveLength(1)
+  } finally {
+    document.createElement = original
+    await act(async () => root.unmount())
+    div.remove()
+  }
+}, 10000)

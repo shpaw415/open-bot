@@ -6060,3 +6060,12 @@ body.ob-home-dragging iframe {
   outline: 2px solid var(--ob-accent);
   outline-offset: 2px;
 }
+
+/* The preview stays in the transcript's scroll chain on a touch device. */
+.ob-touch-card .ob-screen-media iframe { pointer-events: none; }
+.ob-touch-card .ob-screen-foot .MUI_Button,
+.ob-screen-fab-wrap:has(.ob-screen-fab + .ob-screen-fab) button {
+  min-height: 44px;
+  min-width: 44px;
+}
+.ob-screen-dock .ob-touch-choice { flex-shrink: 0; }
