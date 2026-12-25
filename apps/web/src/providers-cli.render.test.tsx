@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
+import { contrastRatio } from "../../../packages/plugin-kit/src/shell"
+import { resolveTheme } from "../../../packages/plugin-kit/src/theme"
 import { friendlyLinkLabel, rankAuthLinks } from "./provider-brands"
 
 const own = !GlobalRegistrator.isRegistered
@@ -545,5 +547,138 @@ test("disconnected featured providers show friendly everyday taglines instead of
     globalThis.fetch = original
     await act(async () => root.unmount())
     host.remove()
+  }
+})
+
+test("Gemini defaults distinguish a refused save, pending desktop sync and opening chat", async () => {
+  const { Terminal } = await import("@xterm/xterm")
+  await import("@xterm/addon-fit")
+  const open = spyOn(Terminal.prototype, "open").mockImplementation(() => {})
+  const original = { fetch, WebSocket }
+  let connected = false
+  let tty: Socket
+  class Socket {
+    onmessage!: (event: { data: string }) => void
+    constructor(url: string) {
+      if (url.includes("/login/")) tty = this
+    }
+    close() {}
+  }
+  Object.assign(globalThis, { WebSocket: Socket })
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const choice = { providerID: "antigravity", modelID: "gemini-4-neon-high" }
+  const writes: unknown[] = []
+  let changed = 0
+  let chats = 0
+  globalThis.fetch = (async (url, init) => {
+    if (url === "/api/desktop") return Response.json({ phase: "running" })
+    if (url === "/api/providers/login") return Response.json({ id: "gemini" })
+    if (url === "/api/providers")
+      return Response.json({
+        providers: { connected: [] },
+        team: { mode: "team", lockedAuth: false },
+        cliProviders: {
+          available: true,
+          items: [{ ...sub, id: "antigravity", loggedIn: connected }],
+        },
+      })
+    if (url === "/api/models")
+      return Response.json({
+        models: [{ ...choice, modelID: "gemini-4-neon-low" }, choice],
+      })
+    if (url === "/api/model" && init?.method === "PUT") {
+      writes.push(JSON.parse(String(init.body)))
+      if (writes.length === 1)
+        return Response.json({ error: "private detail" }, { status: 503 })
+      return Response.json({
+        ok: true,
+        desktopSyncPending: writes.length === 2,
+      })
+    }
+    return Response.json({ items: [] })
+  }) as typeof fetch
+  const click = async (label: string) => {
+    const button = Array.from(document.querySelectorAll("button")).find(
+      (el) => el.textContent?.trim() === label,
+    )
+    if (!button) throw Error(`Missing ${label}: ${document.body.textContent}`)
+    await act(async () => button.click())
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <Providers
+          language="fr"
+          onChanged={() => changed++}
+          onChat={() => chats++}
+        />,
+      ),
+    )
+    await click("Connecter")
+    await click("Continuer avec Google Gemini")
+    connected = true
+    await act(async () =>
+      tty.onmessage({ data: JSON.stringify({ op: "exit", code: 0 }) }),
+    )
+    const select = document.querySelector<HTMLSelectElement>(".ob-model-select")
+    if (!select) throw Error("Missing Gemini model picker")
+    await act(async () => {
+      select.value = choice.modelID
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await click("Définir par défaut")
+    expect(document.body.textContent).toContain("HTTP 503")
+    expect(document.body.textContent).not.toContain("private detail")
+    expect(changed).toBe(0)
+    await click("Définir par défaut et discuter")
+    expect(host.textContent).toContain("Modèle par défaut enregistré")
+    expect(host.textContent).toContain("antigravity/gemini-4-neon-high")
+    expect(chats).toBe(0)
+    expect(changed).toBe(1)
+    await click("Choisir un modèle")
+    await click("Définir par défaut et discuter")
+    expect(chats).toBe(1)
+    expect(changed).toBe(2)
+    expect(writes.slice(0, 2)).toEqual([choice, choice])
+  } finally {
+    Object.assign(globalThis, original)
+    open.mockRestore()
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})
+
+test("connected badges use contrasting theme colors in both modes", async () => {
+  const style = document.createElement("style")
+  style.textContent = await Bun.file(
+    new URL("./provider-form.css", import.meta.url),
+  ).text()
+  const host = document.createElement("div")
+  host.innerHTML = `
+    <span class="ob-provider-avatar-check"></span>
+    <span class="ob-flow-pill is-done"><span class="ob-flow-pill-dot"></span></span>
+    <span class="ob-login-step is-done"><span class="ob-step-badge"></span></span>
+    <span class="ob-celebrate-badge"></span>`
+  document.head.append(style)
+  document.body.append(host)
+  try {
+    for (const mode of ["light", "dark"] as const) {
+      const { tokens } = resolveTheme(mode)
+      host.style.setProperty("--ob-success", tokens.success)
+      host.style.setProperty("--ob-surface", tokens.surface)
+      for (const badge of host.querySelectorAll("span:empty")) {
+        const css = getComputedStyle(badge)
+        expect(css.background).toBe(tokens.success)
+        expect(css.color).toBe(tokens.surface)
+        expect(contrastRatio(css.background, css.color)).toBeGreaterThanOrEqual(
+          4.5,
+        )
+      }
+    }
+  } finally {
+    host.remove()
+    style.remove()
   }
 })

@@ -121,6 +121,7 @@ function fixture() {
     spawn.mock.calls[0]?.[2].onData(Buffer.from(text))
   }
   return {
+    origin,
     db,
     post,
     wake,
@@ -135,6 +136,52 @@ function fixture() {
     restart,
     output,
   }
+}
+
+for (const [providerID, modelID] of [
+  ["antigravity", "gemini-4-neon-high"],
+  ["codex", "gpt-6.3-astra"],
+] as const) {
+  test(`first ${providerID} login can set a default during desktop recovery`, async () => {
+    const fx = fixture()
+    const { id } = await (await fx.post("", "first", { provider: providerID })).json()
+    const tab = fx.connect(id)
+    expect(await tab.first).toBe("ready")
+    fx.result.resolve(0)
+    await tab.ended
+    expect(fx.sync).toHaveBeenCalledTimes(1)
+    expect(fx.restart).toHaveBeenCalledTimes(1)
+
+    const running = spyOn(docker, "isRunning").mockResolvedValue(true)
+    const exec = spyOn(docker, "opencodeExec")
+      .mockRejectedValueOnce(new Error("temporarily unavailable"))
+      .mockResolvedValue({ code: 0, stdout: "", stderr: "" })
+    cleanup.push(() => {
+      exec.mockRestore()
+      running.mockRestore()
+    })
+    fx.wake.mockRejectedValue(new Error("desktop still restarting"))
+    const save = () => fetch(`${fx.origin}/api/model`, {
+      method: "PUT",
+      headers: { cookie: "ob_session=first", "content-type": "application/json" },
+      body: JSON.stringify({ providerID, modelID }),
+    })
+    const response = await save()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true })
+    expect(fx.db.desktop("owner")).toMatchObject({
+      selectedProvider: providerID,
+      selectedModel: modelID,
+    })
+    expect(exec).toHaveBeenCalledTimes(2)
+    expect(exec.mock.calls[1]?.[1].at(-1)).toBe(`${providerID}/${modelID}`)
+    expect(fx.restart).toHaveBeenCalledTimes(2)
+    expect(fx.wake).toHaveBeenCalledTimes(1)
+
+    running.mockResolvedValue(false)
+    expect(await (await save()).json()).toEqual({ ok: true, desktopSyncPending: true })
+    expect(fx.restart).toHaveBeenCalledTimes(2)
+  })
 }
 
 test("a different login for the same user cannot take a pending terminal or submit its callback", async () => {

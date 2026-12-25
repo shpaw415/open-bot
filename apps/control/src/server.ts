@@ -1528,12 +1528,17 @@ async function opencodeBase(userId: string): Promise<string> {
   return base
 }
 
-async function ensure(user: User, db: Db) {
+function requireDesktop(user: User, db: Db) {
   if (user.disabled) {
     throw new HttpError(403, "account disabled", "disabled")
   }
   const desktop = db.desktop(user.id)
   if (!desktop) throw new Error("desktop record missing")
+  return desktop
+}
+
+async function ensure(user: User, db: Db) {
+  const desktop = requireDesktop(user, db)
   const auth = resolveDesktopProviders(db, user.id)
   await startDesktop(
     user.id,
@@ -6030,7 +6035,11 @@ async function api(
     const sessionId = bodySessionId(body)
     if (sessionId === null)
       return json({ error: "sessionId must be a string" }, 400)
-    const desktop = await ensure(user, db)
+    // An account preference survives desktop sleep. Only a thread change or
+    // an explicit effort needs a live desktop before we can save it.
+    const desktop = sessionId || explicitEffort
+      ? await ensure(user, db)
+      : requireDesktop(user, db)
     if (sessionId) {
       // Per-thread pick (composer on an open thread): only this thread's
       // row changes — no desktop default write, no opencode.json rewrite,
@@ -6081,8 +6090,16 @@ async function api(
     }
     db.setModel(user.id, providerID, modelID)
     db.setThinkingEffort(user.id, effort)
-    await syncDefaultChatModel(db, hub, user.id, providerID, modelID)
-    return json({ ok: true })
+    // The preference is committed. Report a failed live update separately,
+    // just as we do for an approved default change through ob-config.
+    const synced = await syncDefaultChatModel(
+      db, hub, user.id, providerID, modelID,
+    ).catch(() => false)
+    if (synced) return json({ ok: true })
+    const saved = db.desktop(user.id)
+    if (saved?.selectedProvider !== providerID || saved.selectedModel !== modelID)
+      return json({ error: "Default model changed", code: "model_changed" }, 409)
+    return json({ ok: true, desktopSyncPending: true })
   }
   if (url.pathname === "/api/thinking" && req.method === "PUT") {
     const body = await readJson(req)
@@ -6768,18 +6785,36 @@ async function syncDefaultChatModel(
   providerID: string,
   modelID: string,
 ) {
-  if (!(await isRunning(names(userId).opencode))) return false
-  const current = db.desktop(userId)
-  if (current?.selectedProvider !== providerID || current.selectedModel !== modelID)
-    return false
-  const result = await opencodeExec(userId, [
-    "sh",
-    "-c",
-    `jq --arg p ${shellQuote(providerID)} --arg m ${shellQuote(modelID)} '.model = ($p + "/" + $m) | .small_model = ($p + "/" + $m)' $HOME/.config/opencode/opencode.json > /tmp/oc.json && mv /tmp/oc.json $HOME/.config/opencode/opencode.json`,
-  ])
-  if (result.code !== 0) return false
-  await restartOpencode(userId, { db, hub })
-  return true
+  // Subscription login relaunches OpenCode just before the picker opens.
+  // Retry only the config update, never the login, DB save or restart.
+  const desktop = db.desktop(userId)
+  if (!desktop) return false
+  const current = () => {
+    const saved = db.desktop(userId)
+    return saved?.llmToken === desktop.llmToken &&
+      saved.selectedProvider === providerID && saved.selectedModel === modelID
+  }
+  for (const delay of [0, 500]) {
+    if (delay) await Bun.sleep(delay)
+    if (!(await isRunning(names(userId).opencode)) || !current()) return false
+    const result = await opencodeExec(userId, [
+      "sh",
+      "-c",
+      `set -eu
+dir="$HOME/.config/opencode"
+tmp=$(mktemp "$dir/.model.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+jq -e --arg model "$1" '.model = $model | .small_model = $model' "$dir/opencode.json" > "$tmp"
+mv "$tmp" "$dir/opencode.json"`,
+      "set-model",
+      `${providerID}/${modelID}`,
+    ], 15_000).catch(() => null)
+    if (result?.code !== 0) continue
+    if (!current()) return false
+    await restartOpencode(userId, { db, hub })
+    return current()
+  }
+  return false
 }
 
 async function connectedModels(user: User, db: Db, passive = false) {
