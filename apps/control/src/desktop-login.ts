@@ -200,7 +200,10 @@ async function command(
   // before they can claim a tab or leave cleanup waiting on an unknown site.
   const catalogCheck =
     action === "open" && site.fields
-      ? "if [ ! -r /opt/open-bot/nav/login-elements.ts ]; then echo updateRequired; exit 0; fi; "
+      ? "if [ ! -r /opt/open-bot/nav/login-elements.ts ]; then echo updateRequired; exit 0; fi; " +
+        (site.fields.steam
+          ? "if [ ! -r /opt/open-bot/nav/login-steam.ts ]; then echo updateRequired; exit 0; fi; "
+          : "")
       : ""
   try {
     const result = await opencodeExec(

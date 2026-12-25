@@ -3645,16 +3645,17 @@ async function desktopLoginWorld(origin: string, ...views: WebsiteView[]) {
   }
 }
 
-test("desktop login releases the screen when the desktop predates the expanded catalog", async () => {
-  const w = await desktopLoginWorld("https://www.etsy.com")
+async function outdatedDesktop(origin: string, missing: string) {
+  const w = await desktopLoginWorld(origin)
   try {
     const { owner, allowed } = await w.request()
     w.exec.mockImplementationOnce(async (_user, args) => {
-      // Simulate a desktop that has the original guide and login scripts.
+      // Only the missing module fails the desktop's readability check.
       const preflight = args[2]!
+        .replaceAll(`/opt/open-bot/nav/${missing}`, "/dev/null/missing")
         .replaceAll("/opt/open-bot/nav/desktop-guided.ts", "/dev/null")
         .replaceAll("/opt/open-bot/nav/desktop-login.ts", "/dev/null")
-        .replaceAll("/opt/open-bot/nav/login-elements.ts", "/dev/null/missing")
+        .replaceAll("/opt/open-bot/nav/login-elements.ts", "/dev/null")
       const run = Bun.spawnSync([
         "sh",
         "-c",
@@ -3678,9 +3679,17 @@ test("desktop login releases the screen when the desktop predates the expanded c
   } finally {
     await w.close()
   }
+}
+
+test("desktop login releases the screen when the desktop predates the expanded catalog", async () => {
+  await outdatedDesktop("https://www.etsy.com", "login-elements.ts")
 })
 
-for (const [origin, name, mode, stages] of [
+test("desktop login releases the screen when the desktop has guided fields but predates Steam", async () => {
+  await outdatedDesktop("https://store.steampowered.com", "login-steam.ts")
+})
+
+for (const [origin, name, mode, stages, identifier] of [
   ["https://www.facebook.com", "Facebook", undefined, ["credentials"]],
   ["https://www.amazon.com", "Amazon US", "1", ["username", "password"]],
   [
@@ -3729,6 +3738,27 @@ for (const [origin, name, mode, stages] of [
     ["username", "password"],
   ],
   ["https://discord.com", "Discord", undefined, ["credentials", "code"]],
+  [
+    "https://store.steampowered.com",
+    "Steam Store",
+    undefined,
+    ["credentials", "device"],
+    "username",
+  ],
+  [
+    "https://steamcommunity.com",
+    "Steam Community",
+    "1",
+    ["credentials", "device"],
+    "username",
+  ],
+  [
+    "https://help.steampowered.com",
+    "Steam Support",
+    "0",
+    ["credentials", "device"],
+    "username",
+  ],
 ] as const) {
   test(
     "desktop login guides the owner without VNC and resumes regular Chrome once for " +
@@ -3743,10 +3773,11 @@ for (const [origin, name, mode, stages] of [
       } as const
       const w = await desktopLoginWorld(
         origin,
-        ...stages.flatMap<WebsiteView>((phase) => [
-          { phase },
-          { phase: "checking" },
-        ]),
+        ...stages.flatMap<WebsiteView>((phase) =>
+          phase === "device"
+            ? [{ phase }]
+            : [{ phase, identifier }, { phase: "checking" }],
+        ),
         account,
         { ...account, generation: "b".repeat(64) },
       )
@@ -3785,6 +3816,20 @@ for (const [origin, name, mode, stages] of [
             expect(
               await submit("/", { origin: "https://" + host }),
             ).toMatchObject({ state: "blocked", reason: "unsupported_route" })
+        if (name === "Steam Community") {
+          expect(await submit("/openid/login")).toMatchObject({
+            state: "blocked",
+            reason: "unsupported_route",
+          })
+          for (const reserved of [
+            "https://login.steampowered.com",
+            "https://partner.steampowered.com",
+          ])
+            expect(await submit("/", { origin: reserved })).toMatchObject({
+              state: "blocked",
+              reason: "unsupported_route",
+            })
+        }
         const { id, owner, editor, denyDesktop, complete } = await w.request()
         expect(w.db.userQuestion(id, "u")?.spec.signIn).toMatchObject({
           desktop: name,
@@ -3810,9 +3855,24 @@ for (const [origin, name, mode, stages] of [
         ).toBe("interrupted")
         let current = opened
         for (const stage of stages) {
+          if (stage === "device") {
+            expect(current).toEqual({
+              state: "checking",
+              reason: "device",
+              attemptsUsed: 0,
+              revision: expect.any(String),
+            })
+            expect(
+              (await owner("finish", { revision: current.revision })).state,
+            ).toBe("interrupted")
+            await denyDesktop()
+            current = await owner("status")
+            continue
+          }
           expect(current).toEqual({
             state: "guided",
             stage,
+            ...(identifier && { identifier }),
             attemptsUsed: 0,
             revision: expect.any(String),
           })
@@ -3964,25 +4024,28 @@ for (const [alias, origin, choice] of [
   })
 }
 
-test("desktop login keeps VNC blocked when a Newegg challenge follows one refusal", async () => {
+async function challengeAfterRefusal(
+  origin: string,
+  stage: "password" | "credentials",
+  reason: "challenge" | "steam_guard",
+  alias?: string,
+) {
   const w = await desktopLoginWorld(
-    "https://secure.newegg.ca",
-    { phase: "password" },
+    origin,
+    { phase: stage },
     { phase: "checking" },
-    { phase: "rejected", reason: "credentials", correctionStage: "password" },
+    { phase: "rejected", reason: "credentials", correctionStage: stage },
     { phase: "checking" },
-    { phase: "unsupported", reason: "challenge" },
+    { phase: "unsupported", reason },
   )
   try {
-    const { owner, editor, denyDesktop } = await w.request(
-      "https://www.newegg.ca",
-    )
+    const { owner, editor, denyDesktop } = await w.request(alias)
     const opened = await owner("open")
     await owner("commit", await editor(opened.revision))
     const correction = await owner("status")
     expect(correction).toMatchObject({
       state: "guided",
-      stage: "password",
+      stage,
       attemptsUsed: 1,
     })
     const second = await editor(correction.revision)
@@ -3990,7 +4053,7 @@ test("desktop login keeps VNC blocked when a Newegg challenge follows one refusa
     const stopped = await owner("status")
     expect(stopped).toMatchObject({
       state: "unsupported",
-      reason: "challenge",
+      reason,
       attemptsUsed: 1,
     })
     expect(await owner("status")).toEqual(stopped)
@@ -4004,6 +4067,23 @@ test("desktop login keeps VNC blocked when a Newegg challenge follows one refusa
   } finally {
     await w.close()
   }
+}
+
+test("desktop login keeps VNC blocked when a Newegg challenge follows one refusal", async () => {
+  await challengeAfterRefusal(
+    "https://secure.newegg.ca",
+    "password",
+    "challenge",
+    "https://www.newegg.ca",
+  )
+})
+
+test("desktop login keeps VNC blocked when an unsupported Steam Guard check follows one refusal", async () => {
+  await challengeAfterRefusal(
+    "https://store.steampowered.com",
+    "credentials",
+    "steam_guard",
+  )
 })
 
 test("desktop login unlocks VNC only after two distinct owner submissions with confirmed refusals", async () => {

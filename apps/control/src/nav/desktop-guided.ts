@@ -56,6 +56,7 @@ type Action = {
   profile?: LoginFields
   formAllowed?: boolean
   outlook?: boolean
+  steamSubmitted?: boolean
 }
 
 // Executed in a dedicated isolated world in the pinned top-level frame.
@@ -74,6 +75,7 @@ async function provider(
   }
   const world = globalThis as typeof globalThis & {
     nodes?: WeakMap<HTMLElement, { id: string; binding: string }>
+    steam?: { submit: HTMLButtonElement; label: string; notice?: HTMLElement }
     edits?: Map<HTMLInputElement, { salt: string; initial: string }>
   }
   // The old value is never retained. Even the salted comparison lives
@@ -120,46 +122,9 @@ async function provider(
           ? "[aria-live=assertive], [role=alert], .o6cuMc"
           : "#auth-error-message-box, #auth-warning-message-box, .a-alert-error, [role=alert]",
   )
-  const notices = alerts.map((el) =>
-    el.innerText.replace(/\s+/g, " ").replace(/[’]/g, "'").trim(),
-  )
-  // Never discard a possible restriction at the end of an oversized notice.
-  if (notices.some((message) => message.length > 2048))
-    return { phase: "unsupported", reason: "unknown" }
-  const any = (pattern: RegExp) =>
-    notices.some((message) => pattern.test(message))
-  const phrase = (text: string, value: string) =>
-    text.toLowerCase().includes(value.toLowerCase().replace(/[’]/g, "'"))
-  for (const reason of ["locked", "limited", "recovery"] as const) {
-    if (
-      profile?.errors?.[reason]?.some((value) =>
-        notices.some((text) => phrase(text, value)),
-      )
-    )
-      return { phase: "unsupported", reason }
-  }
-  // A restriction in any of the site's alerts supersedes a retryable error.
-  if (
-    any(
-      /account (?:is |has been |was )?(?:temporarily |permanently )?(?:locked|suspended|disabled|blocked)|(?:locked|suspended|disabled|blocked) (?:your|this|the) account|compte (?:est |a été )?(?:temporairement )?(?:verrouillé|suspendu|désactivé|bloqué)|(?:verrouillé|suspendu|désactivé|bloqué) (?:votre|ce|le) compte/i,
-    )
-  )
-    return { phase: "unsupported", reason: "locked" }
-  if (
-    any(
-      /too many (?:failed |incorrect )?(?:sign[ -]?in |login |password |verification )?(?:attempts|requests|tries|times)|try again later|wait .{1,60}before (?:you try|trying) again|try again in \d+ (?:minutes?|hours?|seconds?)|trop de (?:tentatives|fois|demandes)|réessayez plus tard/i,
-    )
-  )
-    return { phase: "unsupported", reason: "limited" }
-  if (any(/sign.in (?:was )?denied|request (?:was )?denied|connexion refusée/i))
-    return { phase: "unsupported", reason: "denied" }
-  if (
-    any(
-      /(?:recover (?:your|this) account|(?:reset|change) your password) to (?:continue|sign in|log in)|(?:you must|required to|need to) (?:recover your account|(?:reset|change) your password)|(?:récupérez votre compte|(?:réinitialisez|modifiez) votre mot de passe) pour (?:continuer|vous connecter)|vous devez (?:réinitialiser votre mot de passe|récupérer votre compte)/i,
-    ) ||
-    /\/(?:recover|recovery|forgotpassword|forgot_password)(?:\/|$)/i.test(path)
-  )
-    return { phase: "unsupported", reason: "recovery" }
+  const notices = dom.noticesFor(alerts)
+  const blocked = dom.restriction(notices)
+  if (blocked) return blocked
   if (challenged())
     return { phase: "unsupported", reason: profile ? "challenge" : "unknown" }
   const login = profile
@@ -207,6 +172,43 @@ async function provider(
           : "input#auth-mfa-otpcode, input[name=otpCode]",
   )
   const fields = [...user, ...pass, ...code] as HTMLInputElement[]
+  if (profile?.steam) {
+    // A segmented Guard code can submit on the last keypress, before the
+    // owner has reviewed the step. Never open it as an ordinary editor.
+    const guard = dom.steamGuard()
+    if (guard === "code") return { phase: "unsupported", reason: "steam_guard" }
+    // The starting page advertises mobile sign-in. Require a dedicated
+    // confirmation prompt after an actual owner submission.
+    if (guard === "phone") {
+      if (
+        !login ||
+        !command.steamSubmitted ||
+        fields.length ||
+        unfinishedSensitive().length
+      )
+        return { phase: "unsupported", reason: "unknown" }
+      return { phase: "device" }
+    }
+    if (login && fields.length) {
+      const [account, password] = fields
+      const label = (input: HTMLInputElement) => {
+        const labels = Array.from(input.labels ?? []).filter(visible)
+        return labels.length === 1 ? labels[0].innerText.trim() : ""
+      }
+      if (
+        user.length !== 1 ||
+        pass.length !== 1 ||
+        !/^(?:Sign in with account name|Se connecter avec un nom de compte)$/i.test(
+          label(account),
+        ) ||
+        !/^(?:Password|Mot de passe)$/i.test(label(password)) ||
+        !account.form ||
+        account.form.hasAttribute("method") ||
+        account.form.hasAttribute("action")
+      )
+        return changed
+    }
+  }
   if (
     profile &&
     login &&
@@ -217,7 +219,16 @@ async function provider(
   if (login) {
     // Only an explicit refusal counts. Do not assemble one from unrelated
     // notices, a help question, or a conditional recovery suggestion.
-    const statements = notices.flatMap((text) =>
+    // Page-wide restrictions always stop the flow. For Steam, only an
+    // inline error from the actual sign-in panel can spend an attempt.
+    const refusalNotices = profile?.steam
+      ? notices.filter(
+          (_, i) =>
+            user[0] &&
+            alerts[i].closest("form") === (user[0] as HTMLInputElement).form,
+        )
+      : notices
+    const statements = refusalNotices.flatMap((text) =>
       text
         .split(/(?<=[.!?])\s+/)
         .filter((sentence) => !/\?|\b(?:if|si)\b/i.test(sentence)),
@@ -442,6 +453,8 @@ async function provider(
       ? { phase: "unsupported", reason: "unknown" }
       : { phase: "checking" }
   }
+  const watchingSteam =
+    profile?.steam && command.action === "inspect" && command.steamSubmitted
   if (
     !login ||
     user.length > 1 ||
@@ -451,7 +464,7 @@ async function provider(
     fields.some(
       (el) =>
         el.readOnly ||
-        el.disabled ||
+        (el.disabled && !watchingSteam) ||
         (el === pass[0]
           ? el.type !== "password"
           : !["text", "email", "tel", "number"].includes(el.type)),
@@ -495,12 +508,18 @@ async function provider(
       ? profile?.signInLabels
       : profile?.nextLabels
   if (profile && !labels?.length) return changed
+  // Steam replaces the text on the submitted button with a spinner.
+  // Retain its binding only while observing that same disabled button.
+  const buttonText = (el: HTMLElement) =>
+    watchingSteam && world.steam?.submit === el && world.steam.submit.disabled
+      ? world.steam.label
+      : el.innerText
   const buttons = Array.from(
     document.querySelectorAll<HTMLElement>(button),
   ).filter((el) => {
     if (!el.matches("button, input[type=submit]")) return false
     if (labels) {
-      const label = el instanceof HTMLInputElement ? el.value : el.innerText
+      const label = el instanceof HTMLInputElement ? el.value : buttonText(el)
       if (
         !labels.some(
           (value) => value.toLowerCase() === label.trim().toLowerCase(),
@@ -548,6 +567,8 @@ async function provider(
     buttons.length !== 1 ||
     fields.some((field) => field.form !== form) ||
     submit.type === "reset" ||
+    (profile?.steam &&
+      submit.matches("[formaction],[formmethod],[formtarget],[form]")) ||
     (submit.hasAttribute("form") && !submit.form) ||
     ((submit.form || correction || (!google && !detached)) &&
       submit.form !== form) ||
@@ -592,7 +613,7 @@ async function provider(
               submit.type,
               submit.name,
               submit.value,
-              profile ? submit.innerText : undefined,
+              profile ? buttonText(submit) : undefined,
               submit.form === form,
             ])
           : JSON.stringify([el.getAttribute("name"), el.getAttribute("type")])
@@ -614,6 +635,43 @@ async function provider(
     (command.stamp && command.stamp !== stamp())
   )
     return changed
+  // Steam can clear its last error only after submission. Require the
+  // original error slot to become empty while the same form is busy.
+  // A replaced, obscured or merely reworded message is inconclusive.
+  const steamBusy = () =>
+    submit.disabled || fields.every((field) => field.disabled)
+  // A hidden message cannot prove a refusal, but revealing a retained
+  // error on the next submission cannot prove a new refusal either.
+  const steamNotices = () =>
+    profile?.steam
+      ? Array.from(
+          document.querySelectorAll<HTMLElement>(profile.alerts),
+        ).filter((el) => el.closest("form") === form && el.textContent?.trim())
+      : []
+  const steamCleared = () => {
+    const notice = world.steam?.notice
+    // Re-read after the click too. The site can move the same warning
+    // into a new alert in the submit handler without ever clearing it.
+    return (
+      profile?.steam &&
+      world.steam?.submit === submit &&
+      notice?.isConnected &&
+      notice.closest("form") === form &&
+      !notice.textContent?.trim() &&
+      steamBusy() &&
+      !steamNotices().length
+    )
+  }
+  if (
+    watchingSteam &&
+    (steamBusy() || fields.some((field) => field.disabled))
+  ) {
+    return {
+      phase: "checking",
+      stamp: target,
+      ...(!rejection && steamCleared() && { visibleRefusal: false }),
+    }
+  }
   const validate = !form?.noValidate && !submit.formNoValidate
   const emailOnly = validate && user.length && fields[0].type === "email"
   const base: Snapshot = {
@@ -667,6 +725,16 @@ async function provider(
     if (submit.disabled || submit.getAttribute("aria-disabled") === "true")
       return changed
     delete world.edits
+    let previousRefusal = !!rejection
+    if (profile?.steam) {
+      const inline = correction ? steamNotices() : []
+      previousRefusal ||= inline.length > 0
+      world.steam = {
+        submit,
+        label: submit.innerText,
+        notice: inline.length === 1 ? inline[0] : undefined,
+      }
+    }
     // A client-rendered form may leave the method unspecified. Prevent
     // a native GET if its JavaScript handler is missing or fails.
     const preventGet = (event: Event) => event.preventDefault()
@@ -680,7 +748,7 @@ async function provider(
     return {
       phase: "checking",
       confirmed: true,
-      visibleRefusal: !!rejection,
+      visibleRefusal: previousRefusal && !steamCleared(),
       stamp: target,
     }
   }
@@ -825,6 +893,7 @@ export class DesktopGuide {
   }
   private choice?: { loader: string; url: string; stamp: string }
   private choicesSent = new Set<string>()
+  private steamSubmitted = false
   private active = false
   private closed = false
   constructor(
@@ -904,6 +973,7 @@ export class DesktopGuide {
         action: inspect ? "inspect" : String(cmd.action),
         profile: this.site.fields,
         formAllowed,
+        steamSubmitted: this.steamSubmitted,
         outlook: this.site.id === "outlook" || this.site.id === "outlook-work",
       }
       const last = this.displayed
@@ -1018,6 +1088,7 @@ export class DesktopGuide {
         // preceding document's selections and receipts cannot be reused.
         this.choice = undefined
         this.choicesSent.clear()
+        this.steamSubmitted = false
         return { phase: "checking" }
       }
       if (cmd.action === "commit") {
@@ -1026,6 +1097,8 @@ export class DesktopGuide {
             ? view
             : { ...changed, reason: view.reason ?? "changed" }
         this.refused = undefined
+        this.steamSubmitted =
+          this.site.fields?.steam === true && last?.phase === "credentials"
         this.pending = {
           phase: last!.phase,
           url: frame.url,
@@ -1053,6 +1126,15 @@ export class DesktopGuide {
           )
             return { phase: "unsupported", reason: "correction_changed" }
         }
+        if (
+          view.phase === "checking" &&
+          visibleRefusal === false &&
+          this.pending &&
+          this.pending.target === stamp &&
+          this.pending.url === frame.url &&
+          this.pending.loader === frame.loaderId
+        )
+          this.pending.visibleRefusal = false
         if (view.phase === "rejected") {
           // A POST may render a new document at the same URL between the
           // frame lookup and evaluation. Observe again with the right loader.
@@ -1071,7 +1153,7 @@ export class DesktopGuide {
             return { phase: "unsupported", reason: "unknown" }
           // Changing a banner's wording or replacing its DOM node does not
           // prove a second refusal. Require a new document or an error that
-          // wasn't present immediately before the owner's click.
+          // wasn't present at submission or was cleared during processing.
           const sameDocument = pending.loader === frame.loaderId
           if (
             sameDocument &&
@@ -1082,6 +1164,7 @@ export class DesktopGuide {
             return changed
           if (sameDocument && pending.visibleRefusal)
             return { phase: "checking" }
+          this.steamSubmitted = false
           this.refused = {
             url: frame.url,
             loader: frame.loaderId,

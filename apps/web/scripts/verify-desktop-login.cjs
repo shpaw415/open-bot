@@ -12,7 +12,8 @@ const base = "https://viewer.test"
 const wire = "desktop/view/websockify?token=ses_test&login=q1"
 
 async function check(dir, browser, desktop, phone, flow) {
-  const combined = flow === "combined"
+  const steam = flow === "steam"
+  const combined = steam || flow === "combined"
   const success = flow !== "fallback"
   const { WebsiteViewer, websiteViewerSocket } = require(
     path.join(dir, "viewer.cjs"),
@@ -44,12 +45,22 @@ async function check(dir, browser, desktop, phone, flow) {
   }, bounds)
   let step = { state: "ready" }
   let viewer, statusGate
+  const holdStatus = () => ({
+    started: Promise.withResolvers(),
+    release: Promise.withResolvers(),
+  })
   const guided = (stage, attemptsUsed = 0) => ({
     state: "guided",
     stage,
     attemptsUsed,
     revision: stage + attemptsUsed,
-    identifier: "email_or_phone",
+    identifier: steam ? "username" : "email_or_phone",
+  })
+  const review = () => ({
+    state: "review",
+    revision: "account",
+    image,
+    attemptsUsed: 0,
   })
   const errors = []
   const actions = []
@@ -166,7 +177,7 @@ async function check(dir, browser, desktop, phone, flow) {
         const roles = combined ? ["username", "password"] : [stage]
         let active = roles[0]
         const labels = {
-          username: "Email or phone",
+          username: steam ? "Username" : "Email or phone",
           password: "Password",
           code: "Verification code",
         }
@@ -226,17 +237,14 @@ async function check(dir, browser, desktop, phone, flow) {
         )
           errors.push("invalid viewer receipt")
         if (success) {
+          // Simulate phone approval only after the owner sees the prompt.
+          if (steam) statusGate = holdStatus()
           step =
             step.stage === "username"
               ? guided("password")
-              : step.stage === "password"
+              : step.stage === "password" || steam
                 ? { state: "checking", reason: "device" }
-                : {
-                    state: "review",
-                    revision: "account",
-                    image,
-                    attemptsUsed: 0,
-                  }
+                : review()
         } else {
           step =
             step.attemptsUsed === 0
@@ -251,7 +259,7 @@ async function check(dir, browser, desktop, phone, flow) {
         }
       }
       if (action === "status" && step.state === "checking")
-        step = guided("code")
+        step = steam ? review() : guided("code")
       if (action === "refresh") {
         if (step.state !== "review") errors.push("unexpected refresh")
         step = { ...step, revision: "account-refresh" }
@@ -284,10 +292,15 @@ async function check(dir, browser, desktop, phone, flow) {
     })
   })
   try {
-    await page.goto(
-      `${base}/${phone ? "fr" : "en"}${combined ? "?facebook" : ""}`,
-    )
-    const site = combined ? "Facebook" : phone ? "Google" : "Amazon Canada"
+    const query = steam ? "?steam" : combined ? "?facebook" : ""
+    await page.goto(`${base}/${phone ? "fr" : "en"}${query}`)
+    const site = steam
+      ? "Steam Store"
+      : combined
+        ? "Facebook"
+        : phone
+          ? "Google"
+          : "Amazon Canada"
     let card = page.locator("article").first()
     const dialog = page.locator("dialog.ob-connect-dialog[open]")
     const button = (scope, en, fr) =>
@@ -380,8 +393,12 @@ async function check(dir, browser, desktop, phone, flow) {
     }
     const edit = async (stage, key) => {
       const names = {
-        username: ["Email or phone", "Courriel ou téléphone"],
-        password: [`${site} password`, `Mot de passe ${site}`],
+        username: steam
+          ? ["Steam account name", "Nom de compte Steam"]
+          : ["Email or phone", "Courriel ou téléphone"],
+        password: steam
+          ? ["Steam password", "Mot de passe Steam"]
+          : [`${site} password`, `Mot de passe ${site}`],
         code: ["Verification code", "Code de vérification"],
       }
       const named = button(dialog, ...names[stage])
@@ -447,10 +464,7 @@ async function check(dir, browser, desktop, phone, flow) {
       } else if (combined && stage === "username") {
         // A status read initiated by a second card cannot disable the
         // focused field or silently drop the owner's next character.
-        statusGate = {
-          started: Promise.withResolvers(),
-          release: Promise.withResolvers(),
-        }
+        statusGate = holdStatus()
         await page.evaluate(() =>
           document.dispatchEvent(new Event("visibilitychange")),
         )
@@ -616,6 +630,14 @@ async function check(dir, browser, desktop, phone, flow) {
       await checkDialog()
       await enter("code", "7")
       expectActions("commit", "status", "attach", "commit")
+    } else if (steam) {
+      await dialog.getByText(/Steam Guard/).waitFor()
+      await checkDialog()
+      assert.equal(await page.locator("iframe, canvas, img").count(), 0)
+      statusGate.release.resolve()
+      statusGate = undefined
+      await dialog.locator("img.ob-private-account").waitFor()
+      expectActions("commit", "status")
     } else if (combined) {
       expectActions("commit")
     }
@@ -761,6 +783,7 @@ async function check(dir, browser, desktop, phone, flow) {
     })
     throw error
   } finally {
+    statusGate?.release.resolve()
     viewer?.close()
     await page.close()
   }
@@ -780,7 +803,9 @@ import "../../src/app.css"
 import { DesktopWebsiteLogin } from "../../src/DesktopWebsiteLogin"
 const en = location.pathname === "/en"
 const item = { id:"q1", threadId:"ses_test", label:"Review account", expiresAt:Date.now()+900000,
-  spec: {signIn:{chrome:true, ...(location.search === "?facebook"
+  spec: {signIn:{chrome:true, ...(location.search === "?steam"
+    ? {desktop:"Steam Store", origin:"https://store.steampowered.com"}
+    : location.search === "?facebook"
     ? {desktop:"Facebook", origin:"https://www.facebook.com"}
     : en
     ? {desktop:"Amazon Canada", origin:"https://www.amazon.ca"}
@@ -813,7 +838,7 @@ createRoot(document.querySelector("#root")).render(<App/>)
     desktop = await fixture(dir, chromium, executablePath)
     browser = await chromium.launch({ executablePath })
     for (const phone of [false, true]) {
-      for (const flow of ["recovery", "combined", "fallback"])
+      for (const flow of ["recovery", "combined", "steam", "fallback"])
         await check(dir, browser, desktop, phone, flow)
     }
   } finally {

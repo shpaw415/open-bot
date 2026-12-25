@@ -16,6 +16,14 @@ Use **Outlook.com** for personal accounts, including Hotmail. Use **Outlook (wor
 
 If Microsoft asks for approval, check your device. When the window shows a number, match it in Microsoft Authenticator only if you started the sign-in. If Microsoft asks whether to stay signed in after Chrome closes, choose **Yes, stay signed in** or **No, just this time**. Either choice lets you continue in the current Chrome session. The desktop remains shared during that session.
 
+### Steam
+
+Ask to connect **Steam** for the Store, **Steam Community** for the Community Market, Workshop or Discussions, or **Steam Support** for help. Enter your Steam **account name** and password in the connection window. Your public profile name can be different.
+
+If you receive a Steam Guard phone request, review the location and device in [the Steam app](https://help.steampowered.com/en/faqs/view/7EFD-3CAE-64D3-1C31). Only approve a request you recognize and started. Return to the same Open-Bot window to check the account. If Steam requires a code that the window cannot submit, cancel the request. This check costs no try. Never post a code or QR image in chat.
+
+These connections cover the consumer sites. Steamworks, third-party “Sign in through Steam” requests, QR sign-in and code forms that submit automatically are outside this flow. Signing in does not approve any purchase, sale or trade.
+
 ## If a step fails
 
 | What happened | What to do |
@@ -55,6 +63,9 @@ These services are enabled by default. Run `ob-chrome --session SESSION login --
 | LinkedIn | `linkedin` | www.linkedin.com/login | LinkedIn feed |
 | WordPress.com | `wordpress`, `wordpress.com` or `wpcom` | wordpress.com/log-in/ | WordPress.com sites |
 | Discord | `discord` | discord.com/login | Discord home |
+| Steam Store | `steam`, `steam-store` or `steampowered.com` | [store.steampowered.com/login/](https://store.steampowered.com/login/) | Store home |
+| Steam Community | `steam-community`, `steam-market`, `steam-workshop` or `steam-discussions` | [steamcommunity.com/login/home/](https://steamcommunity.com/login/home/) | Community home |
+| Steam Support | `steam-support` or `steam-help` | [help.steampowered.com/login/](https://help.steampowered.com/en/login/) | Support home |
 
 Each route uses a fixed HTTPS destination and return address. The US is the default for an unspecified Amazon, eBay or Newegg store. Use the requested region and mailbox type. These connections grant access in the browser only. They do not issue API tokens, Git credentials or third-party OAuth grants. Self-hosted GitLab and WordPress installations, Facebook Business and other regional stores have no built-in route.
 
@@ -91,5 +102,7 @@ bun --no-env-file test apps/web/src/website-viewer.test.tsx
 bun --no-env-file test apps/web/src/mobile-vnc
 node apps/web/scripts/verify-desktop-login.cjs
 ```
+
+The desktop browser check exercises Steam Store in English on desktop and French on a touch screen. It checks the account name and password labels, simulated Steam Guard phone approval, and review without opening VNC. The Chrome tests cover all three destinations. A phone prompt must follow the owner’s submission. A stale error cannot hide a Steam Guard prompt. Moving or hiding the first error during a correction cannot count as a second refusal. A late denial blocks both guided and manual confirmation.
 
 Before claiming live compatibility, exercise an authorized test account on each service and store. Check redirects, an already-signed-in profile, incomplete steps, a confirmed rejection, device verification, Google account switching, cancellation, reconnection and the resumed task. Exercise repeated refusals, locks and recovery with fixtures to avoid locking a live account. Check physical phone keyboards and password-manager behavior separately. Provider pages, account policies and verification requirements can change.

@@ -11,7 +11,7 @@ export function desktopLoginLine(sessionId: string) {
   const ids = desktopServices.map((s) => s.id).join(", ")
   return (
     `For a new connection to a built-in site (${ids}), run ${command} SERVICE once. See ${command} --list for aliases and destinations. ` +
-    "Keep US and Canadian stores separate. Use outlook for personal mail and outlook-work for work or school. Use google for Google Account only, never third-party OAuth. Website sign-in grants no API or Git credentials. " +
+    "Keep US and Canadian stores separate. Use outlook for personal mail and outlook-work for work or school. Use google for Google Account only, never third-party OAuth. Use steam for the Store, steam-community for Community, Market and Workshop and steam-support for help. Never approve third-party Steam OpenID. Website sign-in grants no API or Git credentials. " +
     "Never search for, navigate to or guess a login page for these services. No vault. When waiting=true, point to “Connect to [site]” in the user's language and end the turn. " +
     "The owner submits each step in Open-Bot's connection modal. Never give browser instructions, request a follow-up message, inspect, record or operate the screen during sign-in. " +
     "After the owner confirms the account, Open-Bot resumes the task automatically in this thread's regular Chrome. Leave the account signed in."

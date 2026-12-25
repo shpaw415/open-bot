@@ -11,7 +11,7 @@ import {
 import { serviceLogins } from "./login-services"
 
 test("every built-in connection resolves by name and alias with a fixed HTTPS entry and return", () => {
-  expect(desktopServices).toHaveLength(18)
+  expect(desktopServices).toHaveLength(21)
   for (const site of desktopServices) {
     for (const alias of [site.id, site.name, ...(site.aliases ?? [])])
       expect(desktopService(" " + alias.toUpperCase() + " ")).toBe(site)

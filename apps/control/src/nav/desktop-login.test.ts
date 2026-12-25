@@ -158,7 +158,13 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
         (await pages())[0]!.webSocketDebuggerUrl,
       )
       await evaluate(original, "document.body.innerHTML='<input value=draft>'")
-      for (const host of [...origins, "github.com"]) {
+      for (const host of [
+        ...origins,
+        "github.com",
+        "store.steampowered.com",
+        "steamcommunity.com",
+        "help.steampowered.com",
+      ]) {
         const id = crypto.randomUUID()
         const pinned = desktopSite("https://" + host)!
         const origin = fixture.url.origin
@@ -224,6 +230,13 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
           expect(await cmd("finish")).toBe("stillSigningIn")
           await evaluate(tab, "document.querySelector('button').hidden=false")
         }
+        if (site.fields?.steam) {
+          expect(await cmd("finish")).toBe("stillSigningIn")
+          await evaluate(
+            tab,
+            `document.body.innerHTML='<header id="global_actions"><button id="account_pulldown">Owner</button></header>'`,
+          )
+        }
         await original.call("Page.bringToFront")
         expect(await cmd("finish")).toBe("wrongTab")
         await tab.call("Page.bringToFront")
@@ -269,6 +282,26 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
             tab,
             "document.querySelector('button').removeAttribute('style')",
           )
+        }
+        if (site.fields?.steam) {
+          for (const pending of [
+            '<p role="alert">Sign-in request was denied.</p>',
+            '<p role="alert">Your account is locked.</p>',
+            '<p role="alert">You must recover your account.</p>',
+            '<p role="alert">Too many login failures from your network.</p>',
+            "<p>Check your Steam Mobile App!</p>",
+            '<input autocomplete="one-time-code">',
+          ]) {
+            await evaluate(
+              tab,
+              "document.body.insertAdjacentHTML('beforeend'," +
+                JSON.stringify(pending) +
+                ")",
+            )
+            expect(await finish(reviewed)).toBe("stillSigningIn")
+            expect(await cmd("finish")).toBe("stillSigningIn")
+            await evaluate(tab, "document.body.lastElementChild.remove()")
+          }
         }
         expect(await finish(reviewed)).toBe("completed")
         tab.close()

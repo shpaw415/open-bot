@@ -108,6 +108,9 @@ test("login --list reads only local service names, aliases and destinations with
       "ebay-ca",
       "wordpress",
       "discord",
+      "steam",
+      "steam-community",
+      "steam-support",
     ]) {
       expect(result.stdout).toContain(`"id":"${id}"`)
     }

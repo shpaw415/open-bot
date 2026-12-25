@@ -21,6 +21,8 @@ export type LoginFields = {
     | "email_or_username"
   // A named JavaScript step may have no conventional POST submitter.
   scripted?: boolean
+  // Steam uses anonymous inputs and a separate mobile confirmation step.
+  steam?: true
   // A POST to the current pinned page is allowed. Other actions need a
   // literal path on that same origin, with no redirect or query parameters.
   submitPaths?: string[]

@@ -24,6 +24,7 @@ export type WebsiteView = {
     | "changed"
     | "correction_changed"
     | "challenge"
+    | "steam_guard"
     | "account_picker"
     | "destination"
     | "timeout"

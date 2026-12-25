@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { type CdpSocket, evaluate, listPageTargets, openSocket } from "./cdp"
+import {
+  CdpProtocolError,
+  type CdpSocket,
+  evaluate,
+  listPageTargets,
+  openSocket,
+} from "./cdp"
 import { DesktopGuide } from "./desktop-guided"
 import { type DesktopSite, desktopService } from "./desktop-login-sites"
 
@@ -21,7 +27,21 @@ async function until<T>(ready: () => T | Promise<T>) {
 
 function waitForPage(tab: CdpSocket, condition: string) {
   return until(() =>
-    evaluate(tab, `document.readyState==='complete' && (${condition})`),
+    evaluate(tab, `document.readyState==='complete' && (${condition})`).catch(
+      (error) => {
+        // A POST can replace the execution context during this read. Only
+        // poll the new document, never repeat the action that navigated.
+        if (
+          error instanceof CdpProtocolError &&
+          error.code === -32000 &&
+          /Inspected target navigated or closed|Execution context was destroyed|Cannot find context with specified id/.test(
+            error.message,
+          )
+        )
+          return false
+        throw error
+      },
+    ),
   )
 }
 

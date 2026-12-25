@@ -1901,6 +1901,104 @@ test("device approval polls by status and waits for explicit account review in t
   )
 })
 
+test("Steam asks for the account name and password in the two existing viewer fields", async () => {
+  const fields = {
+    state: "guided",
+    stage: "credentials",
+    identifier: "username",
+    attemptsUsed: 0,
+    revision: "r1",
+  }
+  for (const [lang, desktop, origin] of [
+    ["en", "Steam Store", "https://store.steampowered.com"],
+    ["fr", "Steam Community", "https://steamcommunity.com"],
+  ] as const) {
+    const en = lang === "en"
+    await desktopWebsite(
+      [fields, fields, { state: "busy" }],
+      async (card, calls) => {
+        const dialog = await resumeConnection(card, lang)
+        await flush(20)
+        const prompt = must(dialog.querySelector('strong[aria-live="polite"]'))
+        expect(prompt.classList.contains("ob-connect-instruction")).toBe(false)
+        expect(prompt.textContent).toBe(
+          en
+            ? "Enter your Steam account name and password"
+            : "Entrez votre nom de compte Steam et votre mot de passe",
+        )
+        expect(dialog.textContent).not.toMatch(/email|courriel|profil/i)
+        expect(
+          dialog.querySelectorAll('[data-private-viewer="guided"]'),
+        ).toHaveLength(2)
+        expect(dialog.querySelector("iframe")).toBeNull()
+        expect(calls.slice(2)).toEqual([
+          { action: "attach", revision: "r1", en },
+        ])
+      },
+      { lang, site: { desktop, origin } },
+    )
+  }
+})
+
+test("Steam Guard directs approval to the phone and stops at an unsupported code prompt without spending a try", async () => {
+  const device = {
+    state: "checking",
+    reason: "device",
+    attemptsUsed: 1,
+    image: "YWJj",
+  }
+  const code = {
+    state: "unsupported",
+    reason: "steam_guard",
+    attemptsUsed: 1,
+    path: desktopPath,
+  }
+  const site = {
+    desktop: "Steam Support",
+    origin: "https://help.steampowered.com",
+  }
+  for (const lang of ["en", "fr"] as const) {
+    const en = lang === "en"
+    await desktopWebsite(
+      [device, device, code, { state: "cancelled" }],
+      async (card, calls) => {
+        const dialog = await resumeConnection(card, lang)
+        expect(dialog.textContent).toContain(
+          en
+            ? "Open Steam Guard on your phone"
+            : "Ouvrez Steam Guard sur votre téléphone",
+        )
+        expect(dialog.querySelector("img, iframe, canvas")).toBeNull()
+        await act(async () => {
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        expect(connectionDialog()).toBe(dialog)
+        const alert = must(dialog.querySelector('[role="alert"]'))
+        expect(alert.textContent).toContain(
+          en
+            ? "Steam Guard needs a code"
+            : "Steam Guard demande un code",
+        )
+        expect(alert.textContent).toContain(
+          en ? "This didn’t use a try" : "Aucun essai n’a été déduit",
+        )
+        expect(dialog.querySelector("img, iframe, canvas")).toBeNull()
+        expect(dialog.textContent).not.toMatch(
+          /one try left|reste un essai|Try again|Réessayer|Continue on|Continuer sur|Check again|Vérifier à nouveau/,
+        )
+        await act(async () =>
+          trustedClick(button(dialog, en ? "Cancel" : "Annuler")),
+        )
+        expect(calls).toEqual([
+          ...Array(3).fill({ action: "status" }),
+          { action: "cancel" },
+        ])
+      },
+      { lang, site },
+    )
+  }
+})
+
 test("Outlook shows the current Authenticator number only in the active connection dialog", async () => {
   const device = { state: "checking", reason: "device", attemptsUsed: 0 }
   const current = Promise.withResolvers<DesktopReply>()

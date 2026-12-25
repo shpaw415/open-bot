@@ -4,6 +4,7 @@ import { outlookLogins } from "./login-outlook"
 import type { LoginProfile } from "./login-profile"
 import { serviceLogins } from "./login-services"
 import { shoppingLogins } from "./login-shopping"
+import { steamLogins } from "./login-steam"
 
 export type DesktopSite = Omit<LoginProfile, "login" | "fields"> &
   Partial<Pick<LoginProfile, "login" | "fields">>
@@ -82,6 +83,7 @@ export const desktopServices: DesktopSite[] = [
   ...outlookLogins,
   ...shoppingLogins,
   ...serviceLogins,
+  ...steamLogins,
 ]
 const sites = new Map<string, DesktopSite>()
 const shortcuts = new Map<string, DesktopSite>()
@@ -118,7 +120,7 @@ export function reservedLoginOrigin(origin: string) {
     !!url &&
     (sites.has(origin) ||
       reserved.has(origin) ||
-      /(^|\.)(?:facebook\.com|amazon\.(?:com|ca)|google\.com|etsy\.com|aliexpress\.com|alibaba\.com|newegg\.(?:com|ca)|ebay\.(?:com|ca)|github\.com|gitlab\.com|linkedin\.com|discord\.com|outlook\.(?:com|live\.com|office\.com|cloud\.microsoft)|login\.(?:live|microsoftonline)\.com)$/.test(
+      /(^|\.)(?:facebook\.com|amazon\.(?:com|ca)|google\.com|etsy\.com|aliexpress\.com|alibaba\.com|newegg\.(?:com|ca)|ebay\.(?:com|ca)|github\.com|gitlab\.com|linkedin\.com|discord\.com|steampowered\.com|steamcommunity\.com|outlook\.(?:com|live\.com|office\.com|cloud\.microsoft)|login\.(?:live|microsoftonline)\.com)$/.test(
         url.hostname,
       ))
   )
@@ -128,6 +130,9 @@ export function loginFormAllowed(site: DesktopSite, url: string) {
   const page = URL.parse(url)
   if (!page || page.username || page.password) return false
   if (!site.login) return page.origin === site.origin
+  // Steam's login path can also lead to third-party OpenID approval.
+  // Our own entries never need a goto, redirect, or fragment.
+  if (site.fields?.steam && (page.search || page.hash)) return false
   return site.login.some(({ origin, path, query }) => {
     if (page.origin !== origin || !path.test(page.pathname)) return false
     // An unpinned client or return address cannot add an authorization

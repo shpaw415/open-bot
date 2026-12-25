@@ -55,6 +55,7 @@ type Step = {
 
 const stopReasons = new Set([
   "challenge",
+  "steam_guard",
   "account_picker",
   "changed",
   "correction_changed",

@@ -135,6 +135,11 @@ Use `ob-chrome --session SESSION login --list` for local service names, aliases 
 | LinkedIn | `linkedin` |
 | WordPress.com | `wordpress` |
 | Discord | `discord` |
+| Steam Store | `steam` |
+| Steam Community, Market, Workshop or Discussions | `steam-community` |
+| Steam Support | `steam-support` |
+
+For Steam use the destination the owner requested. Use the Store for an unspecified Steam connection. Leave Steam Guard approval to the owner. Never authorize a third-party OpenID request, trade or purchase as part of sign-in.
 
 Use the US store when no country is specified. Keep stores and accounts separate. Never substitute another destination. For self-hosted sites use their own HTTPS login URL below. Third-party “Sign in with Google” requires a separately approved OAuth integration. Website access grants no API or Git credentials. For protected GitHub operations load `secret`.
 
